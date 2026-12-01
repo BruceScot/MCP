@@ -1,0 +1,231 @@
+"""Execution-node hub: live WebSocket connections from KBE Bridges, request routing, MCP tunnels.
+
+One bridge connection = one user PC = one CATIA. CATIA (COM, single-threaded) is used by
+one task at a time: callers take ``conn.lock`` for the whole run (setup -> macro -> verify).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import logging
+import secrets
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from fastapi import WebSocket, WebSocketDisconnect
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from ..models import BridgeToken, Node, User, utcnow
+from .mcp_client import McpClient, McpError
+from .protocol import PROTOCOL_VERSION
+
+log = logging.getLogger("kbe.nodes")
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def new_token() -> str:
+    return "kbe_" + secrets.token_urlsafe(32)
+
+
+class NodeError(RuntimeError):
+    pass
+
+
+class NodeConnection:
+    def __init__(self, ws: WebSocket, node_id: int, user_id: int, username: str, hostname: str, hello: dict[str, Any]):
+        self.ws = ws
+        self.node_id = node_id
+        self.user_id = user_id
+        self.username = username
+        self.hostname = hostname
+        self.hello = hello
+        self.workdir: str = hello.get("workdir", "")
+        self.lock = asyncio.Lock()
+        self.busy_task: int | None = None
+        self._pending: dict[str, asyncio.Future] = {}
+        self._send_lock = asyncio.Lock()
+        self.mcp = McpClient(self._send_mcp)
+        self._init_task: asyncio.Task | None = None
+
+    async def send(self, msg: dict[str, Any]) -> None:
+        async with self._send_lock:
+            await self.ws.send_text(json.dumps(msg, ensure_ascii=False))
+
+    async def _send_mcp(self, data: dict[str, Any]) -> None:
+        await self.send({"type": "mcp", "data": data})
+
+    async def request(self, op: str, args: dict[str, Any], timeout: float = 60.0) -> Any:
+        rid = uuid.uuid4().hex
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._pending[rid] = fut
+        await self.send({"type": "req", "id": rid, "op": op, "args": args})
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except TimeoutError as exc:
+            raise NodeError(f"bridge did not answer {op} within {timeout:.0f}s") from exc
+        finally:
+            self._pending.pop(rid, None)
+
+    # convenience wrappers ---------------------------------------------------
+    async def put_file(self, rel_path: str, content: str | bytes, encoding: str = "utf-8") -> dict[str, Any]:
+        raw = content.encode(encoding) if isinstance(content, str) else content
+        return await self.request("file_put", {"path": rel_path, "content_b64": base64.b64encode(raw).decode()})
+
+    async def get_file(self, rel_path: str, max_bytes: int = 5_000_000) -> bytes | None:
+        res = await self.request("file_get", {"path": rel_path, "max_bytes": max_bytes})
+        return base64.b64decode(res["content_b64"]) if res and res.get("exists") else None
+
+    async def consent(self, title: str, summary: str, timeout: float = 120.0) -> bool:
+        res = await self.request("consent", {"title": title, "summary": summary, "timeout": timeout}, timeout=timeout + 10)
+        return bool(res and res.get("approved"))
+
+    async def wait_mcp(self, timeout: float = 60.0) -> McpClient:
+        try:
+            await asyncio.wait_for(self.mcp.ready.wait(), timeout)
+        except TimeoutError as exc:
+            raise NodeError("catia-mcp on the node is not ready") from exc
+        return self.mcp
+
+    # incoming -----------------------------------------------------------------
+    async def handle(self, msg: dict[str, Any]) -> None:
+        t = msg.get("type")
+        if t == "mcp":
+            await self.mcp.feed(msg.get("data") or {})
+        elif t == "res":
+            fut = self._pending.get(msg.get("id", ""))
+            if fut and not fut.done():
+                if msg.get("ok"):
+                    fut.set_result(msg.get("result"))
+                else:
+                    fut.set_exception(NodeError(msg.get("error") or "bridge request failed"))
+        elif t == "mcp_state":
+            if msg.get("state") == "ready":
+                self.mcp.fail_all("catia-mcp restarted")
+                self._init_task = asyncio.create_task(self._init_mcp())
+            else:
+                self.mcp.fail_all(f"catia-mcp {msg.get('state')}: {msg.get('detail', '')}")
+
+    async def _init_mcp(self) -> None:
+        try:
+            info = await self.mcp.initialize()
+            log.info("node %s: %s ready (%d tools)", self.node_id, info.get("name"), len(self.mcp.tools))
+        except McpError as exc:
+            log.warning("node %s: MCP initialize failed: %s", self.node_id, exc)
+
+    def close(self) -> None:
+        self.mcp.fail_all("node disconnected")
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(NodeError("node disconnected"))
+        if self._init_task:
+            self._init_task.cancel()
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "user": self.username,
+            "hostname": self.hostname,
+            "workdir": self.workdir,
+            "mcp_ready": self.mcp.ready.is_set(),
+            "mcp_server": self.mcp.server_info.get("name"),
+            "tools": len(self.mcp.tools),
+            "busy_task": self.busy_task,
+            "bridge_version": self.hello.get("bridge_version"),
+        }
+
+
+class NodeHub:
+    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]):
+        self.sm = sessionmaker
+        self.conns: dict[int, NodeConnection] = {}
+        self.listeners: list[Callable[[int], Awaitable[None]]] = []  # called with user_id when a node is ready
+
+    def for_user(self, user_id: int) -> NodeConnection | None:
+        ready = [c for c in self.conns.values() if c.user_id == user_id]
+        ready.sort(key=lambda c: (not c.mcp.ready.is_set(), c.busy_task is not None))
+        return ready[0] if ready else None
+
+    async def _authenticate(self, hello: dict[str, Any]) -> tuple[int, str, int] | None:
+        token = hello.get("token") or ""
+        async with self.sm() as s:
+            row = (await s.execute(select(BridgeToken).where(BridgeToken.token_hash == hash_token(token)))).scalar_one_or_none()
+            if row is None or row.revoked:
+                return None
+            row.last_used_at = utcnow()
+            user = await s.get(User, row.user_id)
+            hostname = str(hello.get("hostname") or "unknown")[:200]
+            node = (await s.execute(select(Node).where(Node.user_id == user.id, Node.hostname == hostname))).scalar_one_or_none()
+            if node is None:
+                node = Node(user_id=user.id, hostname=hostname)
+                s.add(node)
+            node.online = True
+            node.last_seen_at = utcnow()
+            node.info = {k: hello.get(k) for k in ("bridge_version", "workdir", "info")}
+            await s.commit()
+            return user.id, user.username, node.id
+
+    async def _set_offline(self, node_id: int) -> None:
+        async with self.sm() as s:
+            node = await s.get(Node, node_id)
+            if node:
+                node.online = False
+                node.last_seen_at = utcnow()
+                await s.commit()
+
+    async def serve(self, ws: WebSocket) -> None:
+        await ws.accept()
+        try:
+            hello = json.loads(await asyncio.wait_for(ws.receive_text(), 20))
+        except Exception:  # noqa: BLE001
+            await ws.close(code=4400)
+            return
+        if hello.get("type") != "hello":
+            await ws.close(code=4400)
+            return
+        auth = await self._authenticate(hello)
+        if auth is None:
+            await ws.send_text(json.dumps({"type": "reject", "reason": "invalid or revoked token"}))
+            await ws.close(code=4401)
+            return
+        user_id, username, node_id = auth
+        old = self.conns.pop(node_id, None)
+        if old:  # same PC reconnected: drop the stale socket
+            old.close()
+        conn = NodeConnection(ws, node_id, user_id, username, str(hello.get("hostname")), hello)
+        self.conns[node_id] = conn
+        await conn.send({"type": "welcome", "node_id": node_id, "user": username, "protocol": PROTOCOL_VERSION})
+        log.info("node %s connected (%s@%s)", node_id, username, conn.hostname)
+        notify = asyncio.create_task(self._notify_when_ready(conn))
+        try:
+            while True:
+                raw = await ws.receive_text()
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                await conn.handle(msg)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            notify.cancel()
+            conn.close()
+            if self.conns.get(node_id) is conn:
+                del self.conns[node_id]
+                await self._set_offline(node_id)
+            log.info("node %s disconnected", node_id)
+
+    async def _notify_when_ready(self, conn: NodeConnection) -> None:
+        await conn.mcp.ready.wait()
+        for cb in self.listeners:
+            try:
+                await cb(conn.user_id)
+            except Exception:  # noqa: BLE001
+                log.exception("node listener failed")

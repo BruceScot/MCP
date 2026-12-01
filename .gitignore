@@ -6,3 +6,9 @@ __pycache__/
 dist/
 build/
 *.log
+node_modules/
+data/
+*.db
+*.db-wal
+*.db-shm
+.env

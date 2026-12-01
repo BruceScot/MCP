@@ -1,0 +1,21 @@
+{
+  "_comment": "Signatures of the runtime + function library: used by the static checker (types, arity) and loaded into the knowledge base as 'funclib'.",
+  "functions": {
+    "KBE_Step": {"params": ["stepName"], "returns": null, "doc": "标记当前步骤（写日志；出错时报告此步骤名）。每个业务步骤开始时调用。"},
+    "KBE_Log": {"params": ["msg"], "returns": null, "doc": "写一行日志（测试时写入日志文件，交互运行时忽略）。"},
+    "KBE_Result": {"params": ["key", "value"], "returns": null, "doc": "输出一个结果键值（日志行 RESULT key=value），测试断言 result_value 用它校验。"},
+    "KBE_Message": {"params": ["msg"], "returns": null, "doc": "提示信息：交互运行时弹框，测试时只写日志。不要直接用 MsgBox。"},
+    "KBE_Fail": {"params": ["msg"], "returns": null, "doc": "主动报错并终止（前置条件不满足时使用）。"},
+    "KBE_Arg": {"params": ["argName", "defaultValue"], "returns": "String", "doc": "读取输入参数（字符串）。测试时取平台给的值，交互运行时弹出 InputBox。数值请用 KBE_ToNumber 转换。不要直接用 InputBox。"},
+    "KBE_ToNumber": {"params": ["text"], "returns": "Double", "doc": "字符串转数值（兼容逗号小数点）。"},
+    "KBE_ActivePart": {"params": [], "returns": "Part", "doc": "返回当前激活 CATPart 的 Part 对象；当前文档不是零件时报错。"},
+    "KBE_FindGeoSet": {"params": ["part", "setName"], "returns": "HybridBody", "doc": "按名称查找顶层几何集，找不到返回 Nothing。"},
+    "KBE_GetOrCreateGeoSet": {"params": ["part", "setName"], "returns": "HybridBody", "doc": "按名称查找顶层几何集，没有就新建。"},
+    "KBE_FindParam": {"params": ["part", "paramName"], "returns": "Parameter", "doc": "按名称（全名或末段名）查找参数，找不到返回 Nothing。"},
+    "KBE_SetLength": {"params": ["part", "paramName", "valueMm"], "returns": "Dimension", "doc": "设置长度参数（mm），不存在则创建。"},
+    "KBE_SetReal": {"params": ["part", "paramName", "value"], "returns": "RealParam", "doc": "设置实数参数，不存在则创建。"},
+    "KBE_AddPoint": {"params": ["part", "geoSet", "x", "y", "z", "pointName"], "returns": "HybridShapePointCoord", "doc": "在几何集中创建坐标点（mm），pointName 为空则用默认名。"},
+    "KBE_AddLine": {"params": ["part", "geoSet", "p1", "p2", "lineName"], "returns": "HybridShapeLinePtPt", "doc": "在几何集中用两个点对象创建直线。"},
+    "KBE_Update": {"params": ["part"], "returns": null, "doc": "更新零件（失败时报错，错误会带上当前步骤名）。"}
+  }
+}

@@ -1,0 +1,152 @@
+"""End to end: HTTP API + workflow engine + real KBE Bridge (WebSocket) + CATIA simulator (MCP stdio) + fake LLM.
+
+Covers: requirement -> spec approval -> plan -> generate (static error) -> repair -> check -> test spec
+-> run in "CATIA" through the bridge -> verify -> review -> publish -> knowledge learned; plus the assistant.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+import uvicorn
+
+pytest.importorskip("kbe_bridge")
+from kbe_bridge.config import BridgeConfig  # noqa: E402
+from kbe_bridge.relay import Bridge  # noqa: E402
+
+from kbe_platform.config import Settings  # noqa: E402
+from kbe_platform.main import create_app  # noqa: E402
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def server(tmp_path):
+    port = free_port()
+    settings = Settings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db",
+        data_dir=tmp_path / "data",
+        llm_provider="fake",
+        poll_interval_s=0.05,
+        requeue_interval_s=0.5,
+        macro_encoding="utf-8",
+    )
+    app = create_app(settings)
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    for _ in range(200):
+        if srv.started:
+            break
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}", tmp_path
+    srv.should_exit = True
+    th.join(10)
+
+
+async def wait_status(c: httpx.AsyncClient, tid: int, statuses: set[str], timeout: float = 30) -> dict:
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        t = (await c.get(f"/api/tasks/{tid}")).json()
+        if t["status"] in statuses:
+            return t
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"task {tid} stuck in {t['stage']}/{t['status']}: {t['message']}")
+
+
+async def test_full_pipeline_with_bridge(server):
+    base, tmp = server
+    headers = {"X-KBE-User": "alice"}
+    async with httpx.AsyncClient(base_url=base, headers=headers, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        r = (
+            await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "在零件中沿X方向等间距创建N个点"})
+        ).json()
+        tid = r["task"]["id"]
+
+        t = await wait_status(c, tid, {"waiting_human"})
+        assert t["stage"] == "spec_review" and t["context"]["spec"]["title"] == "批量创建坐标点"
+        assert (await c.post(f"/api/tasks/{tid}/approve", json={"comment": "ok"})).status_code == 200
+
+        # no node yet -> the task waits for one after passing the static checks
+        t = await wait_status(c, tid, {"waiting_node"})
+        versions = t["code_versions"]
+        assert [v["source"] for v in versions] == ["generate", "repair"]
+        assert versions[0]["check"]["ok"] is False and versions[1]["check"]["ok"] is True
+        assert t["context"]["test_spec"]["assertions"][0]["type"] == "macro_ok"
+
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-alice",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=40)
+            assert t["stage"] == "review", t["message"]
+            run = t["test_runs"][-1]
+            assert run["ok"], run["assertions"]
+            assert "RESULT PointCount=3" in run["log"]
+            assert (tmp / "work" / run["run_dir"] / "kbe_test.CATScript").exists()
+            assert (tmp / "work" / run["run_dir"] / "test_model.CATPart").exists()
+
+            nodes = (await c.get("/api/nodes")).json()
+            assert nodes[0]["online"] and nodes[0]["live"]["mcp_ready"]
+
+            chat = (
+                await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "现在打开了什么？"}]})
+            ).json()
+            assert chat["steps"][0]["tool"] == "catia_status" and chat["steps"][0]["ok"]
+
+            assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 200
+            t = await wait_status(c, tid, {"done"})
+            rel = (await c.get("/api/releases")).json()[0]
+            assert set(rel["files"]) >= {"README.md", "test_spec.json"} and any(f.endswith(".bas") for f in rel["files"])
+            bas = next(f for f in rel["files"] if f.endswith(".bas"))
+            body = (await c.get(f"/api/releases/{rel['id']}/files/{bas}")).text
+            assert body.lstrip("﻿").startswith("Attribute VB_Name")
+
+            stats = (await c.get("/api/kb/stats")).json()
+            assert stats["docs"].get("case") == 1 and stats["docs"].get("errorfix") == 1
+            trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
+            kinds = {e["kind"] for e in trace}
+            assert {"llm", "rag", "check", "tool", "info"} <= kinds
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
+async def test_rejected_token_and_reject_flow(server):
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, timeout=30) as c:
+        bridge = Bridge(
+            BridgeConfig(server_url=base.replace("http", "ws") + "/ws/bridge", token="bogus", workdir=tmp / "w2", fake_catia=True)
+        )
+        from kbe_bridge.relay import Rejected
+
+        with pytest.raises(Rejected):
+            await bridge.session()
+
+        tid = (await c.post("/api/requirements", json={"title": "x", "description": "y"})).json()["task"]["id"]
+        await wait_status(c, tid, {"waiting_human"})
+        assert (await c.post(f"/api/tasks/{tid}/reject", json={"comment": ""})).status_code == 409
+        assert (await c.post(f"/api/tasks/{tid}/reject", json={"comment": "数量默认值改为 10"})).status_code == 200
+        t = await wait_status(c, tid, {"waiting_human"})
+        assert t["stage"] == "spec_review" and len(t["approvals"]) == 1
+        assert (await c.post(f"/api/tasks/{tid}/cancel")).status_code == 200
+        chk = (await c.post("/api/tasks/check", json={"code": "Sub KBEMain()\n MsgBox 1\nEnd Sub"})).json()
+        assert not chk["ok"]

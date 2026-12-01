@@ -1,0 +1,3025 @@
+{
+ "release": "V5R34",
+ "source": "sample (hand-written subset; replace with `kbe-admin export-typelib` output)",
+ "complete": false,
+ "interfaces": {
+  "AnyObject": {
+   "base": null,
+   "doc": "所有 CATIA 自动化对象的基类",
+   "members": {
+    "Name": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Parent": {
+     "kind": "property",
+     "params": [],
+     "returns": "AnyObject",
+     "readonly": true,
+     "doc": ""
+    },
+    "Application": {
+     "kind": "property",
+     "params": [],
+     "returns": "Application",
+     "readonly": true,
+     "doc": ""
+    },
+    "GetItem": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIDName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "AnyObject",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Collection": {
+   "base": null,
+   "doc": "集合基类",
+   "members": {
+    "Name": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Count": {
+     "kind": "property",
+     "params": [],
+     "returns": "Long",
+     "readonly": true,
+     "doc": ""
+    },
+    "Parent": {
+     "kind": "property",
+     "params": [],
+     "returns": "AnyObject",
+     "readonly": true,
+     "doc": ""
+    },
+    "Application": {
+     "kind": "property",
+     "params": [],
+     "returns": "Application",
+     "readonly": true,
+     "doc": ""
+    },
+    "GetItem": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIDName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "AnyObject",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Application": {
+   "base": "AnyObject",
+   "doc": "CATIA 应用程序根对象（全局变量 CATIA）",
+   "members": {
+    "ActiveDocument": {
+     "kind": "property",
+     "params": [],
+     "returns": "Document",
+     "readonly": true,
+     "doc": ""
+    },
+    "Documents": {
+     "kind": "property",
+     "params": [],
+     "returns": "Documents",
+     "readonly": true,
+     "doc": ""
+    },
+    "SystemService": {
+     "kind": "property",
+     "params": [],
+     "returns": "SystemService",
+     "readonly": true,
+     "doc": ""
+    },
+    "ActiveWindow": {
+     "kind": "property",
+     "params": [],
+     "returns": "Window",
+     "readonly": true,
+     "doc": ""
+    },
+    "Visible": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    },
+    "DisplayFileAlerts": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    },
+    "RefreshDisplay": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    },
+    "StatusBar": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Caption": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Interactive": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    },
+    "FileSystem": {
+     "kind": "property",
+     "params": [],
+     "returns": "FileSystem",
+     "readonly": true,
+     "doc": ""
+    },
+    "Quit": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "FileSelectionBox": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iTitle",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iExtension",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iMode",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Documents": {
+   "base": "Collection",
+   "doc": "已打开文档集合",
+   "members": {
+    "Add": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iDocType",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Document",
+     "readonly": false,
+     "doc": ""
+    },
+    "Open": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iFileName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Document",
+     "readonly": false,
+     "doc": ""
+    },
+    "Read": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iFileName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Document",
+     "readonly": false,
+     "doc": ""
+    },
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Document",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Document": {
+   "base": "AnyObject",
+   "doc": "文档基类",
+   "members": {
+    "FullName": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": true,
+     "doc": ""
+    },
+    "Path": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": true,
+     "doc": ""
+    },
+    "Saved": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": true,
+     "doc": ""
+    },
+    "ReadOnly": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": true,
+     "doc": ""
+    },
+    "Selection": {
+     "kind": "property",
+     "params": [],
+     "returns": "Selection",
+     "readonly": true,
+     "doc": ""
+    },
+    "Activate": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Close": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Save": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "SaveAs": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iFileName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "ExportData": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iFileName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iType",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "GetWorkbench": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iWorkbenchName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Workbench",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "PartDocument": {
+   "base": "Document",
+   "doc": "零件文档",
+   "members": {
+    "Part": {
+     "kind": "property",
+     "params": [],
+     "returns": "Part",
+     "readonly": true,
+     "doc": ""
+    },
+    "Product": {
+     "kind": "property",
+     "params": [],
+     "returns": "Product",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "ProductDocument": {
+   "base": "Document",
+   "doc": "产品文档",
+   "members": {
+    "Product": {
+     "kind": "property",
+     "params": [],
+     "returns": "Product",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Part": {
+   "base": "AnyObject",
+   "doc": "零件根对象",
+   "members": {
+    "Bodies": {
+     "kind": "property",
+     "params": [],
+     "returns": "Bodies",
+     "readonly": true,
+     "doc": ""
+    },
+    "MainBody": {
+     "kind": "property",
+     "params": [],
+     "returns": "Body",
+     "readonly": false,
+     "doc": ""
+    },
+    "HybridBodies": {
+     "kind": "property",
+     "params": [],
+     "returns": "HybridBodies",
+     "readonly": true,
+     "doc": ""
+    },
+    "HybridShapeFactory": {
+     "kind": "property",
+     "params": [],
+     "returns": "Factory",
+     "readonly": true,
+     "doc": ""
+    },
+    "ShapeFactory": {
+     "kind": "property",
+     "params": [],
+     "returns": "Factory",
+     "readonly": true,
+     "doc": ""
+    },
+    "Parameters": {
+     "kind": "property",
+     "params": [],
+     "returns": "Parameters",
+     "readonly": true,
+     "doc": ""
+    },
+    "Relations": {
+     "kind": "property",
+     "params": [],
+     "returns": "Relations",
+     "readonly": true,
+     "doc": ""
+    },
+    "OriginElements": {
+     "kind": "property",
+     "params": [],
+     "returns": "OriginElements",
+     "readonly": true,
+     "doc": ""
+    },
+    "InWorkObject": {
+     "kind": "property",
+     "params": [],
+     "returns": "AnyObject",
+     "readonly": false,
+     "doc": ""
+    },
+    "Density": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": true,
+     "doc": ""
+    },
+    "CreateReferenceFromObject": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Reference",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateReferenceFromName": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iLabel",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Reference",
+     "readonly": false,
+     "doc": ""
+    },
+    "Update": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "UpdateObject": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "IsUpToDate": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    },
+    "FindObjectByName": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObjName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "AnyObject",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Bodies": {
+   "base": "Collection",
+   "doc": "实体集合",
+   "members": {
+    "Add": {
+     "kind": "method",
+     "params": [],
+     "returns": "Body",
+     "readonly": false,
+     "doc": ""
+    },
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Body",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Body": {
+   "base": "AnyObject",
+   "doc": "实体（PartBody 等）",
+   "members": {
+    "Shapes": {
+     "kind": "property",
+     "params": [],
+     "returns": "Shapes",
+     "readonly": true,
+     "doc": ""
+    },
+    "Sketches": {
+     "kind": "property",
+     "params": [],
+     "returns": "Sketches",
+     "readonly": true,
+     "doc": ""
+    },
+    "HybridBodies": {
+     "kind": "property",
+     "params": [],
+     "returns": "HybridBodies",
+     "readonly": true,
+     "doc": ""
+    },
+    "HybridShapes": {
+     "kind": "property",
+     "params": [],
+     "returns": "HybridShapes",
+     "readonly": true,
+     "doc": ""
+    },
+    "InBooleanOperation": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Shapes": {
+   "base": "Collection",
+   "doc": "实体特征集合",
+   "members": {
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Shape",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Shape": {
+   "base": "AnyObject",
+   "doc": "实体特征基类",
+   "members": {}
+  },
+  "Factory": {
+   "base": "AnyObject",
+   "doc": "工厂基类（Part.ShapeFactory / HybridShapeFactory 声明为 Factory，实际为派生类型）",
+   "members": {
+    "DeleteObjectForDatum": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "ShapeFactory": {
+   "base": "Factory",
+   "doc": "实体特征工厂",
+   "members": {
+    "AddNewPad": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iSketch",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iHeight",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Pad",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewPocket": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iSketch",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iHeight",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Pocket",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewShaft": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iSketch",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Shaft",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewHoleFromPoint": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iX",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iY",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iZ",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iSupport",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iDepth",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Hole",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewSolidEdgeFilletWithConstantRadius": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iEdge",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iPropagMode",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iRadius",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "ConstRadEdgeFillet",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewChamfer": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iPropagation",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iMode",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iOrientation",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iLength1",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iLength2OrAngle",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Chamfer",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewMirror": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iMirroringElement",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Mirror",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridShapeFactory": {
+   "base": "Factory",
+   "doc": "线框与曲面（GSD）工厂",
+   "members": {
+    "AddNewPointCoord": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iX",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iY",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iZ",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShapePointCoord",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewPointOnCurveFromPercent": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iCurve",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iRatio",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iOrientation",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShapePointOnCurve",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewLinePtPt": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iPtOrigin",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iPtExtremity",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShapeLinePtPt",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewLineNormal": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iSurface",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iPoint",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iStart",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iEnd",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iOrientation",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShapeLineNormal",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewPlaneOffset": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iPlane",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iOffset",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iOrientation",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShapePlaneOffset",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewDirectionByCoord": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iX",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iY",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iZ",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShapeDirection",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewExtrude": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObjectToExtrude",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iOffsetDebut",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iOffsetFin",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iDirection",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShapeExtrude",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewJoin": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iElement1",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iElement2",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShapeAssemble",
+     "readonly": false,
+     "doc": ""
+    },
+    "GetGeometricalFeatureType": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Integer",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridBodies": {
+   "base": "Collection",
+   "doc": "几何集集合",
+   "members": {
+    "Add": {
+     "kind": "method",
+     "params": [],
+     "returns": "HybridBody",
+     "readonly": false,
+     "doc": ""
+    },
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridBody",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridBody": {
+   "base": "AnyObject",
+   "doc": "几何集",
+   "members": {
+    "HybridShapes": {
+     "kind": "property",
+     "params": [],
+     "returns": "HybridShapes",
+     "readonly": true,
+     "doc": ""
+    },
+    "HybridBodies": {
+     "kind": "property",
+     "params": [],
+     "returns": "HybridBodies",
+     "readonly": true,
+     "doc": ""
+    },
+    "HybridSketches": {
+     "kind": "property",
+     "params": [],
+     "returns": "Sketches",
+     "readonly": true,
+     "doc": ""
+    },
+    "AppendHybridShape": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iHybridShape",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridShapes": {
+   "base": "Collection",
+   "doc": "几何集中的元素",
+   "members": {
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "HybridShape",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridShape": {
+   "base": "AnyObject",
+   "doc": "线框/曲面元素基类",
+   "members": {
+    "Compute": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "AppendHybridShape": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iHybridShape",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Point": {
+   "base": "HybridShape",
+   "doc": "点基类",
+   "members": {
+    "GetCoordinates": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "oCoordinates",
+       "type": "Variant",
+       "optional": false,
+       "out": true
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridShapePointCoord": {
+   "base": "Point",
+   "doc": "坐标点",
+   "members": {
+    "X": {
+     "kind": "property",
+     "params": [],
+     "returns": "RealParam",
+     "readonly": true,
+     "doc": ""
+    },
+    "Y": {
+     "kind": "property",
+     "params": [],
+     "returns": "RealParam",
+     "readonly": true,
+     "doc": ""
+    },
+    "Z": {
+     "kind": "property",
+     "params": [],
+     "returns": "RealParam",
+     "readonly": true,
+     "doc": ""
+    },
+    "Ref": {
+     "kind": "property",
+     "params": [],
+     "returns": "Reference",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridShapePointOnCurve": {
+   "base": "Point",
+   "doc": "曲线上的点",
+   "members": {
+    "Curve": {
+     "kind": "property",
+     "params": [],
+     "returns": "Reference",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Line": {
+   "base": "HybridShape",
+   "doc": "直线基类",
+   "members": {
+    "GetDirection": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "oDirection",
+       "type": "Variant",
+       "optional": false,
+       "out": true
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "GetOrigin": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "oOrigin",
+       "type": "Variant",
+       "optional": false,
+       "out": true
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridShapeLinePtPt": {
+   "base": "Line",
+   "doc": "两点直线",
+   "members": {
+    "PtOrigine": {
+     "kind": "property",
+     "params": [],
+     "returns": "Reference",
+     "readonly": false,
+     "doc": ""
+    },
+    "PtExtremity": {
+     "kind": "property",
+     "params": [],
+     "returns": "Reference",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "HybridShapeLineNormal": {
+   "base": "Line",
+   "doc": "曲面法线",
+   "members": {}
+  },
+  "Plane": {
+   "base": "HybridShape",
+   "doc": "平面基类",
+   "members": {}
+  },
+  "HybridShapePlaneOffset": {
+   "base": "Plane",
+   "doc": "偏移平面",
+   "members": {
+    "Offset": {
+     "kind": "property",
+     "params": [],
+     "returns": "Length",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "HybridShapeDirection": {
+   "base": "HybridShape",
+   "doc": "方向",
+   "members": {}
+  },
+  "HybridShapeExtrude": {
+   "base": "HybridShape",
+   "doc": "拉伸曲面",
+   "members": {}
+  },
+  "HybridShapeAssemble": {
+   "base": "HybridShape",
+   "doc": "接合",
+   "members": {}
+  },
+  "Pad": {
+   "base": "Shape",
+   "doc": "凸台",
+   "members": {
+    "FirstLimit": {
+     "kind": "property",
+     "params": [],
+     "returns": "Limit",
+     "readonly": true,
+     "doc": ""
+    },
+    "SecondLimit": {
+     "kind": "property",
+     "params": [],
+     "returns": "Limit",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Pocket": {
+   "base": "Shape",
+   "doc": "凹槽",
+   "members": {
+    "FirstLimit": {
+     "kind": "property",
+     "params": [],
+     "returns": "Limit",
+     "readonly": true,
+     "doc": ""
+    },
+    "SecondLimit": {
+     "kind": "property",
+     "params": [],
+     "returns": "Limit",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Shaft": {
+   "base": "Shape",
+   "doc": "旋转体",
+   "members": {}
+  },
+  "Hole": {
+   "base": "Shape",
+   "doc": "孔",
+   "members": {}
+  },
+  "ConstRadEdgeFillet": {
+   "base": "Shape",
+   "doc": "倒圆角",
+   "members": {}
+  },
+  "Chamfer": {
+   "base": "Shape",
+   "doc": "倒角",
+   "members": {}
+  },
+  "Mirror": {
+   "base": "Shape",
+   "doc": "镜像",
+   "members": {}
+  },
+  "Limit": {
+   "base": "AnyObject",
+   "doc": "限制",
+   "members": {
+    "Dimension": {
+     "kind": "property",
+     "params": [],
+     "returns": "Length",
+     "readonly": true,
+     "doc": ""
+    },
+    "LimitMode": {
+     "kind": "property",
+     "params": [],
+     "returns": "Long",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Sketches": {
+   "base": "Collection",
+   "doc": "草图集合",
+   "members": {
+    "Add": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iPlane",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Sketch",
+     "readonly": false,
+     "doc": ""
+    },
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Sketch",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Sketch": {
+   "base": "AnyObject",
+   "doc": "草图",
+   "members": {
+    "OpenEdition": {
+     "kind": "method",
+     "params": [],
+     "returns": "Factory2D",
+     "readonly": false,
+     "doc": ""
+    },
+    "CloseEdition": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "SetAbsoluteAxisData": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iAxisData",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "GeometricElements": {
+     "kind": "property",
+     "params": [],
+     "returns": "GeometricElements",
+     "readonly": true,
+     "doc": ""
+    },
+    "Constraints": {
+     "kind": "property",
+     "params": [],
+     "returns": "Constraints",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Factory2D": {
+   "base": "Factory",
+   "doc": "草图 2D 工厂",
+   "members": {
+    "CreateLine": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iX1",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iY1",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iX2",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iY2",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Line2D",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreatePoint": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iX",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iY",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Point2D",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateClosedCircle": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iCenterX",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iCenterY",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iRadius",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Circle2D",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateCircle": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iCenterX",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iCenterY",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iRadius",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iStartParam",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iEndParam",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Circle2D",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "GeometricElements": {
+   "base": "Collection",
+   "doc": "草图几何元素",
+   "members": {
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "AnyObject",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Constraints": {
+   "base": "Collection",
+   "doc": "约束集合",
+   "members": {
+    "AddMonoEltCst": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iCstType",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iElement",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Constraint",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddBiEltCst": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iCstType",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iFirstElement",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iSecondElement",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Constraint",
+     "readonly": false,
+     "doc": ""
+    },
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Constraint",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Constraint": {
+   "base": "AnyObject",
+   "doc": "约束",
+   "members": {
+    "Dimension": {
+     "kind": "property",
+     "params": [],
+     "returns": "Dimension",
+     "readonly": true,
+     "doc": ""
+    },
+    "Mode": {
+     "kind": "property",
+     "params": [],
+     "returns": "Long",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Line2D": {
+   "base": "AnyObject",
+   "doc": "2D 直线",
+   "members": {
+    "StartPoint": {
+     "kind": "property",
+     "params": [],
+     "returns": "Point2D",
+     "readonly": false,
+     "doc": ""
+    },
+    "EndPoint": {
+     "kind": "property",
+     "params": [],
+     "returns": "Point2D",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Point2D": {
+   "base": "AnyObject",
+   "doc": "2D 点",
+   "members": {
+    "GetCoordinates": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "oPoint",
+       "type": "Variant",
+       "optional": false,
+       "out": true
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Circle2D": {
+   "base": "AnyObject",
+   "doc": "2D 圆",
+   "members": {
+    "CenterPoint": {
+     "kind": "property",
+     "params": [],
+     "returns": "Point2D",
+     "readonly": false,
+     "doc": ""
+    },
+    "Radius": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Parameters": {
+   "base": "Collection",
+   "doc": "参数集合",
+   "members": {
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Parameter",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateReal": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iValue",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "RealParam",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateInteger": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iValue",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "IntParam",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateString": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iValue",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "StrParam",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateBoolean": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iValue",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "BoolParam",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateDimension": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iMagnitude",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iValue",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Dimension",
+     "readonly": false,
+     "doc": ""
+    },
+    "Remove": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "GetNameToUseInRelation": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "SubList": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iRecursively",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Parameters",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Parameter": {
+   "base": "AnyObject",
+   "doc": "参数基类",
+   "members": {
+    "ValueAsString": {
+     "kind": "method",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "ValuateFromString": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iValue",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Rename": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Comment": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Hidden": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    },
+    "ReadOnly": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": true,
+     "doc": ""
+    },
+    "UserAccessMode": {
+     "kind": "property",
+     "params": [],
+     "returns": "Long",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "RealParam": {
+   "base": "Parameter",
+   "doc": "实数参数",
+   "members": {
+    "Value": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": false,
+     "doc": ""
+    },
+    "MinimumValue": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": false,
+     "doc": ""
+    },
+    "MaximumValue": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Dimension": {
+   "base": "RealParam",
+   "doc": "带单位参数（长度、角度等）",
+   "members": {
+    "Unit": {
+     "kind": "property",
+     "params": [],
+     "returns": "Unit",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Length": {
+   "base": "Dimension",
+   "doc": "长度参数",
+   "members": {}
+  },
+  "IntParam": {
+   "base": "Parameter",
+   "doc": "整数参数",
+   "members": {
+    "Value": {
+     "kind": "property",
+     "params": [],
+     "returns": "Long",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "StrParam": {
+   "base": "Parameter",
+   "doc": "字符串参数",
+   "members": {
+    "Value": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "BoolParam": {
+   "base": "Parameter",
+   "doc": "布尔参数",
+   "members": {
+    "Value": {
+     "kind": "property",
+     "params": [],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Relations": {
+   "base": "Collection",
+   "doc": "关系集合（公式、规则、检查、设计表）",
+   "members": {
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Relation",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateFormula": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iComment",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iOutputParameter",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iFormulaBody",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Formula",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateProgram": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iComment",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iProgramBody",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Rule",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateCheck": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iComment",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iCheckBody",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Check",
+     "readonly": false,
+     "doc": ""
+    },
+    "CreateDesignTable": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iComment",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iCopyMode",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iSheetPath",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "DesignTable",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Relation": {
+   "base": "AnyObject",
+   "doc": "关系基类",
+   "members": {
+    "Value": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": true,
+     "doc": ""
+    },
+    "Modify": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iValue",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Activate": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Deactivate": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Formula": {
+   "base": "Relation",
+   "doc": "公式",
+   "members": {}
+  },
+  "Rule": {
+   "base": "Relation",
+   "doc": "规则",
+   "members": {}
+  },
+  "Check": {
+   "base": "Relation",
+   "doc": "检查",
+   "members": {}
+  },
+  "DesignTable": {
+   "base": "Relation",
+   "doc": "设计表",
+   "members": {}
+  },
+  "OriginElements": {
+   "base": "AnyObject",
+   "doc": "原点元素",
+   "members": {
+    "PlaneXY": {
+     "kind": "property",
+     "params": [],
+     "returns": "AnyObject",
+     "readonly": true,
+     "doc": ""
+    },
+    "PlaneYZ": {
+     "kind": "property",
+     "params": [],
+     "returns": "AnyObject",
+     "readonly": true,
+     "doc": ""
+    },
+    "PlaneZX": {
+     "kind": "property",
+     "params": [],
+     "returns": "AnyObject",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Reference": {
+   "base": "AnyObject",
+   "doc": "几何引用",
+   "members": {
+    "DisplayName": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Selection": {
+   "base": "AnyObject",
+   "doc": "选择集",
+   "members": {
+    "Add": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iObject",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Clear": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Count": {
+     "kind": "property",
+     "params": [],
+     "returns": "Long",
+     "readonly": true,
+     "doc": ""
+    },
+    "Count2": {
+     "kind": "property",
+     "params": [],
+     "returns": "Long",
+     "readonly": true,
+     "doc": ""
+    },
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "SelectedElement",
+     "readonly": false,
+     "doc": ""
+    },
+    "Item2": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "SelectedElement",
+     "readonly": false,
+     "doc": ""
+    },
+    "Delete": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Search": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iStringBSTR",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "SelectElement2": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iFilterType",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iMessage",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iObjectSelectionBeforeCommandUsePossibility",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "SelectedElement": {
+   "base": "AnyObject",
+   "doc": "选择集元素",
+   "members": {
+    "Value": {
+     "kind": "property",
+     "params": [],
+     "returns": "AnyObject",
+     "readonly": true,
+     "doc": ""
+    },
+    "Reference": {
+     "kind": "property",
+     "params": [],
+     "returns": "Reference",
+     "readonly": true,
+     "doc": ""
+    },
+    "Type": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Product": {
+   "base": "AnyObject",
+   "doc": "产品/组件",
+   "members": {
+    "Products": {
+     "kind": "property",
+     "params": [],
+     "returns": "Products",
+     "readonly": true,
+     "doc": ""
+    },
+    "PartNumber": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Revision": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Definition": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Nomenclature": {
+     "kind": "property",
+     "params": [],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "ReferenceProduct": {
+     "kind": "property",
+     "params": [],
+     "returns": "Product",
+     "readonly": true,
+     "doc": ""
+    },
+    "Parameters": {
+     "kind": "property",
+     "params": [],
+     "returns": "Parameters",
+     "readonly": true,
+     "doc": ""
+    },
+    "Relations": {
+     "kind": "property",
+     "params": [],
+     "returns": "Relations",
+     "readonly": true,
+     "doc": ""
+    },
+    "Position": {
+     "kind": "property",
+     "params": [],
+     "returns": "Position",
+     "readonly": true,
+     "doc": ""
+    },
+    "Update": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Products": {
+   "base": "Collection",
+   "doc": "组件集合",
+   "members": {
+    "Item": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iIndex",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Product",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddNewComponent": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iDocumentType",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iPartNumber",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Product",
+     "readonly": false,
+     "doc": ""
+    },
+    "AddComponentsFromFiles": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iFilesList",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iMethod",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Position": {
+   "base": "AnyObject",
+   "doc": "位置矩阵",
+   "members": {
+    "GetComponents": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "oAxisComponentsArray",
+       "type": "Variant",
+       "optional": false,
+       "out": true
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "SetComponents": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iAxisComponentsArray",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "SystemService": {
+   "base": "AnyObject",
+   "doc": "系统服务",
+   "members": {
+    "Print": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iString",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Environ": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iEnvString",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "ExecuteScript": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iLibraryName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iType",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iProgramName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iFunctionName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iParameters",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "String",
+     "readonly": false,
+     "doc": ""
+    },
+    "Evaluate": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iScriptText",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iLanguage",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iFunctionName",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iParameters",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Variant",
+     "readonly": false,
+     "doc": ""
+    },
+    "ExecuteProcess": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iExecutablePath",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Long",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Workbench": {
+   "base": "AnyObject",
+   "doc": "工作台",
+   "members": {}
+  },
+  "SPAWorkbench": {
+   "base": "Workbench",
+   "doc": "测量工作台 GetWorkbench(\"SPAWorkbench\")",
+   "members": {
+    "GetMeasurable": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iMeasuredItem",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Measurable",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Measurable": {
+   "base": "AnyObject",
+   "doc": "可测量对象",
+   "members": {
+    "Volume": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": true,
+     "doc": ""
+    },
+    "Area": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": true,
+     "doc": ""
+    },
+    "Length": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": true,
+     "doc": ""
+    },
+    "Radius": {
+     "kind": "property",
+     "params": [],
+     "returns": "Double",
+     "readonly": true,
+     "doc": ""
+    },
+    "GetMinimumDistance": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iMeasuredItem",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Double",
+     "readonly": false,
+     "doc": ""
+    },
+    "GetAngleBetween": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iMeasuredItem",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Double",
+     "readonly": false,
+     "doc": ""
+    },
+    "GetCOG": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "oCoordinates",
+       "type": "Variant",
+       "optional": false,
+       "out": true
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "Window": {
+   "base": "AnyObject",
+   "doc": "窗口",
+   "members": {
+    "ActiveViewer": {
+     "kind": "property",
+     "params": [],
+     "returns": "Viewer",
+     "readonly": true,
+     "doc": ""
+    }
+   }
+  },
+  "Viewer": {
+   "base": "AnyObject",
+   "doc": "视图",
+   "members": {
+    "Reframe": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "Update": {
+     "kind": "method",
+     "params": [],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    },
+    "CaptureToFile": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iFormat",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      },
+      {
+       "name": "iFile",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": null,
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  },
+  "FileSystem": {
+   "base": "AnyObject",
+   "doc": "文件系统服务",
+   "members": {
+    "FileExists": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iPath",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    },
+    "FolderExists": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iPath",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "Boolean",
+     "readonly": false,
+     "doc": ""
+    },
+    "GetFile": {
+     "kind": "method",
+     "params": [
+      {
+       "name": "iPath",
+       "type": "Variant",
+       "optional": false,
+       "out": false
+      }
+     ],
+     "returns": "File",
+     "readonly": false,
+     "doc": ""
+    }
+   }
+  }
+ }
+}

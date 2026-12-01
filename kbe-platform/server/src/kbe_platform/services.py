@@ -1,0 +1,75 @@
+"""Application service container (built once in main.create_app, shared by API, workflow and MCP servers)."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+from .config import Settings
+from .db import is_postgres, make_engine, make_sessionmaker
+from .kb.embed import Embedder, Reranker
+from .kb.service import KnowledgeService
+from .llm import LLMGateway, make_gateway
+from .models import TraceEvent
+from .nodes.hub import NodeHub
+
+
+@dataclass
+class Services:
+    settings: Settings
+    engine: AsyncEngine
+    sm: async_sessionmaker[AsyncSession]
+    llm: LLMGateway
+    kb: KnowledgeService
+    hub: NodeHub
+    extras: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def build(cls, settings: Settings) -> Services:
+        engine = make_engine(settings)
+        sm = make_sessionmaker(engine)
+        kb = KnowledgeService(settings, Embedder(settings), Reranker(settings), is_postgres(engine))
+        return cls(settings, engine, sm, make_gateway(settings), kb, NodeHub(sm))
+
+    async def aclose(self) -> None:
+        await self.llm.aclose()
+        await self.kb.embedder.aclose()
+        await self.kb.reranker.aclose()
+        await self.engine.dispose()
+
+    def tracer(self, task_id: int | None, stage: str):
+        """Async callback writing TraceEvent rows in their own transaction (kept even if the stage fails)."""
+
+        async def _trace(ev: dict[str, Any]) -> None:
+            async with self.sm() as s:
+                s.add(TraceEvent(task_id=task_id, stage=stage, **_clip(ev)))
+                await s.commit()
+
+        return _trace
+
+
+def _clip(ev: dict[str, Any], limit: int = 60000) -> dict[str, Any]:
+    import json
+
+    out = dict(ev)
+    for k in ("input", "output"):
+        v = out.get(k)
+        if v is not None:
+            raw = json.dumps(v, ensure_ascii=False, default=str)
+            if len(raw) > limit:
+                out[k] = {"truncated": raw[:limit]}
+            else:
+                out[k] = json.loads(raw)
+    return out
+
+
+class Timer:
+    def __enter__(self) -> Timer:
+        self.t0 = time.monotonic()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.ms = int((time.monotonic() - self.t0) * 1000)

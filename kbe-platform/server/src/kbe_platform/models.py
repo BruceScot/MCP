@@ -1,0 +1,196 @@
+"""ORM models. Table overview: docs/DATA_MODEL.md."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .config import get_settings
+from .db import Base, Embedding
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class User(TimestampMixin, Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(200), default="")
+    roles: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+
+class BridgeToken(TimestampMixin, Base):
+    __tablename__ = "bridge_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    prefix: Mapped[str] = mapped_column(String(16))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Node(TimestampMixin, Base):
+    """An execution node: a user's PC running KBE Bridge + catia-mcp next to their CATIA."""
+
+    __tablename__ = "nodes"
+    __table_args__ = (UniqueConstraint("user_id", "hostname"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    hostname: Mapped[str] = mapped_column(String(200))
+    online: Mapped[bool] = mapped_column(Boolean, default=False)
+    info: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Requirement(TimestampMixin, Base):
+    __tablename__ = "requirements"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(300))
+    description: Mapped[str] = mapped_column(Text)
+    language: Mapped[str] = mapped_column(String(20), default="catscript")  # catscript | vba
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    tasks: Mapped[list[Task]] = relationship(back_populates="requirement", order_by="Task.id")
+
+
+class Task(TimestampMixin, Base):
+    """One run of the requirement -> code -> test pipeline. ``stage`` + ``status`` form the state machine."""
+
+    __tablename__ = "tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    requirement_id: Mapped[int] = mapped_column(ForeignKey("requirements.id"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    stage: Mapped[str] = mapped_column(String(40), default="spec")
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    repair_round: Mapped[int] = mapped_column(Integer, default=0)
+    context: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # spec, plan, test_spec, last_failure
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    requirement: Mapped[Requirement] = relationship(back_populates="tasks")
+
+
+class CodeVersion(TimestampMixin, Base):
+    __tablename__ = "code_versions"
+    __table_args__ = (UniqueConstraint("task_id", "version"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(20))  # generate | repair | human
+    code: Mapped[str] = mapped_column(Text)  # the user code (KBEMain + helpers)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    check: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class TestRun(TimestampMixin, Base):
+    __tablename__ = "test_runs"
+    __test__ = False  # not a pytest class
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"), index=True)
+    code_version_id: Mapped[int] = mapped_column(ForeignKey("code_versions.id"))
+    node_id: Mapped[int | None] = mapped_column(ForeignKey("nodes.id"))
+    ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    run_dir: Mapped[str] = mapped_column(String(500), default="")
+    macro: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    assertions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    log: Mapped[str] = mapped_column(Text, default="")
+    duration_s: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+class Approval(TimestampMixin, Base):
+    __tablename__ = "approvals"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"), index=True)
+    stage: Mapped[str] = mapped_column(String(40))
+    decision: Mapped[str] = mapped_column(String(20))  # approve | reject
+    comment: Mapped[str] = mapped_column(Text, default="")
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
+class TraceEvent(TimestampMixin, Base):
+    """Every LLM call, retrieval, tool call and check: the raw material for debugging and optimisation."""
+
+    __tablename__ = "trace_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"), index=True)
+    stage: Mapped[str] = mapped_column(String(40), default="")
+    kind: Mapped[str] = mapped_column(String(20))  # llm | rag | tool | check | info | error
+    name: Mapped[str] = mapped_column(String(200), default="")
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    input: Mapped[Any] = mapped_column(JSON, nullable=True, default=None)
+    output: Mapped[Any] = mapped_column(JSON, nullable=True, default=None)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class KnowledgeDoc(TimestampMixin, Base):
+    __tablename__ = "knowledge_docs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), index=True)  # api | doc | funclib | case | errorfix | rule | code
+    title: Mapped[str] = mapped_column(String(500))
+    source: Mapped[str] = mapped_column(String(500), default="")
+    origin: Mapped[str] = mapped_column(String(20), default="manual")  # manual | import | auto
+    meta: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    chunks: Mapped[list[KnowledgeChunk]] = relationship(back_populates="doc", cascade="all, delete-orphan")
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    doc_id: Mapped[int] = mapped_column(ForeignKey("knowledge_docs.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), index=True)  # copied from doc for filtering
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    text: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float] | None] = mapped_column(Embedding(get_settings().embed_dim))
+    doc: Mapped[KnowledgeDoc] = relationship(back_populates="chunks")
+
+
+class ApiInterface(Base):
+    """CATIA automation interface (from the R34 type libraries). Exact lookups + static checks."""
+
+    __tablename__ = "api_interfaces"
+    name: Mapped[str] = mapped_column(String(200), primary_key=True)
+    base: Mapped[str | None] = mapped_column(String(200))
+    library: Mapped[str] = mapped_column(String(200), default="")
+    doc: Mapped[str] = mapped_column(Text, default="")
+
+
+class ApiMember(Base):
+    __tablename__ = "api_members"
+    __table_args__ = (UniqueConstraint("interface", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    interface: Mapped[str] = mapped_column(String(200), index=True)
+    name: Mapped[str] = mapped_column(String(200), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # method | property
+    params: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # [{name,type,optional,out}]
+    returns: Mapped[str | None] = mapped_column(String(200))
+    readonly: Mapped[bool] = mapped_column(Boolean, default=False)
+    doc: Mapped[str] = mapped_column(Text, default="")
+
+
+class ToolRelease(TimestampMixin, Base):
+    __tablename__ = "tool_releases"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    requirement_id: Mapped[int] = mapped_column(ForeignKey("requirements.id"), index=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    code_version_id: Mapped[int] = mapped_column(ForeignKey("code_versions.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    version: Mapped[int] = mapped_column(Integer)
+    files: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)  # file name -> path under data_dir
+    released_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
+class SystemMeta(Base):
+    __tablename__ = "system_meta"
+    key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON, nullable=True)

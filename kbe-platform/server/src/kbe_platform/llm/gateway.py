@@ -1,0 +1,192 @@
+"""LLM gateway: one place for every model call (OpenAI-compatible HTTP API).
+
+* ``chat``      - plain completion (optionally with OpenAI tools)
+* ``structured`` - completion validated against a pydantic model, re-asking with the
+  validation error when the model returns invalid JSON (important for mid-size models)
+* ``code``      - completion from which a fenced code block is extracted
+
+Every call is reported to an optional ``tracer`` callback (stored as TraceEvent rows).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+from ..config import Settings
+from .profiles import ModelProfile, load_profile
+
+Message = dict[str, Any]
+T = TypeVar("T", bound=BaseModel)
+Tracer = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+_FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", re.S)
+
+
+def extract_json(text: str) -> Any:
+    """Parse JSON from a model answer that may wrap it in prose or ``` fences."""
+    for m in _FENCE.finditer(text):
+        try:
+            return json.loads(m.group(2))
+        except json.JSONDecodeError:
+            continue
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    start = min([i for i in (text.find("{"), text.find("[")) if i >= 0], default=-1)
+    end = max(text.rfind("}"), text.rfind("]"))
+    if start >= 0 and end > start:
+        return json.loads(text[start : end + 1])
+    raise json.JSONDecodeError("no JSON object found", text, 0)
+
+
+def extract_code(text: str, prefer: tuple[str, ...] = ("vba", "vb", "vbscript", "catscript", "basic")) -> str:
+    blocks = [(m.group(1).lower(), m.group(2)) for m in _FENCE.finditer(text)]
+    for lang, body in blocks:
+        if lang in prefer:
+            return body.strip("\n")
+    if blocks:
+        return max(blocks, key=lambda b: len(b[1]))[1].strip("\n")
+    return text.strip()
+
+
+class LLMGateway:
+    def __init__(self, settings: Settings, profile: ModelProfile, transport: httpx.AsyncBaseTransport | None = None):
+        self.settings = settings
+        self.profile = profile
+        self._client = httpx.AsyncClient(
+            base_url=settings.llm_base_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
+            timeout=settings.llm_timeout_s,
+            transport=transport,
+        )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    # ------------------------------------------------------------------ raw
+    async def _complete(self, body: dict[str, Any], purpose: str) -> dict[str, Any]:
+        # The purpose header lets gateways/proxies (and the fake model) tell calls apart.
+        r = await self._client.post("/chat/completions", json=body, headers={"X-KBE-Purpose": purpose})
+        if r.status_code >= 400:
+            raise LLMError(f"LLM HTTP {r.status_code}: {r.text[:500]}")
+        return r.json()
+
+    async def chat(
+        self,
+        messages: list[Message],
+        *,
+        purpose: str,
+        tools: list[dict[str, Any]] | None = None,
+        response_format: dict[str, Any] | None = None,
+        extra_body: dict[str, Any] | None = None,
+        tracer: Tracer | None = None,
+        temperature: float | None = None,
+    ) -> Message:
+        body: dict[str, Any] = {
+            "model": self.settings.llm_model,
+            "messages": messages,
+            "temperature": self.profile.temperature if temperature is None else temperature,
+            "max_tokens": self.profile.max_output_tokens,
+        }
+        if tools:
+            body["tools"] = tools
+        if response_format:
+            body["response_format"] = response_format
+        if extra_body:
+            body.update(extra_body)
+        t0 = time.monotonic()
+        ok, out, usage = True, None, {}
+        try:
+            data = await self._complete(body, purpose.split("#")[0])
+            usage = data.get("usage") or {}
+            msg = data["choices"][0]["message"]
+            out = msg
+            return msg
+        except Exception as exc:
+            ok, out = False, {"error": str(exc)}
+            raise
+        finally:
+            if tracer:
+                await tracer(
+                    {
+                        "kind": "llm",
+                        "name": purpose,
+                        "ok": ok,
+                        "input": {"messages": messages, "tools": [t["function"]["name"] for t in tools or []]},
+                        "output": out,
+                        "duration_ms": int((time.monotonic() - t0) * 1000),
+                        "tokens_in": int(usage.get("prompt_tokens") or 0),
+                        "tokens_out": int(usage.get("completion_tokens") or 0),
+                    }
+                )
+
+    # ------------------------------------------------------------ structured
+    def _format_args(self, model: type[BaseModel]) -> tuple[dict | None, dict | None]:
+        schema = model.model_json_schema()
+        mode = self.profile.structured_output
+        if mode == "json_schema":
+            return {"type": "json_schema", "json_schema": {"name": model.__name__, "schema": schema}}, None
+        if mode == "guided_json":
+            return None, {"guided_json": schema}
+        if mode == "json_object":
+            return {"type": "json_object"}, None
+        return None, None
+
+    async def structured(self, messages: list[Message], model: type[T], *, purpose: str, tracer: Tracer | None = None) -> T:
+        schema_text = json.dumps(model.model_json_schema(), ensure_ascii=False)
+        msgs = list(messages)
+        msgs[-1] = {
+            **msgs[-1],
+            "content": f"{msgs[-1]['content']}\n\n只输出一个符合以下 JSON Schema 的 JSON 对象，不要输出其他文字：\n{schema_text}",
+        }
+        response_format, extra = self._format_args(model)
+        last_error = ""
+        for attempt in range(self.profile.json_retries + 1):
+            msg = await self.chat(
+                msgs,
+                purpose=purpose if attempt == 0 else f"{purpose}#retry{attempt}",
+                response_format=response_format,
+                extra_body=extra,
+                tracer=tracer,
+            )
+            content = msg.get("content") or ""
+            try:
+                return model.model_validate(extract_json(content))
+            except (json.JSONDecodeError, ValidationError) as exc:
+                last_error = str(exc)[:2000]
+                msgs = msgs + [
+                    {"role": "assistant", "content": content},
+                    {"role": "user", "content": f"上面的输出不合法：{last_error}\n请修正后只输出合法的 JSON。"},
+                ]
+        raise LLMError(f"{purpose}: model did not return valid {model.__name__}: {last_error}")
+
+    async def code(self, messages: list[Message], *, purpose: str, tracer: Tracer | None = None) -> tuple[str, str]:
+        """Returns (code, full answer text)."""
+        msg = await self.chat(messages, purpose=purpose, tracer=tracer)
+        text = msg.get("content") or ""
+        code = extract_code(text)
+        if not code:
+            raise LLMError(f"{purpose}: no code in model answer")
+        return code, text
+
+
+def make_gateway(settings: Settings) -> LLMGateway:
+    profile = load_profile(settings.llm_profile)
+    if settings.llm_provider == "fake":
+        from .fake import FakeTransport
+
+        return LLMGateway(settings, profile, transport=FakeTransport())
+    return LLMGateway(settings, profile)

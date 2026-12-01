@@ -1,0 +1,121 @@
+"""ORM -> JSON dicts for API responses."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ..models import CodeVersion, KnowledgeDoc, Node, Requirement, Task, TestRun, ToolRelease, TraceEvent
+
+
+def dt(v) -> str | None:
+    return v.isoformat() if v else None
+
+
+def task_brief(t: Task) -> dict[str, Any]:
+    return {
+        "id": t.id,
+        "requirement_id": t.requirement_id,
+        "stage": t.stage,
+        "status": t.status,
+        "message": t.message,
+        "repair_round": t.repair_round,
+        "created_at": dt(t.created_at),
+        "updated_at": dt(t.updated_at),
+    }
+
+
+def requirement(r: Requirement, tasks: list[Task] | None = None) -> dict[str, Any]:
+    out = {
+        "id": r.id,
+        "title": r.title,
+        "description": r.description,
+        "language": r.language,
+        "created_by": r.created_by,
+        "created_at": dt(r.created_at),
+    }
+    if tasks is not None:
+        out["tasks"] = [task_brief(t) for t in tasks]
+    return out
+
+
+def code_version(c: CodeVersion) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "version": c.version,
+        "source": c.source,
+        "code": c.code,
+        "notes": c.notes,
+        "check": c.check,
+        "created_at": dt(c.created_at),
+    }
+
+
+def test_run(r: TestRun) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "code_version_id": r.code_version_id,
+        "node_id": r.node_id,
+        "ok": r.ok,
+        "run_dir": r.run_dir,
+        "macro": r.macro,
+        "assertions": r.assertions,
+        "log": r.log,
+        "duration_s": r.duration_s,
+        "created_at": dt(r.created_at),
+    }
+
+
+def trace(e: TraceEvent, full: bool = False) -> dict[str, Any]:
+    out = {
+        "id": e.id,
+        "stage": e.stage,
+        "kind": e.kind,
+        "name": e.name,
+        "ok": e.ok,
+        "duration_ms": e.duration_ms,
+        "tokens_in": e.tokens_in,
+        "tokens_out": e.tokens_out,
+        "created_at": dt(e.created_at),
+    }
+    if full:
+        out |= {"input": e.input, "output": e.output}
+    return out
+
+
+def node(n: Node, live: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        "id": n.id,
+        "user_id": n.user_id,
+        "hostname": n.hostname,
+        "online": bool(live),
+        "info": n.info,
+        "last_seen_at": dt(n.last_seen_at),
+        "live": live,
+    }
+
+
+def kdoc(d: KnowledgeDoc, chunks: int | None = None) -> dict[str, Any]:
+    return {
+        "id": d.id,
+        "kind": d.kind,
+        "title": d.title,
+        "source": d.source,
+        "origin": d.origin,
+        "meta": d.meta,
+        "enabled": d.enabled,
+        "chunks": chunks,
+        "created_at": dt(d.created_at),
+    }
+
+
+def release(r: ToolRelease) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "requirement_id": r.requirement_id,
+        "task_id": r.task_id,
+        "name": r.name,
+        "version": r.version,
+        "files": sorted(r.files),
+        "released_by": r.released_by,
+        "created_at": dt(r.created_at),
+    }

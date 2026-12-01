@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, WebSocket
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models import BridgeToken, Node, User
+from ..nodes.hub import hash_token, new_token
+from ..services import Services
+from . import serializers as ser
+from .deps import current_user, get_session, get_svc
+
+router = APIRouter(tags=["nodes"])
+
+
+@router.websocket("/ws/bridge")
+async def bridge_ws(ws: WebSocket):
+    await ws.app.state.svc.hub.serve(ws)
+
+
+@router.get("/api/nodes")
+async def list_nodes(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    rows = (await s.execute(select(Node).order_by(Node.id))).scalars().all()
+    users = {u.id: u.username for u in (await s.execute(select(User))).scalars()}
+    out = []
+    for n in rows:
+        conn = svc.hub.conns.get(n.id)
+        out.append(ser.node(n, conn.summary() if conn else None) | {"user": users.get(n.user_id)})
+    return out
+
+
+@router.get("/api/nodes/{nid}/tools")
+async def node_tools(nid: int, svc: Services = Depends(get_svc)):
+    conn = svc.hub.conns.get(nid)
+    if conn is None:
+        raise HTTPException(404, "node offline")
+    return [{"name": t["name"], "description": t.get("description", "")} for t in conn.mcp.tools]
+
+
+class TokenIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/api/bridge-tokens")
+async def create_token(body: TokenIn, s: AsyncSession = Depends(get_session), user: User = Depends(current_user)):
+    token = new_token()
+    s.add(BridgeToken(user_id=user.id, name=body.name, token_hash=hash_token(token), prefix=token[:10]))
+    await s.commit()
+    return {"token": token, "note": "只显示这一次，请填入 KBE Bridge 配置"}
+
+
+@router.get("/api/bridge-tokens")
+async def list_tokens(s: AsyncSession = Depends(get_session), user: User = Depends(current_user)):
+    rows = (await s.execute(select(BridgeToken).where(BridgeToken.user_id == user.id).order_by(BridgeToken.id))).scalars()
+    return [
+        {
+            "id": t.id,
+            "name": t.name,
+            "prefix": t.prefix,
+            "revoked": t.revoked,
+            "created_at": ser.dt(t.created_at),
+            "last_used_at": ser.dt(t.last_used_at),
+        }
+        for t in rows
+    ]
+
+
+@router.delete("/api/bridge-tokens/{tid}")
+async def revoke_token(tid: int, s: AsyncSession = Depends(get_session), user: User = Depends(current_user)):
+    t = await s.get(BridgeToken, tid)
+    if t is None or t.user_id != user.id:
+        raise HTTPException(404)
+    t.revoked = True
+    await s.commit()
+    return {"ok": True}

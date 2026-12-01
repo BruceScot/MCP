@@ -1,0 +1,93 @@
+"""Structured artefacts the model produces at each stage (validated with pydantic)."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class InputParam(BaseModel):
+    name: str = Field(description="参数名，英文标识符，如 Length")
+    type: Literal["length", "angle", "real", "integer", "string", "boolean", "object"] = "real"
+    description: str = ""
+    default: str | None = Field(None, description="测试和交互运行时的默认值（字符串）")
+
+
+class RequirementSpec(BaseModel):
+    """需求规格：把自然语言需求整理成可实现、可验证的结构。"""
+
+    title: str
+    summary: str = Field(description="一两句话概括工具做什么")
+    target_document: Literal["part", "product", "drawing", "any"] = "part"
+    inputs: list[InputParam] = Field(default_factory=list)
+    preconditions: list[str] = Field(default_factory=list, description="运行前提，如：已打开 CATPart、存在几何集 X")
+    behaviour: list[str] = Field(default_factory=list, description="按顺序描述工具的功能步骤")
+    outputs: list[str] = Field(default_factory=list, description="工具产生的结果（几何、参数、文件、报告）")
+    rules: list[str] = Field(default_factory=list, description="设计规则/约束/命名规范")
+    acceptance: list[str] = Field(default_factory=list, description="可验证的验收标准")
+    open_questions: list[str] = Field(default_factory=list, description="需求中不清楚、需要用户确认的问题")
+
+
+class PlanStep(BaseModel):
+    id: int
+    description: str
+    apis: list[str] = Field(
+        default_factory=list, description="要用到的 CATIA API，写成 接口.成员，如 HybridShapeFactory.AddNewPointCoord"
+    )
+    helpers: list[str] = Field(default_factory=list, description="要用到的 KBE 函数库函数，如 KBE_ActivePart")
+
+
+class Plan(BaseModel):
+    approach: str = Field(description="总体实现思路")
+    steps: list[PlanStep]
+    risks: list[str] = Field(default_factory=list)
+
+
+AssertionType = Literal[
+    "macro_ok",
+    "update_ok",
+    "object_exists",
+    "object_absent",
+    "object_count",
+    "parameter_value",
+    "volume_between",
+    "log_contains",
+    "result_value",
+]
+
+
+class Assertion(BaseModel):
+    """一条验证断言。只填写该类型需要的字段。"""
+
+    type: AssertionType
+    name: str | None = Field(None, description="对象名/参数名/结果键（object_exists、parameter_value、result_value）")
+    name_prefix: str | None = Field(None, description="object_count：按名称前缀统计")
+    type_contains: str | None = Field(None, description="object_count：按类型名包含的字符串统计，如 Point")
+    min: float | None = None
+    max: float | None = None
+    expected: str | None = Field(None, description="期望值（字符串，数值可带单位）")
+    tolerance: float | None = Field(None, description="数值比较容差")
+    text: str | None = Field(None, description="log_contains：日志应包含的文字")
+    body: str | None = Field(None, description="volume_between：实体名，默认工作实体")
+
+
+class SetupStep(BaseModel):
+    tool: str = Field(description="catia-mcp 工具名，如 catia_new_part、catia_create_sketch、catia_pad")
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+class TestSpec(BaseModel):
+    """测试规格：如何准备测试模型、用什么输入运行、怎样判断通过。"""
+
+    __test__ = False
+    description: str = ""
+    setup: list[SetupStep] = Field(
+        default_factory=list, description="用 catia-mcp 工具准备测试模型（第一步通常是 catia_new_part）"
+    )
+    inputs: dict[str, str] = Field(default_factory=dict, description="传给工具的输入参数 名称->值")
+    assertions: list[Assertion] = Field(min_length=1)
+
+
+class AssistantReply(BaseModel):
+    answer: str

@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..codecheck import check_code
+from ..codecheck.runtime import assemble
+from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
+from ..services import Services
+from ..workflow import actions
+from . import serializers as ser
+from .deps import current_user, get_session, get_svc
+
+router = APIRouter(prefix="/api/tasks", tags=["tasks"])
+
+
+async def _task(s: AsyncSession, tid: int) -> Task:
+    t = await s.get(Task, tid)
+    if t is None:
+        raise HTTPException(404, "task not found")
+    return t
+
+
+@router.get("")
+async def list_tasks(s: AsyncSession = Depends(get_session), status: str | None = None, limit: int = 100):
+    q = select(Task).order_by(Task.updated_at.desc()).limit(limit)
+    if status:
+        q = q.where(Task.status.in_(status.split(",")))
+    rows = (await s.execute(q)).scalars().all()
+    reqs = {
+        r.id: r
+        for r in (await s.execute(select(Requirement).where(Requirement.id.in_({t.requirement_id for t in rows})))).scalars()
+    }
+    return [ser.task_brief(t) | {"title": reqs[t.requirement_id].title if t.requirement_id in reqs else ""} for t in rows]
+
+
+@router.get("/{tid}")
+async def get_task(tid: int, s: AsyncSession = Depends(get_session)):
+    t = await _task(s, tid)
+    req = await s.get(Requirement, t.requirement_id)
+    codes = (await s.execute(select(CodeVersion).where(CodeVersion.task_id == tid).order_by(CodeVersion.version))).scalars().all()
+    runs = (await s.execute(select(TestRun).where(TestRun.task_id == tid).order_by(TestRun.id))).scalars().all()
+    approvals = (await s.execute(select(Approval).where(Approval.task_id == tid).order_by(Approval.id))).scalars().all()
+    return ser.task_brief(t) | {
+        "requirement": ser.requirement(req),
+        "context": t.context,
+        "code_versions": [ser.code_version(c) for c in codes],
+        "test_runs": [ser.test_run(r) for r in runs],
+        "approvals": [
+            {
+                "stage": a.stage,
+                "decision": a.decision,
+                "comment": a.comment,
+                "user_id": a.user_id,
+                "created_at": ser.dt(a.created_at),
+            }
+            for a in approvals
+        ],
+    }
+
+
+@router.get("/{tid}/trace")
+async def get_trace(tid: int, s: AsyncSession = Depends(get_session), full: bool = False):
+    rows = (await s.execute(select(TraceEvent).where(TraceEvent.task_id == tid).order_by(TraceEvent.id))).scalars().all()
+    return [ser.trace(e, full) for e in rows]
+
+
+@router.get("/{tid}/trace/{eid}")
+async def get_trace_event(tid: int, eid: int, s: AsyncSession = Depends(get_session)):
+    e = await s.get(TraceEvent, eid)
+    if e is None or e.task_id != tid:
+        raise HTTPException(404)
+    return ser.trace(e, True)
+
+
+@router.get("/{tid}/code/{version}/full")
+async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_session)):
+    """User code assembled with runtime + function library (what actually runs in CATIA)."""
+    t = await _task(s, tid)
+    cv = (
+        await s.execute(select(CodeVersion).where(CodeVersion.task_id == tid, CodeVersion.version == version))
+    ).scalar_one_or_none()
+    if cv is None:
+        raise HTTPException(404)
+    title = (t.context or {}).get("spec", {}).get("title", "")
+    return {"version": version, "source": assemble(cv.code, title=title, task_id=tid, version=version)}
+
+
+class Decision(BaseModel):
+    comment: str = ""
+    spec: dict[str, Any] | None = None
+    test_spec: dict[str, Any] | None = None
+
+
+async def _act(s: AsyncSession, svc: Services, fn, *args) -> dict:
+    try:
+        await fn(s, *args)
+    except actions.ActionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await s.commit()
+    svc.extras["engine"].wake()
+    return {"ok": True}
+
+
+@router.post("/{tid}/approve")
+async def approve(
+    tid: int,
+    body: Decision,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    t = await _task(s, tid)
+    try:
+        await actions.approve(s, t, user, body.comment, body.spec, body.test_spec)
+    except (actions.ActionError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await s.commit()
+    svc.extras["engine"].wake()
+    return {"ok": True}
+
+
+@router.post("/{tid}/reject")
+async def reject(
+    tid: int,
+    body: Decision,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    return await _act(s, svc, actions.reject, await _task(s, tid), user, body.comment)
+
+
+@router.post("/{tid}/retry")
+async def retry(tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    return await _act(s, svc, actions.retry, await _task(s, tid))
+
+
+@router.post("/{tid}/cancel")
+async def cancel(tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    return await _act(s, svc, actions.cancel, await _task(s, tid))
+
+
+class CodeIn(BaseModel):
+    code: str
+    note: str = ""
+
+
+@router.post("/{tid}/code")
+async def edit_code(
+    tid: int,
+    body: CodeIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    t = await _task(s, tid)
+    try:
+        cv = await actions.edit_code(s, t, user, body.code, body.note)
+    except actions.ActionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await s.commit()
+    svc.extras["engine"].wake()
+    return ser.code_version(cv)
+
+
+@router.post("/check")
+async def check_only(body: CodeIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Run the static checker on arbitrary code (used by the editor)."""
+    return check_code(body.code, await svc.kb.api_model(s)).to_dict()
