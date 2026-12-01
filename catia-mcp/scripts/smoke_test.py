@@ -47,8 +47,11 @@ def main() -> int:
     report: dict = {"checks": []}
 
     def run(s: Session) -> None:
-        def t(name: str, **kw):
-            spec = tools[name]
+        def t(tool: str, **kw):
+            # `tool`, not `name`: most tools take a `name=` argument, and a
+            # parameter called `name` here made every such call raise
+            # "got multiple values for argument 'name'".
+            spec = tools[tool]
             return spec.fn(s, **spec.validate(kw))
 
         def check(label: str, fn) -> None:
@@ -183,10 +186,23 @@ def main() -> int:
             return False, "a constraint on a constraint name was accepted"
 
         check("bad constraint is refused and rolled back", over_constrained)
-        check(
-            "STEP export",
-            lambda: (lambda r: (r["ok"], r))(t("catia_export", path=str(out / "smoke.stp"), overwrite=True)),
-        )
+
+        def neutral_export():
+            # STEP needs its own translator licence; some installs only ship
+            # IGES/STL. Export with the best available translator and keep the
+            # STEP error visible in the check line instead of failing the run.
+            errors: list[str] = []
+            for fmt, ext in (("step", "stp"), ("iges", "igs"), ("stl", "stl")):
+                try:
+                    r = t("catia_export", path=str(out / f"smoke.{ext}"), format=fmt, overwrite=True)
+                except Exception as exc:  # noqa: BLE001 - try the next translator
+                    errors.append(f"{fmt}: {str(exc)[:160]}")
+                    continue
+                note = f" (fell back: {'; '.join(errors)})" if errors else ""
+                return r["ok"], f"{fmt} {r['bytes']} bytes{note}"
+            return False, "; ".join(errors)
+
+        check("neutral export (STEP, else IGES/STL)", neutral_export)
         check(
             "screenshot",
             lambda: (lambda img: (len(img.data) > 1000, f"{len(img.data)} bytes"))(t("catia_screenshot", view="iso")),

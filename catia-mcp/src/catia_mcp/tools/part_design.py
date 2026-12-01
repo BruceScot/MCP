@@ -21,6 +21,35 @@ LimitMode = Annotated[
 UpTo = Annotated[Optional[str], Field(description="Limiting plane/face token for up_to_plane / up_to_surface.")]
 
 
+def _candidate_combinations(groups: list[list[Any]], limit: int = 6) -> list[list[Any]]:
+    """Reference choices to try in order: primaries first, then coincident copies."""
+    combos = [[group[0] for group in groups]]
+    swapped = [group[-1] for group in groups]
+    if swapped != combos[0]:
+        combos.append(swapped)
+    for i, group in enumerate(groups):
+        for candidate in group[1:]:
+            choice = [g[0] for g in groups]
+            choice[i] = candidate
+            if choice not in combos:
+                combos.append(choice)
+            if len(combos) >= limit:
+                return combos
+    return combos
+
+
+def _build_trying(combos: list[list[Any]], build: Any) -> dict:
+    """Call ``build(choice)`` until CATIA accepts one; raise the last failure."""
+    last: Exception | None = None
+    for choice in combos:
+        try:
+            return build(choice)
+        except Exception as exc:  # noqa: BLE001 - a coincident copy may be accepted instead
+            last = exc
+    assert last is not None
+    raise last
+
+
 def _prism(
     s: Session,
     *,
@@ -217,13 +246,17 @@ def catia_fillet(
 ) -> dict:
     """Constant-radius edge fillet on one or more edges."""
     doc, part = s.part_doc()
-    edge_refs = refs.resolve_many(s, doc, part, edges)
+    groups = refs.resolve_groups(s, doc, part, edges)
     prop = enums.FILLET_TANGENCY if tangency_propagation else enums.FILLET_MINIMAL
-    with FeatureBuilder(s, doc, part, label="Fillet", name=name, expect="change") as fb:
-        f = fb.track(part.ShapeFactory.AddNewSolidEdgeFilletWithConstantRadius(edge_refs[0], prop, radius))
-        for r in edge_refs[1:]:
-            f.AddObjectToFillet(r)
-        return fb.commit(edges=len(edge_refs))
+
+    def build(choice: list[Any]) -> dict:
+        with FeatureBuilder(s, doc, part, label="Fillet", name=name, expect="change") as fb:
+            f = fb.track(part.ShapeFactory.AddNewSolidEdgeFilletWithConstantRadius(choice[0], prop, radius))
+            for r in choice[1:]:
+                f.AddObjectToFillet(r)
+            return fb.commit(edges=len(choice))
+
+    return _build_trying(_candidate_combinations(groups), build)
 
 
 @tool("part", tier="write")
@@ -239,21 +272,25 @@ def catia_chamfer(
 ) -> dict:
     """Chamfer one or more edges."""
     doc, part = s.part_doc()
-    edge_refs = refs.resolve_many(s, doc, part, edges)
-    with FeatureBuilder(s, doc, part, label="Chamfer", name=name, expect="change") as fb:
-        c = fb.track(
-            part.ShapeFactory.AddNewChamfer(
-                edge_refs[0],
-                enums.CHAMFER_TANGENCY if tangency_propagation else enums.CHAMFER_MINIMAL,
-                enums.CHAMFER_LENGTH_ANGLE if mode == "length_angle" else enums.CHAMFER_LENGTH_LENGTH,
-                enums.CHAMFER_REVERSE if reverse else enums.CHAMFER_NO_REVERSE,
-                length,
-                angle_or_length2,
+    groups = refs.resolve_groups(s, doc, part, edges)
+
+    def build(choice: list[Any]) -> dict:
+        with FeatureBuilder(s, doc, part, label="Chamfer", name=name, expect="change") as fb:
+            c = fb.track(
+                part.ShapeFactory.AddNewChamfer(
+                    choice[0],
+                    enums.CHAMFER_TANGENCY if tangency_propagation else enums.CHAMFER_MINIMAL,
+                    enums.CHAMFER_LENGTH_ANGLE if mode == "length_angle" else enums.CHAMFER_LENGTH_LENGTH,
+                    enums.CHAMFER_REVERSE if reverse else enums.CHAMFER_NO_REVERSE,
+                    length,
+                    angle_or_length2,
+                )
             )
-        )
-        for r in edge_refs[1:]:
-            c.AddElementToChamfer(r)
-        return fb.commit(edges=len(edge_refs))
+            for r in choice[1:]:
+                c.AddElementToChamfer(r)
+            return fb.commit(edges=len(choice))
+
+    return _build_trying(_candidate_combinations(groups), build)
 
 
 @tool("part", tier="write")

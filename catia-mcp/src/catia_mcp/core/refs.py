@@ -87,8 +87,49 @@ def _scope_obj(s: Session, part: Any, scope: str | None) -> Any:
     return s.find(part, scope) if scope else s.work_body(part)
 
 
-def topology(s: Session, doc: Any, part: Any, topo: str, scope: str | None) -> list[Any]:
-    """References to every edge/face of the scope, in CATIA's search order."""
+def _geom_signature(s: Session, doc: Any, topo: str, ref: Any, spa: Any) -> tuple | None:
+    """Geometry fingerprint of one edge/face, or None when it cannot be measured.
+
+    CATIA's selection search can return the same edge/face more than once (a pad
+    whose start face is coplanar with its support plane yields two coincident
+    copies of every bottom edge). Two copies share length/area and position, so
+    the fingerprint collapses them while keeping genuinely different geometry
+    apart.
+    """
+    try:
+        m = spa.GetMeasurable(ref)
+        if topo == "edge":
+            pts = s.vbs_array(m, "GetPointsOnCurve", 9)
+            return ("edge", round(float(m.Length), 3), tuple(round(float(p), 3) for p in pts[3:6]))
+        cog = s.vbs_array(m, "GetCOG", 3)
+        return ("face", round(float(m.Area), 3), tuple(round(float(p), 3) for p in cog))
+    except Exception:  # noqa: BLE001 - unmeasurable sliver: never dedupe it away
+        return None
+
+
+def dedupe(s: Session, doc: Any, topo: str, candidates: list[Any], spa: Any = None) -> list[Any]:
+    """Drop repeated references to the same geometric edge/face."""
+    if len(candidates) < 2:
+        return candidates
+    spa = spa if spa is not None else s.spa(doc)
+    seen: set[tuple] = set()
+    out: list[Any] = []
+    for r in candidates:
+        key = _geom_signature(s, doc, topo, r, spa)
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(r)
+    return out
+
+
+def topology(s: Session, doc: Any, part: Any, topo: str, scope: str | None, unique: bool = False) -> list[Any]:
+    """References to every edge/face of the scope, in CATIA's search order.
+
+    ``unique`` collapses the coincident duplicates CATIA reports for some
+    bodies, so numbering matches what the user sees in catia_list_edges/faces.
+    """
     obj = _scope_obj(s, part, scope)
     sel = doc.Selection
     refs: list[Any] = []
@@ -106,37 +147,52 @@ def topology(s: Session, doc: Any, part: Any, topo: str, scope: str | None) -> l
                 break
     finally:
         sel.Clear()
-    return refs
+    return dedupe(s, doc, topo, refs) if unique else refs
 
 
 def resolve(s: Session, doc: Any, part: Any, token: str) -> Any:
-    """Turn a token into a CATIA Reference."""
-    tok = parse(token)
-    if tok.kind == "origin":
-        return s.ref(part, getattr(part.OriginElements, tok.name))
-    if tok.kind == "name":
-        return s.ref(part, s.find(part, tok.name))
-    if tok.kind == "index":
-        refs = topology(s, doc, part, tok.topo, tok.scope)
-        if tok.index > len(refs):
-            raise ReferenceError_(
-                f"{token!r}: the scope has only {len(refs)} {tok.topo}s.",
-                hint=f"Numbering changes after every edit; re-run catia_list_{tok.topo}s.",
-            )
-        return refs[tok.index - 1]
-    return _resolve_proximity(s, doc, part, tok, token)
+    """Turn a token into a CATIA Reference (the first of its coincident copies)."""
+    return resolve_groups(s, doc, part, [token])[0][0]
 
 
-def _resolve_proximity(s: Session, doc: Any, part: Any, tok: Token, token: str) -> Any:
+def resolve_groups(s: Session, doc: Any, part: Any, tokens: list[str]) -> list[list[Any]]:
+    """Resolve each token to ``[reference, *coincident duplicates]``.
+
+    CATIA can expose the same edge/face more than once (a pad whose start face
+    is coplanar with its sketch support leaves two copies of every edge on it),
+    and the shape factory rejects some of those copies. Feature tools retry with
+    the next entry instead of failing on a valid selection.
+    """
+    out: list[list[Any]] = []
+    for token in tokens:
+        tok = parse(token)
+        if tok.kind == "origin":
+            out.append([s.ref(part, getattr(part.OriginElements, tok.name))])
+        elif tok.kind == "name":
+            out.append([s.ref(part, s.find(part, tok.name))])
+        elif tok.kind == "index":
+            refs_all = topology(s, doc, part, tok.topo, tok.scope, unique=True)
+            if tok.index > len(refs_all):
+                raise ReferenceError_(
+                    f"{token!r}: the scope has only {len(refs_all)} {tok.topo}s.",
+                    hint=f"Numbering changes after every edit; re-run catia_list_{tok.topo}s.",
+                )
+            out.append([refs_all[tok.index - 1]])
+        else:
+            out.append(_proximity_group(s, doc, part, tok, token))
+    return out
+
+
+def _proximity_group(s: Session, doc: Any, part: Any, tok: Token, token: str) -> list[Any]:
     tol = s.cfg.topo_tolerance
     with s.temp_points(doc, part, [tok.point]) as (pt_ref,):
-        refs = topology(s, doc, part, tok.topo, tok.scope)
-        if not refs:
+        refs_all = topology(s, doc, part, tok.topo, tok.scope)
+        if not refs_all:
             raise ReferenceError_(f"{token!r}: the scope has no {tok.topo}s (is the body empty?).")
         spa = s.spa(doc)
         point_m = spa.GetMeasurable(pt_ref)
         scored = []
-        for r in refs:
+        for r in refs_all:
             try:
                 scored.append((float(point_m.GetMinimumDistance(r)), r))
             except Exception:  # noqa: BLE001 - unmeasurable sliver, skip
@@ -151,18 +207,28 @@ def _resolve_proximity(s: Session, doc: Any, part: Any, tok: Token, token: str) 
             f"(nearest is {scored[0][0]:.4f} mm away).",
             hint=f"Use a point that lies ON the {tok.topo} (e.g. a midpoint from catia_list_{tok.topo}s).",
         )
-    if len(hits) > 1:
+    groups: list[list[Any]] = []
+    keys: list[Any] = []
+    for r in hits:
+        # Repeated references to one geometric edge/face are not an ambiguity.
+        key = _geom_signature(s, doc, tok.topo, r, spa)
+        if key is not None and key in keys:
+            groups[keys.index(key)].append(r)
+            continue
+        groups.append([r])
+        keys.append(key if key is not None else ("raw", len(groups)))
+    if len(groups) > 1:
         raise ReferenceError_(
-            f"{token!r}: {len(hits)} {tok.topo}s pass within {tol} mm of the point - ambiguous.",
+            f"{token!r}: {len(groups)} different {tok.topo}s pass within {tol} mm of the point - ambiguous.",
             hint="Pick a point inside the face / away from the edge's end points.",
         )
-    return hits[0]
+    return groups[0]
 
 
 def resolve_many(s: Session, doc: Any, part: Any, tokens: list[str]) -> list[Any]:
     if not tokens:
         raise ReferenceError_("At least one geometry reference is required.", hint=TOKEN_HELP)
-    return [resolve(s, doc, part, t) for t in tokens]
+    return [group[0] for group in resolve_groups(s, doc, part, tokens)]
 
 
 def count(coll: Any) -> int:

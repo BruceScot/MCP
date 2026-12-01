@@ -121,7 +121,7 @@ def catia_list_edges(s: Session, scope: Scope = None, limit: Limit = 200) -> dic
     Use the token (or 'edge#N') in catia_fillet / catia_chamfer / patterns.
     """
     doc, part = s.part_doc()
-    all_refs = refs.topology(s, doc, part, "edge", scope)
+    all_refs = refs.topology(s, doc, part, "edge", scope, unique=True)
     spa = s.spa(doc)
     suffix = f"@{scope}" if scope else ""
     items = []
@@ -150,7 +150,7 @@ def catia_list_faces(s: Session, scope: Scope = None, limit: Limit = 200) -> dic
     The centre of a planar face is a good candidate when the face is convex.
     """
     doc, part = s.part_doc()
-    all_refs = refs.topology(s, doc, part, "face", scope)
+    all_refs = refs.topology(s, doc, part, "face", scope, unique=True)
     spa = s.spa(doc)
     suffix = f"@{scope}" if scope else ""
     items = []
