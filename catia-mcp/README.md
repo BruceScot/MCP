@@ -22,7 +22,7 @@
 | 树里全是 `Pad.1` 这类默认名 | 每个创建工具都有 `name` 参数：创建前检查重名，改名后回读确认 |
 | 40 次工具调用 = 40 次模型往返 | `catia_batch`：**先对所有步骤做 schema 校验**，全部通过后一次执行完；也可以用 CLI `catia-mcp-run` 离线执行 |
 | 工具太多，小模型被淹没 | `CATIA_MCP_TOOLSETS` 按需暴露工具组 |
-| 误操作风险 | 三级安全模式 `read` / `write`（默认）/ `dangerous`；文件读写限制在 `CATIA_MCP_WORKDIR` 内；覆盖文件和丢弃未保存修改需要 `dangerous` |
+| 误操作风险 | 四级安全模式 `read` / `write`（默认）/ `macro` / `dangerous`；文件读写限制在 `CATIA_MCP_WORKDIR` 内；覆盖文件和丢弃未保存修改需要 `dangerous` |
 | mcp SDK 2.x 只把 `ToolError` 的内容转给客户端 | 所有 COM 异常（包括 EXCEPINFO 里的 CATIA 错误描述）都转换成可读的 `ToolError`，并附带修正建议 |
 
 ## 环境要求
@@ -79,7 +79,7 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `CATIA_MCP_SAFETY` | `write` | `read`：只读，适合审查型 Agent；`write`：建模；`dangerous`：允许 VBScript、覆盖文件、丢弃未保存修改 |
+| `CATIA_MCP_SAFETY` | `write` | `read`：只读，适合审查型 Agent；`write`：建模；`macro`：额外允许运行工作目录内的宏文件（`catia_run_macro`）；`dangerous`：允许 VBScript、覆盖文件、丢弃未保存修改 |
 | `CATIA_MCP_TOOLSETS` | `all` | 逗号分隔：`sketch,part,gsd,assembly,measure,parameters,export,view,drawing,script`。`session,documents,batch` 始终开启。被隐藏的工具仍可以在 `catia_batch` 里调用 |
 | `CATIA_MCP_WORKDIR` | 无 | 设置后，所有打开、保存、导出的路径都必须在此目录内，相对路径也以它为基准 |
 | `CATIA_MCP_START_CATIA` | `1` | 没有运行中的 CATIA 时自动启动 |
@@ -91,7 +91,7 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | `CATIA_MCP_LOG_LEVEL` / `CATIA_MCP_LOG_FILE` | `INFO` / 无 | 日志输出到 stderr 和文件（stdout 留给 MCP 协议） |
 | `CATIA_MCP_OFFLINE` | `0` | 设为 `1` 时不连接 CATIA（用于测试、CI） |
 
-## 工具一览（共 67 个；默认 `write` 模式暴露 66 个）
+## 工具一览（共 68 个；默认 `write` 模式暴露 66 个）
 
 | 组 | 工具 |
 |---|---|
@@ -106,7 +106,7 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | export / view | `catia_export`（STEP/IGES/STL/3DXML/CGR/VRML，工程图导出 PDF/DXF/DWG）`catia_set_view` `catia_fit_all` `catia_screenshot`（直接返回图片） |
 | drawing | `catia_create_drawing`（实验性） |
 | batch | `catia_batch` |
-| script | `catia_run_vbscript`（仅限 `dangerous` 模式） |
+| script | `catia_run_macro`（运行 WORKDIR 内的 .CATScript/.catvbs/.catvba，需 `macro` 模式，失败以 `ok:false` 返回错误和宏日志）`catia_run_vbscript`（仅限 `dangerous` 模式） |
 
 ## 几何引用 token
 

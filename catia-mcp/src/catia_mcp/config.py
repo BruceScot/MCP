@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-TIERS = ("read", "write", "dangerous")
+TIERS = ("read", "write", "macro", "dangerous")
 
 ALL_TOOLSETS = (
     "session",

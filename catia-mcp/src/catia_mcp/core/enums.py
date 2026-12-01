@@ -93,6 +93,11 @@ CAPTURE_JPEG = 5  # catCaptureFormatJPEG
 # CATScriptLanguage (SystemService.Evaluate)
 SCRIPT_VBSCRIPT = 0  # CATVBScriptLanguage
 
+# CatScriptLibraryType (SystemService.ExecuteScript)
+SCRIPT_LIB_DOCUMENT = 0  # catScriptLibraryTypeDocument
+SCRIPT_LIB_DIRECTORY = 1  # catScriptLibraryTypeDirectory
+SCRIPT_LIB_VBA_PROJECT = 2  # catScriptLibraryTypeVBAProject
+
 # Export format keyword -> file extension expected by Document.ExportData
 EXPORT_FORMATS = {
     "step": "stp",

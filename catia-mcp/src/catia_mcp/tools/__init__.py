@@ -7,6 +7,7 @@ from . import (  # noqa: F401
     drawing,
     export_view,
     gsd,
+    macro,
     measure,
     parameters,
     part_design,

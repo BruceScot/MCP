@@ -516,6 +516,19 @@ class SPA:
 
 
 class SystemService:
+    def __init__(self):
+        self.executed = []
+
+    def ExecuteScript(self, library, lib_type, program, function, args):
+        """Fake macro run: writes 'ran <program>' to args[0] if it looks like a log path."""
+        self.executed.append((library, lib_type, program, function, list(args)))
+        if args and str(args[0]).endswith(".log"):
+            with open(args[0], "w", encoding="utf-8") as f:
+                f.write(f"ran {program}:{function}\n")
+        if "fail" in program.lower():
+            raise ComErr(E_FAIL, "Runtime error in macro, line 3")
+        return "done"
+
     def Evaluate(self, code, lang, func, args):
         if "6 * 7" in code:
             return 42

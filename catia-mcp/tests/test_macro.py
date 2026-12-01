@@ -1,0 +1,56 @@
+import pytest
+
+from catia_mcp.config import Config
+from catia_mcp.core.errors import SafetyError
+from catia_mcp.server import exposed_specs
+
+from .conftest import call
+
+
+@pytest.fixture
+def ws(s, tmp_path):
+    s.cfg.workdir = tmp_path
+    s.cfg.safety = "macro"
+    return tmp_path
+
+
+def test_macro_tier_sits_between_write_and_dangerous(tools):
+    write = {t.name for t in exposed_specs(Config(safety="write"))}
+    macro = {t.name for t in exposed_specs(Config(safety="macro"))}
+    assert "catia_run_macro" not in write
+    assert "catia_run_macro" in macro and "catia_pad" in macro
+    assert "catia_run_vbscript" not in macro
+
+
+def test_run_macro_file_returns_result_and_log(tools, s, app, ws):
+    (ws / "runs").mkdir()
+    (ws / "runs" / "kbe.CATScript").write_text("Sub CATMain()\nEnd Sub\n")
+    r = call(tools, s, "catia_run_macro", path="runs/kbe.CATScript", args=["{log}", "x"], log_path="runs/kbe.log")
+    assert r["ok"] is True and r["result"] == "done"
+    assert r["log"].startswith("ran kbe.CATScript:CATMain")
+    lib, lib_type, program, fn, args = app.SystemService.executed[-1]
+    assert lib == str(ws / "runs") and lib_type == 1 and program == "kbe.CATScript"
+    assert args == [str(ws / "runs" / "kbe.log"), "x"]
+
+
+def test_run_macro_reports_failure_as_data(tools, s, ws):
+    (ws / "fail.CATScript").write_text("x")
+    r = call(tools, s, "catia_run_macro", path="fail.CATScript")
+    assert r["ok"] is False and "line 3" in r["error"]
+
+
+def test_run_macro_guards(tools, s, ws):
+    (ws / "a.txt").write_text("x")
+    (ws / "p.catvba").write_text("x")
+    with pytest.raises(SafetyError):
+        call(tools, s, "catia_run_macro", path="a.txt")
+    with pytest.raises(SafetyError):
+        call(tools, s, "catia_run_macro", path="p.catvba", library_type="vba_project")
+    with pytest.raises(SafetyError):
+        call(tools, s, "catia_run_macro", path="../outside.CATScript")
+    (ws / "old.log").write_text("x")
+    (ws / "m.CATScript").write_text("x")
+    with pytest.raises(SafetyError):  # log must be fresh
+        call(tools, s, "catia_run_macro", path="m.CATScript", log_path="old.log")
+    r = call(tools, s, "catia_run_macro", path="p.catvba", library_type="vba_project", module="Mod1")
+    assert r["ok"] is True
