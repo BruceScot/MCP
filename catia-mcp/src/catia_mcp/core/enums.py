@@ -50,7 +50,41 @@ HOLE_COUNTERDRILLED = 4  # catCounterdrilledHole
 CST_REFERENCE = 0  # catCstTypeReference (fix)
 CST_DISTANCE = 1  # catCstTypeDistance (offset)
 CST_ON = 2  # catCstTypeOn (coincidence)
+CST_CONCENTRIC = 3  # catCstTypeConcentric
+CST_TANGENT = 4  # catCstTypeTangent
+CST_LENGTH = 5  # catCstTypeLength
 CST_ANGLE = 6  # catCstTypeAngle
+CST_PARALLEL = 8  # catCstTypeParallelism
+CST_HORIZONTAL = 10  # catCstTypeHorizontality
+CST_PERPENDICULAR = 11  # catCstTypePerpendicularity
+CST_VERTICAL = 13  # catCstTypeVerticality
+CST_RADIUS = 14  # catCstTypeRadius
+CST_SYMMETRY = 15  # catCstTypeSymmetry
+CST_MIDPOINT = 16  # catCstTypeMidPoint
+
+CST_TYPE_NAMES = {
+    CST_REFERENCE: "fix",
+    CST_DISTANCE: "distance",
+    CST_ON: "coincident",
+    CST_CONCENTRIC: "concentric",
+    CST_TANGENT: "tangent",
+    CST_LENGTH: "length",
+    CST_ANGLE: "angle",
+    CST_PARALLEL: "parallel",
+    CST_HORIZONTAL: "horizontal",
+    CST_PERPENDICULAR: "perpendicular",
+    CST_VERTICAL: "vertical",
+    CST_RADIUS: "radius",
+    CST_SYMMETRY: "symmetric",
+    CST_MIDPOINT: "midpoint",
+}
+
+# CatConstraintMode
+CST_MODE_DRIVING = 0  # catCstModeDrivingDimension
+CST_MODE_DRIVEN = 1  # catCstModeDrivenDimension (reference dimension)
+
+# CatConstraintStatus
+CST_STATUS_OK = 0  # catCstStatusOK
 
 # CatCaptureFormat (Viewer.CaptureToFile)
 CAPTURE_BMP = 4  # catCaptureFormatBMP

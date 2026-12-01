@@ -1,153 +1,113 @@
-"""Sketcher: create sketches and draw connected profiles in one call.
+"""Sketcher tools: geometry, geometric & dimensional constraints, DOF report.
 
-Profiles are drawn with *shared end points*: consecutive lines/arcs whose ends
-coincide (within 1e-6 mm) are attached to the same Point2D, so CATIA sees a
-topologically closed contour instead of segments that merely touch.
+See ``core/sketcher.py`` for the element-reference grammar and the DOF estimate.
 """
 
 from __future__ import annotations
 
-import math
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from ..core import refs
+from ..core.com import describe_exception
+from ..core.errors import DocumentError, FeatureError, ValidationError_
 from ..core.features import FeatureBuilder
-from ..core.session import Session
+from ..core.session import Session, iter_collection, safe_get, type_name
+from ..core.sketcher import (
+    Constraint,
+    Drawer,
+    Drawn,
+    Element,
+    add_constraints,
+    add_rectangle_shape_constraints,
+    analyse,
+    check_constraints,
+    check_elements,
+    remove_constraints,
+)
 from ..registry import tool
 from ._types import NewName
 
-
-class _El(BaseModel):
-    construction: bool = Field(False, description="Construction geometry (not part of the profile).")
-
-
-class LineEl(_El):
-    type: Literal["line"]
-    x1: float
-    y1: float
-    x2: float
-    y2: float
-
-
-class CircleEl(_El):
-    type: Literal["circle"]
-    cx: float
-    cy: float
-    r: float = Field(gt=0)
-
-
-class ArcEl(_El):
-    type: Literal["arc"]
-    cx: float
-    cy: float
-    r: float = Field(gt=0)
-    start_angle: float = Field(description="Degrees, counter-clockwise from +H.")
-    end_angle: float = Field(description="Degrees, counter-clockwise from +H.")
-
-
-class RectangleEl(_El):
-    type: Literal["rectangle"]
-    x: float = Field(description="Corner H coordinate, or centre if centered=true.")
-    y: float = Field(description="Corner V coordinate, or centre if centered=true.")
-    width: float = Field(gt=0)
-    height: float = Field(gt=0)
-    centered: bool = False
-
-
-class PolylineEl(_El):
-    type: Literal["polyline"]
-    points: list[Annotated[list[float], Field(min_length=2, max_length=2)]] = Field(min_length=2)
-    closed: bool = True
-
-
-class PointEl(_El):
-    type: Literal["point"]
-    x: float
-    y: float
-
-
-Element = Annotated[Union[LineEl, CircleEl, ArcEl, RectangleEl, PolylineEl, PointEl], Field(discriminator="type")]
 Elements = Annotated[
     list[Element],
     Field(
-        description="Geometry in sketch coordinates (mm, local H/V axes). Types: line, circle, arc, "
-        "rectangle, polyline (closed by default), point."
+        description="Geometry in sketch coordinates (mm, local H/V axes). Types: line, circle, arc, rectangle, "
+        "polyline (closed by default), point. Give elements an 'id' to constrain them in the same call."
     ),
 ]
+Constraints = Annotated[
+    list[Constraint],
+    Field(
+        description="Constraints. Geometric: coincident, horizontal, vertical, parallel, perpendicular, tangent, "
+        "concentric, symmetric (a, b, axis), midpoint (point, line), fix. Dimensional (value): distance, length, "
+        "radius, diameter (mm), angle (deg). Example: {'type':'length','elements':['rect.bottom'],'value':80,"
+        "'name':'Width'}; {'type':'distance','elements':['rect.p1','V'],'value':40}."
+    ),
+]
+SketchName = Annotated[str, Field(description="Sketch name, e.g. 'Sketch.1'.")]
 
 
-class _Drawer:
-    def __init__(self, f2d: Any):
-        self.f2d = f2d
-        self.points: dict[tuple[float, float], Any] = {}
-        self.count = 0
-
-    def _pt(self, x: float, y: float) -> Any:
-        key = (round(x, 6), round(y, 6))
-        p = self.points.get(key)
-        if p is None:
-            p = self.f2d.CreatePoint(x, y)
-            self.points[key] = p
-        return p
-
-    def _finish(self, geom: Any, construction: bool) -> None:
-        if construction:
-            geom.Construction = True
-        self.count += 1
-
-    def line(self, x1: float, y1: float, x2: float, y2: float, construction: bool = False) -> None:
-        if math.isclose(x1, x2, abs_tol=1e-9) and math.isclose(y1, y2, abs_tol=1e-9):
-            raise ValueError(f"degenerate line at ({x1}, {y1})")
-        ln = self.f2d.CreateLine(x1, y1, x2, y2)
-        ln.StartPoint = self._pt(x1, y1)
-        ln.EndPoint = self._pt(x2, y2)
-        self._finish(ln, construction)
-
-    def draw(self, el: Any) -> None:
-        c = el.construction
-        if isinstance(el, LineEl):
-            self.line(el.x1, el.y1, el.x2, el.y2, c)
-        elif isinstance(el, CircleEl):
-            self._finish(self.f2d.CreateClosedCircle(el.cx, el.cy, el.r), c)
-        elif isinstance(el, ArcEl):
-            a0, a1 = math.radians(el.start_angle), math.radians(el.end_angle)
-            if math.isclose(a0 % (2 * math.pi), a1 % (2 * math.pi), abs_tol=1e-9):
-                raise ValueError("arc start_angle == end_angle; use a circle")
-            arc = self.f2d.CreateCircle(el.cx, el.cy, el.r, a0, a1)
-            arc.StartPoint = self._pt(el.cx + el.r * math.cos(a0), el.cy + el.r * math.sin(a0))
-            arc.EndPoint = self._pt(el.cx + el.r * math.cos(a1), el.cy + el.r * math.sin(a1))
-            self._finish(arc, c)
-        elif isinstance(el, RectangleEl):
-            x0 = el.x - el.width / 2 if el.centered else el.x
-            y0 = el.y - el.height / 2 if el.centered else el.y
-            pts = [(x0, y0), (x0 + el.width, y0), (x0 + el.width, y0 + el.height), (x0, y0 + el.height)]
-            self._poly(pts, True, c)
-        elif isinstance(el, PolylineEl):
-            self._poly([(p[0], p[1]) for p in el.points], el.closed, c)
-        elif isinstance(el, PointEl):
-            self._finish(self.f2d.CreatePoint(el.x, el.y), c)
-
-    def _poly(self, pts: list[tuple[float, float]], closed: bool, construction: bool) -> None:
-        if closed and len(pts) < 3:
-            raise ValueError("a closed polyline needs at least 3 points")
-        if closed and pts[0] == pts[-1]:
-            pts = pts[:-1]
-        seq = pts + [pts[0]] if closed else pts
-        for (x1, y1), (x2, y2) in zip(seq, seq[1:], strict=False):
-            self.line(x1, y1, x2, y2, construction)
+def _validate(elements: list[Any] | None, constraints: list[Constraint] | None) -> None:
+    if elements:
+        check_elements(elements)
+    if constraints:
+        check_constraints(constraints)
 
 
-def _draw_elements(sketch: Any, elements: list[Any]) -> int:
-    f2d = sketch.OpenEdition()
+def _edit(
+    s: Session, doc: Any, part: Any, sk: Any, elements: list[Any], constraints: list[Constraint]
+) -> tuple[Drawn, list[Any], Drawer]:
+    """Draw + constrain inside one sketch edition. Rolls back this call's geometry on error."""
+    f2d = sk.OpenEdition()
+    drawer = Drawer(f2d)
+    created_csts: list[Any] = []
     try:
-        d = _Drawer(f2d)
         for el in elements:
-            d.draw(el)
-        return d.count
+            drawer.draw(el)
+        created_csts += add_rectangle_shape_constraints(part, sk, drawer.out)
+        created_csts += add_constraints(s, part, sk, constraints, drawer.out)
+    except Exception:
+        remove_constraints(s, sk, created_csts)
+        if drawer.created:
+            try:
+                sel = doc.Selection
+                sel.Clear()
+                for obj in drawer.created:
+                    sel.Add(obj)
+                sel.Delete()
+                sel.Clear()
+            except Exception:  # noqa: BLE001
+                pass
+        raise
     finally:
-        sketch.CloseEdition()
+        sk.CloseEdition()
+    return drawer.out, created_csts, drawer
+
+
+def _report(s: Session, sk: Any, drawn: Drawn | None, n_csts: int) -> dict[str, Any]:
+    out: dict[str, Any] = {"sketch": str(sk.Name)}
+    if drawn is not None:
+        out["elements_drawn"] = drawn.count
+        if drawn.ids:
+            out["ids"] = drawn.names()
+    out["constraints_added"] = n_csts
+    try:
+        a = analyse(s, sk)
+    except Exception as exc:  # noqa: BLE001
+        out["analysis_error"] = describe_exception(exc)
+        return out
+    out["dof_estimate"] = a.get("dof_estimate")
+    for key in ("constraint_state", "dof_note", "problem_constraints"):
+        if key in a:
+            out[key] = a[key]
+    if a.get("problem_constraints"):
+        out.setdefault("warnings", []).append(
+            "CATIA reports these constraints as not satisfied (status != OK): "
+            + ", ".join(a["problem_constraints"])
+            + ". The sketch is probably over-constrained or inconsistent."
+        )
+    return out
 
 
 @tool("sketch", tier="write")
@@ -161,42 +121,203 @@ def catia_create_sketch(
         ),
     ] = "xy",
     elements: Optional[Elements] = None,
+    constraints: Optional[Constraints] = None,
     name: NewName = None,
 ) -> dict:
-    """Create a sketch in the in-work body, optionally drawing its geometry in the same call.
+    """Create a sketch in the in-work body, drawing and constraining its geometry in the same call.
 
-    Example elements: [{"type":"rectangle","x":0,"y":0,"width":80,"height":50,"centered":true},
-    {"type":"circle","cx":0,"cy":0,"r":10}]
+    Fully constrained example (80 x 50 plate that stays centred on the origin):
+    elements=[{"type":"rectangle","id":"r","x":0,"y":0,"width":80,"height":50,"centered":true},
+              {"type":"line","id":"diag","x1":-40,"y1":-25,"x2":40,"y2":25,"construction":true}],
+    constraints=[{"type":"length","elements":["r.bottom"],"value":80,"name":"Width"},
+                 {"type":"length","elements":["r.left"],"value":50,"name":"Height"},
+                 {"type":"midpoint","elements":["O","diag"]}]
+    (the rectangle already carries horizontal/vertical constraints; do not add redundant ones).
+    The result reports 'dof_estimate' (0 = fully constrained) and maps your ids to CATIA names.
     """
+    _validate(elements, constraints)
     doc, part = s.part_doc()
     support_ref = refs.resolve(s, doc, part, support)
     body = s.work_body(part)
     with FeatureBuilder(s, doc, part, label="Sketch", name=name, solid=False) as fb:
         sk = fb.track(body.Sketches.Add(support_ref))
-        n = _draw_elements(sk, elements or [])
-        return fb.commit(support=support, elements_drawn=n, body=str(body.Name))
+        drawn, csts, _ = _edit(s, doc, part, sk, elements or [], constraints or [])
+        result = fb.commit(support=support, body=str(body.Name))
+    result.update(_report(s, sk, drawn, len(csts)))
+    return result
 
 
 @tool("sketch", tier="write")
 def catia_sketch_add(
     s: Session,
-    sketch: Annotated[str, Field(description="Existing sketch name, e.g. 'Sketch.1'.")],
+    sketch: SketchName,
     elements: Elements,
+    constraints: Optional[Constraints] = None,
 ) -> dict:
-    """Add geometry to an existing sketch (opens and closes the sketch edition)."""
+    """Add geometry (and optionally constraints) to an existing sketch. All-or-nothing."""
+    _validate(elements, constraints)
     doc, part = s.part_doc()
     sk = s.find(part, sketch)
-    n = _draw_elements(sk, elements)
-    part.UpdateObject(sk)
-    return {"ok": True, "sketch": str(sk.Name), "elements_drawn": n}
+    drawn, csts, _ = _edit(s, doc, part, sk, elements, constraints or [])
+    _update_or_rollback(s, part, sk, csts, "Adding geometry")
+    return {"ok": True, **_report(s, sk, drawn, len(csts))}
+
+
+def _update_or_rollback(s: Session, part: Any, sk: Any, csts: list[Any], what: str) -> None:
+    try:
+        part.Update()
+    except Exception as exc:  # noqa: BLE001
+        remove_constraints(s, sk, csts)
+        try:
+            part.Update()
+        except Exception:  # noqa: BLE001
+            pass
+        raise FeatureError(
+            f"{what} made the part fail to update: {describe_exception(exc)}. The new constraints were removed.",
+            hint="The sketch is probably over-constrained or a dimension is impossible; check catia_sketch_info.",
+        ) from exc
+
+
+@tool("sketch", tier="write")
+def catia_sketch_constrain(s: Session, sketch: SketchName, constraints: Constraints) -> dict:
+    """Add geometric and/or dimensional constraints to an existing sketch. All-or-nothing.
+
+    Reference existing geometry by CATIA name ('Line.3', 'Point.2', 'Circle.1.center'),
+    or 'H' / 'V' / 'O' for the sketch axes and origin (names: see catia_sketch_info).
+    """
+    if not constraints:
+        raise ValidationError_("No constraints given.")
+    check_constraints(constraints)
+    doc, part = s.part_doc()
+    sk = s.find(part, sketch)
+    sk.OpenEdition()
+    try:
+        csts = add_constraints(s, part, sk, constraints, None)
+    finally:
+        sk.CloseEdition()
+    _update_or_rollback(s, part, sk, csts, "The constraints")
+    out = {"ok": True, **_report(s, sk, None, len(csts))}
+    out["created"] = [str(k.Name) for k in csts]
+    return out
+
+
+@tool("sketch", tier="write")
+def catia_sketch_set_dimension(
+    s: Session,
+    sketch: SketchName,
+    constraint: Annotated[str, Field(description="Dimensional constraint name, e.g. 'Width' or 'Length.3'.")],
+    value: Annotated[float, Field(description="New value: mm (radius constraints take the radius) or degrees.")],
+) -> dict:
+    """Change a sketch dimension and update; the old value is restored if the update fails."""
+    _, part = s.part_doc()
+    sk = s.find(part, sketch)
+    try:
+        k = sk.Constraints.Item(constraint)
+    except Exception as exc:  # noqa: BLE001
+        raise DocumentError(f"No constraint {constraint!r} in {sk.Name}.", hint="See catia_sketch_info.") from exc
+    dim = safe_get(k, "Dimension")
+    if dim is None or safe_get(dim, "Value") is None:
+        raise ValidationError_(f"{constraint!r} is a geometric constraint; it has no value.")
+    old = float(dim.Value)
+    dim.Value = value
+    try:
+        part.Update()
+    except Exception as exc:  # noqa: BLE001
+        dim.Value = old
+        try:
+            part.Update()
+        except Exception:  # noqa: BLE001
+            pass
+        raise FeatureError(
+            f"Update failed with {constraint}={value} ({describe_exception(exc)}); restored {old}."
+        ) from exc
+    return {"ok": True, "constraint": constraint, "old": old, "new": float(dim.Value)}
+
+
+@tool("sketch", tier="write", destructive=True)
+def catia_sketch_delete(
+    s: Session,
+    sketch: SketchName,
+    items: Annotated[list[str], Field(min_length=1, description="Constraint and/or geometry names in the sketch.")],
+) -> dict:
+    """Delete constraints or geometric elements from a sketch (e.g. to fix an over-constrained sketch)."""
+    doc, part = s.part_doc()
+    sk = s.find(part, sketch)
+    objs = []
+    for name in items:
+        obj = None
+        for coll in (sk.Constraints, sk.GeometricElements):
+            try:
+                obj = coll.Item(name)
+                break
+            except Exception:  # noqa: BLE001
+                continue
+        if obj is None:
+            raise DocumentError(f"No constraint or element {name!r} in {sk.Name}.")
+        objs.append(obj)
+    sk.OpenEdition()
+    try:
+        sel = doc.Selection
+        sel.Clear()
+        for o in objs:
+            sel.Add(o)
+        sel.Delete()
+        sel.Clear()
+    finally:
+        sk.CloseEdition()
+    try:
+        part.Update()
+        updated = True
+    except Exception:  # noqa: BLE001
+        updated = False
+    return {"ok": True, "deleted": items, "part_updated": updated, **_report(s, sk, None, 0)}
+
+
+def _element_info(s: Session, e: Any) -> dict[str, Any]:
+    t = type_name(e)
+    info: dict[str, Any] = {"name": str(e.Name), "type": t}
+    if safe_get(e, "Construction"):
+        info["construction"] = True
+    if t == "Point2D":
+        try:
+            info["xy"] = [round(v, 6) for v in s.vbs_array(e, "GetCoordinates", 2)]
+        except Exception:  # noqa: BLE001
+            pass
+    for attr, key in (("StartPoint", "start"), ("EndPoint", "end"), ("CenterPoint", "center")):
+        p = safe_get(e, attr)
+        if p is not None:
+            info[key] = str(safe_get(p, "Name", "?"))
+    if t == "Circle2D":
+        r = safe_get(e, "Radius")
+        if r is not None:
+            info["radius"] = round(float(r), 6)
+    return info
 
 
 @tool("sketch", tier="read")
-def catia_sketch_info(s: Session, sketch: Annotated[str, Field(description="Sketch name.")]) -> dict:
-    """List a sketch's geometry (name and type of each element)."""
+def catia_sketch_info(
+    s: Session,
+    sketch: SketchName,
+    limit: Annotated[int, Field(ge=1, le=5000)] = 300,
+) -> dict:
+    """Geometry (names, coordinates, end/centre points), constraints (type, value, parameter, status)
+    and the estimated degrees of freedom of a sketch. Use the names in catia_sketch_constrain."""
     _, part = s.part_doc()
     sk = s.find(part, sketch)
-    from ..core.session import iter_collection, type_name
-
-    items = [{"name": str(g.Name), "type": type_name(g)} for g in iter_collection(sk.GeometricElements)]
-    return {"sketch": str(sk.Name), "elements": items, "count": len(items)}
+    elements = []
+    for i, e in enumerate(iter_collection(sk.GeometricElements)):
+        if i >= limit:
+            break
+        elements.append(_element_info(s, e))
+    axis = sk.AbsoluteAxis
+    a = analyse(s, sk)
+    return {
+        "sketch": str(sk.Name),
+        "axes": {
+            "H": str(safe_get(safe_get(axis, "HorizontalReference"), "Name", "")),
+            "V": str(safe_get(safe_get(axis, "VerticalReference"), "Name", "")),
+            "O": str(safe_get(safe_get(axis, "Origin"), "Name", "")),
+        },
+        "elements": elements,
+        **a,
+    }

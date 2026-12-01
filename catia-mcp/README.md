@@ -91,13 +91,13 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | `CATIA_MCP_LOG_LEVEL` / `CATIA_MCP_LOG_FILE` | `INFO` / 无 | 日志输出到 stderr 和文件（stdout 留给 MCP 协议） |
 | `CATIA_MCP_OFFLINE` | `0` | 设为 `1` 时不连接 CATIA（用于测试、CI） |
 
-## 工具一览（共 64 个；默认 `write` 模式暴露 63 个）
+## 工具一览（共 67 个；默认 `write` 模式暴露 66 个）
 
 | 组 | 工具 |
 |---|---|
 | session | `catia_status` `catia_diagnose` `catia_get_tree` `catia_update` `catia_rename` `catia_delete` |
 | documents | `catia_new_part` `catia_new_product` `catia_open_document` `catia_list_documents` `catia_activate_document` `catia_save` `catia_save_as` `catia_close_document` |
-| sketch | `catia_create_sketch`（可一次性画完轮廓）`catia_sketch_add` `catia_sketch_info` |
+| sketch | `catia_create_sketch`（一次调用完成画图和约束）`catia_sketch_add` `catia_sketch_constrain` `catia_sketch_set_dimension` `catia_sketch_delete` `catia_sketch_info`（几何、约束、自由度） |
 | part | `catia_pad` `catia_pocket` `catia_shaft` `catia_groove` `catia_hole` `catia_fillet` `catia_chamfer` `catia_shell` `catia_mirror` `catia_rect_pattern` `catia_circ_pattern` `catia_new_body` `catia_set_in_work` `catia_boolean` |
 | gsd | `catia_gsd_point` `catia_gsd_line` `catia_gsd_plane_offset` `catia_gsd_plane_3points` `catia_gsd_spline` `catia_gsd_extrude` `catia_gsd_revolve` `catia_gsd_offset` `catia_gsd_join` `catia_gsd_fill` `catia_new_geometrical_set` |
 | assembly | `catia_list_components` `catia_add_components` `catia_add_new_part` `catia_set_position` `catia_add_constraint` |
@@ -120,6 +120,51 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | 后缀 `@Scope` | 在指定的实体或特征内搜索，例如 `edge@40,0,20@Body.2` |
 
 在容差内没有命中，或者命中了多个，都会明确报错并附上最近距离，不会悄悄选错几何。
+
+## 草图约束
+
+`catia_create_sketch` / `catia_sketch_add` 可以在**同一次调用**里画几何、加约束。给元素一个 `id`，约束就可以引用它和它的组成部分：
+
+| 引用 | 含义 |
+|---|---|
+| `H` / `V` / `O` | 草图的绝对 H 轴、V 轴、原点 |
+| `l`、`l.start`、`l.end` | 直线及其端点 |
+| `c`、`c.center` | 圆及其圆心；圆弧还有 `.start` / `.end` |
+| `r.bottom` / `r.right` / `r.top` / `r.left`，`r.p1`…`r.p4` | 矩形的四条边和四个角点（p1 为左下角，逆时针编号） |
+| `p.seg1…`、`p.p1…` | 折线的各段和各顶点 |
+| `Line.3`、`Circle.2.center` | 草图中已有元素的 CATIA 名字（见 `catia_sketch_info`） |
+
+约束类型：
+
+- **几何约束**：`coincident`（点-点或点-线）、`horizontal`、`vertical`、`parallel`、`perpendicular`、`tangent`、`concentric`、`symmetric`（a, b, 对称轴）、`midpoint`（点, 线）、`fix`
+- **尺寸约束**（需要 `value`）：`distance`、`length`、`radius`、`diameter`（mm），`angle`（度）；`driven: true` 表示参考尺寸
+- 给约束起名（`name`），之后可以用 `catia_sketch_set_dimension` 修改，或在公式里引用它的参数
+
+各工具的行为：
+
+- **矩形**默认自带水平和垂直约束（与 CATIA 的矩形命令一致），不要再重复添加。
+- **校验在先**：元素数量、是否需要数值、数值范围、重复 id 等问题在调用 CATIA 之前就会报错。
+- **全部成功或全部撤销**：任一约束创建失败，或加完约束后零件更新失败，本次调用创建的约束（在 `create_sketch` 中是整个草图）都会被撤销，并指出是第几个约束出错。
+- **自由度报告**：返回 `dof_estimate`，0 表示完全约束，>0 表示约束不足，<0 表示可能有冗余；同时返回 CATIA 判定为未满足的约束（`problem_constraints`）。
+
+完全约束、并且始终居中的 80×50 矩形：
+
+```json
+{
+  "support": "xy", "name": "PlateSketch",
+  "elements": [
+    {"type": "rectangle", "id": "r", "x": 0, "y": 0, "width": 80, "height": 50, "centered": true},
+    {"type": "line", "id": "diag", "x1": -40, "y1": -25, "x2": 40, "y2": 25, "construction": true}
+  ],
+  "constraints": [
+    {"type": "length", "elements": ["r.bottom"], "value": 80, "name": "Width"},
+    {"type": "length", "elements": ["r.left"], "value": 50, "name": "Height"},
+    {"type": "midpoint", "elements": ["O", "diag"]}
+  ]
+}
+```
+
+返回结果里有 `dof_estimate: 0`、`constraint_state: "fully constrained"`，以及 id 到 CATIA 名称的映射。之后执行 `catia_sketch_set_dimension(sketch="PlateSketch", constraint="Width", value=100)`，矩形会保持居中变宽，基于它的凸台也会随之更新。
 
 ## 典型工作流
 
@@ -156,7 +201,8 @@ catia-mcp-run examples\bracket_plan.json             :: 执行；有失败步骤
 - 只能在 Windows 本机运行（COM），必须有真实的 CATIA 和许可。
 - 工程图只有基础视图生成（实验性），尚未支持尺寸标注。
 - 装配约束要求引用元素有名字（平面、轴、点或发布元素），暂不支持直接引用 BRep 面。
-- 草图暂不添加几何约束和尺寸约束（尺寸由坐标和特征参数决定）。
+- 草图约束暂不支持"等长"（等价尺寸）：可以用 `catia_create_formula` 让一个尺寸参数等于另一个。
+- 草图自由度是根据几何与约束**估算**的（CATIA V5 自动化不提供求解器状态），冗余约束要看 CATIA 返回的约束状态。
 - 多截面曲面和扫掠未封装（在 R2022 上已知不稳定），需要时可以用 `catia_run_vbscript`。
 - `Measurable` 的单位换算系数和枚举值按 V5 Automation 文档设置，必须用冒烟测试在目标版本上确认。
 

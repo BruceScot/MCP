@@ -29,6 +29,7 @@ tools/*.py ── 业务工具；core/features.py 统一负责命名、更新、
 | `src/catia_mcp/core/com.py` | HRESULT 分类、`RetryPolicy`、`ComProxy`、`Apartment` |
 | `src/catia_mcp/core/session.py` | 连接（后期绑定）、文档与对象工具方法、VBScript 桥、临时几何 |
 | `src/catia_mcp/core/refs.py` | 几何引用 token 解析与解析到 Reference |
+| `src/catia_mcp/core/sketcher.py` | 草图引擎：带 id 的几何绘制（共享端点）、草图元素引用、几何和尺寸约束（全部成功或全部撤销）、自由度估算 |
 | `src/catia_mcp/core/features.py` | `FeatureBuilder`：创建特征的事务式封装 |
 | `src/catia_mcp/core/enums.py` | 所有 CATIA 枚举常量集中定义 |
 | `src/catia_mcp/tools/` | 各工作台工具 |

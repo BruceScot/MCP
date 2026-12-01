@@ -13,26 +13,37 @@
         "name": "PlateProfile",
         "elements": [
           {
-            "type": "polyline",
-            "points": [
-              [
-                0,
-                0
-              ],
-              [
-                120,
-                0
-              ],
-              [
-                120,
-                80
-              ],
-              [
-                0,
-                80
-              ]
+            "type": "rectangle",
+            "id": "r",
+            "x": 0,
+            "y": 0,
+            "width": 120,
+            "height": 80
+          }
+        ],
+        "constraints": [
+          {
+            "type": "coincident",
+            "elements": [
+              "r.p1",
+              "O"
+            ]
+          },
+          {
+            "type": "length",
+            "elements": [
+              "r.bottom"
             ],
-            "closed": true
+            "value": 120,
+            "name": "PlateLength"
+          },
+          {
+            "type": "length",
+            "elements": [
+              "r.left"
+            ],
+            "value": 80,
+            "name": "PlateWidth"
           }
         ]
       }

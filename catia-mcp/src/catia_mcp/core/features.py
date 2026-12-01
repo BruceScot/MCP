@@ -71,9 +71,11 @@ class FeatureBuilder:
             return False
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        if exc is None or isinstance(exc, FeatureError):
+        if exc is None:
             return False
-        removed = self._remove()
+        removed = self._remove()  # idempotent: commit() may already have removed it
+        if isinstance(exc, FeatureError):
+            return False
         tail = " The partial feature was removed." if removed else ""
         if isinstance(exc, CatiaMcpError):
             raise FeatureError(f"{self.label} failed: {exc}{tail}", hint=exc.hint) from exc

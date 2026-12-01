@@ -80,6 +80,7 @@ class Reference:
         self.point = point  # for topology: a representative point
         self.length = length
         self.Name = getattr(target, "Name", kind)
+        self.DisplayName = f"Part1\\{self.Name}"
 
 
 # ---------------------------------------------------------------- sketches
@@ -90,6 +91,7 @@ class Geom(Obj):
         self.Construction = False
         self.StartPoint = None
         self.EndPoint = None
+        self.CenterPoint = None
 
 
 class Factory2D:
@@ -97,6 +99,7 @@ class Factory2D:
         self.sk = sketch
 
     def _add(self, g):
+        g.Parent = self.sk.GeometricElements
         self.sk.GeometricElements._add(g)
         return g
 
@@ -113,18 +116,66 @@ class Factory2D:
     def CreateClosedCircle(self, cx, cy, r):
         g = Geom("Circle", "Circle2D")
         g.circle = (cx, cy, r)
+        g.Radius = r
         return self._add(g)
 
     def CreateCircle(self, cx, cy, r, a0, a1):
         g = Geom("Circle", "Circle2D")
         g.arc = (cx, cy, r, a0, a1)
+        g.Radius = r
         return self._add(g)
 
 
 class Axis2D:
     def __init__(self):
-        self.HorizontalReference = Geom("AbsH", "Line2D")
-        self.VerticalReference = Geom("AbsV", "Line2D")
+        self.HorizontalReference = Geom("HDirection", "Line2D")
+        self.VerticalReference = Geom("VDirection", "Line2D")
+        self.Origin = Geom("Origin", "Point2D")
+
+
+class SkConstraint(Obj):
+    _type_name = "Constraint"
+
+    def __init__(self, coll, ctype, refs):
+        base = {5: "Length", 1: "Offset", 14: "Radius", 6: "Angle"}.get(ctype, "Constraint")
+        super().__init__(base, coll)
+        self.Type = ctype
+        self.refs = refs
+        self.Mode = 0
+        self.Status = 0
+        if ctype in (1, 5, 6, 14):
+            self.Dimension = Dim(0.0)
+            self.Dimension.Name = f"Part1\\PartBody\\{coll.Parent.Name}\\{self.Name}\\{base}"
+        else:
+            self.Dimension = None
+
+    def GetConstraintElement(self, i):
+        if i > len(self.refs):
+            raise ComErr(E_FAIL, "index")
+        return self.refs[i - 1]
+
+
+class SkConstraints(Coll):
+    fail_types: set = set()
+
+    def _new(self, ctype, refs):
+        if ctype in self.fail_types:
+            raise ComErr(E_FAIL, "Method failed", "invalid constraint for these elements")
+        if self.Parent.editing is False:
+            raise ComErr(E_FAIL, "sketch not in edition")
+        return self._add(SkConstraint(self, ctype, refs))
+
+    def AddMonoEltCst(self, t, r):
+        return self._new(t, [r])
+
+    def AddBiEltCst(self, t, a, b):
+        return self._new(t, [a, b])
+
+    def AddTriEltCst(self, t, a, b, c):
+        return self._new(t, [a, b, c])
+
+    def Remove(self, key):
+        self._remove(self.Item(key))
 
 
 class SketchColl(Coll):
@@ -139,6 +190,7 @@ class Sketch(Obj):
         super().__init__("Sketch", parent)
         self.support = support
         self.GeometricElements = Coll(self)
+        self.Constraints = SkConstraints(self)
         self.AbsoluteAxis = Axis2D()
         self.editing = False
 
@@ -471,6 +523,8 @@ class SystemService:
             r = args[0].ref
             x, y, z = r.point
             return (x - 1, y, z, x, y, z, x + 1, y, z)
+        if "GetCoordinates" in code:
+            return tuple(args[0].xy)
         if "GetCOG" in code:
             return (0.0, 0.0, 0.0)
         raise ComErr(E_FAIL, "unsupported script")

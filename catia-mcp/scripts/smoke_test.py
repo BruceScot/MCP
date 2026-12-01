@@ -9,6 +9,7 @@ checks results that have an exact expected value:
   * through hole d10                 -> -1 570.796 mm3
   * edge list + fillet by edge token -> proximity tokens resolve on this release
   * offset plane, parameter edit, formula, STEP export, screenshot
+  * fully constrained sketch (DOF 0), sketch dimension driving a pad, constraint rollback
 
 Prints one line per check and writes report.json next to the exported files.
 Exit code 0 only if every check passed. CATIA must be running (or startable).
@@ -134,6 +135,54 @@ def main() -> int:
             return r["value"].startswith("6"), r
 
         check("user parameter + formula", formula)
+
+        def constrained_sketch():
+            r = t(
+                "catia_create_sketch",
+                support="xy",
+                name="ConstrainedSketch",
+                elements=[{"type": "rectangle", "id": "r", "x": 100, "y": 5, "width": 20, "height": 10}],
+                constraints=[
+                    {"type": "length", "elements": ["r.bottom"], "value": 20, "name": "SkW"},
+                    {"type": "length", "elements": ["r.left"], "value": 10, "name": "SkH"},
+                    {"type": "distance", "elements": ["r.p1", "V"], "value": 100},
+                    {"type": "distance", "elements": ["r.p1", "H"], "value": 5},
+                ],
+            )
+            info = t("catia_sketch_info", sketch="ConstrainedSketch")
+            ok = r["dof_estimate"] == 0 and not info.get("problem_constraints")
+            return ok, {
+                "dof_estimate": r["dof_estimate"],
+                "note": r.get("dof_note"),
+                "constraints": info["constraints"],
+            }
+
+        check("fully constrained sketch (DOF 0, statuses OK)", constrained_sketch)
+
+        def drive_dimension():
+            p = t("catia_pad", sketch="ConstrainedSketch", length=5, name="SidePad")
+            v0 = t("catia_measure_body")["volume_mm3"]
+            t("catia_sketch_set_dimension", sketch="ConstrainedSketch", constraint="SkW", value=30)
+            v1 = t("catia_measure_body")["volume_mm3"]
+            ok = close_enough(p["volume_mm3"]["delta"], 1000, 1e-2) and close_enough(v1 - v0, 500, 1e-2)
+            return ok, f"pad delta {p['volume_mm3']['delta']} (exp 1000), width 20->30 delta {v1 - v0} (exp 500)"
+
+        check("sketch dimension drives the pad", drive_dimension)
+
+        def over_constrained():
+            before = t("catia_sketch_info", sketch="ConstrainedSketch")["constraints"]
+            try:
+                t(
+                    "catia_sketch_constrain",
+                    sketch="ConstrainedSketch",
+                    constraints=[{"type": "length", "elements": ["SkW"], "value": 1}],
+                )
+            except Exception as exc:  # noqa: BLE001 - expected: SkW is a constraint, not a line
+                after = t("catia_sketch_info", sketch="ConstrainedSketch")["constraints"]
+                return len(after) == len(before), f"refused as expected: {str(exc)[:120]}"
+            return False, "a constraint on a constraint name was accepted"
+
+        check("bad constraint is refused and rolled back", over_constrained)
         check(
             "STEP export",
             lambda: (lambda r: (r["ok"], r))(t("catia_export", path=str(out / "smoke.stp"), overwrite=True)),
