@@ -12,3 +12,4 @@ data/
 *.db-wal
 *.db-shm
 .env
+kbe-platform/web/dist/

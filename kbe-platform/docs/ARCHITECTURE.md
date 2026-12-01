@@ -1,0 +1,129 @@
+# KBE 智能开发平台：架构说明
+
+## 1. 目标与边界
+
+设计师把 KBE 工具需求提交给平台，平台借助公司自建大模型（只用 RAG 和 MCP，不训练）完成以下流程：
+
+**需求规格 → 实现方案 → 代码生成 → 静态检查 → 在设计师本机 CATIA 中自动运行和验证 → 自动修复 → 人工评审 → 发布到工具库**
+
+第一期只覆盖 VBA / CATScript（基于 Automation）。CAA 和 Teamcenter 的接入点已经预留，暂不实现。
+
+## 2. 部署拓扑
+
+```
+设计师电脑（Windows）                       平台服务器（Windows Server）                    模型服务（GPU）
+┌──────────────────────────┐   wss 出站    ┌───────────────────────────────────┐  HTTP   ┌──────────────────┐
+│ CATIA V5R34（用户手动启动）│◄─COM─┐       │ Caddy / IIS ARR（HTTPS、WebSocket）│        │ LLM（OpenAI 兼容）│
+│ KBE Bridge ──────────────┼───────┼──────►│ kbe-server（单进程）               │──────►│ Embedding / Rerank│
+│   └ catia-mcp（stdio）────┼───────┘       │  ├ REST API + Web 前端             │        └──────────────────┘
+│ 浏览器（平台 Web）          │               │  ├ 工作流引擎（状态机，存数据库）    │
+└──────────────────────────┘               │  ├ 节点网关（Bridge 连接、MCP 隧道） │
+                                           │  ├ 知识库服务（混合检索）           │
+                                           │  └ 静态检查器 / 运行时组装           │
+                                           │ PostgreSQL 16 + pgvector          │
+                                           └───────────────────────────────────┘
+```
+
+**为什么用 Bridge 主动连接服务器**：CATIA 和许可证在设计师电脑上。服务器不能直接访问用户电脑（防火墙、IP 会变、安全审批都是问题），所以由 Bridge 主动建立 WebSocket 出站连接，服务器把 MCP JSON-RPC 消息通过这条连接转发给本机以 stdio 方式运行的 catia-mcp。这样 catia-mcp 不需要做任何修改，用户电脑也不需要开放任何端口。
+
+## 3. 代码结构
+
+| 目录 | 语言 | 作用 |
+|---|---|---|
+| `catia-mcp/` | Python | CATIA MCP 服务器（已有）。本期新增了 `macro` 安全级别和 `catia_run_macro` 工具 |
+| `kbe-platform/server/` | Python 3.11+ / FastAPI | 平台后台。采用模块化单体结构，各模块边界清晰，以后可以拆分 |
+| `kbe-platform/bridge/` | Python | 本地桥接程序，另带一个 CATIA 模拟器（用于演示和测试） |
+| `kbe-platform/web/` | TypeScript / React / Ant Design | 平台前端，Monaco 编辑器打包在本地，不依赖 CDN |
+| `kbe-platform/eval/` | Python | 回归评测 |
+| `kbe-platform/deploy/windows/` | PowerShell / XML | Windows 部署（WinSW、Caddy） |
+
+后台模块：
+
+| 模块 | 职责 |
+|---|---|
+| `llm/` | 模型网关（OpenAI 兼容接口）、**模型能力档案**（small / medium / large 或自定义 JSON）、结构化输出（json_schema / guided_json / prompt）及校验失败重试、Fake 模型 |
+| `kb/` | 知识库：文档切分、向量化、混合检索（关键词 + 向量 + RRF 融合 + 可选重排 + API 标识符精确加权）、CATIA API 表、类型库导出 |
+| `codecheck/` | VBA/CATScript 词法分析与静态检查、API 模型（继承关系、COM 后期绑定的向下查找）、运行时与函数库组装、交付物生成 |
+| `nodes/` | Bridge 连接管理、MCP 客户端（基于隧道）、文件下发、用户确认 |
+| `workflow/` | 各阶段处理、状态机引擎、人工动作、测试断言验证 |
+| `prompts/` | Prompt 模板（Markdown）。可以用 `KBE_PROMPT_DIR` 覆盖，调优时不需要发版 |
+| `api/` | REST API 和 WebSocket |
+| `mcp_servers/` | 把知识库和代码检查能力以 MCP 形式对外提供（kb-mcp、code-mcp） |
+
+## 4. 工作流
+
+```
+spec ──► spec_review(人工) ──► plan ──► generate ──► check ──► testspec ──► execute ──► review(人工) ──► publish ──► done
+  ▲            │驳回                                    │  ▲                     │                │驳回
+  └────────────┘                                        ▼  │                     ▼                ▼
+                                                      repair ◄───────────────────┴────────────────┘
+                                                (超过 KBE_MAX_REPAIR_ROUNDS → needs_human)
+```
+
+- **状态**：`queued`、`running`、`waiting_human`、`waiting_node`（等待用户电脑上线或空闲）、`needs_human`、`failed`、`done`、`cancelled`。
+- **持久化**：任务状态和上下文（规格、方案、测试规格、最近一次失败）保存在 `tasks` 表中。服务重启后，处于 `running` 状态的任务会自动回到队列。
+- **领取任务**：工作线程用带条件的 UPDATE 语句领取 `queued` 任务，多个工作线程或多个进程同时运行也是安全的。
+- **为什么不用 LangGraph 这类框架**：状态只存在业务数据库这一个地方，界面能直接显示；人工审批本身就是一种状态；在 Windows 上原生运行；对中等能力的模型来说，每一步做什么都是固定的。将来如果需要更复杂的编排，可以把 `workflow/stages.py` 中的阶段函数原样迁移过去。
+
+### 执行阶段（execute）的具体步骤
+
+1. 选择任务所属用户的在线节点，并独占这台机器的 CATIA（`conn.lock`，因为 COM 是单线程的）。
+2. 弹窗请求用户确认（Bridge 的 `consent` 配置项：ask / auto / deny）。
+3. 下发组装好的宏到 `workdir/kbe_runs/task{N}_v{M}_{时间戳}/kbe_test.CATScript`。宏由用户代码、KBE 运行时和函数库组成，文件编码由 `KBE_MACRO_ENCODING` 决定。
+4. 调用 `catia_batch` 新建测试零件，并准备测试前提。
+5. 调用 `catia_run_macro`，入口为 `KBE_TestMain(logPath, "k=v;k=v")`。宏把 STEP、RESULT、ERROR、END OK 等记录写入日志。
+6. 根据日志和 `catia_get_tree`、`catia_list_parameters`、`catia_update`、`catia_measure_body` 的返回结果逐条判断断言。
+7. 把测试零件另存到运行目录，然后关闭。**不会动用户已经打开的文档。**
+
+## 5. 为中等能力模型做的设计
+
+| 手段 | 位置 |
+|---|---|
+| 一步只做一件事，每一步的上下文都很短 | `workflow/stages.py` |
+| 结构化输出 + Schema 校验 + 把错误反馈给模型重试 | `llm/gateway.py: structured` |
+| 用户代码只需要写 `KBEMain`，入口、日志、参数读取、错误定位都由运行时负责 | `assets/kbe_runtime.bas` |
+| KBE 函数库：常用操作封装成少量高层函数，减少模型直接调用 COM 的机会 | `assets/kbe_lib.bas/.json` |
+| 静态检查拦截编造的 API、参数个数错误、缺少 Set、只读属性赋值、块结构错误、危险调用 | `codecheck/checker.py` |
+| 修复时，把检查器指出的成员和相近 API 精确注入 Prompt | `stages.py: _members_in_issues` |
+| 按模型档案控制上下文预算、检索条数、工具数量和重试次数 | `llm/profiles.py` |
+| 从 R34 类型库导出的 API 作为权威依据（`complete: true` 时 API 问题按错误处理） | `kb/typelib_export.py` |
+
+模型能力提升后，把 `KBE_LLM_PROFILE` 改为 `large` 或自定义 JSON 即可，不需要改代码。
+
+## 6. 不训练也能持续优化
+
+1. **案例沉淀**：发布时，需求、规格和代码自动写入 `case` 知识，后续生成代码时会检索到。
+2. **修复经验**：每一轮自动修复的“错误 → 原因与修复方法”写入 `errorfix` 知识，修复阶段会检索。
+3. **知识治理**：自动沉淀的知识在知识库页面可以停用或删除，防止错误经验扩散。
+4. **完整追踪**：每次 LLM 调用、检索、工具调用、检查都记录为 `trace_events`，包括输入、输出、耗时和 token 数。
+5. **回归评测**：`eval/run_eval.py` 对固定需求集跑完整流程，用来比较修改 Prompt、模型档案或知识库前后的效果。
+
+## 7. 安全
+
+- Bridge 令牌只在数据库中保存哈希值，可以随时吊销。每个节点只执行其所属用户的任务。
+- catia-mcp 在 Bridge 中以 `macro` 级别运行：可以建模和运行工作目录内的宏，但不能执行任意 VBScript、覆盖文件或丢弃未保存的修改。
+- 所有文件操作都限制在 Bridge 的工作目录内。
+- 静态检查禁止 Shell、Kill、RmDir、SendKeys、Stop、End、WScript.Shell、HTTP 对象、删除文件，以及 MsgBox / InputBox（它们会阻塞自动测试）。
+- 每次测试运行前，都会弹窗征得用户同意（默认设置）。
+- **第一期认证方式**：通过 `X-KBE-User` 请求头传递用户名（开发模式）。上线前需要对接 SSO（见第 9 节）。
+
+## 8. 扩展点
+
+| 扩展 | 做法 |
+|---|---|
+| 新的 MCP 能力（如 PLM） | 在用户电脑或服务器端增加 MCP Server；在 `nodes/` 中增加连接方式，或由服务器直接以 stdio / HTTP 连接 |
+| **Teamcenter 2412** | 用 C# / .NET 8 结合 TC SOA .NET 客户端和 MCP C# SDK 开发 `teamcenter-mcp`，部署在 TC 所在的 Windows 服务器上。平台通过 MCP 客户端调用它：查询零件、获取数据集、回写发布物。工作流中增加的阶段（如“从 TC 获取测试模型”“把工具发布到 TC”）只是新的阶段函数 |
+| CAA | 增加 `language=caa`：生成器使用 CAA 工程模板，在编译机上部署 `caa-build-mcp`（mkmk），执行阶段改为“编译 → 部署到用户电脑 → 运行” |
+| .NET / Python Automation | 在服务器上编译 .NET 程序，通过 Bridge 下发 exe 并运行；Python 版可以基于 pycatia |
+| 新的断言类型 | 在 `workflow/schemas.py` 中扩展 `AssertionType`，在 `workflow/verify.py` 中实现判断逻辑 |
+| SSO | `api/deps.py: current_user` 增加 OIDC 模式（校验 ADFS 或公司 IdP 的 JWT），各路由不需要修改 |
+| 横向扩展 | 业务 API 可以部署多实例；Bridge 连接和执行阶段需要粘性路由（按节点分片），或者增加跨进程消息通道（PostgreSQL LISTEN/NOTIFY） |
+
+## 9. 已知限制与后续工作
+
+- **认证**：目前是开发模式，需要对接 SSO 和角色权限（设计师、评审人、管理员）。
+- **数据库迁移**：目前用 `create_all` 建表。正式上线前需要引入 Alembic。
+- **SQLite 只用于开发**。生产环境使用 PostgreSQL + pgvector。
+- **API 库**：内置的是一个手写的不完整样例（75 个接口），必须在现场用 `kbe-admin export-typelib` 导出 R34 类型库后替换。
+- 第 [M0 现场验证清单](M0_POC.md) 中的事项需要在真实的 CATIA R34 上确认，特别是 CATScript 的编码和 `On Error` 的语义。
+- 设计助手要求模型支持原生工具调用（`native_tools`）。不支持的模型目前不能使用助手，但不影响主流程。

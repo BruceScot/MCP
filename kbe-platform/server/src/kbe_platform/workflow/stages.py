@@ -306,7 +306,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         ts.setup.insert(0, SetupStep(tool="catia_new_part"))
     if not any(a.type == "macro_ok" for a in ts.assertions):
         ts.assertions.insert(0, Assertion(type="macro_ok"))
-    ctx.update(test_spec=ts.model_dump())
+    ctx.update(test_spec=ts.model_dump(exclude_none=True))
     return Transition("execute", "queued")
 
 

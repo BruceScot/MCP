@@ -1,0 +1,20 @@
+<!-- WinSW 服务定义：把 WinSW-x64.exe 复制为 kbe-server.exe，与本文件放在同一目录 -->
+<service>
+  <id>kbe-server</id>
+  <name>KBE Platform Server</name>
+  <description>KBE AI platform (FastAPI + workflow engine + bridge hub)</description>
+  <executable>D:\KBE\venv\Scripts\kbe-server.exe</executable>
+  <!-- 只监听本机，由 IIS ARR / Caddy 对外提供 HTTPS 和 WebSocket -->
+  <arguments>--host 127.0.0.1 --port 8080 --log-level info</arguments>
+  <workingdirectory>D:\KBE\server</workingdirectory>
+  <log mode="roll-by-size">
+    <sizeThreshold>20480</sizeThreshold>
+    <keepFiles>10</keepFiles>
+  </log>
+  <logpath>D:\KBE\logs</logpath>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <depend>postgresql-x64-16</depend>
+</service>

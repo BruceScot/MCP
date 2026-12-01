@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/monaco.ts","./src/vite-env.d.ts","./src/pages/Assistant.tsx","./src/pages/Knowledge.tsx","./src/pages/NewRequirement.tsx","./src/pages/Nodes.tsx","./src/pages/Releases.tsx","./src/pages/Requirements.tsx","./src/pages/System.tsx","./src/pages/Task.tsx"],"version":"5.6.3"}

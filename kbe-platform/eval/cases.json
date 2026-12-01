@@ -1,0 +1,20 @@
+[
+  {
+    "id": "points-row",
+    "title": "批量创建坐标点",
+    "description": "在当前零件中，按输入的数量和间距沿 X 方向创建一排点，放在几何集 KBE_Points 中，点命名为 KBE_P1、KBE_P2…\n输入：数量 Count（默认 5），间距 Spacing（默认 10mm）。完成后更新零件。",
+    "expect_stage": "review"
+  },
+  {
+    "id": "param-sync",
+    "title": "参数批量设置",
+    "description": "在当前零件中创建或更新长度参数 Length=120mm、Width=80mm、Thickness=2mm，并输出参数个数。",
+    "expect_stage": "review"
+  },
+  {
+    "id": "geoset-report",
+    "title": "几何集统计",
+    "description": "统计当前零件每个顶层几何集中的元素数量，通过 KBE_Result 输出“几何集名=数量”，并输出几何集总数。",
+    "expect_stage": "review"
+  }
+]
