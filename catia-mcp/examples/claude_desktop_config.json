@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "catia": {
+      "command": "C:\\path\\to\\MCP\\catia-mcp\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "catia_mcp"],
+      "env": {
+        "CATIA_MCP_SAFETY": "write",
+        "CATIA_MCP_WORKDIR": "D:\\CATIA_Work",
+        "CATIA_MCP_TOOLSETS": "all",
+        "CATIA_MCP_LOG_FILE": "D:\\CATIA_Work\\catia-mcp.log"
+      }
+    }
+  }
+}

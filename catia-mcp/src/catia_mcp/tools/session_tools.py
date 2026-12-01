@@ -1,0 +1,277 @@
+"""Connection, diagnostics, tree inspection and generic object operations."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from pydantic import Field
+
+from ..core import enums
+from ..core.com import describe_exception
+from ..core.errors import DocumentError
+from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get, type_name
+from ..registry import tool
+from ._types import DocName
+
+
+def _doc_summary(s: Session, doc: Any) -> dict[str, Any]:
+    return {
+        "name": str(doc.Name),
+        "kind": s.doc_kind(doc),
+        "path": str(safe_get(doc, "FullName", "")),
+        "saved": bool(safe_get(doc, "Saved", True)),
+    }
+
+
+@tool("session", tier="read")
+def catia_status(s: Session) -> dict:
+    """Connect to CATIA (if needed) and report its release, open documents and server settings.
+
+    Call this first. 'label' is the CATIA release, e.g. V5R34 (V5-6R2024).
+    """
+    docs = [_doc_summary(s, d) for d in iter_collection(s.app.Documents)]
+    active = None
+    if docs:
+        try:
+            active = str(s.app.ActiveDocument.Name)
+        except Exception:  # noqa: BLE001
+            active = None
+    return {
+        "connected": True,
+        "catia": s.version(),
+        "documents": docs,
+        "active_document": active,
+        "server": {
+            "safety": s.cfg.safety,
+            "toolsets": list(s.cfg.toolsets),
+            "workdir": str(s.cfg.workdir) if s.cfg.workdir else None,
+            "busy_retries_so_far": s.policy.busy_retries,
+        },
+    }
+
+
+_PROBES = {
+    "ShapeFactory": [
+        "AddNewPad",
+        "AddNewPocket",
+        "AddNewShaft",
+        "AddNewGroove",
+        "AddNewHoleFromPoint",
+        "AddNewSolidEdgeFilletWithConstantRadius",
+        "AddNewChamfer",
+        "AddNewShell",
+        "AddNewRectPattern",
+        "AddNewCircPattern",
+        "AddNewMirror",
+        "AddNewAdd",
+        "AddNewRemove",
+        "AddNewIntersect",
+    ],
+    "HybridShapeFactory": [
+        "AddNewPointCoord",
+        "AddNewLinePtPt",
+        "AddNewPlaneOffset",
+        "AddNewPlane3Points",
+        "AddNewExtrude",
+        "AddNewRevol",
+        "AddNewOffset",
+        "AddNewJoin",
+        "AddNewSpline",
+        "AddNewFill",
+        "AddNewDirectionByCoord",
+    ],
+}
+
+
+@tool("session", tier="read")
+def catia_diagnose(s: Session) -> dict:
+    """Probe what this CATIA installation's automation exposes.
+
+    Checks the release, VBScript evaluation (used for measurements), the SPA
+    workbench and, when a CATPart is active, which factory methods exist. Run it
+    once on a new CATIA release (e.g. R34) and keep the output.
+    """
+    out: dict[str, Any] = {"catia": s.version(), "checks": {}}
+    checks = out["checks"]
+    try:
+        checks["vbscript_evaluate"] = s.vbs("Function CATMain()\nCATMain = 6 * 7\nEnd Function") == 42
+    except Exception as exc:  # noqa: BLE001
+        checks["vbscript_evaluate"] = f"FAILED: {describe_exception(exc)}"
+    try:
+        doc = s.active_document()
+    except DocumentError:
+        checks["note"] = "Open or create a CATPart to probe factory methods and SPA measurement."
+        return out
+    try:
+        s.spa(doc)
+        checks["spa_workbench"] = True
+    except Exception as exc:  # noqa: BLE001
+        checks["spa_workbench"] = f"FAILED: {describe_exception(exc)}"
+    if s.doc_kind(doc) == "part":
+        part = doc.Part
+        for factory, methods in _PROBES.items():
+            f = getattr(part, factory)
+            missing = []
+            for m in methods:
+                try:
+                    getattr(f, m)
+                except Exception:  # noqa: BLE001
+                    missing.append(m)
+            checks[factory] = "all present" if not missing else {"missing": missing}
+    return out
+
+
+def _part_tree(s: Session, part: Any, limit: int) -> dict[str, Any]:
+    count = 0
+    truncated = False
+
+    def take() -> bool:
+        nonlocal count, truncated
+        count += 1
+        if count > limit:
+            truncated = True
+            return False
+        return True
+
+    in_work = safe_get(part, "InWorkObject")
+    in_work_name = str(safe_get(in_work, "Name", "")) if in_work is not None else None
+
+    def hb_tree(hb: Any) -> dict[str, Any]:
+        node: dict[str, Any] = {"name": str(hb.Name), "elements": [], "sets": []}
+        for sh in iter_collection(hb.HybridShapes):
+            if take():
+                node["elements"].append({"name": str(sh.Name), "type": type_name(sh)})
+        for sub in iter_collection(hb.HybridBodies):
+            node["sets"].append(hb_tree(sub))
+        return node
+
+    bodies = []
+    for body in iter_collection(part.Bodies):
+        b: dict[str, Any] = {"name": str(body.Name), "sketches": [], "features": []}
+        for sk in iter_collection(body.Sketches):
+            if take():
+                b["sketches"].append(str(sk.Name))
+        for sh in iter_collection(body.Shapes):
+            if take():
+                b["features"].append({"name": str(sh.Name), "type": type_name(sh)})
+        bodies.append(b)
+    sets = [hb_tree(hb) for hb in iter_collection(part.HybridBodies) if str(hb.Name) != TMP_SET_NAME]
+    tree = {
+        "part": str(part.Name),
+        "main_body": str(part.MainBody.Name),
+        "in_work_object": in_work_name,
+        "bodies": bodies,
+        "geometrical_sets": sets,
+    }
+    if truncated:
+        tree["truncated"] = f"stopped after {limit} items; raise max_items"
+    return tree
+
+
+def _product_tree(product: Any, depth: int) -> dict[str, Any]:
+    node: dict[str, Any] = {
+        "instance": str(product.Name),
+        "part_number": str(safe_get(product, "PartNumber", "")),
+    }
+    if depth > 0:
+        children = [_product_tree(c, depth - 1) for c in iter_collection(product.Products)]
+        if children:
+            node["children"] = children
+    return node
+
+
+@tool("session", tier="read")
+def catia_get_tree(
+    s: Session,
+    document: DocName = None,
+    max_items: Annotated[int, Field(ge=1, le=5000)] = 500,
+    depth: Annotated[int, Field(ge=0, le=10, description="Product depth (assemblies only).")] = 3,
+) -> dict:
+    """Specification tree of a part (bodies, sketches, features, geometrical sets) or product (components)."""
+    doc = s.find_document(document) if document else s.active_document()
+    kind = s.doc_kind(doc)
+    if kind == "part":
+        return {"document": str(doc.Name), "kind": kind, "tree": _part_tree(s, doc.Part, max_items)}
+    if kind == "product":
+        return {"document": str(doc.Name), "kind": kind, "tree": _product_tree(doc.Product, depth)}
+    if kind == "drawing":
+        sheets = []
+        for sh in iter_collection(doc.Sheets):
+            sheets.append({"sheet": str(sh.Name), "views": [str(v.Name) for v in iter_collection(sh.Views)]})
+        return {"document": str(doc.Name), "kind": kind, "sheets": sheets}
+    return {"document": str(doc.Name), "kind": kind}
+
+
+@tool("session", tier="write")
+def catia_update(s: Session, document: DocName = None) -> dict:
+    """Update (rebuild) the active part or product and report whether it succeeded."""
+    doc = s.find_document(document) if document else s.active_document()
+    kind = s.doc_kind(doc)
+    target = doc.Part if kind == "part" else doc.Product if kind == "product" else None
+    if target is None:
+        raise DocumentError(f"{doc.Name} is a {kind}; only parts and products can be updated.")
+    try:
+        target.Update()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": describe_exception(exc)}
+    return {"ok": True}
+
+
+@tool("session", tier="write")
+def catia_rename(
+    s: Session,
+    name: Annotated[str, Field(description="Current tree name.")],
+    new_name: Annotated[str, Field(min_length=1)],
+) -> dict:
+    """Rename an object of the active part (feature, sketch, body, geometrical set...)."""
+    _, part = s.part_doc()
+    if s.name_taken(part, new_name):
+        raise DocumentError(f"{new_name!r} already exists.")
+    obj = s.find(part, name)
+    obj.Name = new_name
+    return {"ok": True, "name": str(obj.Name)}
+
+
+@tool("session", tier="write", destructive=True)
+def catia_delete(
+    s: Session,
+    names: Annotated[list[str], Field(min_length=1, description="Tree names to delete.")],
+) -> dict:
+    """Delete objects of the active part by tree name (children are deleted with them)."""
+    doc, part = s.part_doc()
+    objs = [s.find(part, n) for n in names]  # resolve all first: all-or-nothing on bad names
+    sel = doc.Selection
+    sel.Clear()
+    for o in objs:
+        sel.Add(o)
+    sel.Delete()
+    sel.Clear()
+    try:
+        part.Update()
+        updated = True
+    except Exception:  # noqa: BLE001
+        updated = False
+    return {"ok": True, "deleted": names, "part_updated": updated}
+
+
+@tool("script", tier="dangerous", destructive=True)
+def catia_run_vbscript(
+    s: Session,
+    code: Annotated[
+        str,
+        Field(
+            description="VBScript source defining 'Function CATMain()' (no parameters). "
+            "Its return value is returned. CATIA is the global application object."
+        ),
+    ],
+) -> dict:
+    """Escape hatch: run arbitrary VBScript inside CATIA (needs CATIA_MCP_SAFETY=dangerous).
+
+    Use only for automation that no dedicated tool covers.
+    """
+    result = s.app.SystemService.Evaluate(code, enums.SCRIPT_VBSCRIPT, "CATMain", [])
+    if isinstance(result, tuple):
+        result = list(result)
+    elif result is not None and not isinstance(result, (str, int, float, bool)):
+        result = repr(result)
+    return {"ok": True, "result": result}

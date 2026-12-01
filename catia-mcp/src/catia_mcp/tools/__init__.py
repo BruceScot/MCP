@@ -1,0 +1,15 @@
+"""Importing this package registers every tool in ``catia_mcp.registry.REGISTRY``."""
+
+from . import (  # noqa: F401
+    assembly,
+    batch,
+    documents,
+    drawing,
+    export_view,
+    gsd,
+    measure,
+    parameters,
+    part_design,
+    session_tools,
+    sketch,
+)

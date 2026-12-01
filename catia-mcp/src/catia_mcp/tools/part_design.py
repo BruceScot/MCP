@@ -1,0 +1,391 @@
+"""Part Design: sketch-based features, dress-up, patterns, bodies and booleans."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal, Optional
+
+from pydantic import Field
+
+from ..core import enums, refs
+from ..core.errors import ValidationError_
+from ..core.features import FeatureBuilder
+from ..core.session import Session
+from ..registry import tool
+from ._types import NewName, PositiveLength, Ref, RefList
+
+SketchName = Annotated[str, Field(description="Profile sketch name, e.g. 'Sketch.1'.")]
+LimitMode = Annotated[
+    Literal["dimension", "up_to_next", "up_to_last", "through_all", "up_to_plane", "up_to_surface"],
+    Field(description="First limit type. 'through_all' = up to last."),
+]
+UpTo = Annotated[Optional[str], Field(description="Limiting plane/face token for up_to_plane / up_to_surface.")]
+
+
+def _prism(
+    s: Session,
+    *,
+    kind: str,
+    sketch: str,
+    depth: float,
+    mode: str,
+    second_depth: float | None,
+    symmetric: bool,
+    reverse: bool,
+    up_to: str | None,
+    name: str | None,
+) -> dict:
+    doc, part = s.part_doc()
+    sk = s.find(part, sketch)
+    if mode in ("up_to_plane", "up_to_surface") and not up_to:
+        raise ValidationError_(f"mode={mode} needs 'up_to'.")
+    limit_ref = refs.resolve(s, doc, part, up_to) if up_to else None
+    expect = "add" if kind == "Pad" else "remove"
+    with FeatureBuilder(s, doc, part, label=kind, name=name, expect=expect) as fb:
+        sf = part.ShapeFactory
+        feat = fb.track(sf.AddNewPad(sk, depth) if kind == "Pad" else sf.AddNewPocket(sk, depth))
+        first = feat.FirstLimit
+        first.LimitMode = enums.LIMIT_MODES[mode]
+        if mode == "dimension":
+            first.Dimension.Value = depth
+        if limit_ref is not None:
+            first.LimitingElement = limit_ref
+        if symmetric:
+            feat.IsSymmetric = True
+        elif second_depth is not None:
+            feat.SecondLimit.Dimension.Value = second_depth
+        if reverse:
+            feat.DirectionOrientation = enums.PRISM_INVERSE
+        return fb.commit(sketch=sketch, mode=mode)
+
+
+@tool("part", tier="write")
+def catia_pad(
+    s: Session,
+    sketch: SketchName,
+    length: PositiveLength,
+    mode: LimitMode = "dimension",
+    second_length: Annotated[Optional[float], Field(description="Length on the other side (mm).")] = None,
+    symmetric: Annotated[bool, Field(description="Mirrored extent: 'length' on both sides.")] = False,
+    reverse: Annotated[bool, Field(description="Extrude in the opposite direction.")] = False,
+    up_to: UpTo = None,
+    name: NewName = None,
+) -> dict:
+    """Pad (extrude) a closed sketch profile. Reports the body volume change."""
+    return _prism(
+        s,
+        kind="Pad",
+        sketch=sketch,
+        depth=length,
+        mode=mode,
+        second_depth=second_length,
+        symmetric=symmetric,
+        reverse=reverse,
+        up_to=up_to,
+        name=name,
+    )
+
+
+@tool("part", tier="write")
+def catia_pocket(
+    s: Session,
+    sketch: SketchName,
+    depth: PositiveLength,
+    mode: LimitMode = "dimension",
+    second_depth: Annotated[Optional[float], Field(description="Depth on the other side (mm).")] = None,
+    symmetric: bool = False,
+    reverse: Annotated[bool, Field(description="Cut in the opposite direction.")] = False,
+    up_to: UpTo = None,
+    name: NewName = None,
+) -> dict:
+    """Pocket (cut) with a closed sketch profile. Reports the body volume change."""
+    return _prism(
+        s,
+        kind="Pocket",
+        sketch=sketch,
+        depth=depth,
+        mode=mode,
+        second_depth=second_depth,
+        symmetric=symmetric,
+        reverse=reverse,
+        up_to=up_to,
+        name=name,
+    )
+
+
+def _axis_ref(s: Session, doc: Any, part: Any, sk: Any, axis: str) -> Any:
+    a = axis.strip().upper()
+    if a in ("H", "V"):
+        abs_axis = sk.AbsoluteAxis
+        line = abs_axis.HorizontalReference if a == "H" else abs_axis.VerticalReference
+        return s.ref(part, line)
+    return refs.resolve(s, doc, part, axis)
+
+
+def _revolve(
+    s: Session, *, kind: str, sketch: str, axis: str, angle: float, second_angle: float, name: str | None
+) -> dict:
+    doc, part = s.part_doc()
+    sk = s.find(part, sketch)
+    axis_ref = _axis_ref(s, doc, part, sk, axis)
+    with FeatureBuilder(s, doc, part, label=kind, name=name, expect="add" if kind == "Shaft" else "remove") as fb:
+        sf = part.ShapeFactory
+        feat = fb.track(sf.AddNewShaft(sk) if kind == "Shaft" else sf.AddNewGroove(sk))
+        feat.RevoluteAxis = axis_ref
+        feat.FirstAngle.Value = angle
+        feat.SecondAngle.Value = second_angle
+        return fb.commit(sketch=sketch, axis=axis)
+
+
+AxisArg = Annotated[
+    str,
+    Field(description="Rotation axis: 'H' or 'V' (the sketch's own axes), or a line/edge token."),
+]
+
+
+@tool("part", tier="write")
+def catia_shaft(
+    s: Session,
+    sketch: SketchName,
+    axis: AxisArg = "V",
+    angle: Annotated[float, Field(gt=0, le=360)] = 360.0,
+    second_angle: Annotated[float, Field(ge=0, le=360)] = 0.0,
+    name: NewName = None,
+) -> dict:
+    """Shaft (revolve a profile into a solid) around an axis in the sketch plane."""
+    return _revolve(s, kind="Shaft", sketch=sketch, axis=axis, angle=angle, second_angle=second_angle, name=name)
+
+
+@tool("part", tier="write")
+def catia_groove(
+    s: Session,
+    sketch: SketchName,
+    axis: AxisArg = "V",
+    angle: Annotated[float, Field(gt=0, le=360)] = 360.0,
+    second_angle: Annotated[float, Field(ge=0, le=360)] = 0.0,
+    name: NewName = None,
+) -> dict:
+    """Groove (revolved cut) around an axis in the sketch plane."""
+    return _revolve(s, kind="Groove", sketch=sketch, axis=axis, angle=angle, second_angle=second_angle, name=name)
+
+
+@tool("part", tier="write")
+def catia_hole(
+    s: Session,
+    face: Annotated[Ref, Field(description="Planar face to drill into, e.g. 'face@0,0,20'.")],
+    point: Annotated[
+        list[float], Field(min_length=3, max_length=3, description="Hole centre [x,y,z] ON the face (mm).")
+    ],
+    diameter: PositiveLength,
+    depth: Annotated[Optional[float], Field(gt=0, description="Depth in mm; omit for a through hole.")] = None,
+    hole_type: Literal["simple", "counterbored"] = "simple",
+    head_diameter: Annotated[Optional[float], Field(gt=0, description="Counterbore diameter (mm).")] = None,
+    head_depth: Annotated[Optional[float], Field(gt=0, description="Counterbore depth (mm).")] = None,
+    reverse: Annotated[bool, Field(description="Drill in the opposite direction.")] = False,
+    name: NewName = None,
+) -> dict:
+    """Drill a hole at a point of a planar face, normal to the face."""
+    if hole_type == "counterbored" and (head_diameter is None or head_depth is None):
+        raise ValidationError_("A counterbored hole needs head_diameter and head_depth.")
+    if head_diameter is not None and head_diameter <= diameter:
+        raise ValidationError_("head_diameter must be larger than diameter.")
+    doc, part = s.part_doc()
+    face_ref = refs.resolve(s, doc, part, face)
+    x, y, z = point
+    with FeatureBuilder(s, doc, part, label="Hole", name=name, expect="remove") as fb:
+        hole = fb.track(part.ShapeFactory.AddNewHoleFromPoint(x, y, z, face_ref, depth or 10.0))
+        hole.Type = enums.HOLE_COUNTERBORED if hole_type == "counterbored" else enums.HOLE_SIMPLE
+        hole.Diameter.Value = diameter
+        if depth is None:
+            hole.BottomLimit.LimitMode = enums.LIMIT_UP_TO_LAST
+        else:
+            hole.BottomLimit.Dimension.Value = depth
+        if hole_type == "counterbored":
+            hole.HeadDiameter.Value = head_diameter
+            hole.HeadDepth.Value = head_depth
+        if reverse:
+            hole.Reverse()
+        return fb.commit(through=depth is None)
+
+
+@tool("part", tier="write")
+def catia_fillet(
+    s: Session,
+    edges: Annotated[RefList, Field(description="Edges to round, e.g. ['edge@40,25,10'].")],
+    radius: PositiveLength,
+    tangency_propagation: Annotated[bool, Field(description="Extend along tangent edges.")] = True,
+    name: NewName = None,
+) -> dict:
+    """Constant-radius edge fillet on one or more edges."""
+    doc, part = s.part_doc()
+    edge_refs = refs.resolve_many(s, doc, part, edges)
+    prop = enums.FILLET_TANGENCY if tangency_propagation else enums.FILLET_MINIMAL
+    with FeatureBuilder(s, doc, part, label="Fillet", name=name, expect="change") as fb:
+        f = fb.track(part.ShapeFactory.AddNewSolidEdgeFilletWithConstantRadius(edge_refs[0], prop, radius))
+        for r in edge_refs[1:]:
+            f.AddObjectToFillet(r)
+        return fb.commit(edges=len(edge_refs))
+
+
+@tool("part", tier="write")
+def catia_chamfer(
+    s: Session,
+    edges: RefList,
+    length: PositiveLength,
+    angle_or_length2: Annotated[float, Field(gt=0, description="Angle (deg) or second length (mm).")] = 45.0,
+    mode: Literal["length_angle", "length_length"] = "length_angle",
+    reverse: bool = False,
+    tangency_propagation: bool = True,
+    name: NewName = None,
+) -> dict:
+    """Chamfer one or more edges."""
+    doc, part = s.part_doc()
+    edge_refs = refs.resolve_many(s, doc, part, edges)
+    with FeatureBuilder(s, doc, part, label="Chamfer", name=name, expect="change") as fb:
+        c = fb.track(
+            part.ShapeFactory.AddNewChamfer(
+                edge_refs[0],
+                enums.CHAMFER_TANGENCY if tangency_propagation else enums.CHAMFER_MINIMAL,
+                enums.CHAMFER_LENGTH_ANGLE if mode == "length_angle" else enums.CHAMFER_LENGTH_LENGTH,
+                enums.CHAMFER_REVERSE if reverse else enums.CHAMFER_NO_REVERSE,
+                length,
+                angle_or_length2,
+            )
+        )
+        for r in edge_refs[1:]:
+            c.AddElementToChamfer(r)
+        return fb.commit(edges=len(edge_refs))
+
+
+@tool("part", tier="write")
+def catia_shell(
+    s: Session,
+    faces_to_remove: Annotated[RefList, Field(description="Faces to open, e.g. ['face@0,0,20'].")],
+    inside_thickness: Annotated[float, Field(ge=0, description="Wall thickness inside (mm).")] = 1.0,
+    outside_thickness: Annotated[float, Field(ge=0, description="Wall thickness outside (mm).")] = 0.0,
+    name: NewName = None,
+) -> dict:
+    """Hollow the body, removing the given faces."""
+    if inside_thickness == 0 and outside_thickness == 0:
+        raise ValidationError_("At least one thickness must be > 0.")
+    doc, part = s.part_doc()
+    face_refs = refs.resolve_many(s, doc, part, faces_to_remove)
+    with FeatureBuilder(s, doc, part, label="Shell", name=name, expect="change") as fb:
+        sh = fb.track(part.ShapeFactory.AddNewShell(face_refs[0], inside_thickness, outside_thickness))
+        for r in face_refs[1:]:
+            sh.AddFaceToRemove(r)
+        return fb.commit(faces=len(face_refs))
+
+
+@tool("part", tier="write")
+def catia_mirror(
+    s: Session,
+    plane: Annotated[Ref, Field(description="Mirror plane: 'xy'|'yz'|'zx', a plane name or a planar face.")],
+    name: NewName = None,
+) -> dict:
+    """Mirror the whole in-work body about a plane (the result keeps the original)."""
+    doc, part = s.part_doc()
+    plane_ref = refs.resolve(s, doc, part, plane)
+    with FeatureBuilder(s, doc, part, label="Mirror", name=name, expect="add") as fb:
+        fb.track(part.ShapeFactory.AddNewMirror(plane_ref))
+        return fb.commit(plane=plane)
+
+
+@tool("part", tier="write")
+def catia_rect_pattern(
+    s: Session,
+    feature: Annotated[str, Field(description="Feature to copy, e.g. 'Pocket.1'.")],
+    direction1: Annotated[Ref, Field(description="First direction: a straight edge or line token.")],
+    count1: Annotated[int, Field(ge=1)],
+    spacing1: PositiveLength,
+    direction2: Annotated[Optional[str], Field(description="Second direction (needed when count2 > 1).")] = None,
+    count2: Annotated[int, Field(ge=1)] = 1,
+    spacing2: Annotated[float, Field(gt=0)] = 10.0,
+    reverse1: bool = False,
+    reverse2: bool = False,
+    name: NewName = None,
+) -> dict:
+    """Rectangular pattern of a feature (instance counts include the original)."""
+    if count2 > 1 and not direction2:
+        raise ValidationError_("count2 > 1 needs direction2.")
+    doc, part = s.part_doc()
+    shape = s.find(part, feature)
+    d1 = refs.resolve(s, doc, part, direction1)
+    d2 = refs.resolve(s, doc, part, direction2) if direction2 else d1
+    with FeatureBuilder(s, doc, part, label="RectPattern", name=name, expect="change") as fb:
+        fb.track(
+            part.ShapeFactory.AddNewRectPattern(
+                shape, count1, count2, spacing1, spacing2, 1, 1, d1, d2, reverse1, reverse2, 0.0
+            )
+        )
+        return fb.commit(instances=count1 * count2)
+
+
+@tool("part", tier="write")
+def catia_circ_pattern(
+    s: Session,
+    feature: Annotated[str, Field(description="Feature to copy, e.g. 'Hole.1'.")],
+    axis: Annotated[Ref, Field(description="Rotation axis: a line/edge, or a cylindrical face token.")],
+    count: Annotated[int, Field(ge=2, description="Number of instances including the original.")],
+    angular_spacing: Annotated[
+        Optional[float], Field(gt=0, le=360, description="Degrees between instances. Default: 360/count.")
+    ] = None,
+    reverse: bool = False,
+    name: NewName = None,
+) -> dict:
+    """Circular pattern of a feature around an axis."""
+    doc, part = s.part_doc()
+    shape = s.find(part, feature)
+    axis_ref = refs.resolve(s, doc, part, axis)
+    step = angular_spacing if angular_spacing is not None else 360.0 / count
+    with FeatureBuilder(s, doc, part, label="CircPattern", name=name, expect="change") as fb:
+        fb.track(
+            part.ShapeFactory.AddNewCircPattern(
+                shape, 1, count, 0.0, step, 1, 1, axis_ref, axis_ref, reverse, 0.0, True
+            )
+        )
+        return fb.commit(instances=count, angular_spacing=step)
+
+
+@tool("part", tier="write")
+def catia_new_body(s: Session, name: NewName = None) -> dict:
+    """Create a new body and make it the in-work object (for multi-body modelling)."""
+    _, part = s.part_doc()
+    if name and s.name_taken(part, name):
+        raise ValidationError_(f"{name!r} already exists.")
+    body = part.Bodies.Add()
+    if name:
+        body.Name = name
+    part.InWorkObject = body
+    return {"ok": True, "name": str(body.Name), "in_work": True}
+
+
+@tool("part", tier="write")
+def catia_set_in_work(s: Session, name: Annotated[str, Field(description="Body, feature or geometrical set.")]) -> dict:
+    """Define the in-work object: new features are inserted after it / into its body."""
+    _, part = s.part_doc()
+    obj = s.find(part, name)
+    part.InWorkObject = obj
+    return {"ok": True, "in_work": str(obj.Name)}
+
+
+@tool("part", tier="write")
+def catia_boolean(
+    s: Session,
+    operation: Literal["add", "remove", "intersect"],
+    body: Annotated[str, Field(description="Body to combine (consumed by the operation).")],
+    target: Annotated[Optional[str], Field(description="Receiving body. Default: the in-work body.")] = None,
+    name: NewName = None,
+) -> dict:
+    """Boolean operation of a body into the target body (Add / Remove / Intersect)."""
+    doc, part = s.part_doc()
+    tool_body = s.find(part, body)
+    if target:
+        part.InWorkObject = s.find(part, target)
+    if str(s.work_body(part).Name) == str(tool_body.Name):
+        raise ValidationError_("The body to combine is the in-work body; set a different target.")
+    expect = {"add": "add", "remove": "remove", "intersect": "change"}[operation]
+    with FeatureBuilder(s, doc, part, label=operation.capitalize(), name=name, expect=expect) as fb:
+        sf = part.ShapeFactory
+        method = {"add": sf.AddNewAdd, "remove": sf.AddNewRemove, "intersect": sf.AddNewIntersect}[operation]
+        fb.track(method(tool_body))
+        return fb.commit(operation=operation, combined_body=body)

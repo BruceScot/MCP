@@ -1,0 +1,549 @@
+"""A small in-memory imitation of the CATIA V5 object model.
+
+Enough of Documents / Part / Bodies / Sketches / ShapeFactory / HybridShapeFactory /
+Selection / SPAWorkbench / Parameters to exercise the tools without CATIA.
+Volumes are tracked per body so the volume checks in FeatureBuilder can be tested.
+"""
+
+from __future__ import annotations
+
+import math
+
+
+class ComErr(Exception):
+    """Looks like pywintypes.com_error: args = (hresult, text, excepinfo, argerr)."""
+
+    def __init__(self, hresult, text="", description=""):
+        super().__init__(hresult, text, (0, "CATIA", description, None, 0, hresult), None)
+        self.hresult = hresult
+
+
+E_FAIL = -2147467259
+
+
+class Coll:
+    def __init__(self, parent=None):
+        self._items = []
+        self.Parent = parent
+
+    @property
+    def Count(self):
+        return len(self._items)
+
+    def Item(self, key):
+        if isinstance(key, int):
+            if not 1 <= key <= len(self._items):
+                raise ComErr(E_FAIL, "bad index")
+            return self._items[key - 1]
+        for it in self._items:
+            if it.Name == key:
+                return it
+        raise ComErr(E_FAIL, f"no item {key}")
+
+    def _add(self, obj):
+        self._items.append(obj)
+        return obj
+
+    def _remove(self, obj):
+        self._items = [x for x in self._items if x is not obj]
+
+
+class Obj:
+    _type_name = "AnyObject"
+    _counters: dict = {}
+
+    def __init__(self, base, parent=None):
+        n = Obj._counters.get(base, 0) + 1
+        Obj._counters[base] = n
+        self.Name = f"{base}.{n}"
+        self.Parent = parent
+
+
+class Dim:
+    def __init__(self, value=0.0):
+        self.Value = value
+
+
+class Limit:
+    def __init__(self, value):
+        self.LimitMode = 0
+        self.Dimension = Dim(value)
+        self.LimitingElement = None
+
+
+class Reference:
+    _type_name = "Reference"
+
+    def __init__(self, target, kind="object", point=None, length=0.0):
+        self.target = target
+        self.kind = kind
+        self.point = point  # for topology: a representative point
+        self.length = length
+        self.Name = getattr(target, "Name", kind)
+
+
+# ---------------------------------------------------------------- sketches
+class Geom(Obj):
+    def __init__(self, base, tname):
+        super().__init__(base)
+        self._type_name = tname
+        self.Construction = False
+        self.StartPoint = None
+        self.EndPoint = None
+
+
+class Factory2D:
+    def __init__(self, sketch):
+        self.sk = sketch
+
+    def _add(self, g):
+        self.sk.GeometricElements._add(g)
+        return g
+
+    def CreatePoint(self, x, y):
+        g = Geom("Point", "Point2D")
+        g.xy = (x, y)
+        return self._add(g)
+
+    def CreateLine(self, x1, y1, x2, y2):
+        g = Geom("Line", "Line2D")
+        g.coords = (x1, y1, x2, y2)
+        return self._add(g)
+
+    def CreateClosedCircle(self, cx, cy, r):
+        g = Geom("Circle", "Circle2D")
+        g.circle = (cx, cy, r)
+        return self._add(g)
+
+    def CreateCircle(self, cx, cy, r, a0, a1):
+        g = Geom("Circle", "Circle2D")
+        g.arc = (cx, cy, r, a0, a1)
+        return self._add(g)
+
+
+class Axis2D:
+    def __init__(self):
+        self.HorizontalReference = Geom("AbsH", "Line2D")
+        self.VerticalReference = Geom("AbsV", "Line2D")
+
+
+class SketchColl(Coll):
+    def Add(self, support):
+        return self._add(Sketch(self, support))
+
+
+class Sketch(Obj):
+    _type_name = "Sketch"
+
+    def __init__(self, parent, support):
+        super().__init__("Sketch", parent)
+        self.support = support
+        self.GeometricElements = Coll(self)
+        self.AbsoluteAxis = Axis2D()
+        self.editing = False
+
+    def OpenEdition(self):
+        self.editing = True
+        return Factory2D(self)
+
+    def CloseEdition(self):
+        self.editing = False
+
+    def area(self):
+        """Area of the profile: rectangles/polylines (shoelace on lines) + circles."""
+        a = 0.0
+        lines = [g for g in self.GeometricElements._items if hasattr(g, "coords") and not g.Construction]
+        if lines:
+            a += abs(sum(x1 * y2 - x2 * y1 for x1, y1, x2, y2 in (g.coords for g in lines))) / 2
+        for g in self.GeometricElements._items:
+            if hasattr(g, "circle") and not g.Construction:
+                a += math.pi * g.circle[2] ** 2
+        return a
+
+
+# ---------------------------------------------------------------- features
+class Feature(Obj):
+    def __init__(self, base, body, part, volume_delta=0.0, fail=False):
+        super().__init__(base, body.Shapes)
+        self._type_name = base
+        self.body = body
+        self.part = part
+        self.delta = volume_delta
+        self.fail = fail
+
+
+class Prism(Feature):
+    def __init__(self, base, body, part, sketch, length, sign):
+        super().__init__(base, body, part)
+        self.sketch = sketch
+        self.sign = sign
+        self.FirstLimit = Limit(length)
+        self.SecondLimit = Limit(0.0)
+        self.IsSymmetric = False
+        self.DirectionOrientation = 0
+
+    @property
+    def delta(self):
+        a = self.sketch.area()
+        if self.FirstLimit.LimitMode == 2:
+            depth = 1000.0
+        elif self.IsSymmetric:
+            depth = 2 * self.FirstLimit.Dimension.Value
+        else:
+            depth = self.FirstLimit.Dimension.Value + self.SecondLimit.Dimension.Value
+        if self.sign < 0:  # pocket: limited by what exists before it
+            return -min(a * depth, self.body.volume_before(self))
+        return a * depth
+
+    @delta.setter
+    def delta(self, v):
+        pass
+
+
+class Body(Obj):
+    _type_name = "Body"
+
+    def __init__(self, part, name=None):
+        super().__init__("Body", part.Bodies)
+        if name:
+            self.Name = name
+        self.Shapes = Coll(self)
+        self.Sketches = SketchColl(self)
+        self.HybridBodies = Coll(self)
+
+    def volume(self):
+        return max(0.0, sum(f.delta for f in self.Shapes._items))
+
+    def volume_before(self, feat):
+        total = 0.0
+        for f in self.Shapes._items:
+            if f is feat:
+                break
+            total += f.delta
+        return max(0.0, total)
+
+
+class HybridBody(Obj):
+    _type_name = "HybridBody"
+
+    def __init__(self, parent):
+        super().__init__("Geometrical Set", parent)
+        self.HybridShapes = Coll(self)
+        self.HybridBodies = Coll(self)
+
+    def AppendHybridShape(self, shape):
+        shape.Parent = self.HybridShapes
+        self.HybridShapes._add(shape)
+
+
+class HShape(Obj):
+    def __init__(self, base, **kw):
+        super().__init__(base)
+        self._type_name = base
+        self.__dict__.update(kw)
+
+
+class HybridShapeFactory:
+    def AddNewPointCoord(self, x, y, z):
+        return HShape("Point", xyz=(x, y, z))
+
+    def AddNewPlaneOffset(self, ref, offset, rev):
+        return HShape("Plane", offset=offset)
+
+    def AddNewLinePtPt(self, a, b):
+        return HShape("Line")
+
+    def AddNewDirectionByCoord(self, x, y, z):
+        return HShape("Direction", v=(x, y, z))
+
+    def AddNewExtrude(self, profile, l1, l2, d):
+        return HShape("Extrude")
+
+
+class ShapeFactory:
+    def __init__(self, part):
+        self.part = part
+        self.fail_next = False
+
+    def _body(self):
+        return self.part._work_body()
+
+    def _add(self, feat):
+        feat.body.Shapes._add(feat)
+        if self.fail_next:
+            feat.fail = True
+            self.fail_next = False
+        self.part.InWorkObject = feat
+        return feat
+
+    def AddNewPad(self, sketch, length):
+        return self._add(Prism("Pad", self._body(), self.part, sketch, length, +1))
+
+    def AddNewPocket(self, sketch, depth):
+        return self._add(Prism("Pocket", self._body(), self.part, sketch, depth, -1))
+
+    def AddNewSolidEdgeFilletWithConstantRadius(self, ref, prop, r):
+        if ref.kind != "edge":
+            raise ComErr(E_FAIL, "fillet needs an edge")
+        f = Feature("EdgeFillet", self._body(), self.part, volume_delta=-0.2146 * r * r * ref.length)
+        f.edges = [ref]
+        f.AddObjectToFillet = lambda x: f.edges.append(x)
+        return self._add(f)
+
+    def AddNewMirror(self, ref):
+        body = self._body()
+        return self._add(Feature("Mirror", body, self.part, volume_delta=body.volume()))
+
+
+class OriginElements:
+    def __init__(self):
+        self.PlaneXY = Obj("xy plane")
+        self.PlaneYZ = Obj("yz plane")
+        self.PlaneZX = Obj("zx plane")
+
+
+class Parameter:
+    _type_name = "Length"
+
+    def __init__(self, name, value):
+        self.Name = name
+        self.Value = value
+
+    def ValueAsString(self):
+        return f"{self.Value:g}mm"
+
+    def ValuateFromString(self, s):
+        self.Value = float(s.replace("mm", ""))
+
+
+class Parameters(Coll):
+    def CreateDimension(self, name, magnitude, value):
+        return self._add(Parameter(f"Part1\\{name}", value))
+
+    def CreateReal(self, name, value):
+        return self._add(Parameter(f"Part1\\{name}", value))
+
+
+class Bodies(Coll):
+    def Add(self):
+        body = self._add(Body(self.Parent))
+        self.Parent.InWorkObject = body
+        return body
+
+
+class HybridBodies(Coll):
+    def Add(self):
+        hb = self._add(HybridBody(self))
+        self.Parent.InWorkObject = hb
+        return hb
+
+
+class Part:
+    _type_name = "Part"
+
+    def __init__(self, doc):
+        self.Name = "Part1"
+        self.Parent = doc
+        self.Bodies = Bodies(self)
+        self.HybridBodies = HybridBodies(self)
+        self.MainBody = self.Bodies._add(Body(self, "PartBody"))
+        self.InWorkObject = self.MainBody
+        self.ShapeFactory = ShapeFactory(self)
+        self.HybridShapeFactory = HybridShapeFactory()
+        self.OriginElements = OriginElements()
+        self.Parameters = Parameters(self)
+        self.update_count = 0
+        self.fail_update_when = None  # callable(part) -> bool
+
+    def _work_body(self):
+        obj = self.InWorkObject
+        while obj is not None and not isinstance(obj, Body):
+            obj = getattr(obj, "Parent", None)
+            if isinstance(obj, Coll):
+                obj = obj.Parent
+        return obj or self.MainBody
+
+    def FindObjectByName(self, name):
+        raise ComErr(E_FAIL, "not found")  # force the tree-walk fallback
+
+    def CreateReferenceFromObject(self, obj):
+        return Reference(obj)
+
+    def Update(self):
+        self.update_count += 1
+        for body in self.Bodies._items:
+            for f in body.Shapes._items:
+                if getattr(f, "fail", False):
+                    raise ComErr(E_FAIL, "Update failed", f"{f.Name}: invalid input")
+        if self.fail_update_when and self.fail_update_when(self):
+            raise ComErr(E_FAIL, "Update failed", "parameter out of range")
+
+    def UpdateObject(self, obj):
+        pass
+
+    def IsUpToDate(self, obj):
+        return True
+
+
+# ---------------------------------------------------------------- selection / SPA
+class SelectedElement:
+    def __init__(self, ref):
+        self.Reference = ref
+        self.Value = ref
+
+
+class Selection:
+    def __init__(self, doc):
+        self.doc = doc
+        self._items = []
+
+    def Clear(self):
+        self._items = []
+
+    def Add(self, obj):
+        self._items.append(obj)
+
+    @property
+    def Count(self):
+        return len(self._items)
+
+    def Item(self, i):
+        return SelectedElement(self._items[i - 1])
+
+    def Search(self, query):
+        scope = self._items[:]
+        self._items = []
+        kind = "edge" if "Edge" in query else "face"
+        for obj in scope:
+            for topo in getattr(obj, "_topology", {}).get(kind, []):
+                self._items.append(topo)
+
+    def Delete(self):
+        part = self.doc.Part
+        for obj in self._items:
+            parent = getattr(obj, "Parent", None)
+            if isinstance(parent, Coll):
+                parent._remove(obj)
+            if part.InWorkObject is obj:
+                part.InWorkObject = part.MainBody
+        self._items = []
+
+
+class Measurable:
+    def __init__(self, doc, ref):
+        self.doc = doc
+        self.ref = ref
+
+    @property
+    def Volume(self):
+        t = self.ref.target
+        if isinstance(t, Body):
+            if not t.Shapes.Count:
+                raise ComErr(E_FAIL, "empty body")
+            return t.volume() / 1e9
+        raise ComErr(E_FAIL, "no volume")
+
+    @property
+    def Length(self):
+        if self.ref.kind == "edge":
+            return self.ref.length
+        raise ComErr(E_FAIL, "no length")
+
+    def GetMinimumDistance(self, other):
+        a = self.ref.point if self.ref.point else getattr(self.ref.target, "xyz", None)
+        b = other.point if other.point else getattr(other.target, "xyz", None)
+        return math.dist(a, b)
+
+
+class SPA:
+    def __init__(self, doc):
+        self.doc = doc
+
+    def GetMeasurable(self, ref):
+        return Measurable(self.doc, ref)
+
+
+class SystemService:
+    def Evaluate(self, code, lang, func, args):
+        if "6 * 7" in code:
+            return 42
+        if "GetPointsOnCurve" in code:
+            r = args[0].ref
+            x, y, z = r.point
+            return (x - 1, y, z, x, y, z, x + 1, y, z)
+        if "GetCOG" in code:
+            return (0.0, 0.0, 0.0)
+        raise ComErr(E_FAIL, "unsupported script")
+
+
+class PartDocument:
+    _type_name = "PartDocument"
+
+    def __init__(self, app, n):
+        self.Name = f"Part{n}.CATPart"
+        self.FullName = self.Name
+        self.Saved = True
+        self.app = app
+        self.Part = Part(self)
+        self.Selection = Selection(self)
+        self.Product = Obj("Product")
+        self.Product.PartNumber = f"Part{n}"
+
+    def GetWorkbench(self, name):
+        assert name == "SPAWorkbench"
+        return SPA(self)
+
+    def Activate(self):
+        self.app.ActiveDocument = self
+
+    def Close(self):
+        self.app.Documents._remove(self)
+
+
+class Documents(Coll):
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+
+    def Add(self, kind):
+        if kind != "Part":
+            raise ComErr(E_FAIL, f"fake supports Part only, not {kind}")
+        doc = self._add(PartDocument(self.app, len(self._items) + 1))
+        self.app.ActiveDocument = doc
+        return doc
+
+
+class SystemConfiguration:
+    Version = 5
+    Release = 34
+    ServicePack = 1
+    OperatingSystem = "win_b64"
+
+
+class Application:
+    def __init__(self):
+        self.Documents = Documents(self)
+        self.ActiveDocument = None
+        self.SystemService = SystemService()
+        self.SystemConfiguration = SystemConfiguration()
+        self.Visible = True
+        self.DisplayFileAlerts = True
+        self.RefreshDisplay = True
+
+
+def add_box_topology(body, w, h, d):
+    """Give a body the 12 edges of a w x h x d box centred on XY, z from 0 to d."""
+    hw, hh = w / 2, h / 2
+    edges = []
+    for z in (0, d):
+        edges += [
+            Reference(body, "edge", (0, -hh, z), w),
+            Reference(body, "edge", (0, hh, z), w),
+            Reference(body, "edge", (-hw, 0, z), h),
+            Reference(body, "edge", (hw, 0, z), h),
+        ]
+    for x in (-hw, hw):
+        for y in (-hh, hh):
+            edges.append(Reference(body, "edge", (x, y, d / 2), d))
+    faces = [Reference(body, "face", (0, 0, 0)), Reference(body, "face", (0, 0, d))]
+    body._topology = {"edge": edges, "face": faces}

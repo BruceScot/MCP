@@ -1,0 +1,123 @@
+"""MCP server assembly: registry -> MCP tools, all executed on the CATIA apartment."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from collections.abc import Callable
+from typing import Any
+
+from . import __version__
+from .compat import SDK_MAJOR, Server, ToolAnnotations, ToolError
+from .config import Config
+from .core.com import Apartment, describe_exception
+from .core.errors import CatiaMcpError
+from .core.session import Session
+from .registry import ToolSpec, load_all
+
+log = logging.getLogger("catia_mcp")
+
+INSTRUCTIONS = """\
+CATIA V5 automation server (COM). Units: millimetres and degrees. Work method:
+
+1. catia_status first (connects, shows the CATIA release and open documents).
+2. Model in small verified steps: sketch -> feature -> read the result. Every
+   solid feature reports volume_mm3 before/after and `verified`; if verified is
+   false, read the warning and fix the cause before continuing.
+3. Give every feature a meaningful `name`; later tools refer to objects by name.
+4. Designate geometry with tokens, never guessed BRep names: 'xy'|'yz'|'zx',
+   a tree name ('Pad.1'), 'face@X,Y,Z' / 'edge@X,Y,Z' (a point ON the face/edge),
+   or 'edge#N' / 'face#N' from catia_list_edges / catia_list_faces.
+5. For a known sequence use catia_batch: all steps are validated before CATIA is
+   touched, then executed in one round trip.
+6. Sketch coordinates are the sketch's local H/V axes. On 'xy' they are X/Y.
+7. If calls fail with 'CATIA rejected calls', a dialog is open in CATIA: ask the
+   user to close it.
+"""
+
+
+def _make_handler(spec: ToolSpec, apartment: Apartment) -> Callable[..., Any]:
+    fn = spec.fn
+
+    def handler(**kwargs: Any) -> Any:
+        try:
+            return apartment.call(lambda s: fn(s, **kwargs))
+        except ToolError:
+            raise
+        except CatiaMcpError as exc:
+            log.info("%s: %s", spec.name, exc)
+            raise ToolError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - report COM details to the model
+            log.exception("%s crashed", spec.name)
+            raise ToolError(f"{spec.name} failed: {describe_exception(exc)}") from exc
+
+    sig = spec.public_signature
+    handler.__name__ = spec.name
+    handler.__qualname__ = spec.name
+    handler.__doc__ = spec.description
+    handler.__signature__ = sig  # type: ignore[attr-defined]
+    handler.__annotations__ = {p.name: p.annotation for p in sig.parameters.values()}
+    if sig.return_annotation is not sig.empty:
+        handler.__annotations__["return"] = sig.return_annotation
+    return handler
+
+
+def exposed_specs(cfg: Config) -> list[ToolSpec]:
+    return [spec for spec in load_all().values() if spec.group in cfg.toolsets and cfg.tier_allows(spec.tier)]
+
+
+def build_server(cfg: Config, apartment: Apartment | None = None) -> tuple[Any, Apartment]:
+    apartment = apartment or Apartment(lambda: Session.connect(cfg), call_timeout=cfg.call_timeout)
+    # Tools reach the config / apartment through the session; batch needs the cfg too.
+    server = Server(name="catia-mcp", instructions=INSTRUCTIONS)
+    for spec in exposed_specs(cfg):
+        server.add_tool(
+            _make_handler(spec, apartment),
+            name=spec.name,
+            description=spec.description,
+            annotations=ToolAnnotations(
+                title=spec.name.removeprefix("catia_").replace("_", " "),
+                readOnlyHint=spec.tier == "read",
+                destructiveHint=spec.destructive,
+                openWorldHint=False,
+            ),
+        )
+    return server, apartment
+
+
+def setup_logging(cfg: Config) -> None:
+    # stdout belongs to the MCP stdio transport: log to stderr / file only.
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+    if cfg.log_file:
+        handlers.append(logging.FileHandler(cfg.log_file, encoding="utf-8"))
+    logging.basicConfig(
+        level=cfg.log_level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=handlers,
+        force=True,
+    )
+
+
+def run(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) -> None:
+    cfg = Config.from_env()
+    setup_logging(cfg)
+    server, apartment = build_server(cfg)
+    log.info(
+        "catia-mcp %s (mcp SDK %s) safety=%s toolsets=%s tools=%d",
+        __version__,
+        SDK_MAJOR,
+        cfg.safety,
+        ",".join(cfg.toolsets),
+        len(exposed_specs(cfg)),
+    )
+    try:
+        if transport == "stdio":
+            server.run("stdio")
+        elif SDK_MAJOR >= 2:
+            server.run("streamable-http", host=host, port=port)
+        else:
+            server.settings.host = host
+            server.settings.port = port
+            server.run("streamable-http")
+    finally:
+        apartment.shutdown()

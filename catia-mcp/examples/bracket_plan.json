@@ -1,0 +1,137 @@
+{
+  "steps": [
+    {
+      "tool": "catia_new_part",
+      "args": {
+        "part_number": "MountingPlate"
+      }
+    },
+    {
+      "tool": "catia_create_sketch",
+      "args": {
+        "support": "xy",
+        "name": "PlateProfile",
+        "elements": [
+          {
+            "type": "polyline",
+            "points": [
+              [
+                0,
+                0
+              ],
+              [
+                120,
+                0
+              ],
+              [
+                120,
+                80
+              ],
+              [
+                0,
+                80
+              ]
+            ],
+            "closed": true
+          }
+        ]
+      }
+    },
+    {
+      "tool": "catia_pad",
+      "args": {
+        "sketch": "PlateProfile",
+        "length": 10,
+        "name": "Plate"
+      }
+    },
+    {
+      "tool": "catia_gsd_plane_offset",
+      "args": {
+        "reference": "xy",
+        "offset": 10,
+        "name": "PlateTop"
+      }
+    },
+    {
+      "tool": "catia_set_in_work",
+      "args": {
+        "name": "Plate"
+      }
+    },
+    {
+      "tool": "catia_create_sketch",
+      "args": {
+        "support": "PlateTop",
+        "name": "BossProfile",
+        "elements": [
+          {
+            "type": "circle",
+            "cx": 35,
+            "cy": 40,
+            "r": 15
+          }
+        ]
+      }
+    },
+    {
+      "tool": "catia_pad",
+      "args": {
+        "sketch": "BossProfile",
+        "length": 25,
+        "name": "Boss"
+      }
+    },
+    {
+      "tool": "catia_hole",
+      "args": {
+        "face": "face@35,40,35",
+        "point": [
+          35,
+          40,
+          35
+        ],
+        "diameter": 12,
+        "name": "BossBore"
+      }
+    },
+    {
+      "tool": "catia_hole",
+      "args": {
+        "face": "face@100,15,10",
+        "point": [
+          100,
+          15,
+          10
+        ],
+        "diameter": 9,
+        "name": "Hole_A"
+      }
+    },
+    {
+      "tool": "catia_hole",
+      "args": {
+        "face": "face@100,65,10",
+        "point": [
+          100,
+          65,
+          10
+        ],
+        "diameter": 9,
+        "name": "Hole_B"
+      }
+    },
+    {
+      "tool": "catia_measure_body",
+      "args": {
+        "density_kg_m3": 2700
+      }
+    },
+    {
+      "tool": "catia_screenshot",
+      "args": {
+        "view": "iso"
+      }
+    }
+  ]
+}

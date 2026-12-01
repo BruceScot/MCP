@@ -1,0 +1,163 @@
+# catia-mcp
+
+面向工程使用的 **CATIA V5 MCP 服务器**（Python）。它通过 Windows COM Automation 驱动 CATIA，让 Claude Code、Claude Desktop、Cursor 等 MCP 客户端用自然语言完成草图、零件设计、曲面、装配、测量、参数化、导出等操作。
+
+目标版本是 **CATIA V5R34（V5-6R2024）**。代码只用 V5 长期稳定的自动化接口，理论上兼容 R2x–R3x。不过不同版本之间确实有差异，所以第一次在新版本上部署时，请先跑一遍 [R34 验收流程](docs/R34_VALIDATION.md)。
+
+> CATIA 是 Dassault Systèmes 的注册商标。本项目与其无关，需要自备正版 CATIA V5 许可，不绕过也不模拟任何许可机制。
+
+## 为什么这样设计
+
+我们参考了几个开源 CATIA MCP 项目（daiemon12/catia-v5-mcp-server、rutwikg/catia-mcp、AstroQuestStudio/catia-v5-mcp、wudahua/MCP_CATIA_MechDog）踩过的坑，在架构层面逐一处理。本项目的代码全部独立编写。
+
+| 问题 | 本项目的机制 |
+|---|---|
+| COM 是单线程套间（STA），而 MCP SDK 在线程池里执行工具 | 所有 CATIA 调用都封送到**同一个专用 STA 线程**（`core/com.py: Apartment`） |
+| CATIA 弹出模态对话框或忙碌时会拒绝调用（`RPC_E_CALL_REJECTED`） | `ComProxy` 对**每一次**属性读写和方法调用做有界指数退避重试。被拒绝的调用并没有执行，所以重试是安全的。超时后提示用户去关闭对话框 |
+| pywin32 的 `gen_py` 缓存过期后，方法"消失" | 始终使用**后期绑定**（`win32com.client.dynamic`），完全不碰 gen_py |
+| `GetCOG`、`GetComponents` 这类"输入数组"方法在 Python 里返回全 0 | 改由 CATIA 内的 **VBScript（SystemService.Evaluate）** 按引用传数组 |
+| 让模型猜 BRep 名字，结果选错了边 | 用**几何引用 token** 指定几何：`face@X,Y,Z`、`edge@X,Y,Z`、`edge#N`、`xy`、`Pad.1`。没有命中或有歧义时都会明确报错，而不是悄悄选错 |
+| 调用"成功"了，但特征其实是空操作 | 每个实体特征都报告**体积前后变化**，并按预期校验（凸台必须增加、切除必须减少），给出 `verified` 标志和警告 |
+| 失败的特征留在树里 | 创建或更新失败时**自动删除残留特征**，然后报错 |
+| 树里全是 `Pad.1` 这类默认名 | 每个创建工具都有 `name` 参数：创建前检查重名，改名后回读确认 |
+| 40 次工具调用 = 40 次模型往返 | `catia_batch`：**先对所有步骤做 schema 校验**，全部通过后一次执行完；也可以用 CLI `catia-mcp-run` 离线执行 |
+| 工具太多，小模型被淹没 | `CATIA_MCP_TOOLSETS` 按需暴露工具组 |
+| 误操作风险 | 三级安全模式 `read` / `write`（默认）/ `dangerous`；文件读写限制在 `CATIA_MCP_WORKDIR` 内；覆盖文件和丢弃未保存修改需要 `dangerous` |
+| mcp SDK 2.x 只把 `ToolError` 的内容转给客户端 | 所有 COM 异常（包括 EXCEPINFO 里的 CATIA 错误描述）都转换成可读的 `ToolError`，并附带修正建议 |
+
+## 环境要求
+
+- Windows x64，已安装并获得许可的 CATIA V5（目标 R34）
+- Python 3.10 以上（64 位）
+- CATIA 已注册为 COM 服务器。如果没有，请用**管理员身份**在 `...\win_b64\code\bin` 下执行一次：
+  ```bat
+  cnext.exe /regserver
+  ```
+
+## 安装
+
+```bat
+cd MCP\catia-mcp
+python -m venv .venv
+.venv\Scripts\pip install -e .
+```
+
+开发和测试（不需要 CATIA）：
+
+```bat
+.venv\Scripts\pip install -e ".[dev]"
+.venv\Scripts\python -m pytest
+```
+
+## 接入 MCP 客户端
+
+**Claude Code**
+
+```bat
+claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m catia_mcp
+```
+
+**Claude Desktop / Cursor**（`claude_desktop_config.json` 或 `.cursor/mcp.json`），完整示例见 [examples/claude_desktop_config.json](examples/claude_desktop_config.json)：
+
+```json
+{
+  "mcpServers": {
+    "catia": {
+      "command": "C:\\path\\to\\MCP\\catia-mcp\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "catia_mcp"],
+      "env": { "CATIA_MCP_WORKDIR": "D:\\CATIA_Work", "CATIA_MCP_SAFETY": "write" }
+    }
+  }
+}
+```
+
+**远程 Agent（Streamable HTTP）**：`python -m catia_mcp --transport streamable-http --port 8000`，地址为 `http://<host>:8000/mcp`。默认只监听 127.0.0.1；如果要对外暴露，请自行加反向代理和鉴权。
+
+查看当前配置下暴露了哪些工具：`python -m catia_mcp --list-tools`
+
+## 配置（环境变量）
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `CATIA_MCP_SAFETY` | `write` | `read`：只读，适合审查型 Agent；`write`：建模；`dangerous`：允许 VBScript、覆盖文件、丢弃未保存修改 |
+| `CATIA_MCP_TOOLSETS` | `all` | 逗号分隔：`sketch,part,gsd,assembly,measure,parameters,export,view,drawing,script`。`session,documents,batch` 始终开启。被隐藏的工具仍可以在 `catia_batch` 里调用 |
+| `CATIA_MCP_WORKDIR` | 无 | 设置后，所有打开、保存、导出的路径都必须在此目录内，相对路径也以它为基准 |
+| `CATIA_MCP_START_CATIA` | `1` | 没有运行中的 CATIA 时自动启动 |
+| `CATIA_MCP_HIDE_DIALOGS` | `1` | 设置 `DisplayFileAlerts=False`，减少会阻塞调用的提示框 |
+| `CATIA_MCP_BUSY_TIMEOUT` | `60` | CATIA 忙碌时重试的总时长（秒） |
+| `CATIA_MCP_CALL_TIMEOUT` | `600` | 单次工具调用的最长等待时间（秒） |
+| `CATIA_MCP_TOPO_TOL` | `0.05` | `edge@` / `face@` token 的匹配容差（mm） |
+| `CATIA_MCP_VOLUME_SCALE` / `CATIA_MCP_AREA_SCALE` | `1e9` / `1e6` | `Measurable.Volume/Area`（m³/m²）换算到 mm³/mm²。用冒烟测试确认 |
+| `CATIA_MCP_LOG_LEVEL` / `CATIA_MCP_LOG_FILE` | `INFO` / 无 | 日志输出到 stderr 和文件（stdout 留给 MCP 协议） |
+| `CATIA_MCP_OFFLINE` | `0` | 设为 `1` 时不连接 CATIA（用于测试、CI） |
+
+## 工具一览（共 64 个；默认 `write` 模式暴露 63 个）
+
+| 组 | 工具 |
+|---|---|
+| session | `catia_status` `catia_diagnose` `catia_get_tree` `catia_update` `catia_rename` `catia_delete` |
+| documents | `catia_new_part` `catia_new_product` `catia_open_document` `catia_list_documents` `catia_activate_document` `catia_save` `catia_save_as` `catia_close_document` |
+| sketch | `catia_create_sketch`（可一次性画完轮廓）`catia_sketch_add` `catia_sketch_info` |
+| part | `catia_pad` `catia_pocket` `catia_shaft` `catia_groove` `catia_hole` `catia_fillet` `catia_chamfer` `catia_shell` `catia_mirror` `catia_rect_pattern` `catia_circ_pattern` `catia_new_body` `catia_set_in_work` `catia_boolean` |
+| gsd | `catia_gsd_point` `catia_gsd_line` `catia_gsd_plane_offset` `catia_gsd_plane_3points` `catia_gsd_spline` `catia_gsd_extrude` `catia_gsd_revolve` `catia_gsd_offset` `catia_gsd_join` `catia_gsd_fill` `catia_new_geometrical_set` |
+| assembly | `catia_list_components` `catia_add_components` `catia_add_new_part` `catia_set_position` `catia_add_constraint` |
+| measure | `catia_measure` `catia_measure_body` `catia_measure_distance` `catia_measure_angle` `catia_list_edges` `catia_list_faces` |
+| parameters | `catia_list_parameters` `catia_set_parameter`（更新失败时自动回滚）`catia_create_parameter` `catia_create_formula` |
+| export / view | `catia_export`（STEP/IGES/STL/3DXML/CGR/VRML，工程图导出 PDF/DXF/DWG）`catia_set_view` `catia_fit_all` `catia_screenshot`（直接返回图片） |
+| drawing | `catia_create_drawing`（实验性） |
+| batch | `catia_batch` |
+| script | `catia_run_vbscript`（仅限 `dangerous` 模式） |
+
+## 几何引用 token
+
+| 写法 | 含义 |
+|---|---|
+| `xy` / `yz` / `zx` | 原点平面（与 CATIA 界面语言无关） |
+| `Pad.1`、`Plane.2`、`Sketch.3` | 树上的对象名 |
+| `face@X,Y,Z` | 经过该点的面（点必须在面上）。在编辑后依然有效 |
+| `edge@X,Y,Z` | 经过该点的边。`catia_list_edges` 会直接给出每条边的中点 token |
+| `edge#N` / `face#N` | `catia_list_edges` / `catia_list_faces` 列表里的第 N 个。任何修改后都会重新编号 |
+| 后缀 `@Scope` | 在指定的实体或特征内搜索，例如 `edge@40,0,20@Body.2` |
+
+在容差内没有命中，或者命中了多个，都会明确报错并附上最近距离，不会悄悄选错几何。
+
+## 典型工作流
+
+```
+catia_status
+catia_new_part(part_number="Block")
+catia_create_sketch(support="xy", name="Base",
+    elements=[{"type":"rectangle","x":0,"y":0,"width":80,"height":50,"centered":true}])
+catia_pad(sketch="Base", length=20, name="Block")      → volume_mm3.after = 80000, verified = true
+catia_list_edges()                                     → 每条边的 token，例如 "edge@40,0,20"
+catia_fillet(edges=["edge@40,0,20"], radius=3, name="R3")
+catia_hole(face="face@0,0,20", point=[20,10,20], diameter=10, name="Bore")
+catia_screenshot(view="iso")
+catia_save_as(path="D:\\CATIA_Work\\Block.CATPart")
+```
+
+固定流程可以写成 JSON 计划，示例见 [examples/bracket_plan.json](examples/bracket_plan.json)：
+
+```bat
+catia-mcp-run examples\bracket_plan.json --dry-run   :: 只校验，不需要 CATIA
+catia-mcp-run examples\bracket_plan.json             :: 执行；有失败步骤时退出码为 1
+```
+
+## 在 R34 上验收
+
+```bat
+.venv\Scripts\python scripts\smoke_test.py --out D:\catia_mcp_smoke
+```
+
+脚本会建一个尺寸已知的零件，校验体积换算系数、`face@` 和 `edge@` token、孔、圆角、偏移平面、参数和公式、STEP 导出、截图，并生成 `report.json`。详细说明和问题排查见 [docs/R34_VALIDATION.md](docs/R34_VALIDATION.md)。
+
+## 已知限制
+
+- 只能在 Windows 本机运行（COM），必须有真实的 CATIA 和许可。
+- 工程图只有基础视图生成（实验性），尚未支持尺寸标注。
+- 装配约束要求引用元素有名字（平面、轴、点或发布元素），暂不支持直接引用 BRep 面。
+- 草图暂不添加几何约束和尺寸约束（尺寸由坐标和特征参数决定）。
+- 多截面曲面和扫掠未封装（在 R2022 上已知不稳定），需要时可以用 `catia_run_vbscript`。
+- `Measurable` 的单位换算系数和枚举值按 V5 Automation 文档设置，必须用冒烟测试在目标版本上确认。
+
+架构说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

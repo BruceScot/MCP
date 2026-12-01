@@ -1,0 +1,194 @@
+import pytest
+
+from catia_mcp.config import Config
+from catia_mcp.core.errors import (
+    DocumentError,
+    FeatureError,
+    ReferenceError_,
+    SafetyError,
+    ValidationError_,
+)
+from catia_mcp.core.session import TMP_SET_NAME
+
+from . import fake_catia
+from .conftest import call
+
+RECT = {"type": "rectangle", "x": 0, "y": 0, "width": 80, "height": 50, "centered": True}
+
+
+def _block(tools, s):
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="Base")
+    return call(tools, s, "catia_pad", sketch="Base", length=20, name="Block")
+
+
+def test_sketch_profile_is_connected(tools, s, app):
+    call(tools, s, "catia_new_part")
+    r = call(tools, s, "catia_create_sketch", elements=[RECT], name="S")
+    assert r["elements_drawn"] == 4 and r["name"] == "S"
+    sk = app.ActiveDocument.Part.MainBody.Sketches.Item("S")
+    lines = [g for g in sk.GeometricElements._items if hasattr(g, "coords")]
+    points = [g for g in sk.GeometricElements._items if hasattr(g, "xy")]
+    assert len(points) == 4  # corners shared by consecutive lines
+    for a, b in zip(lines, lines[1:] + lines[:1], strict=True):
+        assert a.EndPoint is b.StartPoint
+    assert not sk.editing
+
+
+def test_pad_reports_volume_and_name(tools, s):
+    r = _block(tools, s)
+    assert r["name"] == "Block" and r["verified"] is True
+    assert r["volume_mm3"] == {"before": None, "after": 80000.0, "delta": 80000.0}
+
+
+def test_pocket_removes_material(tools, s):
+    _block(tools, s)
+    call(tools, s, "catia_create_sketch", elements=[{"type": "circle", "cx": 0, "cy": 0, "r": 10}], name="HoleSk")
+    r = call(tools, s, "catia_pocket", sketch="HoleSk", depth=20, mode="through_all", name="Bore")
+    assert r["verified"] is True and r["volume_mm3"]["delta"] < 0
+
+
+def test_silent_no_op_is_flagged(tools, s):
+    call(tools, s, "catia_new_part")
+    call(
+        tools,
+        s,
+        "catia_create_sketch",
+        elements=[{"type": "line", "x1": 0, "y1": 0, "x2": 10, "y2": 0, "construction": True}],
+        name="Empty",
+    )
+    r = call(tools, s, "catia_pad", sketch="Empty", length=5)
+    assert r["verified"] is False and "did not increase" in " ".join(r["warnings"])
+
+
+def test_failed_feature_is_removed(tools, s, app):
+    _block(tools, s)
+    part = app.ActiveDocument.Part
+    part.ShapeFactory.fail_next = True
+    call(tools, s, "catia_create_sketch", elements=[RECT], name="S2")
+    with pytest.raises(FeatureError) as e:
+        call(tools, s, "catia_pad", sketch="S2", length=5, name="Bad")
+    assert "invalid input" in str(e.value) and "removed" in str(e.value)
+    assert [f.Name for f in part.MainBody.Shapes._items] == ["Block"]
+
+
+def test_name_collision_is_refused_before_creation(tools, s, app):
+    _block(tools, s)
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_pad", sketch="Base", length=5, name="Block")
+    assert app.ActiveDocument.Part.MainBody.Shapes.Count == 1
+
+
+def test_fillet_by_proximity_token_and_scratch_cleanup(tools, s, app):
+    _block(tools, s)
+    part = app.ActiveDocument.Part
+    fake_catia.add_box_topology(part.MainBody, 80, 50, 20)
+    in_work_before = part.InWorkObject
+    r = call(tools, s, "catia_fillet", edges=["edge@40,0,20", "edge@-40,0,20"], radius=3, name="R3")
+    assert r["name"] == "R3" and r["verified"] is True
+    fillet = part.MainBody.Shapes.Item("R3")
+    assert [e.point for e in fillet.edges] == [(40, 0, 20), (-40, 0, 20)]
+    assert all(hb.Name != TMP_SET_NAME for hb in part.HybridBodies._items)
+    assert part.InWorkObject is not None and in_work_before is not None
+
+
+def test_proximity_token_errors(tools, s, app):
+    _block(tools, s)
+    fake_catia.add_box_topology(app.ActiveDocument.Part.MainBody, 80, 50, 20)
+    shapes_before = app.ActiveDocument.Part.MainBody.Shapes.Count
+    with pytest.raises(ReferenceError_) as e:
+        call(tools, s, "catia_fillet", edges=["edge@10,10,10"], radius=1)
+    assert "nearest is 20.6155 mm away" in str(e.value)
+    assert app.ActiveDocument.Part.MainBody.Shapes.Count == shapes_before  # nothing was created
+    with pytest.raises(ReferenceError_):
+        call(tools, s, "catia_fillet", edges=["edge#99"], radius=1)
+
+
+def test_list_edges_tokens_round_trip(tools, s, app):
+    _block(tools, s)
+    fake_catia.add_box_topology(app.ActiveDocument.Part.MainBody, 80, 50, 20)
+    r = call(tools, s, "catia_list_edges")
+    assert r["total"] == 12
+    token = r["edges"][0]["token"]
+    assert token == "edge@0,-25,0"
+    assert call(tools, s, "catia_fillet", edges=[token], radius=1)["ok"]
+
+
+def test_parameters_revert_on_failed_update(tools, s, app):
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_create_parameter", name="Width", kind="length", value=80)
+    part = app.ActiveDocument.Part
+    part.fail_update_when = lambda p: p.Parameters.Item(1).Value > 100
+    assert call(tools, s, "catia_set_parameter", name="Width", value=90)["new"] == "90mm"
+    with pytest.raises(FeatureError) as e:
+        call(tools, s, "catia_set_parameter", name="Width", value="500mm")
+    assert "restored '90mm'" in str(e.value)
+    assert part.Parameters.Item(1).Value == 90
+
+
+def test_batch_executes_and_stops_on_error(tools, s, app):
+    steps = [
+        {"tool": "catia_new_part"},
+        {"tool": "catia_create_sketch", "args": {"elements": [RECT], "name": "B"}},
+        {"tool": "catia_pad", "args": {"sketch": "B", "length": 10, "name": "P"}},
+        {"tool": "catia_pad", "args": {"sketch": "Missing", "length": 10}},
+        {"tool": "catia_status"},
+    ]
+    r = call(tools, s, "catia_batch", steps=steps)
+    assert r["ok"] is False and r["executed"] == 4 and r["failed"] == 1
+    assert r["results"][2]["result"]["volume_mm3"]["after"] == 40000.0
+    assert app.RefreshDisplay is True
+    dry = call(tools, s, "catia_batch", steps=steps, dry_run=True)
+    assert dry == {"ok": True, "dry_run": True, "validated_steps": 5}
+
+
+def test_close_refuses_to_discard_changes(tools, s, app):
+    call(tools, s, "catia_new_part")
+    app.ActiveDocument.Saved = False
+    with pytest.raises(DocumentError):
+        call(tools, s, "catia_close_document")
+    with pytest.raises(SafetyError):
+        call(tools, s, "catia_close_document", discard_changes=True)
+    s.cfg.safety = "dangerous"
+    assert call(tools, s, "catia_close_document", discard_changes=True)["ok"]
+
+
+def test_paths_are_confined_to_workdir(s, tmp_path):
+    s.cfg = Config(workdir=tmp_path)
+    assert s.check_path("out/a.stp", for_write=True) == tmp_path / "out" / "a.stp"
+    with pytest.raises(SafetyError):
+        s.check_path(str(tmp_path.parent / "evil.stp"), for_write=True)
+    (tmp_path / "x.stp").write_text("x")
+    with pytest.raises(SafetyError):
+        s.check_path("x.stp", for_write=True)
+    with pytest.raises(SafetyError):
+        s.check_path("x.stp", for_write=True, overwrite=True)  # needs dangerous tier
+
+
+def test_tree_and_diagnose(tools, s):
+    _block(tools, s)
+    tree = call(tools, s, "catia_get_tree")["tree"]
+    assert tree["bodies"][0]["features"] == [{"name": "Block", "type": "Pad"}]
+    assert tree["bodies"][0]["sketches"] == ["Base"]
+    diag = call(tools, s, "catia_diagnose")
+    assert diag["checks"]["vbscript_evaluate"] is True
+    assert diag["catia"]["label"] == "V5R34 SP1 (V5-6R2024)"
+
+
+def test_solid_feature_after_wireframe_goes_back_into_the_body(tools, s, app):
+    _block(tools, s)
+    r = call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=20, name="Top")
+    assert r["geometrical_set"].startswith("Geometrical Set")
+    part = app.ActiveDocument.Part
+    assert part.InWorkObject.Name == "Top"
+    call(
+        tools,
+        s,
+        "catia_create_sketch",
+        support="Top",
+        elements=[{"type": "circle", "cx": 0, "cy": 0, "r": 5}],
+        name="BossSk",
+    )
+    r = call(tools, s, "catia_pad", sketch="BossSk", length=10, name="Boss")
+    assert r["body"] == "PartBody" and r["verified"] is True
+    assert [f.Name for f in part.MainBody.Shapes._items] == ["Block", "Boss"]
