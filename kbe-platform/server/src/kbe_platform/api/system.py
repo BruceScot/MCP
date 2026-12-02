@@ -1,12 +1,17 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import asyncio
+import time
+
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import __version__
+from .. import __version__, settings_store
+from ..llm.profiles import load_profile
 from ..models import Task, ToolRelease, User
 from ..services import Services
+from ..settings_store import RuntimeSettings
 from .deps import current_user, get_session, get_svc
 
 router = APIRouter(prefix="/api", tags=["system"])
@@ -26,6 +31,62 @@ async def me(user: User = Depends(current_user)):
 async def external_status(svc: Services = Depends(get_svc)):
     """Connectivity and tool list of each configured external MCP server."""
     return await svc.external.status()
+
+
+@router.get("/system/settings")
+async def get_settings_view(svc: Services = Depends(get_svc)):
+    """Effective settings for the System page (the API key itself is never returned)."""
+    return settings_store.view(svc.settings)
+
+
+@router.put("/system/settings")
+async def put_settings(
+    body: RuntimeSettings,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+):
+    values = body.model_dump(exclude_none=True)
+    if not values.get("llm_api_key"):
+        values.pop("llm_api_key", None)  # empty = keep the current key
+    if "llm_profile" in values:
+        try:
+            load_profile(values["llm_profile"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    await settings_store.save(s, values)
+    await s.commit()
+    settings_store.apply(svc.settings, values)
+    await svc.rebuild_llm()
+    return settings_store.view(svc.settings)
+
+
+@router.delete("/system/settings")
+async def reset_settings(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Drop the page's overrides; values revert to kbe-local.toml / environment."""
+    await settings_store.clear(s)
+    settings_store.restore(svc.settings, svc.extras.get("settings_base") or {})
+    await s.commit()
+    await svc.rebuild_llm()
+    return settings_store.view(svc.settings)
+
+
+@router.post("/system/llm-test")
+async def llm_test(svc: Services = Depends(get_svc)):
+    """One tiny chat call with the current settings, so a wrong key/model is found before the next task."""
+    t0 = time.monotonic()
+    try:
+        msg = await asyncio.wait_for(
+            svc.llm.chat([{"role": "user", "content": "连接测试：请只回复 OK"}], purpose="settings-test", temperature=0),
+            timeout=min(60.0, svc.settings.llm_timeout_s),
+        )
+        return {
+            "ok": True,
+            "model": svc.settings.llm_model,
+            "reply": (msg.get("content") or "").strip()[:200],
+            "duration_ms": int((time.monotonic() - t0) * 1000),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc) or repr(exc), "duration_ms": int((time.monotonic() - t0) * 1000)}
 
 
 @router.get("/system")

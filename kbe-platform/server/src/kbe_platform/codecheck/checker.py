@@ -633,6 +633,14 @@ class _Checker:
                     self.analyse(toks[1:], line)
                 continue
             if head == "next":
+                if len(toks) > 1:
+                    self.add(
+                        "error",
+                        "next-variable",
+                        line,
+                        "CATIA 脚本引擎不接受 Next 后跟循环变量（VBA 写法），整个脚本会编译失败",
+                        "写成不带变量名的 Next",
+                    )
                 self._close(stack, "for", line, opener_word="Next")
                 continue
             if head == "do":

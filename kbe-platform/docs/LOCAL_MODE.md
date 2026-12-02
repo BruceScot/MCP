@@ -40,7 +40,7 @@
 powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local.ps1
 ```
 
-1. 编辑 `%USERPROFILE%\KBE\kbe-local.toml` 的 `[llm]` 部分：`base_url`（以 `/v1` 结尾）、`api_key`、`model`。
+1. 编辑 `%USERPROFILE%\KBE\kbe-local.toml` 的 `[llm]` 部分：`base_url`（以 `/v1` 结尾）、`api_key`、`model`。也可启动后在网页「系统 → 设置」中填写：大模型连接、超时/最大输出 Token、修复轮数、宏编码、检索参数保存后立即生效，且优先于配置文件；「恢复配置文件默认值」可清除网页设置。
 2. 检查大模型：`%USERPROFILE%\KBE\venv\Scripts\kbe-local check --config %USERPROFILE%\KBE\kbe-local.toml`。三项结果分别是对话、JSON 输出、工具调用：
    - 前两项必须通过；
    - 第三项是“警告”时，只影响设计助手，不影响主流程。
@@ -60,6 +60,7 @@ powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local
 
 | 现象 | 原因与处理 |
 |---|---|
+| 改了模型 / Key 不想重启 | 在网页「系统 → 设置」里修改并保存，立即生效；设置存于平台数据库，重启后依然优先于 `kbe-local.toml`。端口、数据目录、数据库、Bridge 等启动参数仍需改 toml 并重启 |
 | `kbe-local check` 对话失败 | 检查 `base_url`（是否以 `/v1` 结尾）、`api_key` 和 `model`，以及本机能否访问该地址（代理设置） |
 | JSON 输出失败 | 模型不能稳定输出 JSON：换用更强的模型；或者使用自定义档案增加重试次数，例如 `profile = "C:/KBE/profile.json"`，文件内容为 `{"name": "maas5", "structured_output": "prompt", "native_tools": false, "json_retries": 5}` |
 | 节点一直显示“启动中” / 任务停在“等待执行节点” | catia-mcp 连不上 CATIA：确认 CATIA 已启动并完成 COM 注册；查看 `start-local.bat` 窗口中 `[catia-mcp]` 开头的日志 |

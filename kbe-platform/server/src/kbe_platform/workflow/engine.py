@@ -148,7 +148,7 @@ class WorkflowEngine:
                             "output": {"error": str(exc), "traceback": traceback.format_exc()[-4000:]},
                         }
                     )
-                    tr = Transition(stage, "failed", f"{stage} 阶段出错：{exc}")
+                    tr = Transition(stage, "failed", f"{stage} 阶段出错：{str(exc) or repr(exc)}")
             await ctx.trace(
                 {
                     "kind": "info",

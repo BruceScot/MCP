@@ -46,6 +46,15 @@ class Services:
         await self.external.aclose()
         await self.engine.dispose()
 
+    async def rebuild_llm(self) -> None:
+        """Swap the gateway after settings changed (System page); the reranker follows the new one."""
+        old, self.llm = self.llm, make_gateway(self.settings)
+        self.kb.reranker.llm = self.llm
+        try:
+            await old.aclose()
+        except Exception:  # noqa: BLE001
+            pass
+
     def tracer(self, task_id: int | None, stage: str):
         """Async callback writing TraceEvent rows in their own transaction (kept even if the stage fails)."""
 

@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+
+# Some Windows machines map .js to text/plain in the registry, which blocks ES module loading.
+for _ext, _mime in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".css", "text/css")):
+    mimetypes.add_type(_mime, _ext)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__
+from . import __version__, settings_store
 from .api import assistant, kb, nodes, releases, requirements, system, tasks
 from .config import Settings, get_settings
 from .db import init_db
@@ -30,8 +35,13 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         app.state.svc = svc
         await init_db(svc.engine)
         async with svc.sm() as s:
+            svc.extras["settings_base"] = {k: getattr(svc.settings, k) for k in settings_store.KEYS}
+            applied = await settings_store.load_and_apply(svc.settings, s)
             seeded = await svc.kb.seed(s)
             await s.commit()
+        if applied:
+            await svc.rebuild_llm()
+            log.info("System page settings applied: %s", ", ".join(applied))
         if seeded:
             log.info("knowledge base seeded: %s", seeded)
         engine = WorkflowEngine(svc)

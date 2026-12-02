@@ -10,6 +10,7 @@ Every call is reported to an optional ``tracer`` callback (stored as TraceEvent 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -32,6 +33,7 @@ class LLMError(RuntimeError):
 
 
 _FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", re.S)
+_RETRY_DELAYS = (0.5, 1.0, 2.0)
 
 
 def extract_json(text: str) -> Any:
@@ -66,12 +68,26 @@ class LLMGateway:
     def __init__(self, settings: Settings, profile: ModelProfile, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
         self.profile = profile
-        self._client = httpx.AsyncClient(
-            base_url=settings.llm_base_url.rstrip("/"),
-            headers={"Authorization": f"Bearer {settings.llm_api_key}"},
-            timeout=settings.llm_timeout_s,
-            transport=transport,
+        self._transport = transport
+        self._client = self._new_client()
+
+    def _new_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.settings.llm_base_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {self.settings.llm_api_key}"},
+            timeout=self.settings.llm_timeout_s,
+            transport=self._transport,
+            # New TLS handshakes behind the corporate proxy are the flaky part; keep pooled connections.
+            limits=httpx.Limits(keepalive_expiry=120.0),
         )
+
+    async def _reset_client(self) -> None:
+        # httpx reads the system proxy once per client; a rebuilt client picks up runtime changes.
+        old, self._client = self._client, self._new_client()
+        try:
+            await old.aclose()
+        except Exception:  # noqa: BLE001
+            pass
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -79,7 +95,15 @@ class LLMGateway:
     # ------------------------------------------------------------------ raw
     async def _complete(self, body: dict[str, Any], purpose: str) -> dict[str, Any]:
         # The purpose header lets gateways/proxies (and the fake model) tell calls apart.
-        r = await self._client.post("/chat/completions", json=body, headers={"X-KBE-Purpose": purpose})
+        for attempt in range(len(_RETRY_DELAYS) + 1):
+            try:
+                r = await self._client.post("/chat/completions", json=body, headers={"X-KBE-Purpose": purpose})
+                break
+            except httpx.TransportError:
+                if attempt == len(_RETRY_DELAYS):
+                    raise
+                await self._reset_client()
+                await asyncio.sleep(_RETRY_DELAYS[attempt])
         if r.status_code >= 400:
             raise LLMError(f"LLM HTTP {r.status_code}: {r.text[:500]}")
         return r.json()
@@ -112,11 +136,12 @@ class LLMGateway:
         try:
             data = await self._complete(body, purpose.split("#")[0])
             usage = data.get("usage") or {}
-            msg = data["choices"][0]["message"]
-            out = msg
+            choice = data["choices"][0]
+            msg = choice.get("message") or {}
+            out = dict(msg) | {"finish_reason": choice.get("finish_reason")}
             return msg
         except Exception as exc:
-            ok, out = False, {"error": str(exc)}
+            ok, out = False, {"error": str(exc) or repr(exc)}
             raise
         finally:
             if tracer:
@@ -177,16 +202,25 @@ class LLMGateway:
         self, messages: list[Message], *, purpose: str, tracer: Tracer | None = None, fences: tuple[str, ...] | None = None
     ) -> tuple[str, str]:
         """Returns (code, full answer text). ``fences``: preferred code-block languages, e.g. ("csharp", "cs")."""
-        msg = await self.chat(messages, purpose=purpose, tracer=tracer)
-        text = msg.get("content") or ""
-        code = extract_code(text, fences) if fences else extract_code(text)
-        if not code:
-            raise LLMError(f"{purpose}: no code in model answer")
-        return code, text
+        msgs = messages
+        for attempt in range(2):
+            msg = await self.chat(msgs, purpose=purpose if attempt == 0 else f"{purpose}#retry{attempt}", tracer=tracer)
+            text = msg.get("content") or ""
+            code = extract_code(text, fences) if fences else extract_code(text)
+            if code:
+                return code, text
+            # Reasoning models can spend the whole max_tokens budget thinking and return empty content.
+            msgs = list(messages) + [
+                {"role": "assistant", "content": text or "(空回复)"},
+                {"role": "user", "content": "上一条回复没有包含代码块。请直接输出完整代码，放在一个 ``` 代码块中，不要只写分析或说明。"},
+            ]
+        raise LLMError(f"{purpose}: no code in model answer")
 
 
 def make_gateway(settings: Settings) -> LLMGateway:
     profile = load_profile(settings.llm_profile)
+    if settings.llm_max_output_tokens:
+        profile.max_output_tokens = settings.llm_max_output_tokens
     if settings.llm_provider == "fake":
         from .fake import FakeTransport
 

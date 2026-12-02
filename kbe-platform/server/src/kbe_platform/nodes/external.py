@@ -83,12 +83,15 @@ class _StdioTransport:
         self.mcp: McpClient | None = None
 
     async def start(self) -> None:
+        env = {**os.environ, **(self.env or {})}
+        # MCP stdio is UTF-8; Python child processes on Chinese Windows default to GBK when piped.
+        env.setdefault("PYTHONIOENCODING", "utf-8")
         self.proc = await asyncio.create_subprocess_exec(
             *self.command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            env={**os.environ, **(self.env or {})},
+            env=env,
             limit=64 * 1024 * 1024,
         )
         self.reader = asyncio.create_task(self._read())
@@ -100,7 +103,7 @@ class _StdioTransport:
             if not line:
                 self.mcp.fail_all("external MCP process exited")
                 return
-            with contextlib.suppress(json.JSONDecodeError):
+            with contextlib.suppress(json.JSONDecodeError, UnicodeDecodeError):
                 await self.mcp.feed(json.loads(line))
 
     async def send(self, msg: dict[str, Any]) -> None:

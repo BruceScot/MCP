@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # decoding) and tool calling emulated by the platform (no native function calling).
     llm_profile: str = "maas"
     llm_timeout_s: float = 180.0
+    # Cap on completion tokens; reasoning models count their thinking against it. None = the profile's value.
+    llm_max_output_tokens: int | None = None
 
     # --- embedding / rerank -----------------------------------------------
     # none: keyword retrieval only (local mode); openai: an OpenAI-compatible /embeddings service;

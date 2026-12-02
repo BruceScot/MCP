@@ -30,6 +30,7 @@ except ImportError:  # pragma: no cover
 
 TEMPLATE = """\
 # KBE 本地版配置（kbe-local run 读取）。只需要一个 OpenAI 兼容的大模型接口。
+# 大模型连接、工作流与检索参数也可在网页「系统 → 设置」中修改（网页保存的设置优先，存于平台数据库）。
 
 [llm]
 base_url = "http://127.0.0.1:8000/v1"   # 大模型接口地址（以 /v1 结尾）
@@ -37,6 +38,7 @@ api_key  = "EMPTY"
 model    = "your-model-name"
 profile  = "maas"                        # maas：不依赖 function calling / guided decoding（推荐）
 timeout_s = 180
+max_output_tokens = 16384                  # 输出上限（含推理模型的思考）；推理型模型太小会被截断成空回复
 
 [platform]
 port = 8080
@@ -97,6 +99,8 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_POLL_INTERVAL_S": "0.5",
         "KBE_REQUEUE_INTERVAL_S": "5",
     }
+    if llm.get("max_output_tokens"):
+        env["KBE_LLM_MAX_OUTPUT_TOKENS"] = str(llm["max_output_tokens"])
     if fake_catia or cfg.get("bridge", {}).get("fake_catia"):
         env["KBE_MACRO_ENCODING"] = plat.get("macro_encoding", "utf-8")
     elif plat.get("macro_encoding"):
@@ -106,6 +110,25 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
     web = find_web_dist(plat.get("web_dist"))
     if web:
         env["KBE_WEB_DIST"] = str(web)
+    # httpx reads the Windows system proxy; browsers always bypass loopback, so do the same here.
+    no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    hosts = [h.strip() for h in no_proxy.split(",") if h.strip()]
+    for h in ("localhost", "127.0.0.1", "::1"):
+        if h not in hosts:
+            hosts.append(h)
+    env["NO_PROXY"] = env["no_proxy"] = ",".join(hosts)
+    # A NO_PROXY-only environment makes getproxies() skip the registry entirely, so mirror the system proxy into env.
+    if not (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")):
+        try:
+            from urllib.request import getproxies_registry
+
+            reg = getproxies_registry()
+        except Exception:  # noqa: BLE001
+            reg = {}
+        for scheme in ("http", "https"):
+            if reg.get(scheme):
+                env.setdefault(f"{scheme}_PROXY", reg[scheme])
+                env.setdefault(f"{scheme.lower()}_proxy", reg[scheme])
     os.environ.update(env)
     return {"user": user, "data": data}
 

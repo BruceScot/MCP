@@ -22,7 +22,7 @@
    - macro_ok：工具运行无错误（宏或程序）
    - update_ok：零件更新无错误
    - object_exists / object_absent：name = 对象名
-   - object_count：name_prefix 或 type_contains，加 min / max
+   - object_count：name_prefix 或 type_contains，加 min / max；按名称前缀统计几何元素时，必须同时给出 type_contains（如 Point），否则同名前缀的几何集等容器对象也会被计入
    - parameter_value：name = 参数名，expected = 期望值（可带单位），tolerance = 容差
    - result_value：name = KBE_Result 的键，expected = 期望值
    - volume_between：min / max（mm³），可选 body
