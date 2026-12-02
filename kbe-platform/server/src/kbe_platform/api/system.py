@@ -12,7 +12,7 @@ from ..llm.profiles import load_profile
 from ..models import Task, ToolRelease, User
 from ..services import Services
 from ..settings_store import RuntimeSettings
-from .deps import current_user, get_session, get_svc
+from .deps import current_user, get_session, get_svc, require_admin
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -44,6 +44,7 @@ async def put_settings(
     body: RuntimeSettings,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
+    _admin: User = Depends(require_admin),
 ):
     values = body.model_dump(exclude_none=True)
     if not values.get("llm_api_key"):
@@ -61,7 +62,9 @@ async def put_settings(
 
 
 @router.delete("/system/settings")
-async def reset_settings(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+async def reset_settings(
+    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)
+):
     """Drop the page's overrides; values revert to kbe-local.toml / environment."""
     await settings_store.clear(s)
     settings_store.restore(svc.settings, svc.extras.get("settings_base") or {})
@@ -71,7 +74,7 @@ async def reset_settings(s: AsyncSession = Depends(get_session), svc: Services =
 
 
 @router.post("/system/llm-test")
-async def llm_test(svc: Services = Depends(get_svc)):
+async def llm_test(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
     """One tiny chat call with the current settings, so a wrong key/model is found before the next task."""
     t0 = time.monotonic()
     try:

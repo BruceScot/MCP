@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
 import os
 import re
 import sys
@@ -96,6 +97,7 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_REQUIRE_REVIEW": str(plat.get("require_review", True)).lower(),
         "KBE_MAX_REPAIR_ROUNDS": str(plat.get("max_repair_rounds", 4)),
         "KBE_DEV_DEFAULT_USER": user,
+        "KBE_ADMIN_USERS": json.dumps([user]),
         "KBE_POLL_INTERVAL_S": "0.5",
         "KBE_REQUEUE_INTERVAL_S": "5",
     }
@@ -116,6 +118,12 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
     for h in ("localhost", "127.0.0.1", "::1"):
         if h not in hosts:
             hosts.append(h)
+    override = _registry_proxy_override()  # the system's "do not use proxy for" list
+    for h in _proxy_override_hosts(override):  # the part NO_PROXY can express (other libraries read it)
+        if h not in hosts:
+            hosts.append(h)
+    if override:
+        env["KBE_PROXY_BYPASS"] = override  # full list incl. IP wildcards, matched by netutil.bypasses_proxy
     env["NO_PROXY"] = env["no_proxy"] = ",".join(hosts)
     # A NO_PROXY-only environment makes getproxies() skip the registry entirely, so mirror the system proxy into env.
     if not (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")):
@@ -131,6 +139,34 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
                 env.setdefault(f"{scheme.lower()}_proxy", reg[scheme])
     os.environ.update(env)
     return {"user": user, "data": data}
+
+
+def _registry_proxy_override() -> str:
+    """Windows Internet Settings 'ProxyOverride' (the bypass list of the system proxy), '' elsewhere."""
+    if sys.platform != "win32":
+        return ""
+    try:  # pragma: no cover - Windows only
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as k:
+            return str(winreg.QueryValueEx(k, "ProxyOverride")[0] or "")
+    except OSError:  # pragma: no cover
+        return ""
+
+
+def _proxy_override_hosts(raw: str) -> list[str]:
+    """ProxyOverride ('*.intra.com;10.*;<local>') -> the NO_PROXY entries httpx can match:
+    '*.intra.com' -> '.intra.com', plain hosts and IPs as they are. IP wildcards ('10.*') and
+    '<local>' cannot be expressed; they are handled through KBE_PROXY_BYPASS (netutil)."""
+    out: list[str] = []
+    for item in (x.strip() for x in raw.replace(",", ";").split(";")):
+        if not item or item.lower() == "<local>":
+            continue
+        if item.startswith("*.") and "*" not in item[2:]:
+            out.append(item[1:])
+        elif "*" not in item:
+            out.append(item)
+    return out
 
 
 def find_web_dist(configured: str | None) -> Path | None:

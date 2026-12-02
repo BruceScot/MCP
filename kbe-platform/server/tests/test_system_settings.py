@@ -83,3 +83,13 @@ def test_llm_test_endpoint(tmp_path):
         r = c.post("/api/system/llm-test").json()
         assert r["ok"] is True
         assert r["model"] == "kbe-llm"
+
+
+def test_settings_need_admin(tmp_path):
+    with TestClient(make_app(tmp_path)) as c:
+        r = c.put("/api/system/settings", json={"max_repair_rounds": 3}, headers={"X-KBE-User": "designer1"})
+        assert r.status_code == 403
+        assert c.post("/api/system/llm-test", headers={"X-KBE-User": "designer1"}).status_code == 403
+        assert c.delete("/api/system/settings", headers={"X-KBE-User": "designer1"}).status_code == 403
+        assert c.get("/api/system/settings", headers={"X-KBE-User": "designer1"}).status_code == 200
+        assert c.put("/api/system/settings", json={"max_repair_rounds": 3}).status_code == 200  # 'dev' is admin

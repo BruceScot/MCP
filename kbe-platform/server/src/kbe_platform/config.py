@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     # --- auth / web ---------------------------------------------------------
     auth_mode: Literal["dev"] = "dev"  # SSO (OIDC) planned: see docs
     dev_default_user: str = "dev"
+    # Who may change runtime settings on the System page (plus users with the 'admin' role).
+    # kbe-local sets it to the OS user; on a server set e.g. KBE_ADMIN_USERS='["zhangsan"]'.
+    admin_users: list[str] = ["dev"]
     web_dist: Path | None = None  # built web app (web/dist) to serve at '/'
     cors_origins: list[str] = ["http://localhost:5173"]
 

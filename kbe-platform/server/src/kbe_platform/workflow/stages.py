@@ -566,10 +566,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
         else "；".join(f"{r['assertion']['type']}: {r['detail']}" for r in failed)
     )
     if "Unknown macro function" in str(summary):
-        summary = (
-            f"{summary}（CATIA 这个报错通常表示脚本编译失败：先检查语法，"
-            "例如 Next 后不能带循环变量、语句必须在 Sub 内）"
-        )
+        summary = f"{summary}（CATIA 这个报错通常表示脚本编译失败：先检查语法，例如 Next 后不能带循环变量、语句必须在 Sub 内）"
     return failure_or_stop(
         ctx,
         {

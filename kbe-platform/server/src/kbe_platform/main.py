@@ -8,10 +8,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
-
-# Some Windows machines map .js to text/plain in the registry, which blocks ES module loading.
-for _ext, _mime in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".css", "text/css")):
-    mimetypes.add_type(_mime, _ext)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +20,11 @@ from .services import Services
 from .workflow.engine import WorkflowEngine
 
 log = logging.getLogger("kbe")
+
+# Some Windows machines map .js to text/plain in the registry, which blocks ES module loading.
+# (StaticFiles looks the type up per request, so registering it at import time is early enough.)
+for _ext, _mime in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".css", "text/css")):
+    mimetypes.add_type(_mime, _ext)
 
 
 def create_app(settings: Settings | None = None, *, start_engine: bool = True) -> FastAPI:

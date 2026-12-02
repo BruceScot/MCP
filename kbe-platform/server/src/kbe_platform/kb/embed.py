@@ -9,6 +9,7 @@ import re
 import httpx
 
 from ..config import Settings
+from ..netutil import client_kwargs
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?|[一-鿿]")
 
@@ -59,6 +60,7 @@ class Embedder:
                 base_url=settings.embed_base_url.rstrip("/"),
                 headers={"Authorization": f"Bearer {settings.embed_api_key}"},
                 timeout=120,
+                **client_kwargs(settings.embed_base_url),
             )
             if settings.embed_provider == "openai"
             else None
@@ -115,6 +117,7 @@ class Reranker:
                 base_url=settings.rerank_base_url.rstrip("/"),
                 headers={"Authorization": f"Bearer {settings.rerank_api_key}"},
                 timeout=60,
+                **client_kwargs(settings.rerank_base_url),
             )
             if settings.rerank_provider == "openai"
             else None

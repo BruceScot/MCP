@@ -17,6 +17,7 @@
 - 线框/曲面元素创建后要 `geoSet.AppendHybridShape elem`，然后执行 `part.Update`（或 KBE_Update）。
 - 长度单位为 mm，角度单位为度。
 - 集合索引从 1 开始：`For i = 1 To coll.Count`。
+- 循环结束只写 `Next`，**不要写成 `Next i`**：CATIA 的脚本引擎不接受，整个宏会编译失败（报 Unknown macro function）。
 - 不确定某个 API 是否存在时，只使用知识库中给出的接口和成员，**不要编造 API**。
 
 ## 安全

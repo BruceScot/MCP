@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from ..netutil import client_kwargs
 from .mcp_client import McpClient, McpError
 
 log = logging.getLogger("kbe.mcp_ext")
@@ -25,7 +26,7 @@ class _HttpTransport:
 
     def __init__(self, url: str, headers: dict[str, str] | None, timeout: float):
         self.url = url
-        self.client = httpx.AsyncClient(timeout=timeout, headers=headers or {})
+        self.client = httpx.AsyncClient(timeout=timeout, headers=headers or {}, **client_kwargs(url))
         self.session_id: str | None = None
         self.protocol: str | None = None
         self.mcp: McpClient | None = None

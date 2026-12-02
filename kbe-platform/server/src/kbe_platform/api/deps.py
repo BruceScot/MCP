@@ -44,3 +44,9 @@ async def current_user(
         s.add(user)
         await s.commit()
     return user
+
+
+async def require_admin(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:
+    if user.username in svc.settings.admin_users or "admin" in (user.roles or []):
+        return user
+    raise HTTPException(403, "只有管理员可以修改系统设置")

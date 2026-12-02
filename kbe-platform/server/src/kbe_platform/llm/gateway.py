@@ -21,6 +21,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from ..config import Settings
+from ..netutil import client_kwargs
 from .profiles import ModelProfile, load_profile
 
 Message = dict[str, Any]
@@ -30,6 +31,27 @@ Tracer = Callable[[dict[str, Any]], Awaitable[None]]
 
 class LLMError(RuntimeError):
     pass
+
+
+_closing: set[asyncio.Task] = set()
+
+
+def close_later(closable: Any, delay: float) -> None:
+    """Close an HTTP client / gateway after in-flight requests had ``delay`` seconds to finish."""
+
+    async def _run() -> None:
+        await asyncio.sleep(delay)
+        try:
+            await closable.aclose()
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        task = asyncio.get_running_loop().create_task(_run())
+    except RuntimeError:  # no loop (shutdown): nothing in flight any more
+        return
+    _closing.add(task)
+    task.add_done_callback(_closing.discard)
 
 
 _FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", re.S)
@@ -79,15 +101,14 @@ class LLMGateway:
             transport=self._transport,
             # New TLS handshakes behind the corporate proxy are the flaky part; keep pooled connections.
             limits=httpx.Limits(keepalive_expiry=120.0),
+            **client_kwargs(self.settings.llm_base_url),
         )
 
     async def _reset_client(self) -> None:
         # httpx reads the system proxy once per client; a rebuilt client picks up runtime changes.
+        # Other workers may still be waiting on the old client: close it only after they had time to finish.
         old, self._client = self._client, self._new_client()
-        try:
-            await old.aclose()
-        except Exception:  # noqa: BLE001
-            pass
+        close_later(old, self.settings.llm_timeout_s + 5)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -212,7 +233,10 @@ class LLMGateway:
             # Reasoning models can spend the whole max_tokens budget thinking and return empty content.
             msgs = list(messages) + [
                 {"role": "assistant", "content": text or "(空回复)"},
-                {"role": "user", "content": "上一条回复没有包含代码块。请直接输出完整代码，放在一个 ``` 代码块中，不要只写分析或说明。"},
+                {
+                    "role": "user",
+                    "content": "上一条回复没有包含代码块。请直接输出完整代码，放在一个 ``` 代码块中，不要只写分析或说明。",
+                },
             ]
         raise LLMError(f"{purpose}: no code in model answer")
 

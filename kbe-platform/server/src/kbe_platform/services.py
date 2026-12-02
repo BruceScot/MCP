@@ -13,6 +13,7 @@ from .db import is_postgres, make_engine, make_sessionmaker
 from .kb.embed import Embedder, Reranker
 from .kb.service import KnowledgeService
 from .llm import LLMGateway, make_gateway
+from .llm.gateway import close_later
 from .models import TraceEvent
 from .nodes.external import ExternalMcpManager
 from .nodes.hub import NodeHub
@@ -50,10 +51,8 @@ class Services:
         """Swap the gateway after settings changed (System page); the reranker follows the new one."""
         old, self.llm = self.llm, make_gateway(self.settings)
         self.kb.reranker.llm = self.llm
-        try:
-            await old.aclose()
-        except Exception:  # noqa: BLE001
-            pass
+        # Stages already running keep using the old gateway until their call returns.
+        close_later(old, old.settings.llm_timeout_s + 5)
 
     def tracer(self, task_id: int | None, stage: str):
         """Async callback writing TraceEvent rows in their own transaction (kept even if the stage fails)."""
