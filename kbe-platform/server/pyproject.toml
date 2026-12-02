@@ -26,9 +26,12 @@ dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
 [project.scripts]
 kbe-server = "kbe_platform.cli:serve"
 kbe-admin = "kbe_platform.cli:admin"
+kbe-local = "kbe_platform.local:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kbe_platform"]
+# Built front end, if present (copy kbe-platform/web/dist to src/kbe_platform/web_dist before building a wheel)
+artifacts = ["src/kbe_platform/web_dist/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -43,3 +46,6 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
 ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/kbe_platform/codecheck/dotnet.py" = ["E501"]  # build.cmd template lines

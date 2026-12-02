@@ -89,5 +89,6 @@ class TestSpec(BaseModel):
     assertions: list[Assertion] = Field(min_length=1)
 
 
-class AssistantReply(BaseModel):
-    answer: str
+class QueryExpansion(BaseModel):
+    keywords: list[str] = Field(default_factory=list, description="检索关键词（中英文）")
+    apis: list[str] = Field(default_factory=list, description="可能用到的 CATIA API（接口.成员 或 成员名）")

@@ -29,6 +29,7 @@ TOOLS = {
     "catia_measure_body": "Measure the in-work body.",
     "catia_batch": "Run several tools.",
     "catia_run_macro": "Run a macro file.",
+    "catia_run_program": "Run a compiled KBE program (.exe).",
     "catia_save_as": "Save the active document.",
     "catia_close_document": "Close the active document.",
 }
@@ -162,26 +163,8 @@ class Sim:
         )
         argtext = args[1] if len(args) > 1 else ""
         inputs = dict(kv.split("=", 1) for kv in argtext.split(";") if "=" in kv)
-        lines = ["START"]
         ok, error = True, None
-        user = src.split("End of KBE 函数库")[-1]
-        for step in re.findall(r'KBE_Step\s+"([^"]*)"', user):
-            lines.append(f"STEP {step}")
-        try:
-            part = self._part()
-            if "KBE_AddPoint" in user:
-                count = int(float(inputs.get("Count", "5")))
-                m = re.search(r'KBE_GetOrCreateGeoSet\(\s*\w+\s*,\s*"([^"]+)"', user)
-                set_name = m.group(1) if m else "KBE_Points"
-                m = re.search(r'"(\w+)"\s*&\s*i', user)
-                prefix = m.group(1) if m else "Point."
-                pts = part["sets"].setdefault(set_name, [])
-                pts += [f"{prefix}{i}" for i in range(1, count + 1)]
-                for k in re.findall(r'KBE_Result\s+"(\w+)",\s*n\b', user):
-                    lines.append(f"RESULT {k}={count}")
-            lines.append("END OK")
-        except Exception as exc:  # noqa: BLE001
-            lines.append(f"ERROR step=[?] number=-1 source=sim desc={exc}")
+        lines = self._simulate(src.split("End of KBE 函数库")[-1], inputs)
         if log_file:
             log_file.parent.mkdir(parents=True, exist_ok=True)
             log_file.write_text("\r\n".join(lines) + "\r\n", encoding="utf-16")
@@ -191,6 +174,53 @@ class Sim:
             "ok": ok,
             "result": "",
             "error": error,
+            "duration_s": 0.01,
+            "log_path": str(log_file) if log_file else None,
+            "log": "\n".join(lines) + "\n" if log_file else None,
+        }
+
+    def _simulate(self, user: str, inputs: dict[str, str]) -> list[str]:
+        """Recognise the 'points in a geometrical set' pattern in VBA, C# or VB.NET and apply it to the model."""
+        lines = ["START"]
+        lines += [f"STEP {s}" for s in re.findall(r'(?:KBE_|Kbe\.)Step\s*\(?\s*"([^"]*)"', user)]
+        try:
+            part = self._part()
+            if "AddPoint" in user:
+                count = int(float(inputs.get("Count", "5")))
+                m = re.search(r'GetOrCreateGeoSet\(\s*\w+\s*,\s*"([^"]+)"', user)
+                set_name = m.group(1) if m else "KBE_Points"
+                m = re.search(r'"(\w+)"\s*[&+]\s*i\b', user)
+                prefix = m.group(1) if m else "Point."
+                part["sets"].setdefault(set_name, []).extend(f"{prefix}{i}" for i in range(1, count + 1))
+                for k in re.findall(r'(?:KBE_|Kbe\.)Result\s*\(?\s*"(\w+)"\s*,\s*n\b', user):
+                    lines.append(f"RESULT {k}={count}")
+            lines.append("END OK")
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"ERROR step=[?] number=-1 source=sim desc={exc}")
+        return lines
+
+    def catia_run_program(
+        self, path: str, args: list[str] | None = None, log_path: str | None = None, timeout_s: float = 600
+    ) -> dict:
+        exe = self._path(path)
+        if not exe.exists() or exe.suffix.lower() != ".exe":
+            raise RuntimeError(f"{exe} is not a program in the workdir")
+        log_file = self._path(log_path) if log_path else None
+        args = [str(log_file) if a == "{log}" and log_file else a for a in (args or [])]
+        src_dir = exe.parent.parent / "src"
+        user = "".join(p.read_text(encoding="utf-8-sig") for p in src_dir.glob("KbeTool.*")) if src_dir.is_dir() else ""
+        argtext = args[1] if len(args) > 1 else ""
+        lines = self._simulate(user, dict(kv.split("=", 1) for kv in argtext.split(";") if "=" in kv))
+        if log_file:
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            log_file.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+        failed = any(x.startswith("ERROR") for x in lines)
+        return {
+            "program": str(exe),
+            "ok": not failed,
+            "exit_code": 1 if failed else 0,
+            "stdout": "",
+            "stderr": "",
             "duration_s": 0.01,
             "log_path": str(log_file) if log_file else None,
             "log": "\n".join(lines) + "\n" if log_file else None,

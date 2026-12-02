@@ -64,9 +64,15 @@ class Embedder:
             else None
         )
 
+    @property
+    def enabled(self) -> bool:
+        return self.s.embed_provider != "none"
+
     async def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+        if not self.enabled:
+            raise RuntimeError("no embedding model configured (KBE_EMBED_PROVIDER=none)")
         if self._client is None:
             return [hash_embed(t, self.dim) for t in texts]
         out: list[list[float]] = []
@@ -86,11 +92,24 @@ class Embedder:
             await self._client.aclose()
 
 
-class Reranker:
-    """POST {base}/rerank {model, query, documents} -> {results: [{index, relevance_score}]} (vLLM/Jina/Cohere)."""
+RERANK_PROMPT = """从下面编号的资料中，选出对回答“查询”真正有用的条目，按相关度从高到低排列，最多 {k} 条。
+只输出 JSON：{{"relevant": [编号, ...]}}
 
-    def __init__(self, settings: Settings):
+## 查询
+{query}
+
+## 资料
+{docs}"""
+
+
+class Reranker:
+    """openai: POST {base}/rerank {model, query, documents} -> {results: [{index, relevance_score}]} (vLLM/Jina/Cohere).
+    llm: the chat model picks and orders the relevant candidates (no rerank model needed, costs one LLM call).
+    """
+
+    def __init__(self, settings: Settings, llm=None):
         self.s = settings
+        self.llm = llm
         self._client = (
             httpx.AsyncClient(
                 base_url=settings.rerank_base_url.rstrip("/"),
@@ -103,11 +122,13 @@ class Reranker:
 
     @property
     def enabled(self) -> bool:
-        return self._client is not None
+        return self._client is not None or (self.s.rerank_provider == "llm" and self.llm is not None)
 
-    async def rerank(self, query: str, docs: list[str]) -> list[float] | None:
-        if self._client is None or not docs:
+    async def rerank(self, query: str, docs: list[str], k: int = 8, tracer=None) -> list[float] | None:
+        if not docs or not self.enabled:
             return None
+        if self._client is None:
+            return await self._llm_rerank(query, docs, k, tracer)
         r = await self._client.post("/rerank", json={"model": self.s.rerank_model, "query": query, "documents": docs})
         r.raise_for_status()
         scores = [0.0] * len(docs)
@@ -118,3 +139,19 @@ class Reranker:
     async def aclose(self) -> None:
         if self._client:
             await self._client.aclose()
+
+    async def _llm_rerank(self, query: str, docs: list[str], k: int, tracer) -> list[float] | None:
+        from ..llm.gateway import extract_json
+
+        listing = "\n".join(f"[{i}] " + d[:300].replace("\n", " ") for i, d in enumerate(docs))
+        prompt = RERANK_PROMPT.format(k=k, query=query[:1500], docs=listing)
+        try:
+            msg = await self.llm.chat([{"role": "user", "content": prompt}], purpose="rerank", tracer=tracer, temperature=0)
+            order = [int(i) for i in extract_json(msg.get("content") or "").get("relevant", [])]
+        except Exception:  # noqa: BLE001 - reranking is an optimisation: fall back to the fused order
+            return None
+        scores = [0.0] * len(docs)
+        for rank, i in enumerate(order):
+            if 0 <= i < len(docs) and scores[i] == 0.0:
+                scores[i] = 1.0 - rank / (len(order) + 1)
+        return scores

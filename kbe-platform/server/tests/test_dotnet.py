@@ -1,0 +1,74 @@
+import shutil
+from pathlib import Path
+
+import pytest
+
+from kbe_platform.codecheck import load_api_model
+from kbe_platform.codecheck.dotnet import add_api_hints, build_files, deliverables, lint, parse_compiler_output
+from kbe_platform.codecheck.languages import get_language
+from kbe_platform.llm.fake import CSHARP, VBNET
+
+GOOD = CSHARP.replace("{INT}", "int ").replace("{CAST}", "(int)")
+
+
+@pytest.fixture(scope="module")
+def api():
+    return load_api_model()
+
+
+def codes(r, sev=None):
+    return [i.code for i in r.issues if sev is None or i.severity == sev]
+
+
+def test_lint_contract_and_safety(api):
+    assert lint(GOOD, "csharp", api).ok
+    assert lint(VBNET, "vbnet", api).ok
+    r = lint(
+        'public static class X { static void Main() { System.Diagnostics.Process.Start("cmd"); MessageBox.Show("x"); }',
+        "csharp",
+        api,
+    )
+    assert {"entry", "reserved-name", "forbidden", "interactive", "syntax"} <= set(codes(r, "error"))
+    r = lint(GOOD.replace("Kbe.AddPoint", "Kbe.AddPiont"), "csharp", api)
+    issue = next(i for i in r.issues if i.code == "helper-unknown")
+    assert "AddPoint" in issue.hint
+    r = lint("// Process.Start in a comment is fine\n" + GOOD.replace('"KBE_Points"', '"Process.Start"'), "csharp", api)
+    assert r.ok
+
+
+def test_compiler_output_parsing_and_hints(api):
+    out = (
+        "C:\\w\\src\\KbeTool.cs(8,13): error CS0266: Cannot implicitly convert type 'double' to 'int'\n"
+        "KbeTool.cs(12,9): error CS1061: 'HybridShapeFactory' does not contain a definition for 'AddNewPontCoord'\n"
+        "KbeRuntime.cs(3,1): warning CS0168: x\n"
+        "KbeTool.cs(14,5): error CS0117: `Kbe' does not contain a definition for `AddPiont'\n"
+    )
+    issues = parse_compiler_output(out, "KbeTool.cs")
+    assert [i.line for i in issues] == [8, 12, 1, 14] and issues[2].message.startswith("[KbeRuntime.cs]")
+    add_api_hints(issues, api)
+    assert "AddNewPointCoord" in issues[1].hint and "AddPoint" in issues[3].hint
+
+
+def test_build_files_and_release():
+    files = build_files(GOOD, "csharp")
+    assert set(files) == {"KbeRuntime.cs", "KbeLib.cs", "KbeEntry.cs", "KbeTool.cs"}
+    rel = deliverables(VBNET, "vbnet", "# r")
+    assert "vbc.exe" in rel["build.cmd"] and "KbeTool.vb" in rel
+    assert get_language("csharp").is_dotnet and not get_language("vba").is_dotnet
+    assert "C# 5" in get_language("csharp").rules({"csharp_version": "5"})
+    assert "强类型" in get_language("csharp").rules({"interop": True, "interop_libs": ["MECMOD"]})
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None, reason="needs the Mono C# compiler")
+async def test_real_compile_with_bridge_builder(tmp_path):
+    builder = pytest.importorskip("kbe_bridge.builder")
+    tc = builder.discover()
+    bad = CSHARP.replace("{INT}", "int ").replace("{CAST}", "")
+    r = await builder.build(tmp_path, tc, {"language": "csharp", "out_dir": "b1", "files": build_files(bad, "csharp")})
+    assert not r["ok"] and r["runtime_ok"]
+    issues = parse_compiler_output(r["output"], "KbeTool.cs")
+    assert any(i.code == "CS0266" for i in issues)
+    r = await builder.build(tmp_path, tc, {"language": "csharp", "out_dir": "b2", "files": build_files(GOOD, "csharp")})
+    assert r["ok"], r.get("output")
+    assert Path(tmp_path, "b2", "bin", "KbeTool.exe").exists() and Path(tmp_path, "b2", "bin", "Kbe.Runtime.dll").exists()
+    assert len(list((tmp_path / ".kbe_cache").iterdir())) == 1  # runtime compiled once

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -25,22 +25,42 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://localhost:8001/v1"
     llm_api_key: str = "EMPTY"
     llm_model: str = "kbe-llm"
-    llm_profile: str = "medium"  # name of a built-in profile or path to a JSON file
+    # Built-in profile name or a JSON file. 'maas' = plain chat completions only: JSON via prompt (no guided
+    # decoding) and tool calling emulated by the platform (no native function calling).
+    llm_profile: str = "maas"
     llm_timeout_s: float = 180.0
 
     # --- embedding / rerank -----------------------------------------------
-    embed_provider: Literal["openai", "hash"] = "hash"
+    # none: keyword retrieval only (local mode); openai: an OpenAI-compatible /embeddings service;
+    # hash: dependency-free pseudo embeddings (experiments only). Switching provider/model: run kbe-admin reembed.
+    embed_provider: Literal["none", "openai", "hash"] = "none"
     embed_base_url: str = "http://localhost:8002/v1"
     embed_api_key: str = "EMPTY"
     embed_model: str = "kbe-embed"
     embed_dim: int = 1024
-    rerank_provider: Literal["none", "openai"] = "none"  # 'openai' = vLLM/Jina/Cohere style POST {base}/rerank
+    # none | openai (vLLM/Jina/Cohere style POST {base}/rerank) | llm (the chat model picks the relevant hits)
+    rerank_provider: Literal["none", "openai", "llm"] = "none"
     rerank_base_url: str = "http://localhost:8003/v1"
     rerank_api_key: str = "EMPTY"
     rerank_model: str = "kbe-rerank"
 
     # --- knowledge base ------------------------------------------------------
     api_db_path: Path | None = None  # JSON exported by kbe-admin export-typelib; default: bundled sample
+    # Let the chat model turn a requirement into search terms (Chinese + English + CATIA API names) before
+    # keyword retrieval. auto = on when there is no embedding model.
+    rag_query_expansion: Literal["auto", "on", "off"] = "auto"
+    # Company RAG exposed as an MCP tool: name of an external MCP server (see external_mcp) whose tool results
+    # are merged into retrieval for the kinds below. Empty = built-in knowledge base only.
+    rag_mcp_server: str = ""
+    rag_mcp_tool: str = "search"
+    rag_mcp_args: dict[str, Any] = {"query": "{query}", "top_k": "{k}"}
+    rag_mcp_kinds: list[str] = ["doc", "rule", "code", "case"]
+
+    # --- external MCP servers (company agent platform, PLM, ...) ------------------------------
+    # JSON list: [{"name": "kb", "transport": "http", "url": "http://.../mcp", "headers": {...},
+    #              "assistant_tools": ["search"]},
+    #             {"name": "x", "transport": "stdio", "command": ["python", "-m", "pkg"], "env": {...}}]
+    external_mcp: list[dict[str, Any]] = []
 
     # --- workflow ---------------------------------------------------------
     worker_concurrency: int = 4
@@ -55,10 +75,14 @@ class Settings(BaseSettings):
     macro_encoding: str = "ansi"
     requeue_interval_s: float = 15.0
 
+    # --- .NET (C# / VB.NET) code -----------------------------------------------
+    # Generated programs are compiled on an execution node (KBE Bridge with a C#/VB compiler).
+    dotnet_build_timeout_s: float = 180.0
+
     # --- auth / web ---------------------------------------------------------
     auth_mode: Literal["dev"] = "dev"  # SSO (OIDC) planned: see docs
     dev_default_user: str = "dev"
-    web_dist: Path | None = None  # built React app to serve at '/'
+    web_dist: Path | None = None  # built web app (web/dist) to serve at '/'
     cors_origins: list[str] = ["http://localhost:5173"]
 
 

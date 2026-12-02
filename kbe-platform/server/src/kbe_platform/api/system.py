@@ -22,6 +22,12 @@ async def me(user: User = Depends(current_user)):
     return {"id": user.id, "username": user.username, "display_name": user.display_name, "roles": user.roles}
 
 
+@router.get("/system/external-mcp")
+async def external_status(svc: Services = Depends(get_svc)):
+    """Connectivity and tool list of each configured external MCP server."""
+    return await svc.external.status()
+
+
 @router.get("/system")
 async def system_info(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
     st = svc.settings
@@ -32,6 +38,15 @@ async def system_info(s: AsyncSession = Depends(get_session), svc: Services = De
         "llm": {"provider": st.llm_provider, "model": st.llm_model, "profile": svc.llm.profile.model_dump()},
         "embedding": {"provider": st.embed_provider, "model": st.embed_model, "dim": st.embed_dim},
         "rerank": {"provider": st.rerank_provider, "model": st.rerank_model},
+        "rag": {
+            "query_expansion": st.rag_query_expansion,
+            "mcp_server": st.rag_mcp_server or None,
+            "mcp_kinds": st.rag_mcp_kinds if st.rag_mcp_server else [],
+        },
+        "external_mcp": [
+            {"name": c.get("name"), "transport": c.get("transport", "http"), "assistant_tools": c.get("assistant_tools") or []}
+            for c in st.external_mcp
+        ],
         "database": svc.engine.dialect.name,
         "workflow": {
             "max_repair_rounds": st.max_repair_rounds,

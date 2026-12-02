@@ -3,6 +3,10 @@
 spec -> [spec_review] -> plan -> generate -> check -> testspec -> execute -> [review] -> publish -> done
                                                ^        |                   |
                                                +-repair-+-------------------+   (bounded by max_repair_rounds)
+
+Target languages (codecheck/languages.py):
+  script (CATScript / VBA)  check = platform static checker;            run = catia_run_macro
+  dotnet (C# / VB.NET)      check = lint + compiler on the user's node;  run = catia_run_program
 """
 
 from __future__ import annotations
@@ -18,13 +22,15 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import prompts
-from ..codecheck import check_code
+from ..codecheck import check_code, dotnet
+from ..codecheck.checker import CheckResult
+from ..codecheck.languages import Language, get_language
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
 from ..models import CodeVersion, Requirement, Task, TestRun, ToolRelease
-from ..nodes.hub import NodeError
+from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpError
 from ..services import Services
-from .context import api_context, doc_context, dumps, funclib_text, rules_text, spec_query
+from .context import api_context, doc_context, dumps, expand_query, spec_query
 from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
 from .verify import MacroLog, Verifier
 
@@ -66,6 +72,13 @@ SETUP_TOOL_HELP = {
     "catia_gsd_line": '两点直线 {"start": "P1", "end": "P2", "geo_set": "Inputs", "name": "L1"}',
     "catia_create_parameter": '新建参数 {"name": "Length", "kind": "length", "value": 20}',
 }
+FAILURE_NAMES = {
+    "static": "静态检查",
+    "compile": "编译",
+    "runtime": "CATIA 运行测试",
+    "assertion": "自动验证",
+    "review": "人工评审",
+}
 
 
 @dataclass
@@ -83,6 +96,7 @@ class StageContext:
         self.req = req
         self.stage = task.stage
         self.profile = svc.llm.profile
+        self.lang: Language = get_language(req.language)
         self.events: list[dict[str, Any]] = []  # flushed by the engine in the stage's own transaction
 
     async def trace(self, ev: dict[str, Any]) -> None:
@@ -113,6 +127,13 @@ class StageContext:
     def spec(self) -> dict[str, Any]:
         return self.get("spec") or {}
 
+    def node(self) -> NodeConnection | None:
+        return self.svc.hub.for_user(self.task.owner_id)
+
+    def dotnet_caps(self) -> dict[str, Any]:
+        conn = self.node()
+        return ((conn.hello.get("info") or {}).get("dotnet") or {}) if conn else {}
+
     async def latest_code(self) -> CodeVersion | None:
         return (
             await self.s.execute(
@@ -130,6 +151,37 @@ class StageContext:
     def system(self) -> dict[str, str]:
         return {"role": "system", "content": prompts.load("system")}
 
+    def lang_values(self) -> dict[str, Any]:
+        return {
+            "lang_name": self.lang.label,
+            "fence": self.lang.fence,
+            "contract": self.lang.contract,
+            "funclib": self.lang.funclib(),
+            "rules": self.lang.rules(self.dotnet_caps()),
+        }
+
+    async def rag_terms(self) -> dict[str, list[str]]:
+        """Search terms from the chat model (once per task) when there is no embedding model to bridge
+        Chinese requirements and English API documentation."""
+        mode = self.svc.settings.rag_query_expansion
+        if mode == "off" or (mode == "auto" and self.svc.kb.embedder.enabled):
+            return {"keywords": [], "apis": []}
+        cached = self.get("rag_terms")
+        if cached is None:
+            try:
+                exp = await expand_query(self.svc.llm, f"{self.req.title}\n{self.req.description}", self.trace)
+                cached = exp.model_dump()
+            except Exception as exc:  # noqa: BLE001 - retrieval still works without it
+                await self.trace({"kind": "error", "name": "expand", "ok": False, "output": str(exc)})
+                cached = {"keywords": [], "apis": []}
+            self.update(rag_terms=cached)
+        return cached
+
+    async def query(self, base: str) -> tuple[str, list[str]]:
+        terms = await self.rag_terms()
+        extra = " ".join(terms.get("keywords", []))
+        return (f"{base}\n{extra}" if extra else base), list(terms.get("apis", []))
+
 
 def failure_or_stop(ctx: StageContext, failure: dict[str, Any]) -> Transition:
     ctx.update(last_failure=failure)
@@ -142,12 +194,11 @@ def failure_or_stop(ctx: StageContext, failure: dict[str, Any]) -> Transition:
     return Transition("repair", "queued", failure.get("summary", "")[:500])
 
 
-# =================================================================== stages
+# =================================================================== spec / plan / generate
 async def stage_spec(ctx: StageContext) -> Transition:
     feedback = ctx.pop("spec_feedback")
-    knowledge = await doc_context(
-        ctx.svc.kb, ctx.s, ctx.profile, f"{ctx.req.title}\n{ctx.req.description}", ["rule", "case", "doc"], ctx.trace
-    )
+    q, _ = await ctx.query(f"{ctx.req.title}\n{ctx.req.description}")
+    knowledge = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["rule", "case", "doc"], ctx.trace)
     user = prompts.render(
         "spec",
         title=ctx.req.title,
@@ -166,10 +217,10 @@ async def stage_spec(ctx: StageContext) -> Transition:
 
 
 async def stage_plan(ctx: StageContext) -> Transition:
-    q = spec_query(ctx.spec)
-    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, query=q, tracer=ctx.trace)
+    q, apis = await ctx.query(spec_query(ctx.spec))
+    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=apis, query=q, tracer=ctx.trace)
     cases = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=3)
-    user = prompts.render("plan", spec=dumps(ctx.spec), funclib=funclib_text(), api=api, cases=cases)
+    user = prompts.render("plan", spec=dumps(ctx.spec), api=api, cases=cases, **ctx.lang_values())
     plan = await ctx.svc.llm.structured([ctx.system(), {"role": "user", "content": user}], Plan, purpose="plan", tracer=ctx.trace)
     ctx.update(plan=plan.model_dump())
     return Transition("generate", "queued")
@@ -177,47 +228,119 @@ async def stage_plan(ctx: StageContext) -> Transition:
 
 async def stage_generate(ctx: StageContext) -> Transition:
     plan = ctx.get("plan") or {}
-    names = [a for st in plan.get("steps", []) for a in st.get("apis", [])]
-    q = spec_query(ctx.spec)
+    q, apis = await ctx.query(spec_query(ctx.spec))
+    names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + apis
     api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=names, query=q, tracer=ctx.trace)
     cases = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=2)
-    user = prompts.render(
-        "generate", spec=dumps(ctx.spec), plan=dumps(plan), rules=rules_text(), funclib=funclib_text(), api=api, cases=cases
+    user = prompts.render("generate", spec=dumps(ctx.spec), plan=dumps(plan), api=api, cases=cases, **ctx.lang_values())
+    code, _ = await ctx.svc.llm.code(
+        [ctx.system(), {"role": "user", "content": user}], purpose="generate", tracer=ctx.trace, fences=ctx.lang.fences
     )
-    code, _ = await ctx.svc.llm.code([ctx.system(), {"role": "user", "content": user}], purpose="generate", tracer=ctx.trace)
     await ctx.add_code(code, "generate")
     return Transition("check", "queued")
 
 
+# =================================================================== check
 async def stage_check(ctx: StageContext) -> Transition:
     cv = await ctx.latest_code()
     if cv is None:
         return Transition("generate", "queued")
     api = await ctx.svc.kb.api_model(ctx.s)
-    result = check_code(cv.code, api)
-    cv.check = result.to_dict()
+    if ctx.lang.is_dotnet:
+        result, waiting = await _dotnet_check(ctx, cv, api)
+        if waiting:
+            return waiting
+    else:
+        result = check_code(cv.code, api)
+        cv.check = result.to_dict()
     await ctx.trace(
         {
             "kind": "check",
-            "name": f"static v{cv.version}",
+            "name": f"{'compile' if ctx.lang.is_dotnet else 'static'} v{cv.version}",
             "ok": result.ok,
             "input": {"version": cv.version},
             "output": result.stats | {"summary": result.summary(15)},
         }
     )
     if not result.ok:
+        kind = "compile" if ctx.lang.is_dotnet and result.stats.get("stage") == "compile" else "static"
         return failure_or_stop(
             ctx,
-            {
-                "kind": "static",
-                "version": cv.version,
-                "summary": result.summary(30),
-                "members": _members_in_issues(result.to_dict()),
-            },
+            {"kind": kind, "version": cv.version, "summary": result.summary(30), "members": _members_in_issues(result.to_dict())},
         )
     if not ctx.get("test_spec"):
         return Transition("testspec", "queued")
     return Transition("execute", "queued")
+
+
+async def _build(ctx: StageContext, conn: NodeConnection, code: str, out_dir: str) -> dict[str, Any]:
+    t0 = datetime.now(UTC)
+    args = {
+        "language": ctx.lang.key,
+        "out_dir": out_dir,
+        "assembly": dotnet.ASSEMBLY,
+        "files": dotnet.build_files(code, ctx.lang.key),
+    }
+    ok, res = True, None
+    try:
+        res = await conn.request("build", args, timeout=ctx.svc.settings.dotnet_build_timeout_s)
+        return res
+    except NodeError as exc:
+        ok, res = False, str(exc)
+        raise
+    finally:
+        await ctx.trace(
+            {
+                "kind": "tool",
+                "name": "build",
+                "ok": ok and bool(isinstance(res, dict) and res.get("ok")),
+                "input": {"out_dir": out_dir, "language": ctx.lang.key},
+                "output": res,
+                "duration_ms": int((datetime.now(UTC) - t0).total_seconds() * 1000),
+            }
+        )
+
+
+def compile_issues(build: dict[str, Any], lang: Language, api) -> list:
+    issues = dotnet.parse_compiler_output(build.get("output", ""), lang.source_name)
+    if not build.get("runtime_ok", True):
+        issues += dotnet.parse_compiler_output(build.get("runtime_output", ""), lang.source_name)
+    if not build.get("ok") and not any(i.severity == "error" for i in issues):
+        from ..codecheck.checker import Issue
+
+        issues.append(Issue("error", "build", 1, (build.get("error") or build.get("output") or "编译失败")[:1500]))
+    dotnet.add_api_hints(issues, api)
+    return issues
+
+
+async def _dotnet_check(ctx: StageContext, cv: CodeVersion, api) -> tuple[CheckResult, Transition | None]:
+    lint = dotnet.lint(cv.code, ctx.lang.key, api)
+    if not lint.ok:
+        cv.check = lint.to_dict()
+        return lint, None
+    conn = ctx.node()
+    caps = ctx.dotnet_caps()
+    if conn is None or not caps.get(ctx.lang.key):
+        cv.check = lint.to_dict() | {"compiled": False}
+        return lint, Transition(
+            "check", "waiting_node", f"需要执行节点编译 {ctx.lang.label}：请在本机启动 KBE Bridge（需要 .NET Framework 编译器）"
+        )
+    build = await _build(ctx, conn, cv.code, f"kbe_builds/task{ctx.task.id}_v{cv.version}")
+    issues = lint.issues + compile_issues(build, ctx.lang, api)
+    errors = [i for i in issues if i.severity == "error"]
+    result = CheckResult(
+        ok=bool(build.get("ok")) and not errors,
+        issues=issues,
+        api_strict=api.complete,
+        stats={
+            "stage": "compile",
+            "compiler": build.get("compiler"),
+            "errors": len(errors),
+            "warnings": len(issues) - len(errors),
+        },
+    )
+    cv.check = result.to_dict() | {"compiled": True}
+    return result, None
 
 
 def _members_in_issues(check: dict[str, Any]) -> list[str]:
@@ -227,13 +350,14 @@ def _members_in_issues(check: dict[str, Any]) -> list[str]:
         m = re.search(r"类型 (\w+) 没有成员", i["message"])
         if m:
             names.append(m.group(1) + ".Item")  # pulls the interface's neighbourhood into context
-        names += re.findall(r"相近的成员：(.+)", i.get("hint", ""))
+        names += re.findall(r"相近的(?:成员|函数)：(.+)", i.get("hint", ""))
     out: list[str] = []
     for n in names:
         out += [x.strip() for x in n.split("、")]
     return list(dict.fromkeys(out))[:20]
 
 
+# =================================================================== repair
 async def stage_repair(ctx: StageContext) -> Transition:
     failure = ctx.get("last_failure") or {}
     if failure.get("kind") != "review":
@@ -242,37 +366,33 @@ async def stage_repair(ctx: StageContext) -> Transition:
     if cv is None:
         return Transition("generate", "queued")
     q = failure.get("summary", "")
+    base, apis = await ctx.query(spec_query(ctx.spec))
     api = await api_context(
-        ctx.svc.kb,
-        ctx.s,
-        ctx.profile,
-        names=failure.get("members", []),
-        query=spec_query(ctx.spec) + "\n" + q[:500],
-        tracer=ctx.trace,
+        ctx.svc.kb, ctx.s, ctx.profile, names=failure.get("members", []) + apis, query=base + "\n" + q[:500], tracer=ctx.trace
     )
     errorfix = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q[:1000], ["errorfix"], ctx.trace, k=3)
-    kind_name = {"static": "静态检查", "runtime": "CATIA 运行测试", "assertion": "自动验证", "review": "人工评审"}.get(
-        failure.get("kind", ""), "检查"
-    )
     user = prompts.render(
         "repair",
-        failure_kind=kind_name,
+        failure_kind=FAILURE_NAMES.get(failure.get("kind", ""), "检查"),
         spec=dumps(ctx.spec),
         version=cv.version,
         code=cv.code,
         failure=failure.get("detail") or q,
         api=api,
         errorfix=errorfix,
-        rules=rules_text(),
+        **ctx.lang_values(),
     )
-    code, text = await ctx.svc.llm.code([ctx.system(), {"role": "user", "content": user}], purpose="repair", tracer=ctx.trace)
+    code, text = await ctx.svc.llm.code(
+        [ctx.system(), {"role": "user", "content": user}], purpose="repair", tracer=ctx.trace, fences=ctx.lang.fences
+    )
     explanation = text.split("```")[0].strip()[:1000]
     await ctx.add_code(code, "repair", notes=json.dumps({"failure": failure, "explanation": explanation}, ensure_ascii=False))
     return Transition("check", "queued", f"第 {ctx.task.repair_round} 轮修复")
 
 
+# =================================================================== test spec
 async def _tool_help(ctx: StageContext) -> str:
-    conn = ctx.svc.hub.for_user(ctx.task.owner_id)
+    conn = ctx.node()
     schemas = {t["name"]: t for t in (conn.mcp.tools if conn and conn.mcp.ready.is_set() else [])}
     rows = []
     for name in SETUP_TOOLS:
@@ -297,6 +417,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         code=cv.code if cv else "",
         tools=await _tool_help(ctx),
         feedback=f"## 上一次测试准备失败\n{feedback}\n请修正 setup。" if feedback else "",
+        **ctx.lang_values(),
     )
     ts = await ctx.svc.llm.structured(
         [ctx.system(), {"role": "user", "content": user}], TestSpec, purpose="testspec", tracer=ctx.trace
@@ -310,17 +431,20 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     return Transition("execute", "queued")
 
 
+# =================================================================== execute
 async def stage_execute(ctx: StageContext) -> Transition:
     st = ctx.svc.settings
-    conn = ctx.svc.hub.for_user(ctx.task.owner_id)
+    conn = ctx.node()
     if conn is None or not conn.mcp.ready.is_set():
         return Transition("execute", "waiting_node", "等待执行节点：请在本机启动 CATIA 和 KBE Bridge")
+    if ctx.lang.is_dotnet and not ctx.dotnet_caps().get(ctx.lang.key):
+        return Transition("execute", "waiting_node", f"执行节点没有 {ctx.lang.label} 编译器")
     cv = await ctx.latest_code()
     ts = TestSpec.model_validate(ctx.get("test_spec"))
     title = ctx.spec.get("title") or ctx.req.title
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     run_dir = f"{st.run_dir}/task{ctx.task.id}_v{cv.version}_{stamp}"
-    macro_path = f"{run_dir}/kbe_test.CATScript"
+    target = f"{run_dir}/bin/{dotnet.ASSEMBLY}.exe" if ctx.lang.is_dotnet else f"{run_dir}/kbe_test.CATScript"
     started = datetime.now(UTC)
     if conn.lock.locked():
         return Transition("execute", "waiting_node", f"执行节点正在运行任务 {conn.busy_task}，稍后自动重试")
@@ -329,18 +453,36 @@ async def stage_execute(ctx: StageContext) -> Transition:
         conn.busy_task = ctx.task.id
         try:
             mcp = await conn.wait_mcp()
+            what = f"编译并运行程序 {target}" if ctx.lang.is_dotnet else f"运行宏 {target}"
             summary = (
                 f"任务 #{ctx.task.id}「{title}」第 {cv.version} 版将在您的 CATIA 中运行自动测试：\n"
-                f"- 新建测试零件（{len(ts.setup)} 步准备）\n- 运行宏 {macro_path}\n- 读取结果后保存并关闭测试零件\n"
+                f"- 新建测试零件（{len(ts.setup)} 步准备）\n- {what}\n- 读取结果后保存并关闭测试零件\n"
                 "不会修改您已打开的文档。是否允许？"
             )
             if not await conn.consent("KBE 自动测试", summary):
                 return Transition("execute", "needs_human", "用户拒绝了本次测试运行；可在任务页面点击重试")
             run = TestRun(task_id=ctx.task.id, code_version_id=cv.id, node_id=conn.node_id, run_dir=run_dir)
             ctx.s.add(run)
-            full = assemble(cv.code, title=title, task_id=ctx.task.id, version=cv.version)
-            await conn.request("file_put", {"path": macro_path, "text": full, "text_encoding": st.macro_encoding})
-            await ctx.trace({"kind": "tool", "name": "file_put", "input": {"path": macro_path, "chars": len(full)}})
+            if ctx.lang.is_dotnet:
+                build = await _build(ctx, conn, cv.code, run_dir)
+                if not build.get("ok"):
+                    api = await ctx.svc.kb.api_model(ctx.s)
+                    issues = compile_issues(build, ctx.lang, api)
+                    run.macro = {"build": {k: v for k, v in build.items() if k != "files"}}
+                    summary_ = CheckResult(ok=False, issues=issues).summary(30)
+                    return failure_or_stop(
+                        ctx,
+                        {
+                            "kind": "compile",
+                            "version": cv.version,
+                            "summary": summary_,
+                            "members": _members_in_issues({"issues": [i.__dict__ for i in issues]}),
+                        },
+                    )
+            else:
+                full = assemble(cv.code, title=title, task_id=ctx.task.id, version=cv.version)
+                await conn.request("file_put", {"path": target, "text": full, "text_encoding": st.macro_encoding})
+                await ctx.trace({"kind": "tool", "name": "file_put", "input": {"path": target, "chars": len(full)}})
 
             status = await _call(ctx, mcp, "catia_status", {})
             if ts.setup:
@@ -352,18 +494,32 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     if attempts >= 3:
                         return Transition("testspec", "needs_human", "测试模型准备连续失败，请检查测试规格")
                     return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
-            macro = await _call(
-                ctx,
-                mcp,
-                "catia_run_macro",
-                {
-                    "path": macro_path,
-                    "function": TEST_ENTRY,
-                    "args": ["{log}", arg_text(ts.inputs)],
-                    "log_path": f"{run_dir}/run.log",
-                },
-                timeout=st.macro_timeout_s,
-            )
+            if ctx.lang.is_dotnet:
+                macro = await _call(
+                    ctx,
+                    mcp,
+                    "catia_run_program",
+                    {
+                        "path": target,
+                        "args": ["{log}", arg_text(ts.inputs)],
+                        "log_path": f"{run_dir}/run.log",
+                        "timeout_s": st.macro_timeout_s,
+                    },
+                    timeout=st.macro_timeout_s + 30,
+                )
+            else:
+                macro = await _call(
+                    ctx,
+                    mcp,
+                    "catia_run_macro",
+                    {
+                        "path": target,
+                        "function": TEST_ENTRY,
+                        "args": ["{log}", arg_text(ts.inputs)],
+                        "log_path": f"{run_dir}/run.log",
+                    },
+                    timeout=st.macro_timeout_s,
+                )
             log = MacroLog.parse(macro.get("log"))
             verifier = Verifier(mcp, macro, log)
             results = [await verifier.check(a) for a in ts.assertions]
@@ -396,12 +552,13 @@ async def stage_execute(ctx: StageContext) -> Transition:
     failed = [r for r in results if not r["ok"]]
     runtime_error = not macro.get("ok") or log.errors
     detail = {
-        "macro_error": macro.get("error"),
+        "error": macro.get("error"),
         "log_errors": log.errors,
         "last_step": log.steps[-1] if log.steps else None,
         "failed_assertions": failed,
         "results": log.results,
         "log_tail": log.text[-2000:],
+        **({"stderr": (macro.get("stderr") or "")[-1500:]} if ctx.lang.is_dotnet else {}),
     }
     summary = (
         (log.errors[0] if log.errors else macro.get("error"))
@@ -441,6 +598,7 @@ async def _call(ctx: StageContext, mcp, tool: str, args: dict[str, Any], timeout
         )
 
 
+# =================================================================== publish
 async def stage_publish(ctx: StageContext) -> Transition:
     st = ctx.svc.settings
     cv = await ctx.latest_code()
@@ -451,28 +609,58 @@ async def stage_publish(ctx: StageContext) -> Transition:
     ).scalar_one()
     version = n + 1
     readme = _readme(ctx, title, version)
-    files = deliverables(name, title, cv.code, readme, ctx.task.id, cv.version)
+    if ctx.lang.is_dotnet:
+        files = dotnet.deliverables(cv.code, ctx.lang.key, readme)
+    else:
+        files = deliverables(name, title, cv.code, readme, ctx.task.id, cv.version)
     rel_dir = Path(st.data_dir) / "releases" / f"req{ctx.req.id}" / f"v{version}"
     rel_dir.mkdir(parents=True, exist_ok=True)
     stored = {}
     for fname, content in files.items():
-        (rel_dir / fname).write_text(content, encoding="utf-8-sig" if not fname.endswith(".md") else "utf-8")
+        enc = "utf-8" if fname.endswith((".md", ".cmd")) else "utf-8-sig"
+        (rel_dir / fname).write_text(content, encoding=enc)
         stored[fname] = str(rel_dir / fname)
+    if ctx.lang.is_dotnet:
+        stored |= await _fetch_binaries(ctx, cv, rel_dir)
     if ctx.get("test_spec"):
         (rel_dir / "test_spec.json").write_text(dumps(ctx.get("test_spec")), encoding="utf-8")
         stored["test_spec.json"] = str(rel_dir / "test_spec.json")
-    release = ToolRelease(
-        requirement_id=ctx.req.id,
-        task_id=ctx.task.id,
-        code_version_id=cv.id,
-        name=name,
-        version=version,
-        files=stored,
-        released_by=ctx.task.owner_id,
+    ctx.s.add(
+        ToolRelease(
+            requirement_id=ctx.req.id,
+            task_id=ctx.task.id,
+            code_version_id=cv.id,
+            name=name,
+            version=version,
+            files=stored,
+            released_by=ctx.task.owner_id,
+        )
     )
-    ctx.s.add(release)
     await _learn(ctx, cv, title)
     return Transition("done", "done", f"已发布 {name} v{version}")
+
+
+async def _fetch_binaries(ctx: StageContext, cv: CodeVersion, rel_dir: Path) -> dict[str, str]:
+    """Copy the tested KbeTool.exe + Kbe.Runtime.dll from the node (sources and build.cmd are always released)."""
+    run = (
+        await ctx.s.execute(
+            select(TestRun).where(TestRun.code_version_id == cv.id, TestRun.ok.is_(True)).order_by(TestRun.id.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
+    conn = ctx.node()
+    out: dict[str, str] = {}
+    if run is None or conn is None:
+        return out
+    for fname in (f"{dotnet.ASSEMBLY}.exe", "Kbe.Runtime.dll"):
+        try:
+            data = await conn.get_file(f"{run.run_dir}/bin/{fname}")
+        except NodeError as exc:
+            await ctx.trace({"kind": "error", "name": "fetch_binary", "ok": False, "output": str(exc)})
+            continue
+        if data:
+            (rel_dir / fname).write_bytes(data)
+            out[fname] = str(rel_dir / fname)
+    return out
 
 
 def _readme(ctx: StageContext, title: str, version: int) -> str:
@@ -483,15 +671,18 @@ def _readme(ctx: StageContext, title: str, version: int) -> str:
     ]
     lines += ["", "## 前提条件", ""] + [f"- {x}" for x in spec.get("preconditions", [])]
     lines += ["", "## 功能", ""] + [f"{i}. {x}" for i, x in enumerate(spec.get("behaviour", []), 1)]
-    lines += [
-        "",
-        "## 使用方法",
-        "",
-        "- CATScript：在 CATIA 中 工具 → 宏 → 宏，选择 .CATScript 文件运行 `CATMain`。",
-        "- VBA：在 VBA 编辑器中导入 .bas 模块，运行 `CATMain`。",
-        "",
-        f"由 KBE 平台生成：需求 #{ctx.req.id}，任务 #{ctx.task.id}。",
-    ]
+    lines += ["", "## 使用方法", ""]
+    if ctx.lang.is_dotnet:
+        lines += [
+            "- 先启动 CATIA 并打开模型，然后双击 `KbeTool.exe`（与 `Kbe.Runtime.dll` 放在同一目录）。",
+            "- 需要重新编译时运行 `build.cmd`（使用 Windows 自带的 .NET Framework 编译器）。",
+        ]
+    else:
+        lines += [
+            "- CATScript：在 CATIA 中 工具 → 宏 → 宏，选择 .CATScript 文件运行 `CATMain`。",
+            "- VBA：在 VBA 编辑器中导入 .bas 模块，运行 `CATMain`。",
+        ]
+    lines += ["", f"由 KBE 平台生成（{ctx.lang.label}）：需求 #{ctx.req.id}，任务 #{ctx.task.id}。"]
     return "\n".join(lines) + "\n"
 
 
@@ -500,16 +691,16 @@ async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
     kb = ctx.svc.kb
     case = (
         f"需求：{ctx.req.title}\n{ctx.req.description}\n\n规格摘要：{ctx.spec.get('summary', '')}\n"
-        f"功能：{'；'.join(ctx.spec.get('behaviour', []))}\n\n```vba\n{cv.code}\n```"
+        f"功能：{'；'.join(ctx.spec.get('behaviour', []))}\n\n语言：{ctx.lang.label}\n```{ctx.lang.fence}\n{cv.code}\n```"
     )
     await kb.add_document(
         ctx.s,
         kind="case",
-        title=f"案例：{title}",
+        title=f"案例：{title}（{ctx.lang.label}）",
         content="",
         source=f"task:{ctx.task.id}",
         origin="auto",
-        meta={"task_id": ctx.task.id, "requirement_id": ctx.req.id},
+        meta={"task_id": ctx.task.id, "requirement_id": ctx.req.id, "language": ctx.lang.key},
         chunks=[case[:6000]],
     )
     versions = (
@@ -532,8 +723,8 @@ async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
         if failure.get("kind") == "review":
             continue
         text = (
-            f"错误类型：{failure.get('kind')}\n错误：{failure.get('summary', '')[:800]}\n"
-            f"原因与修复：{notes.get('explanation', '')[:800]}"
+            f"语言：{ctx.lang.label}\n错误类型：{FAILURE_NAMES.get(failure.get('kind', ''), failure.get('kind'))}\n"
+            f"错误：{failure.get('summary', '')[:800]}\n原因与修复：{notes.get('explanation', '')[:800]}"
         )
         await kb.add_document(
             ctx.s,

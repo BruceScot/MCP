@@ -37,7 +37,17 @@ def code_assemble(code: str, title: str = "") -> str:
 
 
 def main() -> None:
-    server.run("stdio")
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8100)
+    a = ap.parse_args()
+    if a.transport == "stdio":
+        server.run("stdio")
+    else:
+        server.run("streamable-http", host=a.host, port=a.port)
 
 
 if __name__ == "__main__":

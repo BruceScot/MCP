@@ -1,0 +1,97 @@
+import json
+
+import httpx
+
+from kbe_platform.config import Settings
+from kbe_platform.llm.gateway import LLMGateway
+from kbe_platform.llm.profiles import load_profile
+from kbe_platform.llm.tools import ToolDef, run_agent, validate_args
+
+
+class Scripted(httpx.AsyncBaseTransport):
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.bodies = []
+
+    async def handle_async_request(self, request):
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        a = self.answers.pop(0)
+        msg = {"role": "assistant", **(a if isinstance(a, dict) else {"content": a})}
+        return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+
+SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}, "n": {"type": "integer"}}, "required": ["name"]}
+
+
+def tool(calls):
+    async def handler(args):
+        calls.append(args)
+        return {"members": ["Part.Update"]}
+
+    return ToolDef("kb_api", "查询 API", SCHEMA, handler)
+
+
+def test_validate_args():
+    assert validate_args(SCHEMA, {"name": "x", "n": 1}) == []
+    assert "缺少必填参数 name" in validate_args(SCHEMA, {})
+    assert validate_args(SCHEMA, {"name": 3})
+    assert validate_args(SCHEMA, {"name": "x", "n": True})  # bool is not an integer here
+    assert validate_args(SCHEMA, "x")
+
+
+async def test_emulated_tool_calling_loop():
+    calls = []
+    tr = Scripted(
+        [
+            '```json\n{"action": "call", "tool": "kb_api", "arguments": {}}\n```',  # missing required arg
+            '{"action": "call", "tool": "kb_api", "arguments": {"name": "Part"}}',
+            '```json\n{"action": "final", "answer": "Part 有 Update 方法"}\n```',
+        ]
+    )
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    r = await run_agent(
+        gw,
+        [{"role": "system", "content": "你是助手"}, {"role": "user", "content": "Part 怎么更新"}],
+        [tool(calls)],
+        purpose="assistant",
+    )
+    assert r.answer == "Part 有 Update 方法"
+    assert calls == [{"name": "Part"}]
+    assert [s["ok"] for s in r.steps] == [False, True]
+    assert "tools" not in tr.bodies[0]  # plain chat completions only
+    assert "## 可用工具" in tr.bodies[0]["messages"][0]["content"] and "kb_api" in tr.bodies[0]["messages"][0]["content"]
+    assert tr.bodies[2]["messages"][-1]["content"].startswith("【工具结果】kb_api（成功）")
+
+
+async def test_emulated_plain_text_is_final_and_max_steps():
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=Scripted(["直接回答，不需要工具"]))
+    r = await run_agent(gw, [{"role": "user", "content": "hi"}], [tool([])], purpose="assistant")
+    assert r.answer == "直接回答，不需要工具" and not r.steps
+    loop = Scripted(['{"action": "call", "tool": "nope", "arguments": {}}'] * 3)
+    r = await run_agent(
+        LLMGateway(Settings(), load_profile("maas"), transport=loop),
+        [{"role": "user", "content": "x"}],
+        [tool([])],
+        purpose="assistant",
+        max_steps=3,
+    )
+    assert r.stopped and all(not s["ok"] for s in r.steps)
+
+
+async def test_native_tool_calling():
+    calls = []
+    tr = Scripted(
+        [
+            {
+                "content": "",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "kb_api", "arguments": '{"name": "Part"}'}}],
+            },
+            "好的",
+        ]
+    )
+    gw = LLMGateway(Settings(), load_profile("medium"), transport=tr)
+    r = await run_agent(gw, [{"role": "user", "content": "x"}], [tool(calls)], purpose="assistant")
+    assert r.answer == "好的" and calls == [{"name": "Part"}]
+    assert tr.bodies[0]["tools"][0]["function"]["name"] == "kb_api"
+    assert tr.bodies[1]["messages"][-1]["role"] == "tool"

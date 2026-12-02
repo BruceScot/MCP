@@ -59,3 +59,34 @@ def test_simulator_speaks_mcp(tmp_path):
             "content"
         ][0]["text"]
     )
+
+
+async def test_fake_compiler_and_simulated_program(tmp_path):
+    from kbe_bridge.builder import Toolchain, build, discover
+
+    tc = Toolchain(csc="fake", vbc="fake", kind="fake")
+    files = {
+        "KbeRuntime.cs": "",
+        "KbeLib.cs": "",
+        "KbeEntry.cs": "",
+        "KbeTool.cs": "public static class KbeTool { public static void Run() { Kbe.AddPiont(); } }",
+    }
+    r = await build(tmp_path, tc, {"language": "csharp", "out_dir": "b", "files": files})
+    assert not r["ok"] and "CS0117" in r["output"] and "AddPiont" in r["output"]
+    files["KbeTool.cs"] = (
+        "public static class KbeTool { public static void Run() { dynamic part = Kbe.ActivePart(); "
+        'dynamic g = Kbe.GetOrCreateGeoSet(part, "S"); for (int i = 1; i <= 2; i++) '
+        '{ Kbe.AddPoint(part, g, i, 0, 0, "P" + i); } Kbe.Result("PointCount", n); } }'
+    )
+    r = await build(tmp_path, tc, {"language": "csharp", "out_dir": "b", "files": files})
+    assert r["ok"] and r["exe"] == "b/bin/KbeTool.exe"
+
+    sim = Sim(tmp_path)
+    sim.catia_new_part()
+    out = sim.catia_run_program("b/bin/KbeTool.exe", ["{log}", "Count=4"], "b/run.log")
+    assert out["ok"] and "RESULT PointCount=4" in out["log"]
+    assert sim.active["sets"]["S"] == ["P1", "P2", "P3", "P4"]
+    with pytest.raises(FileOpError):
+        await build(tmp_path, tc, {"language": "csharp", "out_dir": "../escape", "files": files})
+    assert discover("fake").capabilities()["compiler"] == "fake"
+    assert discover("auto", fake=True).capabilities()["csharp"]

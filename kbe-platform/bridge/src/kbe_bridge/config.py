@@ -23,6 +23,8 @@ start_catia = false                              # false：只连接用户已启
 catia_mcp_safety = "macro"                       # read / write / macro（运行测试宏至少需要 macro）
 # mcp_command = ["python", "-m", "catia_mcp"]    # 自定义 catia-mcp 启动命令
 # fake_catia = true                              # 用模拟 CATIA（演示/测试，无需安装 CATIA）
+# dotnet_compiler = "auto"                       # C#/VB.NET 编译器：auto（VS Roslyn → Windows 自带 .NET Framework）或 csc.exe 路径
+# dotnet_interop_dir = "D:/KBE_Work/interop"      # CATIA 互操作程序集（kbe-bridge gen-interop 生成），有则启用强类型编译检查
 """
 
 
@@ -41,6 +43,8 @@ class BridgeConfig:
     catia_mcp_safety: str = "macro"
     mcp_command: list[str] | None = None
     fake_catia: bool = False
+    dotnet_compiler: str = "auto"  # auto | fake | path to csc.exe / mcs
+    dotnet_interop_dir: str | None = None  # CATIA interop assemblies (kbe-bridge gen-interop)
     hostname: str = field(default_factory=socket.gethostname)
     log_file: str | None = None
 

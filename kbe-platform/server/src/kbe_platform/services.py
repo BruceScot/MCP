@@ -14,6 +14,7 @@ from .kb.embed import Embedder, Reranker
 from .kb.service import KnowledgeService
 from .llm import LLMGateway, make_gateway
 from .models import TraceEvent
+from .nodes.external import ExternalMcpManager
 from .nodes.hub import NodeHub
 
 
@@ -25,19 +26,24 @@ class Services:
     llm: LLMGateway
     kb: KnowledgeService
     hub: NodeHub
+    external: ExternalMcpManager
     extras: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def build(cls, settings: Settings) -> Services:
         engine = make_engine(settings)
         sm = make_sessionmaker(engine)
-        kb = KnowledgeService(settings, Embedder(settings), Reranker(settings), is_postgres(engine))
-        return cls(settings, engine, sm, make_gateway(settings), kb, NodeHub(sm))
+        llm = make_gateway(settings)
+        kb = KnowledgeService(settings, Embedder(settings), Reranker(settings, llm), is_postgres(engine))
+        external = ExternalMcpManager(settings.external_mcp)
+        kb.external = external
+        return cls(settings, engine, sm, llm, kb, NodeHub(sm), external)
 
     async def aclose(self) -> None:
         await self.llm.aclose()
         await self.kb.embedder.aclose()
         await self.kb.reranker.aclose()
+        await self.external.aclose()
         await self.engine.dispose()
 
     def tracer(self, task_id: int | None, stage: str):

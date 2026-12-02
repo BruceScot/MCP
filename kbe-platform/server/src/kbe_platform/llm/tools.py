@@ -1,0 +1,200 @@
+"""Tool calling (function calling) on top of the LLM gateway.
+
+* native   - the model server supports OpenAI ``tools`` (profile.native_tools = true)
+* emulated - plain chat completions (company MaaS, local API): the tool list and a strict JSON reply
+             protocol are put into the prompt; the platform parses the reply, validates the arguments
+             against the tool's JSON schema, runs the tool and feeds the result back.
+
+Both strategies share ``ToolDef`` and return the same ``AgentResult``, so callers (the assistant,
+future agentic stages) do not care which one the model supports. Tools typically come from MCP
+servers (catia-mcp through the bridge, company MCP services) or are local Python functions.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from .gateway import LLMGateway, Message, Tracer, extract_json
+
+Handler = Callable[[dict[str, Any]], Awaitable[Any]]
+
+EMULATED_PROTOCOL = """\
+## 工具使用规则
+你可以调用下面列出的工具。每次回复**只能**是以下两种 JSON 之一，放在 ```json 代码块中，不要输出其他文字：
+1. 调用一个工具：{{"action": "call", "tool": "工具名", "arguments": {{参数}}}}
+2. 给出最终回答：{{"action": "final", "answer": "给用户的回答"}}
+每次只调用一个工具；工具结果会以“【工具结果】”消息返回给你，然后你再决定下一步。不要编造工具结果。
+
+## 可用工具
+{tools}
+"""
+
+
+@dataclass
+class ToolDef:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    handler: Handler
+
+    def openai(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {"name": self.name, "description": self.description[:1000], "parameters": self.parameters},
+        }
+
+    def prompt_line(self, max_schema_chars: int = 600) -> str:
+        props = self.parameters.get("properties", {}) or {}
+        required = set(self.parameters.get("required", []) or [])
+        args = []
+        for name, p in props.items():
+            t = p.get("type") or ("/".join(x.get("type", "?") for x in p.get("anyOf", []) if isinstance(x, dict)) or "any")
+            desc = (p.get("description") or "").replace("\n", " ")[:80]
+            args.append(f"{name}: {t}{'（必填）' if name in required else ''}{'，' + desc if desc else ''}")
+        first = (self.description or "").strip().splitlines()[0] if self.description else ""
+        line = f"- {self.name}：{first}"
+        if args:
+            sig = "；".join(args)
+            line += f"\n  参数：{sig[:max_schema_chars]}"
+        return line
+
+
+@dataclass
+class AgentResult:
+    answer: str
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    stopped: bool = False  # hit max_steps
+
+
+_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
+
+
+def validate_args(schema: dict[str, Any], args: Any) -> list[str]:
+    """Small JSON-schema check (top level): object, required keys, primitive types, enums, unknown keys."""
+    if not isinstance(args, dict):
+        return ["arguments 必须是 JSON 对象"]
+    errors = []
+    props = schema.get("properties", {}) or {}
+    for r in schema.get("required", []) or []:
+        if r not in args:
+            errors.append(f"缺少必填参数 {r}")
+    for k, v in args.items():
+        p = props.get(k)
+        if p is None:
+            if props and schema.get("additionalProperties") is False:
+                errors.append(f"未知参数 {k}")
+            continue
+        types = (
+            [p["type"]] if isinstance(p.get("type"), str) else [x.get("type") for x in p.get("anyOf", []) if isinstance(x, dict)]
+        )
+        types = [t for t in types if t]
+        if v is None and "null" in types:
+            continue
+        py = tuple(x for t in types if t in _TYPES for x in (_TYPES[t] if isinstance(_TYPES[t], tuple) else (_TYPES[t],)))
+        if py and (not isinstance(v, py) or (isinstance(v, bool) and bool not in py)):
+            errors.append(f"参数 {k} 类型应为 {'/'.join(types)}")
+        if "enum" in p and v not in p["enum"]:
+            errors.append(f"参数 {k} 取值应为 {p['enum']}")
+    return errors
+
+
+def _result_text(result: Any, limit: int = 8000) -> str:
+    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+    return text if len(text) <= limit else text[:limit] + "...(已截断)"
+
+
+async def _run_tool(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> tuple[bool, Any]:
+    tool = tools.get(name)
+    if tool is None:
+        return False, {"error": f"没有工具 {name}，可用工具：{', '.join(tools)}"}
+    problems = validate_args(tool.parameters, args)
+    if problems:
+        return False, {"error": "参数不合法：" + "；".join(problems)}
+    try:
+        return True, await tool.handler(args)
+    except Exception as exc:  # noqa: BLE001 - the model needs to see the error
+        return False, {"error": str(exc)}
+
+
+async def run_agent(
+    llm: LLMGateway,
+    messages: list[Message],
+    tools: list[ToolDef],
+    *,
+    purpose: str,
+    tracer: Tracer | None = None,
+    max_steps: int | None = None,
+    native: bool | None = None,
+) -> AgentResult:
+    """Loop: model -> tool call -> result -> model ... until a final answer or max_steps."""
+    native = llm.profile.native_tools if native is None else native
+    max_steps = max_steps or llm.profile.assistant_max_steps
+    by_name = {t.name: t for t in tools}
+    msgs = list(messages)
+    steps: list[dict[str, Any]] = []
+
+    async def record(name: str, args: dict[str, Any], ok: bool, result: Any) -> str:
+        text = _result_text(result)
+        steps.append({"tool": name, "args": args, "ok": ok, "result": text[:2000]})
+        if tracer:
+            await tracer({"kind": "tool", "name": name, "ok": ok, "input": args, "output": result})
+        return text
+
+    if native:
+        for _ in range(max_steps):
+            msg = await llm.chat(msgs, purpose=purpose, tools=[t.openai() for t in tools] or None, tracer=tracer)
+            calls = msg.get("tool_calls") or []
+            msgs.append({"role": "assistant", "content": msg.get("content") or "", **({"tool_calls": calls} if calls else {})})
+            if not calls:
+                return AgentResult(msg.get("content") or "", steps)
+            for call in calls:
+                fn = call.get("function", {})
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                ok, result = await _run_tool(by_name, fn.get("name", ""), args)
+                text = await record(fn.get("name", ""), args, ok, result)
+                msgs.append({"role": "tool", "tool_call_id": call.get("id", fn.get("name", "")), "content": text})
+        return AgentResult("（已达到工具调用次数上限）", steps, stopped=True)
+
+    # ---- emulated ------------------------------------------------------------------------
+    protocol = EMULATED_PROTOCOL.format(tools="\n".join(t.prompt_line() for t in tools) or "（无）")
+    if msgs and msgs[0]["role"] == "system":
+        msgs[0] = {"role": "system", "content": msgs[0]["content"] + "\n\n" + protocol}
+    else:
+        msgs.insert(0, {"role": "system", "content": protocol})
+    format_errors = 0
+    for _ in range(max_steps):
+        msg = await llm.chat(msgs, purpose=purpose, tracer=tracer)
+        content = msg.get("content") or ""
+        msgs.append({"role": "assistant", "content": content})
+        try:
+            data = extract_json(content)
+        except json.JSONDecodeError:
+            data = None
+        if not isinstance(data, dict) or data.get("action") not in ("call", "final"):
+            # A plain-text reply is taken as the final answer (mid-size models often skip the JSON for it),
+            # unless it looks like a broken tool call.
+            if data is None and '"action"' not in content and format_errors == 0:
+                return AgentResult(content.strip(), steps)
+            format_errors += 1
+            msgs.append(
+                {
+                    "role": "user",
+                    "content": "回复格式不对。请只输出一个 JSON：调用工具用 "
+                    '{"action": "call", "tool": ..., "arguments": {...}}，回答用 {"action": "final", "answer": ...}。',
+                }
+            )
+            continue
+        if data["action"] == "final":
+            return AgentResult(str(data.get("answer", "")), steps)
+        name = str(data.get("tool", ""))
+        args = data.get("arguments") or {}
+        ok, result = await _run_tool(by_name, name, args if isinstance(args, dict) else {})
+        text = await record(name, args if isinstance(args, dict) else {}, ok, result)
+        msgs.append({"role": "user", "content": f"【工具结果】{name}（{'成功' if ok else '失败'}）：\n{text}"})
+    return AgentResult("（已达到工具调用次数上限）", steps, stopped=True)

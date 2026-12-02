@@ -45,6 +45,8 @@ BUILTIN: dict[str, ModelProfile] = {
         assistant_max_steps=8,
     ),
     "medium": ModelProfile(name="medium"),
+    # Company MaaS / any plain chat-completions endpoint: no guided decoding, no native function calling.
+    "maas": ModelProfile(name="maas", structured_output="prompt", native_tools=False, json_retries=3),
     "large": ModelProfile(
         name="large",
         context_tokens=128000,

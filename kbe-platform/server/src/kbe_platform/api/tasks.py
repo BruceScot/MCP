@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..codecheck import check_code
+from ..codecheck import check_code, dotnet
+from ..codecheck.languages import get_language
 from ..codecheck.runtime import assemble
 from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
 from ..services import Services
@@ -86,8 +87,17 @@ async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_sessio
     ).scalar_one_or_none()
     if cv is None:
         raise HTTPException(404)
+    req = await s.get(Requirement, t.requirement_id)
+    lang = get_language(req.language)
+    if lang.is_dotnet:
+        files = dotnet.build_files(cv.code, lang.key)
+        return {
+            "version": version,
+            "language": lang.key,
+            "source": "\n\n".join(f"// ===== {name} =====\n{text}" for name, text in files.items()),
+        }
     title = (t.context or {}).get("spec", {}).get("title", "")
-    return {"version": version, "source": assemble(cv.code, title=title, task_id=tid, version=version)}
+    return {"version": version, "language": lang.key, "source": assemble(cv.code, title=title, task_id=tid, version=version)}
 
 
 class Decision(BaseModel):
@@ -148,6 +158,7 @@ async def cancel(tid: int, s: AsyncSession = Depends(get_session), svc: Services
 class CodeIn(BaseModel):
     code: str
     note: str = ""
+    language: str = "catscript"
 
 
 @router.post("/{tid}/code")
@@ -170,5 +181,7 @@ async def edit_code(
 
 @router.post("/check")
 async def check_only(body: CodeIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    """Run the static checker on arbitrary code (used by the editor)."""
-    return check_code(body.code, await svc.kb.api_model(s)).to_dict()
+    """Run the static checker (script) or the pre-compile lint (C#/VB.NET) on arbitrary code."""
+    api = await svc.kb.api_model(s)
+    lang = get_language(body.language)
+    return (dotnet.lint(body.code, lang.key, api) if lang.is_dotnet else check_code(body.code, api)).to_dict()

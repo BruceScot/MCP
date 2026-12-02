@@ -7,10 +7,13 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import prompts
 from ..codecheck.apimodel import load_helpers
 from ..config import ASSETS_DIR
 from ..kb.service import KnowledgeService
+from ..llm.gateway import LLMGateway
 from ..llm.profiles import ModelProfile
+from .schemas import QueryExpansion
 
 
 def clip(text: str, limit: int) -> str:
@@ -46,11 +49,17 @@ async def api_context(
     """Exact members for the names the plan/checker mentions + semantic search over the API docs."""
     lines: list[str] = []
     seen: set[str] = set()
+    model = await kb.api_model(s)
+
+    def lib(iface: str) -> str:
+        name = (model.interfaces.get(model.canonical(iface) or "", {}) or {}).get("library") or ""
+        return f"[{name}] " if name else ""
+
     for m in await kb.lookup_api(s, names or []):
         sig = m.signature
         if sig not in seen:
             seen.add(sig)
-            lines.append(f"- `{sig}`" + (f"：{m.doc}" if m.doc else ""))
+            lines.append(f"- {lib(m.interface)}`{sig}`" + (f"：{m.doc}" if m.doc else ""))
     if query:
         hits = await kb.search(s, query, kinds=["api"], k=profile.rag_api_k)
         for h in hits:
@@ -75,7 +84,7 @@ async def doc_context(
     tracer=None,
     k: int | None = None,
 ) -> str:
-    hits = await kb.search(s, query, kinds=kinds, k=k or profile.rag_doc_k)
+    hits = await kb.search(s, query, kinds=kinds, k=k or profile.rag_doc_k, tracer=tracer)
     if tracer:
         await tracer(
             {
@@ -89,6 +98,17 @@ async def doc_context(
         return "（无）"
     per = max(400, profile.prompt_char_budget // (4 * max(1, len(hits))))
     return "\n\n".join(f"### {h.title}\n{clip(h.text, per)}" for h in hits)
+
+
+async def expand_query(llm: LLMGateway, text: str, tracer=None) -> QueryExpansion:
+    """Let the chat model bridge the gap a missing embedding model leaves: Chinese requirement -> search terms
+    in both languages + candidate CATIA API names (checked against the API tables by the caller)."""
+    return await llm.structured(
+        [{"role": "user", "content": prompts.render("expand", text=text[:4000])}],
+        QueryExpansion,
+        purpose="expand",
+        tracer=tracer,
+    )
 
 
 def dumps(obj: Any) -> str:

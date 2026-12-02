@@ -27,6 +27,14 @@ End Sub
 - [ ] 宏中调用了 `MsgBox` 时，`catia_run_macro` 会一直阻塞到超时（这也是静态检查禁止 MsgBox 的原因）。确认超时后 catia-mcp 能恢复。
 - [ ] `.catvba` 路线：手工创建一个 catvba 工程，用 `library_type="vba_project"` 运行，确认可行。再评估能否通过 VBE 对象模型把 `.bas` 文件自动导入 `.catvba`（需要打开“信任对 VBA 工程对象模型的访问”）。
 
+## 2.1 C# / VB.NET 路线
+
+- [ ] 在设计师电脑上运行 `kbe-bridge doctor`，确认找到了编译器（Windows 自带的 `Framework64\v4.0.30319\csc.exe`、`vbc.exe`，或 VS 的 Roslyn）。
+- [ ] 提交一个 C# 需求和一个 VB.NET 需求，确认能编译（运行时 `Kbe.Runtime.dll` 按 C# 5 编写），并且 `KbeTool.exe` 能通过 `GetActiveObject("CATIA.Application")` 连接到正在运行的 CATIA。
+- [ ] 确认编译器输出的中文错误信息没有乱码（Bridge 用 `-utf8output` 参数，并对代码页做了兜底）。
+- [ ] 用 `kbe-bridge gen-interop` 生成互操作程序集，配置 `dotnet_interop_dir`，确认强类型代码（如 `MECMOD.Part`）能编译，写错的成员名会被编译器拦下。
+- [ ] 公司安全策略是否允许在工作目录中运行新编译的 exe；如有要求，需要评估代码签名。
+
 ## 3. 类型库导出
 
 - [ ] 在装有 CATIA 的电脑上安装平台服务端包和 pywin32，运行：
@@ -44,7 +52,6 @@ End Sub
 
 ## 5. 模型
 
-- [ ] 公司模型支持 `response_format: json_schema`，否则把档案改为 `guided_json` 或 `json_object`。
-- [ ] 公司模型支持 `tools`（function calling），否则设计助手不可用（主流程不受影响）。
+- [ ] 运行 `kbe-local check`（或使用相同配置），确认对话、JSON 结构化输出、平台模拟的工具调用三项都通过。MaaS 不支持 guided decoding 和 function calling，档案使用 `maas`。
 - [ ] Embedding 模型的维度与 `KBE_EMBED_DIM` 一致。Rerank 接口的格式为 `POST /rerank {model, query, documents}`。
 - [ ] 用 `eval/run_eval.py` 跑 3 到 5 个真实需求，记录通过率、修复轮数和 token 消耗，作为基线。

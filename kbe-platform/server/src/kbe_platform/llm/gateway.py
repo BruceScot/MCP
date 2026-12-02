@@ -173,11 +173,13 @@ class LLMGateway:
                 ]
         raise LLMError(f"{purpose}: model did not return valid {model.__name__}: {last_error}")
 
-    async def code(self, messages: list[Message], *, purpose: str, tracer: Tracer | None = None) -> tuple[str, str]:
-        """Returns (code, full answer text)."""
+    async def code(
+        self, messages: list[Message], *, purpose: str, tracer: Tracer | None = None, fences: tuple[str, ...] | None = None
+    ) -> tuple[str, str]:
+        """Returns (code, full answer text). ``fences``: preferred code-block languages, e.g. ("csharp", "cs")."""
         msg = await self.chat(messages, purpose=purpose, tracer=tracer)
         text = msg.get("content") or ""
-        code = extract_code(text)
+        code = extract_code(text, fences) if fences else extract_code(text)
         if not code:
             raise LLMError(f"{purpose}: no code in model answer")
         return code, text

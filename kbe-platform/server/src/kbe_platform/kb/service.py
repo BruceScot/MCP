@@ -1,8 +1,12 @@
 """Knowledge base: documents/chunks with hybrid retrieval, and the CATIA API tables.
 
-Retrieval = keyword candidates (SQL LIKE on query terms) + vector candidates
-(pgvector on PostgreSQL, in-process cosine elsewhere), merged with reciprocal-rank
-fusion and optionally re-scored by the rerank model.
+Retrieval = keyword candidates (SQL LIKE on query terms) + vector candidates when an embedding
+model is configured (pgvector on PostgreSQL, in-process cosine elsewhere), merged with
+reciprocal-rank fusion, plus results of the company RAG over MCP when configured, optionally
+re-scored by a rerank model or by the chat model (rerank_provider=llm).
+
+Local mode (no embedding / rerank model) = keyword retrieval; the workflow compensates by letting
+the chat model expand the query into search terms first (see workflow/context.py: expand_query).
 """
 
 from __future__ import annotations
@@ -57,6 +61,36 @@ def _identifiers(query: str) -> list[str]:
     return [w for w in _IDENT.findall(query) if re.search(r"[a-z][A-Z]|_|\d", w)][:6]
 
 
+def parse_rag_result(raw: Any) -> list[dict[str, Any]]:
+    """Normalise a RAG tool result: a list, or {results|items|documents|hits|data: [...]}, of str or dicts."""
+    items = raw
+    if isinstance(raw, dict):
+        for key in ("results", "items", "documents", "hits", "data", "chunks"):
+            if isinstance(raw.get(key), list):
+                items = raw[key]
+                break
+        else:
+            items = [raw]
+    if isinstance(items, str):
+        items = [items]
+    out = []
+    for i, it in enumerate(items if isinstance(items, list) else []):
+        if isinstance(it, str):
+            out.append({"title": f"企业知识 {i + 1}", "text": it, "score": 0.0})
+            continue
+        if not isinstance(it, dict):
+            continue
+        text_ = next((str(it[k]) for k in ("text", "content", "chunk", "page_content", "snippet") if it.get(k)), "")
+        if not text_:
+            continue
+        title = next((str(it[k]) for k in ("title", "source", "name", "doc_name", "file") if it.get(k)), f"企业知识 {i + 1}")
+        score = next(
+            (float(it[k]) for k in ("score", "relevance", "relevance_score") if isinstance(it.get(k), (int, float))), 0.0
+        )
+        out.append({"title": title, "text": text_, "score": score})
+    return out
+
+
 class KnowledgeService:
     def __init__(self, settings: Settings, embedder: Embedder, reranker: Reranker, is_pg: bool):
         self.settings = settings
@@ -64,6 +98,7 @@ class KnowledgeService:
         self.reranker = reranker
         self.is_pg = is_pg
         self._api_model: ApiModel | None = None
+        self.external = None  # ExternalMcpManager, for company RAG served over MCP (settings.rag_mcp_server)
 
     # ================================================================ documents
     async def add_document(
@@ -88,7 +123,7 @@ class KnowledgeService:
         s.add(doc)
         await s.flush()
         texts = [p if p.startswith(title) else f"{title}\n{p}" for p in pieces]
-        vectors = await self.embedder.embed(texts)
+        vectors = await self.embedder.embed(texts) if self.embedder.enabled else [None] * len(texts)
         for i, (t, v) in enumerate(zip(texts, vectors, strict=True)):
             s.add(KnowledgeChunk(doc_id=doc.id, kind=kind, seq=i, text=t, embedding=v))
         await s.flush()
@@ -129,6 +164,8 @@ class KnowledgeService:
         return scored[:limit], exact
 
     async def _vector(self, s: AsyncSession, query: str, kinds: list[str] | None, limit: int) -> list[tuple[int, float]]:
+        if not self.embedder.enabled:
+            return []
         qv = (await self.embedder.embed([query]))[0]
         if self.is_pg:
             kind_sql = "AND c.kind = ANY(:kinds)" if kinds else ""
@@ -148,7 +185,8 @@ class KnowledgeService:
         scored.sort(key=lambda x: -x[1])
         return scored[:limit]
 
-    async def search(self, s: AsyncSession, query: str, kinds: list[str] | None = None, k: int = 8) -> list[Hit]:
+    async def search(self, s: AsyncSession, query: str, kinds: list[str] | None = None, k: int = 8, tracer=None) -> list[Hit]:
+        """Hybrid search over the built-in knowledge base, merged with the company RAG (MCP) when configured."""
         if not query.strip():
             return []
         pool = max(k * 4, 20)
@@ -162,8 +200,6 @@ class KnowledgeService:
             if cid in fused:
                 fused[cid] += 0.05
         ids = sorted(fused, key=lambda c: -fused[c])[: max(k * 3, 10)]
-        if not ids:
-            return []
         rows = (
             await s.execute(
                 select(KnowledgeChunk.id, KnowledgeChunk.doc_id, KnowledgeChunk.kind, KnowledgeDoc.title, KnowledgeChunk.text)
@@ -173,12 +209,65 @@ class KnowledgeService:
         ).all()
         by_id = {r[0]: r for r in rows}
         hits = [Hit(r[0], r[1], r[2], r[3], r[4], fused[r[0]]) for cid in ids if (r := by_id.get(cid))]
-        scores = await self.reranker.rerank(query, [h.text for h in hits]) if self.reranker.enabled else None
+        remote = await self._remote(query, kinds, k, tracer)
+        if remote:  # interleave: built-in and company knowledge both get a fair share before reranking
+            merged: list[Hit] = []
+            for i in range(max(len(hits), len(remote))):
+                merged += [h for h in (hits[i : i + 1] + remote[i : i + 1])]
+            hits = merged
+        if not hits:
+            return []
+        scores = await self.reranker.rerank(query, [h.text for h in hits], k, tracer) if self.reranker.enabled else None
         if scores:
             for h, sc in zip(hits, scores, strict=True):
                 h.score = sc
             hits.sort(key=lambda h: -h.score)
         return hits[:k]
+
+    async def _remote(self, query: str, kinds: list[str] | None, k: int, tracer) -> list[Hit]:
+        st = self.settings
+        if not st.rag_mcp_server or self.external is None:
+            return []
+        wanted = [x for x in (kinds or st.rag_mcp_kinds) if x in st.rag_mcp_kinds]
+        if not wanted:
+            return []
+        args = {
+            key: (str(v).replace("{query}", query).replace("{kinds}", ",".join(wanted)) if isinstance(v, str) else v)
+            for key, v in st.rag_mcp_args.items()
+        }
+        args = {key: (k if v == "{k}" else v) for key, v in args.items()}
+        try:
+            raw = await self.external.get(st.rag_mcp_server).call(st.rag_mcp_tool, args, timeout=60)
+        except Exception as exc:  # noqa: BLE001 - the company RAG being down must not stop the pipeline
+            if tracer:
+                await tracer({"kind": "rag", "name": f"mcp:{st.rag_mcp_server}", "ok": False, "output": str(exc)})
+            return []
+        hits = [
+            Hit(0, 0, wanted[0] if len(wanted) == 1 else "doc", h["title"], h["text"], h["score"]) for h in parse_rag_result(raw)
+        ]
+        if tracer:
+            await tracer({"kind": "rag", "name": f"mcp:{st.rag_mcp_server}", "input": args, "output": [h.title for h in hits]})
+        return hits[:k]
+
+    async def reembed(self, s: AsyncSession, batch: int = 64) -> int:
+        """Recompute every chunk's embedding (after enabling or changing the embedding model)."""
+        if not self.embedder.enabled:
+            raise RuntimeError("KBE_EMBED_PROVIDER is 'none': nothing to embed")
+        n, last = 0, 0
+        while True:
+            rows = (
+                (await s.execute(select(KnowledgeChunk).where(KnowledgeChunk.id > last).order_by(KnowledgeChunk.id).limit(batch)))
+                .scalars()
+                .all()
+            )
+            if not rows:
+                return n
+            vecs = await self.embedder.embed([r.text for r in rows])
+            for r, v in zip(rows, vecs, strict=True):
+                r.embedding = v
+            await s.flush()
+            n += len(rows)
+            last = rows[-1].id
 
     # ================================================================ CATIA API
     async def import_api(self, s: AsyncSession, data: dict[str, Any], *, with_chunks: bool = True) -> dict[str, int]:
@@ -246,7 +335,7 @@ class KnowledgeService:
                 helpers=load_helpers(),
             )
             for i in (await s.execute(select(ApiInterface))).scalars():
-                m.add_interface(i.name, i.base, i.doc)
+                m.add_interface(i.name, i.base, i.doc, i.library)
             for r in (await s.execute(select(ApiMember))).scalars():
                 m.add_member(Member(r.interface, r.name, r.kind, r.params, r.returns, r.readonly, r.doc))
             self._api_model = m

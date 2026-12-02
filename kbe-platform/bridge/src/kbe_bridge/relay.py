@@ -11,6 +11,7 @@ from typing import Any
 import websockets
 
 from . import __version__
+from .builder import build, discover
 from .config import BridgeConfig
 from .consent import ask
 from .files import FileOpError, file_get, file_put
@@ -31,6 +32,7 @@ class Bridge:
         self._send_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
         self.node_id: int | None = None
+        self.toolchain = discover(cfg.dotnet_compiler, cfg.dotnet_interop_dir, fake=cfg.fake_catia)
 
     # ------------------------------------------------------------------ io
     async def send(self, msg: dict[str, Any]) -> None:
@@ -129,6 +131,8 @@ class Bridge:
                         self.cfg.consent, args.get("title", "KBE"), args.get("summary", ""), float(args.get("timeout", 120))
                     )
                 }
+            elif op == "build":
+                result = await build(self.cfg.workdir, self.toolchain, args, float(args.get("timeout", 180)))
             elif op == "restart_mcp":
                 await self.stop_mcp()
                 await self.start_mcp()
@@ -156,7 +160,11 @@ class Bridge:
                     "hostname": self.cfg.hostname,
                     "bridge_version": __version__,
                     "workdir": str(self.cfg.workdir),
-                    "info": {"consent": self.cfg.consent, "fake_catia": self.cfg.fake_catia},
+                    "info": {
+                        "consent": self.cfg.consent,
+                        "fake_catia": self.cfg.fake_catia,
+                        "dotnet": self.toolchain.capabilities(),
+                    },
                 }
             )
             reply = json.loads(await asyncio.wait_for(ws.recv(), 20))

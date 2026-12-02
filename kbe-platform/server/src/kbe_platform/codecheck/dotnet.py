@@ -1,0 +1,317 @@
+"""C# / VB.NET support: pre-compile lint, compiler-output parsing, build inputs and release files.
+
+The authoritative check for .NET code is the compiler, run on an execution node (KBE Bridge);
+this module adds what the compiler cannot know: the platform contract, safety rules, and hints
+from the CATIA API model for "does not contain a definition" errors.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import re
+from functools import lru_cache
+from typing import Any
+
+from ..config import ASSETS_DIR
+from .apimodel import ApiModel
+from .checker import CheckResult, Issue
+
+DOTNET_DIR = ASSETS_DIR / "dotnet"
+ASSEMBLY = "KbeTool"
+
+FORBIDDEN = [
+    (r"\bProcess\s*\.\s*Start\b", "禁止启动外部进程（Process.Start）"),
+    (r"\bFile\s*\.\s*Delete\b|\bDirectory\s*\.\s*Delete\b", "禁止删除文件或目录"),
+    (r"\bRegistry\w*\b", "禁止访问注册表"),
+    (r"\bWebClient\b|\bHttpClient\b|\bWebRequest\b|\bTcpClient\b", "禁止网络访问"),
+    (r"\bEnvironment\s*\.\s*Exit\b|\bApplication\s*\.\s*Exit\b|\bEnd\s*$", "禁止直接退出进程"),
+    (r"\bDllImport\b|\bDeclare\s+(Function|Sub|Auto|Ansi|Unicode)\b", "禁止调用本机 API（DllImport / Declare）"),
+    (r"\bSendKeys\b", "禁止 SendKeys"),
+]
+INTERACTIVE = [
+    (r"\bMessageBox\s*\.\s*Show\b|\bMsgBox\s*\(", "测试运行时会阻塞：请用 Kbe.Message"),
+    (r"\bInputBox\s*\(|\bConsole\s*\.\s*Read(Line|Key)?\b", "测试运行时会阻塞：请用 Kbe.Arg"),
+]
+# Members that are not CATIA API but common .NET / runtime names (for the 'unknown member' warning).
+DOTNET_COMMON = {
+    "tostring",
+    "equals",
+    "gethashcode",
+    "gettype",
+    "length",
+    "count",
+    "format",
+    "parse",
+    "tryparse",
+    "add",
+    "remove",
+    "contains",
+    "containskey",
+    "trim",
+    "trimstart",
+    "trimend",
+    "replace",
+    "split",
+    "substring",
+    "indexof",
+    "startswith",
+    "endswith",
+    "toupper",
+    "tolower",
+    "join",
+    "concat",
+    "isnullorempty",
+    "isnullorwhitespace",
+    "abs",
+    "round",
+    "max",
+    "min",
+    "sqrt",
+    "pow",
+    "sin",
+    "cos",
+    "tan",
+    "atan2",
+    "pi",
+    "floor",
+    "ceiling",
+    "now",
+    "today",
+    "keys",
+    "values",
+    "clear",
+    "insert",
+    "sort",
+    "reverse",
+    "toarray",
+    "tolist",
+    "first",
+    "last",
+    "any",
+    "all",
+    "where",
+    "select",
+    "orderby",
+    "sum",
+    "average",
+    "writeline",
+    "write",
+    "appendalltext",
+    "readalltext",
+    "exists",
+    "combine",
+    "getfilename",
+    "getdirectoryname",
+    "message",
+    "innerexception",
+    "invariantculture",
+    "value",
+    "key",
+    "item",
+    "name",
+    "todouble",
+    "toint32",
+    "chr",
+    "cstr",
+    "cdbl",
+    "cint",
+    "ubound",
+    "lbound",
+    "isnothing",
+}
+_COMPILER_LINE = re.compile(
+    r"^(?P<file>[^\r\n(]+?)\((?P<line>\d+)(?:,(?P<col>\d+))?\)\s*:\s*(?P<sev>error|warning)\s+(?P<code>[A-Z]+\d+)\s*:\s*(?P<msg>.*)$",
+    re.M,
+)
+
+
+@lru_cache
+def helpers() -> dict[str, Any]:
+    return json.loads((DOTNET_DIR / "kbe_lib.json").read_text(encoding="utf-8"))["functions"]
+
+
+def asset(name: str) -> str:
+    return (DOTNET_DIR / name).read_text(encoding="utf-8")
+
+
+def _strip(code: str, vb: bool) -> str:
+    """Blank out comments and string literals (keeping line structure) for pattern checks."""
+    out = re.sub(r'"(?:[^"\\\n]|\\.|"")*"', lambda m: '"' + " " * (len(m.group()) - 2) + '"', code)
+    if vb:
+        out = re.sub(r"'[^\n]*", "", out)
+    else:
+        out = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group()), out, flags=re.S)
+        out = re.sub(r"//[^\n]*", "", out)
+    return out
+
+
+def _line_of(text: str, pos: int) -> int:
+    return text.count("\n", 0, pos) + 1
+
+
+def lint(code: str, language: str, api: ApiModel) -> CheckResult:
+    vb = language == "vbnet"
+    issues: list[Issue] = []
+    clean = _strip(code, vb)
+
+    def add(sev: str, rule: str, line: int, msg: str, hint: str = "") -> None:
+        issues.append(Issue(sev, rule, line, msg, hint))
+
+    # --- contract ------------------------------------------------------------------
+    if vb:
+        if not re.search(r"(?im)^\s*(public\s+)?(module|class)\s+KbeTool\b", clean):
+            add("error", "entry", 1, "缺少 Module KbeTool", "代码结构：Public Module KbeTool ... Public Sub Run() ... End Module")
+        if not re.search(r"(?im)^\s*(public\s+)?(shared\s+)?sub\s+Run\s*\(\s*\)", clean):
+            add("error", "entry", 1, "缺少入口 Public Sub Run()（无参数）")
+        for m in re.finditer(r"(?im)^\s*(public\s+|private\s+)?(shared\s+)?(sub|function)\s+Main\b", clean):
+            add("error", "reserved-name", _line_of(clean, m.start()), "不要定义 Main：入口由平台生成")
+    else:
+        if not re.search(r"\bclass\s+KbeTool\b", clean):
+            add(
+                "error",
+                "entry",
+                1,
+                "缺少 public static class KbeTool",
+                "代码结构：public static class KbeTool { public static void Run() { ... } }",
+            )
+        if not re.search(r"\bstatic\s+void\s+Run\s*\(\s*\)", clean):
+            add("error", "entry", 1, "缺少入口 public static void Run()（无参数）")
+        for m in re.finditer(r"\bstatic\s+(int|void)\s+Main\s*\(", clean):
+            add("error", "reserved-name", _line_of(clean, m.start()), "不要定义 Main：入口由平台生成")
+        depth = 0
+        for i, ch in enumerate(clean):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth < 0:
+                    add("error", "syntax", _line_of(clean, i), "多余的 }")
+                    depth = 0
+        if depth > 0:
+            add("error", "syntax", clean.count("\n") + 1, f"缺少 {depth} 个 }}")
+    for m in re.finditer(r"\b(class|module)\s+(Kbe|KbeHost|KbeEntry|KbeException)\b", clean, re.I):
+        add("error", "reserved-name", _line_of(clean, m.start()), f"{m.group(2)} 是平台运行时保留名")
+
+    # --- safety -------------------------------------------------------------------------
+    for pattern, msg in FORBIDDEN:
+        for m in re.finditer(pattern, clean, re.M):
+            add("error", "forbidden", _line_of(clean, m.start()), msg)
+    for pattern, msg in INTERACTIVE:
+        for m in re.finditer(pattern, clean):
+            add("error", "interactive", _line_of(clean, m.start()), "不要直接弹框或读控制台", msg)
+
+    # --- Kbe library calls (exact) and API names (heuristic) ------------------------------
+    lib = helpers()
+    lib_lower = {k.lower(): k for k in lib}
+    for m in re.finditer(r"\bKbe\s*\.\s*([A-Za-z_]\w*)", clean):
+        name = m.group(1)
+        if name.lower() not in lib_lower:
+            close = difflib.get_close_matches(name, list(lib), n=3, cutoff=0.5)
+            add(
+                "error",
+                "helper-unknown",
+                _line_of(clean, m.start()),
+                f"Kbe 中没有 {name}",
+                ("相近的函数：" + "、".join(close)) if close else "可用函数见 KBE 函数库",
+            )
+    known = api.all_member_names()
+    seen: set[str] = set()
+    for m in re.finditer(r"(?<!Kbe)(?<!Kbe\s)\.\s*([A-Z][A-Za-z0-9_]*)\b", clean):
+        name = m.group(1)
+        low = name.lower()
+        if low in seen or low in known or low in DOTNET_COMMON or low in lib_lower:
+            continue
+        seen.add(low)
+        prev = clean[max(0, m.start() - 4) : m.start()]
+        if prev.endswith("Kbe"):
+            continue
+        close = difflib.get_close_matches(
+            name, sorted({mm.name for ms in api.members.values() for mm in ms.values()}), n=3, cutoff=0.7
+        )
+        add(
+            "warning",
+            "api-unknown-name",
+            _line_of(clean, m.start()),
+            f"API 库中没有名为 {name} 的成员（可能是编造的 API）",
+            ("相近的成员：" + "、".join(close)) if close else "",
+        )
+    issues.sort(key=lambda i: (i.line, i.severity != "error"))
+    errors = [i for i in issues if i.severity == "error"]
+    return CheckResult(
+        ok=not errors,
+        issues=issues,
+        api_strict=api.complete,
+        stats={"stage": "lint", "errors": len(errors), "warnings": len(issues) - len(errors)},
+    )
+
+
+def parse_compiler_output(output: str, user_file: str) -> list[Issue]:
+    issues = []
+    for m in _COMPILER_LINE.finditer(output or ""):
+        f = m.group("file").strip().replace("\\", "/").rsplit("/", 1)[-1]
+        prefix = "" if f == user_file else f"[{f}] "
+        issues.append(
+            Issue(m.group("sev"), m.group("code"), int(m.group("line")) if f == user_file else 1, prefix + m.group("msg").strip())
+        )
+    return issues
+
+
+_Q = "[`'\u2018\u2019]"  # csc uses '...', mcs uses `...'
+_NO_MEMBER = re.compile(
+    rf"{_Q}(?:[\w.]+\.)?(\w+){_Q} does not contain a definition for {_Q}(\w+){_Q}"
+    rf"|{_Q}(\w+){_Q} is not a member of {_Q}(?:[\w.]+\.)?(\w+){_Q}"
+)
+
+
+def add_api_hints(issues: list[Issue], api: ApiModel) -> None:
+    """For 'X does not contain a definition for Y' compiler errors on CATIA types, suggest real members."""
+    for i in issues:
+        m = _NO_MEMBER.search(i.message)
+        if not m:
+            continue
+        iface, member = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+        if iface == "Kbe":
+            close = difflib.get_close_matches(member, list(helpers()), n=3, cutoff=0.5)
+        elif api.canonical(iface):
+            names = [x.name for x in api.members_of(iface)] + [x.name for d in api.derived(iface) for x in api.members_of(d)]
+            close = difflib.get_close_matches(member, sorted(set(names)), n=3, cutoff=0.5)
+        else:
+            continue
+        if close:
+            i.hint = "相近的成员：" + "、".join(close)
+
+
+def build_files(code: str, language: str) -> dict[str, str]:
+    ext = "vb" if language == "vbnet" else "cs"
+    return {
+        "KbeRuntime.cs": asset("KbeRuntime.cs"),
+        "KbeLib.cs": asset("KbeLib.cs"),
+        f"KbeEntry.{ext}": asset(f"KbeEntry.{ext}"),
+        f"{ASSEMBLY}.{ext}": code.strip() + "\n",
+    }
+
+
+BUILD_CMD = r"""@echo off
+rem 用 Windows 自带的 .NET Framework 4.x 编译器构建 KBE 工具（无需安装 Visual Studio）。
+rem 如需引用 CATIA 互操作程序集（强类型），设置 KBE_INTEROP=包含 *.dll 的目录。
+setlocal enabledelayedexpansion
+set FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
+if not exist "%FW%\csc.exe" set FW=%WINDIR%\Microsoft.NET\Framework\v4.0.30319
+set REFS=/r:Kbe.Runtime.dll /r:System.Core.dll
+if defined KBE_INTEROP for %%f in ("%KBE_INTEROP%\*.dll") do set REFS=!REFS! /r:"%%f"
+"%FW%\csc.exe" /nologo /target:library /out:Kbe.Runtime.dll /r:Microsoft.CSharp.dll /r:System.Core.dll KbeRuntime.cs KbeLib.cs || exit /b 1
+{exe_line}
+echo 构建完成：{assembly}.exe
+"""
+
+
+def deliverables(code: str, language: str, readme: str) -> dict[str, str]:
+    files = build_files(code, language)
+    if language == "vbnet":
+        exe = r'"%FW%\vbc.exe" /nologo /target:exe /out:KbeTool.exe %REFS% KbeEntry.vb KbeTool.vb || exit /b 1'
+    else:
+        exe = r'"%FW%\csc.exe" /nologo /target:exe /out:KbeTool.exe /r:Microsoft.CSharp.dll %REFS% KbeEntry.cs KbeTool.cs || exit /b 1'
+    files["build.cmd"] = BUILD_CMD.replace("{exe_line}", exe).replace("{assembly}", ASSEMBLY)
+    files["README.md"] = readme
+    return files

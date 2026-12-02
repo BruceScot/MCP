@@ -115,7 +115,7 @@ async def upload(file: UploadFile, kind: str = "doc", s: AsyncSession = Depends(
     if text is None:
         raise HTTPException(400, "cannot decode file (expected UTF-8 / GBK / UTF-16 text)")
     low = name.lower()
-    is_code = low.endswith((".bas", ".catscript", ".catvbs", ".vbs", ".cls"))
+    is_code = low.endswith((".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb"))
     if low.endswith((".html", ".htm")):
         text = html_to_text(text)
     if is_code and kind == "doc":

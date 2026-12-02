@@ -1,10 +1,10 @@
 import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
+import vue from "@vitejs/plugin-vue";
 
-// Dev: `npm run dev` proxies the API/WebSocket to the platform server on :8080.
-// Prod: `npm run build` -> dist/, served by the platform (KBE_WEB_DIST) or IIS/Caddy.
+// Dev: `npm run dev` proxies API/WebSocket to the platform on :8080 (kbe-local uses its configured port).
+// Prod: `npm run build` -> dist/, served by the platform (KBE_WEB_DIST; kbe-local finds web/dist itself).
 export default defineConfig({
-  plugins: [react()],
+  plugins: [vue()],
   server: {
     port: 5173,
     proxy: {

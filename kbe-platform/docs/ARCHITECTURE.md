@@ -6,7 +6,11 @@
 
 **需求规格 → 实现方案 → 代码生成 → 静态检查 → 在设计师本机 CATIA 中自动运行和验证 → 自动修复 → 人工评审 → 发布到工具库**
 
-第一期只覆盖 VBA / CATScript（基于 Automation）。CAA 和 Teamcenter 的接入点已经预留，暂不实现。
+第一期覆盖 VBA / CATScript 宏，以及基于 Automation 的 C# / VB.NET 程序。CAA 和 Teamcenter 的接入点已经预留，暂不实现。
+
+平台有两种运行形态，代码相同，只是配置不同：
+- **本地版**（`kbe-local`）：单机运行，只依赖一个大模型对话接口，见 [LOCAL_MODE.md](LOCAL_MODE.md)。
+- **正式方案**：部署在 Windows Server 上，对接公司 MaaS 和 Agent 平台以 MCP 提供的服务。
 
 ## 2. 部署拓扑
 
@@ -33,7 +37,7 @@
 | `catia-mcp/` | Python | CATIA MCP 服务器（已有）。本期新增了 `macro` 安全级别和 `catia_run_macro` 工具 |
 | `kbe-platform/server/` | Python 3.11+ / FastAPI | 平台后台。采用模块化单体结构，各模块边界清晰，以后可以拆分 |
 | `kbe-platform/bridge/` | Python | 本地桥接程序，另带一个 CATIA 模拟器（用于演示和测试） |
-| `kbe-platform/web/` | TypeScript / React / Ant Design | 平台前端，Monaco 编辑器打包在本地，不依赖 CDN |
+| `kbe-platform/web/` | TypeScript / Vue 3 / Element Plus | 平台前端，Monaco 编辑器打包在本地，不依赖 CDN |
 | `kbe-platform/eval/` | Python | 回归评测 |
 | `kbe-platform/deploy/windows/` | PowerShell / XML | Windows 部署（WinSW、Caddy） |
 
@@ -41,10 +45,10 @@
 
 | 模块 | 职责 |
 |---|---|
-| `llm/` | 模型网关（OpenAI 兼容接口）、**模型能力档案**（small / medium / large 或自定义 JSON）、结构化输出（json_schema / guided_json / prompt）及校验失败重试、Fake 模型 |
-| `kb/` | 知识库：文档切分、向量化、混合检索（关键词 + 向量 + RRF 融合 + 可选重排 + API 标识符精确加权）、CATIA API 表、类型库导出 |
-| `codecheck/` | VBA/CATScript 词法分析与静态检查、API 模型（继承关系、COM 后期绑定的向下查找）、运行时与函数库组装、交付物生成 |
-| `nodes/` | Bridge 连接管理、MCP 客户端（基于隧道）、文件下发、用户确认 |
+| `llm/` | 模型网关（OpenAI 兼容接口）、**模型能力档案**（maas / small / medium / large 或自定义 JSON）、结构化输出（prompt / json_schema / guided_json）及校验失败重试、**工具调用（原生或平台模拟）**、Fake 模型 |
+| `kb/` | 知识库：文档切分、关键词检索（API 标识符精确加权）、可选的向量检索、RRF 融合、重排（重排模型或大模型）、合并公司 RAG（MCP）的结果、CATIA API 表、类型库导出 |
+| `codecheck/` | 目标语言注册表；VBA/CATScript 词法分析与静态检查；C#/VB.NET 预检查、编译输出解析与 API 提示；API 模型（继承关系、COM 后期绑定的向下查找）；运行时与函数库；交付物生成 |
+| `nodes/` | Bridge 连接管理、MCP 客户端（基于隧道）、文件下发、远程编译、用户确认；外部 MCP 服务客户端（stdio / Streamable HTTP） |
 | `workflow/` | 各阶段处理、状态机引擎、人工动作、测试断言验证 |
 | `prompts/` | Prompt 模板（Markdown）。可以用 `KBE_PROMPT_DIR` 覆盖，调优时不需要发版 |
 | `api/` | REST API 和 WebSocket |
@@ -74,6 +78,29 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 5. 调用 `catia_run_macro`，入口为 `KBE_TestMain(logPath, "k=v;k=v")`。宏把 STEP、RESULT、ERROR、END OK 等记录写入日志。
 6. 根据日志和 `catia_get_tree`、`catia_list_parameters`、`catia_update`、`catia_measure_body` 的返回结果逐条判断断言。
 7. 把测试零件另存到运行目录，然后关闭。**不会动用户已经打开的文档。**
+
+## 4.1 目标语言
+
+| 语言 | 检查 | 运行 | 交付 |
+|---|---|---|---|
+| CATScript / VBA | 平台静态检查器（块结构、安全、API 校验） | `catia_run_macro` | `.CATScript`、`.bas` |
+| C# / VB.NET | 预检查（约定、安全、`Kbe.*` 函数、API 名称）+ **在用户电脑上编译**（Bridge 的 `build` 操作） | `catia_run_program` 运行 `KbeTool.exe` | 源码、`build.cmd`、`KbeTool.exe`、`Kbe.Runtime.dll` |
+
+.NET 程序由三部分组成：运行时 `Kbe.Runtime.dll`（静态类 `Kbe`，提供日志、参数、结果、CATIA 连接和函数库，按 C# 5 编写，Windows 自带的编译器就能编译）、平台生成的入口 `KbeEntry`，以及模型编写的 `KbeTool.Run()`。
+
+编译器的错误会精确到行，并附上 API 库给出的“相近成员”提示，再交给修复阶段。生成互操作程序集（`kbe-bridge gen-interop`）之后，CATIA 对象可以使用强类型，编译器会检查接口和成员是否存在。
+
+## 4.2 只有大模型对话接口时的设计
+
+公司 MaaS 只提供大模型直连调用：不支持 function calling，也不支持 guided decoding；本地环境同样没有 Embedding 和 Rerank 模型。平台的对应做法如下：
+
+| 缺少的能力 | 平台的做法 | 位置 |
+|---|---|---|
+| guided decoding | 在 Prompt 中附上 JSON Schema，用 Pydantic 校验，不合格时把具体错误反馈给模型重试（`maas` 档案默认重试 3 次） | `llm/gateway.py: structured` |
+| function calling | 平台模拟工具调用：把工具清单和 JSON 回复协议写进 Prompt，平台负责解析、按 Schema 校验参数、执行工具、回传结果；纯文本回复视为最终回答 | `llm/tools.py` |
+| Embedding | 关键词检索，加上 API 标识符精确加权和 API 名称精确查找；**大模型查询扩展**：每个任务调用一次大模型，把中文需求转成中英文检索词和候选 API 名，弥补中文需求与英文文档之间的差异 | `kb/service.py`、`workflow/context.py: expand_query` |
+| Rerank | 可选：由大模型从候选结果中挑选并排序（`KBE_RERANK_PROVIDER=llm`） | `kb/embed.py: Reranker` |
+| 公司 RAG | 以 MCP 工具的形式接入，结果与内置知识库合并 | `nodes/external.py`、`kb/service.py: _remote` |
 
 ## 5. 为中等能力模型做的设计
 
@@ -126,4 +153,6 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 - **SQLite 只用于开发**。生产环境使用 PostgreSQL + pgvector。
 - **API 库**：内置的是一个手写的不完整样例（75 个接口），必须在现场用 `kbe-admin export-typelib` 导出 R34 类型库后替换。
 - 第 [M0 现场验证清单](M0_POC.md) 中的事项需要在真实的 CATIA R34 上确认，特别是 CATScript 的编码和 `On Error` 的语义。
-- 设计助手要求模型支持原生工具调用（`native_tools`）。不支持的模型目前不能使用助手，但不影响主流程。
+- 设计助手在模型不支持 function calling 时，使用平台模拟的工具调用（一次调用一个工具），效果取决于模型遵守 JSON 协议的能力，可以用 `kbe-local check` 检查。
+- C# 路线已用 Mono 在 Linux 上验证过运行时和示例代码的编译；VB.NET 只经过模拟编译器的测试，需要在 Windows 上用 vbc 验证（见 M0 清单）。
+- 本地版没有向量检索，关键词检索的效果依赖大模型查询扩展的质量。

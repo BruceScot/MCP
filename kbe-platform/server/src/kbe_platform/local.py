@@ -1,0 +1,294 @@
+"""kbe-local: the whole platform on one PC, needing nothing but an OpenAI-compatible chat API.
+
+    kbe-local init               write kbe-local.toml next to you (edit the [llm] section)
+    kbe-local check              test the LLM endpoint (chat + JSON + tool-call protocol)
+    kbe-local run                start server + bridge + browser (Ctrl+C to stop)
+    kbe-local run --fake-catia   ... with the CATIA simulator (no CATIA needed)
+
+One process: FastAPI server on 127.0.0.1, SQLite in data_dir, the KBE Bridge connected to it with an
+automatically created token, catia-mcp talking to the CATIA the user started. Retrieval is keyword
+search over the built-in knowledge base, helped by LLM query expansion; tool calling is emulated.
+Switching to the company platform later is configuration only (see docs/LOCAL_MODE.md).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import getpass
+import os
+import re
+import sys
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover
+    import tomli as tomllib  # type: ignore[no-redef]
+
+TEMPLATE = """\
+# KBE 本地版配置（kbe-local run 读取）。只需要一个 OpenAI 兼容的大模型接口。
+
+[llm]
+base_url = "http://127.0.0.1:8000/v1"   # 大模型接口地址（以 /v1 结尾）
+api_key  = "EMPTY"
+model    = "your-model-name"
+profile  = "maas"                        # maas：不依赖 function calling / guided decoding（推荐）
+timeout_s = 180
+
+[platform]
+port = 8080
+data_dir = "~/KBE/data"                  # 数据库、发布的工具
+require_spec_approval = true             # 生成代码前请你确认需求规格
+require_review = true                    # 发布前人工评审
+max_repair_rounds = 4
+rag_query_expansion = "auto"             # 让大模型把需求转成中英文检索词（没有向量模型时自动开启）
+rerank = "none"                          # none / llm（让大模型对检索结果重排，多一次调用）
+# api_db_path = "~/KBE/data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
+# macro_encoding = "ansi"
+
+[bridge]
+workdir = "~/KBE/work"                   # 宏、程序、测试日志和测试模型
+consent = "ask"                          # 每次在 CATIA 中运行测试前弹窗确认（ask / auto）
+fake_catia = false                       # true：使用 CATIA 模拟器
+start_catia = false                      # false：只连接你已经启动的 CATIA
+dotnet_compiler = "auto"                 # C#/VB.NET 编译器：auto / csc.exe 路径
+# dotnet_interop_dir = "~/KBE/interop"   # kbe-bridge gen-interop 生成的 CATIA 互操作程序集
+"""
+
+DEFAULT_CONFIG = "kbe-local.toml"
+
+
+def _expand(p: str | os.PathLike) -> Path:
+    return Path(os.path.expandvars(str(p))).expanduser().resolve()
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        raise SystemExit(f"{path} not found: run `kbe-local init` first")
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
+    """Translate kbe-local.toml into KBE_* settings (must run before kbe_platform settings are first read)."""
+    llm, plat = cfg.get("llm", {}), cfg.get("platform", {})
+    data = _expand(plat.get("data_dir", "~/KBE/data"))
+    data.mkdir(parents=True, exist_ok=True)
+    user = re.sub(r"[^A-Za-z0-9_.@-]", "_", getpass.getuser() or "local")[:100] or "local"
+    env = {
+        "KBE_LLM_PROVIDER": llm.get("provider", "openai"),
+        "KBE_LLM_BASE_URL": llm.get("base_url", ""),
+        "KBE_LLM_API_KEY": llm.get("api_key", "EMPTY"),
+        "KBE_LLM_MODEL": llm.get("model", ""),
+        "KBE_LLM_PROFILE": llm.get("profile", "maas"),
+        "KBE_LLM_TIMEOUT_S": str(llm.get("timeout_s", 180)),
+        "KBE_DATABASE_URL": f"sqlite+aiosqlite:///{(data / 'kbe.db').as_posix()}",
+        "KBE_DATA_DIR": str(data),
+        "KBE_EMBED_PROVIDER": "none",
+        "KBE_RERANK_PROVIDER": plat.get("rerank", "none"),
+        "KBE_RAG_QUERY_EXPANSION": plat.get("rag_query_expansion", "auto"),
+        "KBE_REQUIRE_SPEC_APPROVAL": str(plat.get("require_spec_approval", True)).lower(),
+        "KBE_REQUIRE_REVIEW": str(plat.get("require_review", True)).lower(),
+        "KBE_MAX_REPAIR_ROUNDS": str(plat.get("max_repair_rounds", 4)),
+        "KBE_DEV_DEFAULT_USER": user,
+        "KBE_POLL_INTERVAL_S": "0.5",
+        "KBE_REQUEUE_INTERVAL_S": "5",
+    }
+    if fake_catia or cfg.get("bridge", {}).get("fake_catia"):
+        env["KBE_MACRO_ENCODING"] = plat.get("macro_encoding", "utf-8")
+    elif plat.get("macro_encoding"):
+        env["KBE_MACRO_ENCODING"] = plat["macro_encoding"]
+    if plat.get("api_db_path"):
+        env["KBE_API_DB_PATH"] = str(_expand(plat["api_db_path"]))
+    web = find_web_dist(plat.get("web_dist"))
+    if web:
+        env["KBE_WEB_DIST"] = str(web)
+    os.environ.update(env)
+    return {"user": user, "data": data}
+
+
+def find_web_dist(configured: str | None) -> Path | None:
+    here = Path(__file__).resolve()
+    for cand in ([_expand(configured)] if configured else []) + [here.parent / "web_dist", here.parents[3] / "web" / "dist"]:
+        if (cand / "index.html").exists():
+            return cand
+    return None
+
+
+async def _local_token(svc, user: str, data: Path) -> str:
+    from sqlalchemy import select
+
+    from .models import BridgeToken, User
+    from .nodes.hub import hash_token, new_token
+
+    token_file = data / "local_bridge_token"
+    async with svc.sm() as s:
+        u = (await s.execute(select(User).where(User.username == user))).scalar_one_or_none()
+        if u is None:
+            u = User(username=user, display_name=user, roles=["designer", "reviewer", "admin"])
+            s.add(u)
+            await s.flush()
+        if token_file.exists():
+            token = token_file.read_text().strip()
+            row = (await s.execute(select(BridgeToken).where(BridgeToken.token_hash == hash_token(token)))).scalar_one_or_none()
+            if row is not None and not row.revoked:
+                await s.commit()
+                return token
+        token = new_token()
+        s.add(BridgeToken(user_id=u.id, name="local", token_hash=hash_token(token), prefix=token[:10]))
+        await s.commit()
+    token_file.write_text(token)
+    return token
+
+
+async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bool) -> None:
+    import uvicorn
+
+    try:
+        from kbe_bridge.config import BridgeConfig
+        from kbe_bridge.relay import Bridge
+    except ImportError as exc:
+        raise SystemExit("kbe-bridge is not installed: pip install -e kbe-platform/bridge") from exc
+    meta = apply_env(cfg, fake_catia)  # before anything reads (and caches) the settings
+    from .config import get_settings
+
+    get_settings.cache_clear()
+    from .main import create_app
+
+    settings = get_settings()
+    if not settings.llm_base_url or not settings.llm_model:
+        raise SystemExit("set [llm] base_url and model in kbe-local.toml")
+    app = create_app(settings)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", ws_max_size=64 * 1024 * 1024))
+    serve = asyncio.create_task(server.serve())
+    while not server.started:
+        if serve.done():
+            serve.result()
+            return
+        await asyncio.sleep(0.1)
+    token = await _local_token(app.state.svc, meta["user"], meta["data"])
+    b = cfg.get("bridge", {})
+    bcfg = BridgeConfig(
+        server_url=f"ws://127.0.0.1:{port}/ws/bridge",
+        token=token,
+        workdir=_expand(b.get("workdir", "~/KBE/work")),
+        consent=b.get("consent", "ask"),
+        start_catia=bool(b.get("start_catia", False)),
+        fake_catia=fake_catia or bool(b.get("fake_catia", False)),
+        dotnet_compiler=b.get("dotnet_compiler", "auto"),
+        dotnet_interop_dir=str(_expand(b["dotnet_interop_dir"])) if b.get("dotnet_interop_dir") else None,
+        hostname=f"{os.environ.get('COMPUTERNAME') or 'local'}",
+    )
+    bridge_task = asyncio.create_task(Bridge(bcfg).run_forever())
+    url = f"http://127.0.0.1:{port}"
+    print(f"KBE 本地版已启动：{url}  （用户 {meta['user']}，数据 {meta['data']}，工作目录 {bcfg.workdir}）")
+    print(
+        f"大模型：{settings.llm_model} @ {settings.llm_base_url}  档案 {settings.llm_profile}"
+        + ("  [CATIA 模拟器]" if bcfg.fake_catia else "  [连接本机 CATIA]")
+    )
+    if settings.web_dist is None:
+        print("提示：没有找到前端构建产物（web/dist），先在 kbe-platform/web 下执行 npm install && npm run build")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        await serve
+    finally:
+        bridge_task.cancel()
+        await asyncio.gather(bridge_task, return_exceptions=True)
+
+
+async def check(cfg: dict[str, Any]) -> bool:
+    """Probe the LLM endpoint with the three things the platform needs from it."""
+    from pydantic import BaseModel
+
+    from .config import Settings
+    from .llm.gateway import make_gateway
+    from .llm.tools import ToolDef, run_agent
+
+    apply_env(cfg, fake_catia=False)
+    st = Settings()
+    gw = make_gateway(st)
+    ok = True
+    print(f"模型 {st.llm_model} @ {st.llm_base_url}，档案 {gw.profile.name}")
+    try:
+        msg = await gw.chat([{"role": "user", "content": "只回复两个字：正常"}], purpose="check")
+        print(f"[通过] 对话：{(msg.get('content') or '').strip()[:40]}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[失败] 对话：{exc}")
+        await gw.aclose()
+        return False
+
+    class Probe(BaseModel):
+        language: str
+        version: int
+
+    try:
+        r = await gw.structured(
+            [{"role": "user", "content": "CATIA V5 R34 的 R 后面的数字是多少？language 填 VBA。"}], Probe, purpose="check"
+        )
+        print(f"[通过] JSON 结构化输出：{r.model_dump()}")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        print(f"[失败] JSON 结构化输出：{exc}")
+
+    async def add(args: dict[str, Any]) -> Any:
+        return {"sum": args.get("a", 0) + args.get("b", 0)}
+
+    tool = ToolDef(
+        "add",
+        "两数相加",
+        {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]},
+        add,
+    )
+    try:
+        res = await run_agent(
+            gw, [{"role": "user", "content": "用 add 工具计算 17+25，然后告诉我结果"}], [tool], purpose="check", max_steps=4
+        )
+        used = any(s["tool"] == "add" and s["ok"] for s in res.steps)
+        verdict = "通过" if used and "42" in res.answer else "警告"
+        how = "原生" if gw.profile.native_tools else "平台模拟"
+        print(f"[{verdict}] 工具调用（{how}）：调用 {len(res.steps)} 次，回答：{res.answer[:60]}")
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        print(f"[失败] 工具调用：{exc}")
+    await gw.aclose()
+    return ok
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="kbe-local", description="KBE platform, local edition (server + bridge in one)")
+    sub = ap.add_subparsers(dest="cmd")
+    i = sub.add_parser("init", help="write a kbe-local.toml template")
+    i.add_argument("--config", type=Path, default=Path(DEFAULT_CONFIG))
+    c = sub.add_parser("check", help="test the LLM endpoint")
+    c.add_argument("--config", type=Path, default=Path(DEFAULT_CONFIG))
+    r = sub.add_parser("run", help="start the platform")
+    r.add_argument("--config", type=Path, default=Path(DEFAULT_CONFIG))
+    r.add_argument("--port", type=int)
+    r.add_argument("--fake-catia", action="store_true", help="use the CATIA simulator")
+    r.add_argument("--no-browser", action="store_true")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    args = ap.parse_args(argv or ["run"])
+    if args.cmd == "init":
+        if args.config.exists():
+            raise SystemExit(f"{args.config} already exists")
+        args.config.write_text(TEMPLATE, encoding="utf-8")
+        print(f"已生成 {args.config}，请填写 [llm] 后运行：kbe-local check，然后 kbe-local run")
+        return
+    cfg = load_config(args.config)
+    if args.cmd == "check":
+        sys.exit(0 if asyncio.run(check(cfg)) else 1)
+    import logging
+
+    logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    port = args.port or int(cfg.get("platform", {}).get("port", 8080))
+    try:
+        asyncio.run(run(cfg, port, args.fake_catia, not args.no_browser))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

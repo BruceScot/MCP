@@ -1,6 +1,6 @@
 {
  "release": "V5R34",
- "source": "sample (hand-written subset; replace with `kbe-admin export-typelib` output)",
+ "source": "sample (hand-written subset, library names approximate; replace with `kbe-admin export-typelib` output)",
  "complete": false,
  "interfaces": {
   "AnyObject": {
@@ -42,7 +42,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "Collection": {
    "base": null,
@@ -90,7 +91,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "Application": {
    "base": "AnyObject",
@@ -206,7 +208,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "Documents": {
    "base": "Collection",
@@ -268,7 +271,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "Document": {
    "base": "AnyObject",
@@ -378,7 +382,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "PartDocument": {
    "base": "Document",
@@ -398,7 +403,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "ProductDocument": {
    "base": "Document",
@@ -411,7 +417,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "ProductStructureTypeLib"
   },
   "Part": {
    "base": "AnyObject",
@@ -564,7 +571,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Bodies": {
    "base": "Collection",
@@ -591,7 +599,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Body": {
    "base": "AnyObject",
@@ -632,7 +641,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Shapes": {
    "base": "Collection",
@@ -652,12 +662,14 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Shape": {
    "base": "AnyObject",
    "doc": "实体特征基类",
-   "members": {}
+   "members": {},
+   "library": "MECMOD"
   },
   "Factory": {
    "base": "AnyObject",
@@ -677,7 +689,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "ShapeFactory": {
    "base": "Factory",
@@ -859,7 +872,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "PARTITF"
   },
   "HybridShapeFactory": {
    "base": "Factory",
@@ -1093,7 +1107,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "HybridShapeTypeLib"
   },
   "HybridBodies": {
    "base": "Collection",
@@ -1120,7 +1135,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "HybridBody": {
    "base": "AnyObject",
@@ -1161,7 +1177,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "HybridShapes": {
    "base": "Collection",
@@ -1181,7 +1198,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "HybridShape": {
    "base": "AnyObject",
@@ -1208,7 +1226,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Point": {
    "base": "HybridShape",
@@ -1228,7 +1247,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "HybridShapePointCoord": {
    "base": "Point",
@@ -1262,7 +1282,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "HybridShapeTypeLib"
   },
   "HybridShapePointOnCurve": {
    "base": "Point",
@@ -1275,7 +1296,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "HybridShapeTypeLib"
   },
   "Line": {
    "base": "HybridShape",
@@ -1309,7 +1331,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "HybridShapeLinePtPt": {
    "base": "Line",
@@ -1329,17 +1352,20 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "HybridShapeTypeLib"
   },
   "HybridShapeLineNormal": {
    "base": "Line",
    "doc": "曲面法线",
-   "members": {}
+   "members": {},
+   "library": "HybridShapeTypeLib"
   },
   "Plane": {
    "base": "HybridShape",
    "doc": "平面基类",
-   "members": {}
+   "members": {},
+   "library": "MECMOD"
   },
   "HybridShapePlaneOffset": {
    "base": "Plane",
@@ -1352,22 +1378,26 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "HybridShapeTypeLib"
   },
   "HybridShapeDirection": {
    "base": "HybridShape",
    "doc": "方向",
-   "members": {}
+   "members": {},
+   "library": "HybridShapeTypeLib"
   },
   "HybridShapeExtrude": {
    "base": "HybridShape",
    "doc": "拉伸曲面",
-   "members": {}
+   "members": {},
+   "library": "HybridShapeTypeLib"
   },
   "HybridShapeAssemble": {
    "base": "HybridShape",
    "doc": "接合",
-   "members": {}
+   "members": {},
+   "library": "HybridShapeTypeLib"
   },
   "Pad": {
    "base": "Shape",
@@ -1387,7 +1417,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "PARTITF"
   },
   "Pocket": {
    "base": "Shape",
@@ -1407,32 +1438,38 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "PARTITF"
   },
   "Shaft": {
    "base": "Shape",
    "doc": "旋转体",
-   "members": {}
+   "members": {},
+   "library": "PARTITF"
   },
   "Hole": {
    "base": "Shape",
    "doc": "孔",
-   "members": {}
+   "members": {},
+   "library": "PARTITF"
   },
   "ConstRadEdgeFillet": {
    "base": "Shape",
    "doc": "倒圆角",
-   "members": {}
+   "members": {},
+   "library": "PARTITF"
   },
   "Chamfer": {
    "base": "Shape",
    "doc": "倒角",
-   "members": {}
+   "members": {},
+   "library": "PARTITF"
   },
   "Mirror": {
    "base": "Shape",
    "doc": "镜像",
-   "members": {}
+   "members": {},
+   "library": "PARTITF"
   },
   "Limit": {
    "base": "AnyObject",
@@ -1452,7 +1489,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "PARTITF"
   },
   "Sketches": {
    "base": "Collection",
@@ -1486,7 +1524,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Sketch": {
    "base": "AnyObject",
@@ -1534,7 +1573,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Factory2D": {
    "base": "Factory",
@@ -1656,7 +1696,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "GeometricElements": {
    "base": "Collection",
@@ -1676,7 +1717,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Constraints": {
    "base": "Collection",
@@ -1742,7 +1784,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Constraint": {
    "base": "AnyObject",
@@ -1762,7 +1805,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Line2D": {
    "base": "AnyObject",
@@ -1782,7 +1826,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Point2D": {
    "base": "AnyObject",
@@ -1802,7 +1847,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Circle2D": {
    "base": "AnyObject",
@@ -1822,7 +1868,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Parameters": {
    "base": "Collection",
@@ -1996,7 +2043,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "Parameter": {
    "base": "AnyObject",
@@ -2065,7 +2113,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "RealParam": {
    "base": "Parameter",
@@ -2092,7 +2141,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "Dimension": {
    "base": "RealParam",
@@ -2105,12 +2155,14 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "Length": {
    "base": "Dimension",
    "doc": "长度参数",
-   "members": {}
+   "members": {},
+   "library": "KnowledgewareTypeLib"
   },
   "IntParam": {
    "base": "Parameter",
@@ -2123,7 +2175,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "StrParam": {
    "base": "Parameter",
@@ -2136,7 +2189,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "BoolParam": {
    "base": "Parameter",
@@ -2149,7 +2203,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "Relations": {
    "base": "Collection",
@@ -2285,7 +2340,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "Relation": {
    "base": "AnyObject",
@@ -2326,27 +2382,32 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "KnowledgewareTypeLib"
   },
   "Formula": {
    "base": "Relation",
    "doc": "公式",
-   "members": {}
+   "members": {},
+   "library": "KnowledgewareTypeLib"
   },
   "Rule": {
    "base": "Relation",
    "doc": "规则",
-   "members": {}
+   "members": {},
+   "library": "KnowledgewareTypeLib"
   },
   "Check": {
    "base": "Relation",
    "doc": "检查",
-   "members": {}
+   "members": {},
+   "library": "KnowledgewareTypeLib"
   },
   "DesignTable": {
    "base": "Relation",
    "doc": "设计表",
-   "members": {}
+   "members": {},
+   "library": "KnowledgewareTypeLib"
   },
   "OriginElements": {
    "base": "AnyObject",
@@ -2373,7 +2434,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "MECMOD"
   },
   "Reference": {
    "base": "AnyObject",
@@ -2386,7 +2448,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "Selection": {
    "base": "AnyObject",
@@ -2502,7 +2565,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "SelectedElement": {
    "base": "AnyObject",
@@ -2529,7 +2593,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "Product": {
    "base": "AnyObject",
@@ -2605,7 +2670,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "ProductStructureTypeLib"
   },
   "Products": {
    "base": "Collection",
@@ -2665,7 +2731,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "ProductStructureTypeLib"
   },
   "Position": {
    "base": "AnyObject",
@@ -2699,7 +2766,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "ProductStructureTypeLib"
   },
   "SystemService": {
    "base": "AnyObject",
@@ -2817,12 +2885,14 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "Workbench": {
    "base": "AnyObject",
    "doc": "工作台",
-   "members": {}
+   "members": {},
+   "library": "INFITF"
   },
   "SPAWorkbench": {
    "base": "Workbench",
@@ -2842,7 +2912,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "SPATypeLib"
   },
   "Measurable": {
    "base": "AnyObject",
@@ -2918,7 +2989,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "SPATypeLib"
   },
   "Window": {
    "base": "AnyObject",
@@ -2931,7 +3003,8 @@
      "readonly": true,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "Viewer": {
    "base": "AnyObject",
@@ -2971,7 +3044,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   },
   "FileSystem": {
    "base": "AnyObject",
@@ -3019,7 +3093,8 @@
      "readonly": false,
      "doc": ""
     }
-   }
+   },
+   "library": "INFITF"
   }
  }
 }

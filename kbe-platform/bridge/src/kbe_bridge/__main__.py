@@ -20,6 +20,11 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--log-level", default="INFO")
     sub.add_parser("mcp", help="(internal) run catia-mcp on stdio")
     sub.add_parser("fake-mcp", help="(internal) run the CATIA simulator on stdio")
+    gi = sub.add_parser("gen-interop", help="(Windows) generate CATIA interop assemblies with TlbImp")
+    gi.add_argument("--catia", required=True, help=r"e.g. C:\Program Files\Dassault Systemes\B34\win_b64")
+    gi.add_argument("--out", required=True, help="output folder, then set dotnet_interop_dir to it")
+    gi.add_argument("--tlbimp", help="path to TlbImp.exe (default: search the Windows SDK)")
+    sub.add_parser("doctor", help="show what this PC can do (compilers, interop, catia-mcp)")
     init = sub.add_parser("init-config", help="write a config template")
     init.add_argument("--path", type=Path, default=default_config_path())
     args = ap.parse_args(argv or ["run"])
@@ -33,6 +38,40 @@ def main(argv: list[str] | None = None) -> None:
         from .fake_mcp import main as fake_main
 
         fake_main()
+        return
+    if args.cmd == "gen-interop":
+        from .builder import gen_interop
+
+        made = asyncio.run(gen_interop(args.catia, args.out, args.tlbimp))
+        print(f"generated {len(made)} interop assemblies in {args.out}: {', '.join(made)}")
+        return
+    if args.cmd == "doctor":
+        import json
+
+        from .builder import discover
+
+        cfg = BridgeConfig.load(None)
+        tc = discover(cfg.dotnet_compiler, cfg.dotnet_interop_dir, fake=cfg.fake_catia)
+        try:
+            import catia_mcp  # noqa: F401
+
+            catia = "installed"
+        except ImportError:
+            catia = "missing (pip install catia-mcp)"
+        print(
+            json.dumps(
+                {
+                    "config": str(default_config_path()),
+                    "workdir": str(cfg.workdir),
+                    "catia_mcp": catia,
+                    "dotnet": tc.capabilities(),
+                    "csc": tc.csc,
+                    "vbc": tc.vbc,
+                },
+                ensure_ascii=False,
+                indent=1,
+            )
+        )
         return
     if args.cmd == "init-config":
         if args.path.exists():

@@ -90,23 +90,74 @@ TESTSPEC = {
 }
 
 
-def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
+CSHARP = """using System;
+
+public static class KbeTool
+{
+    public static void Run()
+    {
+        Kbe.Step("读取输入");
+        {INT}n = {CAST}Kbe.ToNumber(Kbe.Arg("Count", "5"));
+        double spacing = Kbe.ToNumber(Kbe.Arg("Spacing", "10"));
+        if (n < 1) Kbe.Fail("Count 必须大于 0");
+
+        Kbe.Step("获取零件和几何集");
+        dynamic part = Kbe.ActivePart();
+        dynamic geoSet = Kbe.GetOrCreateGeoSet(part, "KBE_Points");
+
+        Kbe.Step("创建点");
+        for (int i = 1; i <= n; i++)
+        {
+            Kbe.AddPoint(part, geoSet, (i - 1) * spacing, 0, 0, "KBE_P" + i);
+        }
+
+        Kbe.Step("更新零件");
+        Kbe.Update(part);
+        Kbe.Result("PointCount", n);
+    }
+}
+"""
+VBNET = """Public Module KbeTool
+    Public Sub Run()
+        Kbe.Step("读取输入")
+        Dim n As Integer = CInt(Kbe.ToNumber(Kbe.Arg("Count", "5")))
+        Dim spacing As Double = Kbe.ToNumber(Kbe.Arg("Spacing", "10"))
+        If n < 1 Then Kbe.Fail("Count 必须大于 0")
+
+        Kbe.Step("获取零件和几何集")
+        Dim part As Object = Kbe.ActivePart()
+        Dim geoSet As Object = Kbe.GetOrCreateGeoSet(part, "KBE_Points")
+
+        Kbe.Step("创建点")
+        For i As Integer = 1 To n
+            Kbe.AddPoint(part, geoSet, (i - 1) * spacing, 0, 0, "KBE_P" & i)
+        Next
+
+        Kbe.Step("更新零件")
+        Kbe.Update(part)
+        Kbe.Result("PointCount", n)
+    End Sub
+End Module
+"""
+
+
+def _code_answer(user: str, repair: bool) -> str:
+    if "```csharp" in user:
+        # first version: implicit double -> int (CS0266), found only by the compiler
+        code = CSHARP.replace("{INT}", "int ").replace("{CAST}", "(int)" if repair else "")
+        note = "double 不能隐式转换为 int，已加显式转换。\n" if repair else ""
+        return note + "```csharp\n" + code + "```"
+    if "```vbnet" in user:
+        return "```vbnet\n" + VBNET + "```"
+    if repair:
+        return "对象赋值缺少 Set，已修正。\n```vba\n" + CODE.replace("{SET}", "Set ") + "```"
+    return "```vba\n" + CODE.replace("{SET}", "") + "```"
+
+
+def _assistant(body: dict[str, Any]) -> dict[str, Any]:
     msgs = body.get("messages", [])
-    if purpose == "spec":
-        user = next((m["content"] for m in msgs if m["role"] == "user"), "")
-        m = re.search(r"## 需求标题\n(.+)", user)
-        spec = dict(SPEC, title=m.group(1).strip() if m else SPEC["title"])
-        return {"content": json.dumps(spec, ensure_ascii=False)}
-    if purpose == "plan":
-        return {"content": "```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"}
-    if purpose == "generate":
-        return {"content": "```vba\n" + CODE.replace("{SET}", "") + "```"}
-    if purpose == "repair":
-        return {"content": "对象赋值缺少 Set，已修正。\n```vba\n" + CODE.replace("{SET}", "Set ") + "```"}
-    if purpose == "testspec":
-        return {"content": json.dumps(TESTSPEC, ensure_ascii=False)}
-    if purpose == "assistant":
-        tool_names = {t["function"]["name"] for t in body.get("tools", [])}
+    if body.get("tools"):  # native function calling
+        tool_names = {t["function"]["name"] for t in body["tools"]}
         if msgs and msgs[-1]["role"] == "tool":
             return {"content": f"已查询，结果：{msgs[-1]['content'][:300]}"}
         if "catia_status" in tool_names:
@@ -115,6 +166,62 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
                 "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "catia_status", "arguments": "{}"}}],
             }
         return {"content": "当前没有连接 CATIA。"}
+    # emulated protocol: tools are listed in the system prompt, replies are JSON actions
+    system = msgs[0]["content"] if msgs and msgs[0]["role"] == "system" else ""
+    last = msgs[-1]["content"] if msgs else ""
+    if last.startswith("【工具结果】"):
+        return {
+            "content": "```json\n"
+            + json.dumps({"action": "final", "answer": "已查询，结果：" + last[6:300]}, ensure_ascii=False)
+            + "\n```"
+        }
+    if "- catia_status：" in system:
+        return {"content": '```json\n{"action": "call", "tool": "catia_status", "arguments": {}}\n```'}
+    return {"content": '{"action": "call", "tool": "kb_api", "arguments": {"name": "HybridShapeFactory"}}'}
+
+
+def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
+    msgs = body.get("messages", [])
+    user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+    if purpose == "spec":
+        m = re.search(r"## 需求标题\n(.+)", user)
+        spec = dict(SPEC, title=m.group(1).strip() if m else SPEC["title"])
+        return {"content": json.dumps(spec, ensure_ascii=False)}
+    if purpose == "plan":
+        return {"content": "```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"}
+    if purpose in ("generate", "repair"):
+        return {"content": _code_answer(user, purpose == "repair")}
+    if purpose == "testspec":
+        return {"content": json.dumps(TESTSPEC, ensure_ascii=False)}
+    if purpose == "expand":
+        return {
+            "content": json.dumps(
+                {
+                    "keywords": ["几何集", "HybridBody", "坐标点", "Point", "AddNewPointCoord", "创建点"],
+                    "apis": [
+                        "HybridShapeFactory.AddNewPointCoord",
+                        "HybridBodies.Add",
+                        "HybridBody.AppendHybridShape",
+                        "Part.Update",
+                    ],
+                },
+                ensure_ascii=False,
+            )
+        }
+    if purpose == "rerank":
+        n = len(re.findall(r"^\[\d+\]", user, re.M))
+        return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
+    if purpose == "assistant":
+        return _assistant(body)
+    if purpose == "check":  # kbe-local check
+        system = msgs[0]["content"] if msgs and msgs[0]["role"] == "system" else ""
+        if user.startswith("【工具结果】"):
+            return {"content": '{"action": "final", "answer": "17+25=42"}'}
+        if "## 可用工具" in system:
+            return {"content": '{"action": "call", "tool": "add", "arguments": {"a": 17, "b": 25}}'}
+        if "JSON Schema" in user:
+            return {"content": '{"language": "VBA", "version": 34}'}
+        return {"content": "正常"}
     return {"content": "{}"}
 
 

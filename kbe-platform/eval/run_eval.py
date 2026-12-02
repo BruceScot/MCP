@@ -38,14 +38,23 @@ def run_case(c: httpx.Client, case: dict, timeout: float, no_catia: bool) -> dic
     llm = [e for e in trace if e["kind"] == "llm"]
     runs = t.get("test_runs", [])
     return {
-        "case": case["id"], "task_id": tid, "stage": t["stage"], "status": t["status"],
-        "passed": (t["stage"] == "execute" and t["status"] == "waiting_node") if no_catia
+        "case": case["id"],
+        "task_id": tid,
+        "stage": t["stage"],
+        "status": t["status"],
+        "passed": (t["stage"] == "execute" and t["status"] == "waiting_node")
+        if no_catia
         else (t["stage"] == case.get("expect_stage", "review") and t["status"] == "waiting_human"),
-        "repair_rounds": t["repair_round"], "code_versions": len(t["code_versions"]),
+        "repair_rounds": t["repair_round"],
+        "code_versions": len(t["code_versions"]),
         "static_ok_first": bool(t["code_versions"] and (t["code_versions"][0].get("check") or {}).get("ok")),
-        "test_runs": len(runs), "test_ok": bool(runs and runs[-1]["ok"]),
-        "llm_calls": len(llm), "tokens_in": sum(e["tokens_in"] for e in llm), "tokens_out": sum(e["tokens_out"] for e in llm),
-        "seconds": round(time.monotonic() - t0, 1), "message": t["message"],
+        "test_runs": len(runs),
+        "test_ok": bool(runs and runs[-1]["ok"]),
+        "llm_calls": len(llm),
+        "tokens_in": sum(e["tokens_in"] for e in llm),
+        "tokens_out": sum(e["tokens_out"] for e in llm),
+        "seconds": round(time.monotonic() - t0, 1),
+        "message": t["message"],
     }
 
 
@@ -66,11 +75,15 @@ def main() -> None:
         for case in cases:
             r = run_case(c, case, args.timeout, args.no_catia)
             results.append(r)
-            print(f"{'PASS' if r['passed'] else 'FAIL'} {r['case']:<16} {r['stage']}/{r['status']} "
-                  f"rounds={r['repair_rounds']} llm={r['llm_calls']} {r['seconds']}s {r['message'][:60]}")
+            print(
+                f"{'PASS' if r['passed'] else 'FAIL'} {r['case']:<16} {r['stage']}/{r['status']} "
+                f"rounds={r['repair_rounds']} llm={r['llm_calls']} {r['seconds']}s {r['message'][:60]}"
+            )
     n = len(results)
     summary = {
-        "model": system["llm"], "cases": n, "pass_rate": round(sum(r["passed"] for r in results) / max(n, 1), 3),
+        "model": system["llm"],
+        "cases": n,
+        "pass_rate": round(sum(r["passed"] for r in results) / max(n, 1), 3),
         "first_pass_static_rate": round(sum(r["static_ok_first"] for r in results) / max(n, 1), 3),
         "avg_repair_rounds": round(sum(r["repair_rounds"] for r in results) / max(n, 1), 2),
         "tokens": sum(r["tokens_in"] + r["tokens_out"] for r in results),

@@ -150,3 +150,67 @@ async def test_rejected_token_and_reject_flow(server):
         assert (await c.post(f"/api/tasks/{tid}/cancel")).status_code == 200
         chk = (await c.post("/api/tasks/check", json={"code": "Sub KBEMain()\n MsgBox 1\nEnd Sub"})).json()
         assert not chk["ok"]
+
+
+@pytest.mark.parametrize("language", ["csharp", "vbnet"])
+async def test_dotnet_pipeline(server, language):
+    """C# (real mcs when installed, else simulated) / VB.NET (simulated compiler): compile error -> repair -> run."""
+    base, tmp = server
+    headers = {"X-KBE-User": f"u_{language}"}
+    async with httpx.AsyncClient(base_url=base, headers=headers, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / f"work_{language}",
+                consent="auto",
+                fake_catia=True,
+                hostname=f"pc-{language}",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            tid = (
+                await c.post(
+                    "/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点", "language": language}
+                )
+            ).json()["task"]["id"]
+            await wait_status(c, tid, {"waiting_human"})
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review", t["message"]
+            versions = t["code_versions"]
+            if language == "csharp":  # first version has an int <- double conversion only the compiler finds
+                assert [v["source"] for v in versions] == ["generate", "repair"]
+                assert not versions[0]["check"]["ok"]
+                assert any(i["code"] == "CS0266" for i in versions[0]["check"]["issues"])
+            assert versions[-1]["check"]["ok"] and versions[-1]["check"]["compiled"]
+            run = t["test_runs"][-1]
+            assert run["ok"], run["assertions"]
+            assert "RESULT PointCount=3" in run["log"]
+            exe = tmp / f"work_{language}" / run["run_dir"] / "bin" / "KbeTool.exe"
+            assert exe.exists()
+            full = (await c.get(f"/api/tasks/{tid}/code/{versions[-1]['version']}/full")).json()
+            assert full["language"] == language and "KbeHost" in full["source"]
+
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await wait_status(c, tid, {"done"})
+            rel = next(r for r in (await c.get("/api/releases")).json() if r["task_id"] == tid)
+            ext = "vb" if language == "vbnet" else "cs"
+            assert {f"KbeTool.{ext}", "KbeRuntime.cs", "build.cmd", "KbeTool.exe", "Kbe.Runtime.dll"} <= set(rel["files"])
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
+async def test_assistant_emulated_tools_without_node(server):
+    base, _ = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "nobody"}, timeout=30) as c:
+        r = (
+            await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "HybridShapeFactory 有哪些方法"}]})
+        ).json()
+        assert r["mode"] == "emulated"
+        assert r["steps"][0]["tool"] == "kb_api" and "AddNewPointCoord" in r["steps"][0]["result"]
+        info = (await c.get("/api/system")).json()
+        assert info["embedding"]["provider"] == "none" and info["llm"]["profile"]["name"] == "maas"

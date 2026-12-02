@@ -1,0 +1,22 @@
+{
+  "_comment": "Kbe static class (Kbe.Runtime.dll): signatures for prompts and the pre-compile lint.",
+  "functions": {
+    "Step": {"params": ["string stepName"], "returns": "void", "doc": "标记当前步骤（写日志；出错时报告此步骤名）。每个业务步骤开始时调用。"},
+    "Log": {"params": ["object message"], "returns": "void", "doc": "写一行日志（测试时写入日志文件）。"},
+    "Result": {"params": ["string key", "object value"], "returns": "void", "doc": "输出结果键值（RESULT key=value），测试断言 result_value 用它校验。"},
+    "Message": {"params": ["string message"], "returns": "void", "doc": "提示信息：交互运行时弹框，测试时只写日志。不要直接用 MessageBox。"},
+    "Fail": {"params": ["string message"], "returns": "void", "doc": "主动报错并终止（抛出 KbeException）。"},
+    "Arg": {"params": ["string name", "string defaultValue"], "returns": "string", "doc": "读取输入参数（字符串）。测试时取平台给的值，交互运行时弹出输入框。数值用 Kbe.ToNumber 转换。"},
+    "ToNumber": {"params": ["string text"], "returns": "double", "doc": "字符串转数值（兼容逗号小数点）。"},
+    "Catia": {"params": null, "returns": "dynamic", "doc": "属性：运行中的 CATIA.Application。"},
+    "ActivePart": {"params": [], "returns": "dynamic (Part)", "doc": "当前激活 CATPart 的 Part 对象；不是零件时报错。"},
+    "FindGeoSet": {"params": ["dynamic part", "string name"], "returns": "dynamic (HybridBody)", "doc": "按名称查找顶层几何集，找不到返回 null。"},
+    "GetOrCreateGeoSet": {"params": ["dynamic part", "string name"], "returns": "dynamic (HybridBody)", "doc": "按名称查找顶层几何集，没有就新建。"},
+    "FindParam": {"params": ["dynamic part", "string name"], "returns": "dynamic (Parameter)", "doc": "按名称（全名或末段名）查找参数，找不到返回 null。"},
+    "SetLength": {"params": ["dynamic part", "string name", "double valueMm"], "returns": "dynamic (Dimension)", "doc": "设置长度参数（mm），不存在则创建。"},
+    "SetReal": {"params": ["dynamic part", "string name", "double value"], "returns": "dynamic (RealParam)", "doc": "设置实数参数，不存在则创建。"},
+    "AddPoint": {"params": ["dynamic part", "dynamic geoSet", "double x", "double y", "double z", "string name"], "returns": "dynamic (HybridShapePointCoord)", "doc": "在几何集中创建坐标点（mm），name 为空则用默认名。"},
+    "AddLine": {"params": ["dynamic part", "dynamic geoSet", "dynamic p1", "dynamic p2", "string name"], "returns": "dynamic (HybridShapeLinePtPt)", "doc": "在几何集中用两个点对象创建直线。"},
+    "Update": {"params": ["dynamic part"], "returns": "void", "doc": "更新零件（失败时抛出异常，错误会带上当前步骤名）。"}
+  }
+}

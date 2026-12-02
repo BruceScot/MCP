@@ -49,7 +49,7 @@ class ApiModel:
     def from_dict(cls, data: dict[str, Any], helpers: dict[str, Any] | None = None) -> ApiModel:
         m = cls(release=data.get("release", ""), complete=bool(data.get("complete")), helpers=helpers or {})
         for iname, idata in data.get("interfaces", {}).items():
-            m.add_interface(iname, idata.get("base"), idata.get("doc", ""))
+            m.add_interface(iname, idata.get("base"), idata.get("doc", ""), idata.get("library", ""))
             for mname, md in idata.get("members", {}).items():
                 m.add_member(
                     Member(
@@ -64,8 +64,8 @@ class ApiModel:
                 )
         return m
 
-    def add_interface(self, name: str, base: str | None, doc: str = "") -> None:
-        self.interfaces[name] = {"base": base, "doc": doc}
+    def add_interface(self, name: str, base: str | None, doc: str = "", library: str = "") -> None:
+        self.interfaces[name] = {"base": base, "doc": doc, "library": library}
         self._ci[name.lower()] = name
         if base:
             self._derived.setdefault(base.lower(), set()).add(name)

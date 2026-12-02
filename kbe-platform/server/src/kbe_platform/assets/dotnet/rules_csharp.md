@@ -1,0 +1,28 @@
+# KBE C# 代码约定（必须遵守）
+
+## 结构
+只编写一个文件，包含 `public static class KbeTool`，并在其中实现入口 `public static void Run()`（无参数），可以有其他私有静态方法。
+平台会自动提供运行时（静态类 `Kbe`）和 `Main` 入口。不要定义 `Main`，也不要定义名为 Kbe、KbeHost、KbeEntry、KbeException 的类。
+可以在文件开头写 `using System;` 等常用命名空间。
+
+## 语言版本
+{csharp_version}
+
+## CATIA 对象
+{binding}
+
+## 输入、输出与日志
+- 输入参数用 `Kbe.Arg("名称", "默认值")` 读取（返回 string），数值用 `Kbe.ToNumber` 转换（返回 double，赋给 int 时要显式转换 `(int)`）。
+- 每个业务步骤开始时调用 `Kbe.Step("步骤说明")`。出错时，平台会报告是哪一步失败的。
+- 关键结果用 `Kbe.Result("键", 值)` 输出，供自动测试校验。
+- 提示信息用 `Kbe.Message`，主动报错用 `Kbe.Fail("原因")`。不要使用 MessageBox、Console.ReadLine。
+- 不要自己捕获并吞掉异常：异常交给平台运行时记录。
+
+## CATIA 编程要点
+- 集合索引从 1 开始：`for (int i = 1; i <= coll.Count; i++) { dynamic x = coll.Item(i); }`。
+- 几何元素作为输入时，通常先用 `part.CreateReferenceFromObject(obj)` 转成 Reference。
+- 线框/曲面元素创建后要 `geoSet.AppendHybridShape(elem)`，最后 `Kbe.Update(part)`。
+- 长度单位 mm，角度单位 度。只使用知识库中给出的 CATIA 接口和成员，**不要编造 API**。
+
+## 安全
+禁止：Process.Start、删除文件或目录、注册表、网络访问、DllImport、Environment.Exit。

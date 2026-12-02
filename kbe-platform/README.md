@@ -1,55 +1,48 @@
 # KBE 智能开发平台
 
-面向汽车设计行业的 CATIA V5R34 KBE 工具开发平台。设计师提交需求后，平台借助公司自建大模型（RAG + MCP），自动完成需求规格、代码生成、静态检查、**在设计师本机 CATIA 中运行和验证**、自动修复，再经人工评审后发布到工具库。
+面向汽车设计行业的 CATIA V5R34 KBE 工具开发平台。设计师提交需求后，平台借助大模型自动完成以下工作：需求规格、代码生成（CATScript / VBA / C# / VB.NET）、静态检查或编译、**在设计师本机的 CATIA 中运行和验证**、自动修复，最后经人工评审发布到工具库。
 
+- 本地版与正式方案的切换：[docs/LOCAL_MODE.md](docs/LOCAL_MODE.md)
 - 架构说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 现场验证清单（真实 CATIA）：[docs/M0_POC.md](docs/M0_POC.md)
-- Windows 部署：[docs/DEPLOY_WINDOWS.md](docs/DEPLOY_WINDOWS.md)
+- Windows 服务器部署：[docs/DEPLOY_WINDOWS.md](docs/DEPLOY_WINDOWS.md)
 
 | 目录 | 内容 |
 |---|---|
-| `server/` | 平台后台（Python / FastAPI）：API、工作流引擎、模型网关、知识库、静态检查、节点网关、MCP 服务 |
-| `bridge/` | KBE Bridge：设计师电脑上的桥接程序（连接平台 ↔ catia-mcp），内置 CATIA 模拟器 |
-| `web/` | 前端（React + TypeScript + Ant Design + Monaco） |
+| `server/` | 平台后台（Python / FastAPI）：API、工作流引擎、模型网关（含工具调用模拟）、知识库、静态检查与 .NET 预检查、节点网关、外部 MCP 客户端、`kbe-local` 本地版 |
+| `bridge/` | KBE Bridge：设计师电脑上的桥接程序（连接平台与 catia-mcp，并负责 C#/VB.NET 编译），内置 CATIA 模拟器 |
+| `web/` | 前端（Vue 3 + TypeScript + Element Plus + Monaco） |
 | `eval/` | 回归评测 |
+| `deploy/local/` | 本地版安装与启动脚本 |
 | `deploy/windows/` | Windows Server 和设计师电脑的部署脚本 |
 
-## 本地体验（不需要 CATIA，也不需要大模型）
+## 本地版：只需要一个大模型 API
 
-使用 Fake 模型和 CATIA 模拟器，可以完整走一遍流程：
+平台对大模型的唯一要求是 **OpenAI 兼容的 `/chat/completions` 接口**，不需要 function calling、guided decoding、Embedding 或 Rerank。
+
+Windows 上的安装方法见 [docs/LOCAL_MODE.md](docs/LOCAL_MODE.md)。通用的安装步骤如下：
 
 ```bash
 python -m venv .venv && . .venv/bin/activate        # Windows：.venv\Scripts\activate
-pip install -e "../catia-mcp" -e "server[dev]" -e "bridge[dev]"
+pip install -e ../catia-mcp -e "server[dev]" -e "bridge[dev]"
 (cd web && npm install && npm run build)
-
-# 终端 1：平台
-KBE_LLM_PROVIDER=fake KBE_WEB_DIST=web/dist KBE_MACRO_ENCODING=utf-8 kbe-server --port 8080
+kbe-local init                      # 生成 kbe-local.toml，填写 [llm] 的 base_url / api_key / model
+kbe-local check                     # 检查大模型：对话、JSON 输出、工具调用协议
+kbe-local run                       # 启动平台 + Bridge，并打开浏览器（请先启动 CATIA）
+kbe-local run --fake-catia          # 没有 CATIA 时使用模拟器
 ```
 
-打开 http://127.0.0.1:8080 →“执行节点”→ 创建令牌，然后写一个 `bridge.toml`：
+不接任何模型也可以体验完整流程：在 `kbe-local.toml` 的 `[llm]` 中加一行 `provider = "fake"`，平台会改用内置的 Fake 模型，再配合 `--fake-catia` 运行。
 
-```toml
-server_url = "ws://127.0.0.1:8080/ws/bridge"
-token = "kbe_..."
-workdir = "./kbe_work"
-consent = "auto"
-fake_catia = true
-```
-
-```bash
-# 终端 2：Bridge（连接模拟 CATIA）
-kbe-bridge run --config bridge.toml
-```
-
-在“提交需求”页面点击“填入示例”并提交，然后依次确认规格，等待自动测试通过，最后评审发布。在页面上可以看到：第 1 版代码因为“对象赋值缺少 Set”没有通过静态检查，第 2 版自动修复后通过；测试在模拟 CATIA 中运行，所有断言通过；最后发布出 `.CATScript`、`.bas` 和 `README.md`。
-
-接入真实环境时：把 `KBE_LLM_PROVIDER` 设为 `openai` 并配置模型地址（见 `deploy/windows/env.example`），Bridge 去掉 `fake_catia`，并按 [M0 清单](docs/M0_POC.md) 完成验证。
+在“提交需求”页面选择交付形式（CATScript / VBA / C# / VB.NET），点击“填入示例”并提交，然后确认规格，等待自动测试通过，最后评审发布。用 Fake 模型和模拟 CATIA 运行时，可以看到以下过程：
+- **VBA**：第 1 版代码因为“对象赋值缺少 Set”没有通过静态检查，第 2 版自动修复后通过。
+- **C#**：第 1 版代码被编译器拦下（CS0266，double 不能隐式转换为 int），第 2 版修复后编译通过。
+- 两种语言的测试都在模拟 CATIA 中运行，断言全部通过。
 
 ## 测试
 
 ```bash
-(cd server && pytest)      # 单元测试 + 端到端测试（真实 HTTP、WebSocket、Bridge、模拟 CATIA）
+(cd server && pytest)      # 单元测试 + 端到端测试（真实 HTTP、WebSocket、Bridge、模拟 CATIA；装有 mcs 时会真实编译 C#）
 (cd bridge && pytest)
 (cd ../catia-mcp && pytest)
 ```
@@ -58,12 +51,17 @@ kbe-bridge run --config bridge.toml
 
 | 命令 | 作用 |
 |---|---|
-| `kbe-server --host 127.0.0.1 --port 8080` | 启动平台 |
-| `kbe-admin init-db` | 建表并初始化知识库（样例 API、函数库、代码约定） |
+| `kbe-local init / check / run` | 本地版：生成配置 / 检查模型 / 启动 |
+| `kbe-server --host 127.0.0.1 --port 8080` | 正式方案：启动平台服务 |
+| `kbe-bridge run` | 正式方案：在设计师电脑上连接平台 |
+| `kbe-bridge doctor` | 查看本机的编译器、互操作程序集和 catia-mcp 状态 |
+| `kbe-bridge gen-interop --catia <win_b64> --out <目录>` | 生成 CATIA 互操作程序集（启用 C# 强类型检查） |
+| `kbe-admin init-db` | 建表并初始化知识库 |
 | `kbe-admin export-typelib --catia <win_b64> --out api.json` | 在装有 CATIA 的电脑上导出 R34 类型库 |
-| `kbe-admin import-api api.json` | 用导出的类型库替换 API 库（启用严格 API 校验） |
-| `kbe-admin ingest <目录> --kind code` | 批量导入历史 KBE 代码或文档 |
+| `kbe-admin import-api api.json` | 用导出的类型库替换 API 库（启用严格的 API 校验） |
+| `kbe-admin ingest <目录> --kind code` | 批量导入历史 KBE 代码（.bas / .CATScript / .cs / .vb）或文档 |
+| `kbe-admin reembed` | 启用或更换向量模型后，重新计算所有向量 |
 | `kbe-admin search "创建偏移平面"` | 在命令行中检索知识库 |
-| `python -m kbe_platform.mcp_servers.kb` | 以 MCP 形式提供知识库（kb_search、kb_api） |
-| `python -m kbe_platform.mcp_servers.code` | 以 MCP 形式提供代码检查（code_check、code_assemble） |
+| `python -m kbe_platform.mcp_servers.kb [--transport streamable-http]` | 以 MCP 形式提供知识库 |
+| `python -m kbe_platform.mcp_servers.code [--transport streamable-http]` | 以 MCP 形式提供代码检查 |
 | `python eval/run_eval.py --user <有节点的用户>` | 回归评测（没有 CATIA 时加 `--no-catia`） |

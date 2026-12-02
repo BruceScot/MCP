@@ -51,6 +51,7 @@ def admin() -> None:
     p = sub.add_parser("ingest", help="add files/folders to the knowledge base")
     p.add_argument("paths", nargs="+")
     p.add_argument("--kind", default="doc", choices=["doc", "code", "case", "rule", "errorfix", "funclib"])
+    sub.add_parser("reembed", help="recompute all embeddings (after enabling/changing the embedding model)")
     p = sub.add_parser("search", help="query the knowledge base")
     p.add_argument("query")
     p.add_argument("--kinds")
@@ -69,6 +70,11 @@ def admin() -> None:
 
         async def run(svc, s):
             return await svc.kb.import_api(s, json.loads(Path(args.path).read_text(encoding="utf-8-sig")))
+    elif args.cmd == "reembed":
+
+        async def run(svc, s):
+            return {"chunks": await svc.kb.reembed(s)}
+
     elif args.cmd == "ingest":
 
         async def run(svc, s):
@@ -82,8 +88,8 @@ def admin() -> None:
     print(json.dumps(asyncio.run(_with_services(run)), ensure_ascii=False, indent=1, default=str))
 
 
-TEXT_EXT = {".md", ".txt", ".html", ".htm", ".bas", ".catscript", ".catvbs", ".vbs", ".cls"}
-CODE_EXT = {".bas", ".catscript", ".catvbs", ".vbs", ".cls"}
+TEXT_EXT = {".md", ".txt", ".html", ".htm", ".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb"}
+CODE_EXT = {".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb"}
 
 
 async def _ingest(svc, s, paths: list[str], kind: str) -> dict:
