@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "../components/PageHeader.vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, fmtTime, post } from "../api";
@@ -31,9 +32,8 @@ const dotnet = (n: any) => n.info?.info?.dotnet;
 
 <template>
   <div class="page">
+    <PageHeader title="执行节点" subtitle="运行 CATIA 和 KBE Bridge 的电脑。本地版（kbe-local）会自动连接本机，无需创建令牌" />
     <el-card>
-      <template #header><b>执行节点（用户电脑上的 CATIA + KBE Bridge）</b></template>
-      <p class="muted" style="margin-top: 0">本地版（kbe-local）会自动连接本机节点，无需手动创建令牌。</p>
       <el-table :data="nodes">
         <el-table-column prop="hostname" label="节点" min-width="120" />
         <el-table-column prop="user" label="用户" width="110" />

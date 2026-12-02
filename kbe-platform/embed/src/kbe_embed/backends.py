@@ -1,0 +1,121 @@
+"""Model backends. 'st' = sentence-transformers on CUDA/CPU (BGE-M3 + bge-reranker-v2-m3); 'hash' = no-model stub."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import math
+import re
+import threading
+from dataclasses import dataclass
+from typing import Protocol
+
+log = logging.getLogger("kbe.embed")
+
+
+class Embedder(Protocol):
+    name: str
+    dim: int
+
+    def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class Reranker(Protocol):
+    name: str
+
+    def score(self, query: str, docs: list[str]) -> list[float]: ...
+
+
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+|[一-鿿]")
+
+
+class HashEmbedder:
+    """Deterministic feature hashing; for tests and wiring checks only (no semantic quality)."""
+
+    def __init__(self, dim: int = 1024):
+        self.name, self.dim = "hash", dim
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        out = []
+        for t in texts:
+            v = [0.0] * self.dim
+            for w in _WORD.findall(t.lower()):
+                h = int.from_bytes(hashlib.blake2b(w.encode(), digest_size=8).digest(), "little")
+                v[h % self.dim] += 1.0 if (h >> 63) == 0 else -1.0
+            n = math.sqrt(sum(x * x for x in v)) or 1.0
+            out.append([x / n for x in v])
+        return out
+
+
+class HashReranker:
+    name = "hash"
+
+    def score(self, query: str, docs: list[str]) -> list[float]:
+        q = set(_WORD.findall(query.lower()))
+        return [len(q & set(_WORD.findall(d.lower()))) / (len(q) or 1) for d in docs]
+
+
+def pick_device(device: str) -> str:
+    if device != "auto":
+        return device
+    try:
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except ImportError:  # pragma: no cover
+        return "cpu"
+
+
+class StEmbedder:  # pragma: no cover - needs torch + model files (verified on the GPU machine)
+    def __init__(self, model: str, device: str = "auto", max_length: int = 8192, fp16: bool = True):
+        from sentence_transformers import SentenceTransformer
+
+        dev = pick_device(device)
+        log.info("loading embedding model %s on %s", model, dev)
+        self.model = SentenceTransformer(model, device=dev)
+        self.model.max_seq_length = max_length
+        if dev.startswith("cuda") and fp16:
+            self.model.half()
+        self.name = model
+        self.dim = int(self.model.get_sentence_embedding_dimension())
+        self._lock = threading.Lock()  # one GPU, one batch at a time
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        with self._lock:
+            vecs = self.model.encode(
+                texts, batch_size=16, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False
+            )
+        return [v.astype(float).tolist() for v in vecs]
+
+
+class StReranker:  # pragma: no cover - needs torch + model files
+    def __init__(self, model: str, device: str = "auto", max_length: int = 1024, fp16: bool = True):
+        from sentence_transformers import CrossEncoder
+
+        dev = pick_device(device)
+        log.info("loading rerank model %s on %s", model, dev)
+        self.model = CrossEncoder(model, device=dev, max_length=max_length)
+        if dev.startswith("cuda") and fp16:
+            self.model.model.half()
+        self.name = model
+        self._lock = threading.Lock()
+
+    def score(self, query: str, docs: list[str]) -> list[float]:
+        with self._lock:
+            scores = self.model.predict([(query, d) for d in docs], batch_size=16, show_progress_bar=False)
+        return [float(s) for s in scores]
+
+
+@dataclass
+class Models:
+    embedder: Embedder | None
+    reranker: Reranker | None
+
+
+def load(embed_model: str | None, rerank_model: str | None, device: str = "auto", fp16: bool = True) -> Models:
+    emb = rer = None
+    if embed_model:
+        emb = HashEmbedder() if embed_model == "hash" else StEmbedder(embed_model, device, fp16=fp16)
+    if rerank_model:
+        rer = HashReranker() if rerank_model == "hash" else StReranker(rerank_model, device, fp16=fp16)
+    return Models(emb, rer)

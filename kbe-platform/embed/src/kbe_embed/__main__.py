@@ -1,0 +1,51 @@
+"""kbe-embed serve --embed-model <path|hub id> --rerank-model <path|hub id> [--device cuda] [--port 8002]"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="kbe-embed", description="Embedding + rerank service for the KBE platform")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("serve")
+    s.add_argument("--embed-model", default="BAAI/bge-m3", help="local folder or hub id; 'hash' = stub; '' = none")
+    s.add_argument("--rerank-model", default="BAAI/bge-reranker-v2-m3", help="local folder or hub id; 'hash' = stub; '' = none")
+    s.add_argument("--device", default="auto", help="auto | cuda | cuda:0 | cpu")
+    s.add_argument("--no-fp16", action="store_true", help="full precision on GPU (more memory)")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8002)
+    c = sub.add_parser("check", help="print CUDA / library status")
+    c.set_defaults()
+    args = ap.parse_args(argv)
+    logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if args.cmd == "check":
+        try:
+            import torch
+
+            print(f"torch {torch.__version__}, CUDA available: {torch.cuda.is_available()}")
+            if torch.cuda.is_available():
+                for i in range(torch.cuda.device_count()):
+                    p = torch.cuda.get_device_properties(i)
+                    print(f"  cuda:{i} {p.name} {p.total_memory / 2**30:.1f} GB")
+        except ImportError:
+            print("torch not installed (see docs/RAG.md)")
+        try:
+            import sentence_transformers
+
+            print(f"sentence-transformers {sentence_transformers.__version__}")
+        except ImportError:
+            print("sentence-transformers not installed: pip install -e .[models]")
+        return
+    import uvicorn
+
+    from .app import create_app
+    from .backends import load
+
+    models = load(args.embed_model or None, args.rerank_model or None, args.device, fp16=not args.no_fp16)
+    uvicorn.run(create_app(models), host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,17 @@
+[
+  {"id": "api-point", "query": "在几何集中按坐标创建点", "kinds": ["api"], "expect": ["AddNewPointCoord"]},
+  {"id": "api-line", "query": "用两个点创建直线", "kinds": ["api"], "expect": ["AddNewLinePtPt"]},
+  {"id": "api-offset-plane", "query": "创建偏移平面", "kinds": ["api"], "expect": ["AddNewPlaneOffset"]},
+  {"id": "api-pad", "query": "草图拉伸成凸台 AddNewPad", "kinds": ["api"], "expect": ["AddNewPad"]},
+  {"id": "api-param", "query": "创建长度参数", "kinds": ["api"], "expect": ["CreateDimension"]},
+  {"id": "api-formula", "query": "给参数添加公式", "kinds": ["api"], "expect": ["CreateFormula"]},
+  {"id": "api-update", "query": "更新零件", "kinds": ["api"], "expect": ["Part.Update"]},
+  {"id": "api-measure", "query": "测量两个元素之间的最小距离", "kinds": ["api"], "expect": ["GetMinimumDistance"]},
+  {"id": "api-geoset", "query": "新建几何图形集 HybridBodies", "kinds": ["api"], "expect": ["HybridBodies.Add"]},
+  {"id": "api-selection", "query": "在选择集中搜索对象", "kinds": ["api"], "expect": ["Selection.Search"]},
+  {"id": "lib-arg", "query": "读取用户输入参数", "kinds": ["funclib"], "expect": ["KBE_Arg"]},
+  {"id": "lib-geoset", "query": "查找或新建几何集", "kinds": ["funclib"], "expect": ["KBE_GetOrCreateGeoSet"]},
+  {"id": "lib-result", "query": "输出结果给自动测试校验", "kinds": ["funclib"], "expect": ["KBE_Result"]},
+  {"id": "rule-msgbox", "query": "能不能用 MsgBox 提示用户", "kinds": ["rule"], "expect": ["KBE_Message", "MsgBox"]},
+  {"id": "rule-next", "query": "For 循环结束怎么写", "kinds": ["rule"], "expect": ["Next"]}
+]

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "../components/PageHeader.vue";
 import { onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api, fmtTime } from "../api";
@@ -8,8 +9,9 @@ onMounted(() => api<any[]>("/api/releases").then((r) => (rows.value = r)).catch(
 </script>
 
 <template>
+  <div class="page">
+  <PageHeader title="工具库" subtitle="已通过 CATIA 自动测试和人工评审的 KBE 工具，可直接下载使用" />
   <el-card>
-    <template #header><b>工具库（已发布的 KBE 工具）</b></template>
     <el-table :data="rows">
       <el-table-column prop="name" label="工具" min-width="140" />
       <el-table-column label="版本" width="80"><template #default="{ row }">v{{ row.version }}</template></el-table-column>
@@ -22,4 +24,5 @@ onMounted(() => api<any[]>("/api/releases").then((r) => (rows.value = r)).catch(
       <el-table-column label="发布时间" width="180"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
     </el-table>
   </el-card>
+  </div>
 </template>

@@ -33,7 +33,7 @@ class Embedding(TypeDecorator):
             from pgvector.sqlalchemy import Vector
 
             return dialect.type_descriptor(Vector(self.dim))
-        return dialect.type_descriptor(JSON())
+        return dialect.type_descriptor(JSON(none_as_null=True))
 
     def process_result_value(self, value: Any, dialect) -> list[float] | None:
         if value is None:
@@ -73,6 +73,31 @@ async def init_db(engine: AsyncEngine) -> None:
         if is_postgres(engine):
             await conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector")
         await conn.run_sync(Base.metadata.create_all)
+        added = await conn.run_sync(_add_missing_columns)
+    if added:
+        import logging
+
+        logging.getLogger("kbe").info("database upgraded, added columns: %s", ", ".join(added))
+
+
+def _add_missing_columns(sync_conn) -> list[str]:
+    """Lightweight forward migration: add new *nullable* columns to existing tables (create_all only makes
+    missing tables). Renames, type changes and NOT NULL columns need a real migration (Alembic)."""
+    from sqlalchemy import inspect
+
+    insp = inspect(sync_conn)
+    added = []
+    for table in Base.metadata.sorted_tables:
+        if not insp.has_table(table.name):
+            continue
+        have = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in have or not col.nullable:
+                continue
+            ddl = col.type.compile(dialect=sync_conn.dialect)
+            sync_conn.exec_driver_sql(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {ddl}')
+            added.append(f"{table.name}.{col.name}")
+    return added
 
 
 def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

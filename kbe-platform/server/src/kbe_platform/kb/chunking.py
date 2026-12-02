@@ -10,7 +10,8 @@ MAX_CHARS = 1200
 
 def html_to_text(raw: str) -> str:
     raw = re.sub(r"(?is)<(script|style).*?</\1>", " ", raw)
-    raw = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</h\d>|</li>", "\n", raw)
+    raw = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</h\d>|</li>|</dt>|</dd>|</pre>|</table>", "\n", raw)
+    raw = re.sub(r"(?i)<(dt|dd|li|tr|p|h\d)[\s>]", lambda m: "\n" + m.group(0), raw)
     raw = re.sub(r"<[^>]+>", " ", raw)
     text = html.unescape(raw)
     text = re.sub(r"[ \t ]+", " ", text)

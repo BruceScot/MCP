@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "../components/PageHeader.vue";
 import { reactive } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -23,8 +24,9 @@ async function submit() {
 </script>
 
 <template>
-  <el-card style="max-width: 900px">
-    <template #header><b>提交 KBE 工具需求</b></template>
+  <div class="page" style="max-width: 900px">
+  <PageHeader title="提交需求" subtitle="描述你想要的 KBE 工具，平台会整理成需求规格请你确认，再生成代码并在 CATIA 中验证" />
+  <el-card>
     <p class="muted">尽量写清楚：工具的输入、前提条件（需要打开什么模型、存在哪些元素）、要做什么、输出什么、命名和设计规则，以及怎样算完成。平台会先整理成需求规格请您确认。</p>
     <el-form label-position="top">
       <el-form-item label="需求标题" required><el-input v-model="form.title" maxlength="300" placeholder="例如：批量创建安装点" /></el-form-item>
@@ -38,4 +40,5 @@ async function submit() {
       <el-button @click="Object.assign(form, { title: '批量创建坐标点', description: EXAMPLE })">填入示例</el-button>
     </el-form>
   </el-card>
+  </div>
 </template>

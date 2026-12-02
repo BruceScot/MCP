@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..kb.chunking import html_to_text
+from ..kb.ingest import SUPPORTED, ingest_paths
 from ..kb.service import KINDS
-from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta
-from ..services import Services
+from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
+from ..services import Services, start_kb_job
 from . import serializers as ser
-from .deps import get_session, get_svc
+from .deps import get_session, get_svc, require_admin
 
 router = APIRouter(prefix="/api/kb", tags=["knowledge"])
 
@@ -102,29 +103,24 @@ async def add_doc(body: DocIn, s: AsyncSession = Depends(get_session), svc: Serv
 
 @router.post("/upload")
 async def upload(file: UploadFile, kind: str = "doc", s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    """Upload .md/.txt/.html/.bas/.CATScript/.catvbs files (KBE code -> kind 'code')."""
-    raw = await file.read()
-    name = file.filename or "upload"
-    text = None
-    for enc in ("utf-8-sig", "gbk", "utf-16"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        raise HTTPException(400, "cannot decode file (expected UTF-8 / GBK / UTF-16 text)")
-    low = name.lower()
-    is_code = low.endswith((".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb"))
-    if low.endswith((".html", ".htm")):
-        text = html_to_text(text)
-    if is_code and kind == "doc":
-        kind = "code"
+    """Upload md / txt / html / docx / pdf / bas / CATScript / cs / vb (code -> kind 'code'); re-uploading
+    a file with the same name replaces it."""
+    name = Path(file.filename or "upload").name
+    if Path(name).suffix.lower() not in SUPPORTED:
+        raise HTTPException(400, f"不支持的文件类型，支持：{' '.join(sorted(SUPPORTED))}")
     if kind not in KINDS or kind == "api":
         raise HTTPException(400, "invalid kind")
-    d = await svc.kb.add_document(s, kind=kind, title=name, content=text, source=name, is_code=is_code)
-    await s.commit()
-    return ser.kdoc(d)
+    dest = Path(svc.settings.data_dir) / "uploads" / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(await file.read())
+    try:
+        result = await ingest_paths(svc, s, [dest], kind)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, str(exc)) from exc
+    if result["errors"]:
+        raise HTTPException(400, "；".join(result["errors"]))
+    doc = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source == str(dest.resolve())))).scalars().first()
+    return ser.kdoc(doc) if doc else result
 
 
 class DocPatch(BaseModel):
@@ -133,12 +129,13 @@ class DocPatch(BaseModel):
 
 
 @router.patch("/docs/{did}")
-async def patch_doc(did: int, body: DocPatch, s: AsyncSession = Depends(get_session)):
+async def patch_doc(did: int, body: DocPatch, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
     d = await s.get(KnowledgeDoc, did)
     if d is None:
         raise HTTPException(404)
     if body.enabled is not None:
         d.enabled = body.enabled
+        svc.kb.invalidate()
     if body.title:
         d.title = body.title
     await s.commit()
@@ -166,3 +163,50 @@ async def import_api(file: UploadFile, s: AsyncSession = Depends(get_session), s
     res = await svc.kb.import_api(s, data)
     await s.commit()
     return res
+
+
+# ------------------------------------------------------------------ RAG maintenance
+@router.get("/rag")
+async def rag_status(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Retrieval pipeline status: index, embeddings, enrichment coverage, background jobs."""
+    return await svc.kb.rag_status(s) | {"jobs": svc.jobs.list()}
+
+
+class JobIn(BaseModel):
+    type: str = Field(description="embed | reembed | enrich | backfill")
+    kinds: list[str] | None = None
+    limit: int | None = Field(None, ge=1)
+
+
+@router.post("/jobs")
+async def start_job(body: JobIn, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+    if body.type not in ("embed", "reembed", "enrich", "backfill"):
+        raise HTTPException(400, "type must be embed / reembed / enrich / backfill")
+    if body.type in ("embed", "reembed") and not svc.kb.embedder.enabled:
+        raise HTTPException(409, "没有配置向量模型（KBE_EMBED_PROVIDER=none），见 docs/RAG.md")
+    try:
+        job = start_kb_job(svc, body.type, body.model_dump(exclude_none=True, exclude={"type"}))
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return job.to_dict()
+
+
+@router.get("/jobs")
+async def list_jobs(svc: Services = Depends(get_svc)):
+    return svc.jobs.list()
+
+
+@router.post("/import-chm")
+async def import_chm_upload(file: UploadFile, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+    """Upload the CATIA V5 Automation help (.chm); decompiled with hh.exe and imported in the background."""
+    name = Path(file.filename or "help.chm").name
+    if not name.lower().endswith(".chm"):
+        raise HTTPException(400, "需要 .chm 文件")
+    dest = Path(svc.settings.data_dir) / "uploads" / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(await file.read())
+    try:
+        job = start_kb_job(svc, "chm", {"path": str(dest)})
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return job.to_dict()

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from .config import Settings
 from .db import is_postgres, make_engine, make_sessionmaker
 from .kb.embed import Embedder, Reranker
+from .kb.jobs import JobManager
 from .kb.service import KnowledgeService
 from .llm import LLMGateway, make_gateway
 from .llm.gateway import close_later
@@ -28,6 +29,7 @@ class Services:
     kb: KnowledgeService
     hub: NodeHub
     external: ExternalMcpManager
+    jobs: JobManager
     extras: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -38,12 +40,13 @@ class Services:
         kb = KnowledgeService(settings, Embedder(settings), Reranker(settings, llm), is_postgres(engine))
         external = ExternalMcpManager(settings.external_mcp)
         kb.external = external
-        return cls(settings, engine, sm, llm, kb, NodeHub(sm), external)
+        return cls(settings, engine, sm, llm, kb, NodeHub(sm), external, JobManager())
 
     async def aclose(self) -> None:
         await self.llm.aclose()
         await self.kb.embedder.aclose()
         await self.kb.reranker.aclose()
+        await self.jobs.stop()
         await self.external.aclose()
         await self.engine.dispose()
 
@@ -87,3 +90,32 @@ class Timer:
 
     def __exit__(self, *exc: object) -> None:
         self.ms = int((time.monotonic() - self.t0) * 1000)
+
+
+def start_kb_job(svc: Services, type_: str, params: dict[str, Any] | None = None):
+    """Start a background knowledge-base job: embed | reembed | enrich | backfill | chm."""
+    params = params or {}
+
+    async def run(job, progress):
+        if type_ == "enrich":
+            from .kb.enrich import enrich_pending
+
+            return await enrich_pending(svc, params.get("kinds"), params.get("limit"), progress=progress)
+        async with svc.sm() as s:
+            if type_ == "embed":
+                return {"embedded": await svc.kb.embed_missing(s, progress=progress)}
+            if type_ == "reembed":
+                return {"embedded": await svc.kb.reembed(s, progress=progress)}
+            if type_ == "backfill":
+                return {"chunks": await svc.kb.backfill_terms(s)}
+            if type_ == "chm":
+                from pathlib import Path
+
+                from .kb.chm import import_chm
+
+                return await import_chm(
+                    svc, s, Path(params["path"]), work_dir=Path(svc.settings.data_dir) / "chm", progress=progress
+                )
+        raise ValueError(f"unknown job type {type_}")
+
+    return svc.jobs.start(type_, params, run)

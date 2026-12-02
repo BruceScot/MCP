@@ -11,20 +11,22 @@ the chat model expand the query into search terms first (see workflow/context.py
 
 from __future__ import annotations
 
+import asyncio
 import json
-import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..codecheck.apimodel import ApiModel, Member, load_helpers
 from ..config import ASSETS_DIR, Settings
 from ..models import ApiInterface, ApiMember, KnowledgeChunk, KnowledgeDoc, SystemMeta
 from .chunking import split_code, split_text
-from .embed import Embedder, Reranker, cosine, terms
+from .embed import Embedder, Reranker, cosine
+from .textindex import TextIndex, tokenize
+from .textindex import engine as textindex_engine
 
 KINDS = ("api", "doc", "funclib", "case", "errorfix", "rule", "code")
 
@@ -51,14 +53,6 @@ def member_text(m: Member, iface_doc: str = "", base: str | None = None) -> str:
         owner += f"：{iface_doc}"
     lines.append(owner)
     return "\n".join(lines)
-
-
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{5,}")
-
-
-def _identifiers(query: str) -> list[str]:
-    """API-like words of the query (CamelCase or with '_' or digits), e.g. AddNewPointCoord, KBE_Arg."""
-    return [w for w in _IDENT.findall(query) if re.search(r"[a-z][A-Z]|_|\d", w)][:6]
 
 
 def parse_rag_result(raw: Any) -> list[dict[str, Any]]:
@@ -99,6 +93,22 @@ class KnowledgeService:
         self.is_pg = is_pg
         self._api_model: ApiModel | None = None
         self.external = None  # ExternalMcpManager, for company RAG served over MCP (settings.rag_mcp_server)
+        self.index = TextIndex()
+        self.version = 0  # bumped on every knowledge change; the BM25 index rebuilds lazily
+        self._index_lock = asyncio.Lock()
+
+    def invalidate(self) -> None:
+        """Call after documents/chunks were added, removed, enabled or disabled."""
+        self.version += 1
+
+    @staticmethod
+    def search_text(text_: str, enrichment: dict[str, Any] | None) -> str:
+        """What gets indexed and embedded: the chunk plus its Chinese summary, questions and keywords."""
+        if not enrichment:
+            return text_
+        extra = [enrichment.get("summary", "")] + list(enrichment.get("questions", [])) + list(enrichment.get("keywords", []))
+        extra += list(enrichment.get("apis", []))
+        return text_ + "\n" + "\n".join(x for x in extra if x)
 
     # ================================================================ documents
     async def add_document(
@@ -125,43 +135,40 @@ class KnowledgeService:
         texts = [p if p.startswith(title) else f"{title}\n{p}" for p in pieces]
         vectors = await self.embedder.embed(texts) if self.embedder.enabled else [None] * len(texts)
         for i, (t, v) in enumerate(zip(texts, vectors, strict=True)):
-            s.add(KnowledgeChunk(doc_id=doc.id, kind=kind, seq=i, text=t, embedding=v))
+            s.add(KnowledgeChunk(doc_id=doc.id, kind=kind, seq=i, text=t, embedding=v, terms=" ".join(tokenize(t))))
         await s.flush()
+        self.invalidate()
         return doc
 
     async def delete_document(self, s: AsyncSession, doc_id: int) -> None:
         await s.execute(delete(KnowledgeChunk).where(KnowledgeChunk.doc_id == doc_id))
         await s.execute(delete(KnowledgeDoc).where(KnowledgeDoc.id == doc_id))
+        self.invalidate()
 
     # ================================================================ retrieval
+    async def _ensure_index(self, s: AsyncSession) -> None:
+        if self.index.built_version == self.version:
+            return
+        async with self._index_lock:
+            version = self.version
+            if self.index.built_version == version:
+                return
+            rows = (
+                await s.execute(
+                    select(KnowledgeChunk.id, KnowledgeChunk.kind, KnowledgeChunk.terms, KnowledgeChunk.text)
+                    .join(KnowledgeDoc)
+                    .where(KnowledgeDoc.enabled.is_(True))
+                )
+            ).all()
+            # chunks from before the BM25 upgrade have no stored terms: tokenise on the fly (backfill persists them)
+            self.index.build(((r[0], r[1], r[2] if r[2] is not None else " ".join(tokenize(r[3]))) for r in rows), version)
+
     async def _keyword(
         self, s: AsyncSession, query: str, kinds: list[str] | None, limit: int
     ) -> tuple[list[tuple[int, float]], set[int]]:
-        """Keyword candidates and the chunk ids containing an exact API identifier of the query."""
-        qterms = sorted({t for t in terms(query) if len(t) >= 2}, key=len, reverse=True)[:8]
-        if not qterms:
-            return [], set()
-        stmt = (
-            select(KnowledgeChunk.id, KnowledgeChunk.text)
-            .join(KnowledgeDoc)
-            .where(KnowledgeDoc.enabled.is_(True))
-            .where(or_(*[KnowledgeChunk.text.ilike(f"%{t}%") for t in qterms]))
-            .limit(400)
-        )
-        if kinds:
-            stmt = stmt.where(KnowledgeChunk.kind.in_(kinds))
-        rows = (await s.execute(stmt)).all()
-        idents = [re.compile(rf"(?<![A-Za-z0-9_]){re.escape(w)}(?![A-Za-z0-9_])", re.I) for w in _identifiers(query)]
-        scored = []
-        exact: set[int] = set()
-        for cid, txt in rows:
-            low = txt.lower()
-            score = sum(min(low.count(t.lower()), 3) * (1 + len(t) / 6) for t in qterms)
-            if any(rx.search(txt) for rx in idents):
-                exact.add(cid)
-            scored.append((cid, score))
-        scored.sort(key=lambda x: -x[1])
-        return scored[:limit], exact
+        """BM25 candidates and the chunk ids containing an exact API identifier of the query."""
+        await self._ensure_index(s)
+        return self.index.search(query, kinds, limit)
 
     async def _vector(self, s: AsyncSession, query: str, kinds: list[str] | None, limit: int) -> list[tuple[int, float]]:
         if not self.embedder.enabled:
@@ -204,7 +211,7 @@ class KnowledgeService:
             await s.execute(
                 select(KnowledgeChunk.id, KnowledgeChunk.doc_id, KnowledgeChunk.kind, KnowledgeDoc.title, KnowledgeChunk.text)
                 .join(KnowledgeDoc)
-                .where(KnowledgeChunk.id.in_(ids))
+                .where(KnowledgeChunk.id.in_(ids), KnowledgeDoc.enabled.is_(True))  # index may lag behind
             )
         ).all()
         by_id = {r[0]: r for r in rows}
@@ -221,7 +228,8 @@ class KnowledgeService:
         if scores:
             for h, sc in zip(hits, scores, strict=True):
                 h.score = sc
-            hits.sort(key=lambda h: -h.score)
+            # a chunk containing an API name the query spells out stays ahead of fuzzy matches after reranking
+            hits.sort(key=lambda h: (h.chunk_id not in exact, -h.score))
         return hits[:k]
 
     async def _remote(self, query: str, kinds: list[str] | None, k: int, tracer) -> list[Hit]:
@@ -249,25 +257,132 @@ class KnowledgeService:
             await tracer({"kind": "rag", "name": f"mcp:{st.rag_mcp_server}", "input": args, "output": [h.title for h in hits]})
         return hits[:k]
 
-    async def reembed(self, s: AsyncSession, batch: int = 64) -> int:
-        """Recompute every chunk's embedding (after enabling or changing the embedding model)."""
+    # ================================================================ maintenance
+    def _missing_embedding_sql(self) -> str:
+        # JSON columns written before none_as_null stored the JSON literal 'null'
+        return "embedding IS NULL" if self.is_pg else "(embedding IS NULL OR embedding = 'null')"
+
+    async def count_missing_embeddings(self, s: AsyncSession) -> int:
+        return int(
+            (await s.execute(text(f"SELECT count(*) FROM knowledge_chunks WHERE {self._missing_embedding_sql()}"))).scalar_one()
+        )
+
+    async def embedding_changed(self, s: AsyncSession) -> bool:
+        """True when the configured embedding model differs from the one the stored vectors were made with."""
         if not self.embedder.enabled:
-            raise RuntimeError("KBE_EMBED_PROVIDER is 'none': nothing to embed")
-        n, last = 0, 0
+            return False
+        meta = await s.get(SystemMeta, "embedding")
+        want = {"provider": self.settings.embed_provider, "model": self.settings.embed_model, "dim": self.settings.embed_dim}
+        return meta is not None and (meta.value or {}) != want
+
+    async def _set_embedding_meta(self, s: AsyncSession) -> None:
+        meta = await s.get(SystemMeta, "embedding")
+        if meta is None:
+            meta = SystemMeta(key="embedding")
+            s.add(meta)
+        meta.value = {
+            "provider": self.settings.embed_provider,
+            "model": self.settings.embed_model,
+            "dim": self.settings.embed_dim,
+        }
+
+    async def embed_missing(self, s: AsyncSession, batch: int = 32, progress=None, all_chunks: bool = False) -> int:
+        """Embed chunks without a vector (all chunks when the model changed or all_chunks=True). Commits per batch."""
+        if not self.embedder.enabled:
+            raise RuntimeError("KBE_EMBED_PROVIDER is 'none': no embedding model configured")
+        if all_chunks or await self.embedding_changed(s):
+            await s.execute(text("UPDATE knowledge_chunks SET embedding = NULL"))
+            await s.commit()
+        total = await self.count_missing_embeddings(s)
+        done, last = 0, 0
         while True:
-            rows = (
-                (await s.execute(select(KnowledgeChunk).where(KnowledgeChunk.id > last).order_by(KnowledgeChunk.id).limit(batch)))
+            ids = (
+                (
+                    await s.execute(
+                        text(
+                            "SELECT id FROM knowledge_chunks WHERE id > :last AND "
+                            f"{self._missing_embedding_sql()} ORDER BY id LIMIT :n"
+                        ),
+                        {"last": last, "n": batch},
+                    )
+                )
                 .scalars()
                 .all()
             )
-            if not rows:
-                return n
-            vecs = await self.embedder.embed([r.text for r in rows])
+            if not ids:
+                break
+            rows = (
+                (await s.execute(select(KnowledgeChunk).where(KnowledgeChunk.id.in_(ids)).order_by(KnowledgeChunk.id)))
+                .scalars()
+                .all()
+            )
+            vecs = await self.embedder.embed([self.search_text(r.text, r.enrichment) for r in rows])
             for r, v in zip(rows, vecs, strict=True):
                 r.embedding = v
-            await s.flush()
+            await s.commit()
+            done += len(rows)
+            last = ids[-1]
+            if progress:
+                await progress(done, total)
+        await self._set_embedding_meta(s)
+        await s.commit()
+        return done
+
+    async def reembed(self, s: AsyncSession, batch: int = 32, progress=None) -> int:
+        """Recompute every chunk's embedding (after enabling or changing the embedding model)."""
+        return await self.embed_missing(s, batch, progress, all_chunks=True)
+
+    async def backfill_terms(self, s: AsyncSession, batch: int = 500) -> int:
+        """Store BM25 tokens for chunks created before the index existed (or after a tokenizer change)."""
+        n = 0
+        while True:
+            rows = (await s.execute(select(KnowledgeChunk).where(KnowledgeChunk.terms.is_(None)).limit(batch))).scalars().all()
+            if not rows:
+                break
+            for r in rows:
+                r.terms = " ".join(tokenize(self.search_text(r.text, r.enrichment)))
+            await s.commit()
             n += len(rows)
-            last = rows[-1].id
+        if n:
+            self.invalidate()
+        return n
+
+    async def apply_enrichment(self, s: AsyncSession, chunk: KnowledgeChunk, enrichment: dict[str, Any]) -> None:
+        chunk.enrichment = enrichment
+        st = self.search_text(chunk.text, enrichment)
+        chunk.terms = " ".join(tokenize(st))
+        if self.embedder.enabled:
+            chunk.embedding = (await self.embedder.embed([st]))[0]
+        self.invalidate()
+
+    async def rag_status(self, s: AsyncSession) -> dict[str, Any]:
+        by_kind = dict((await s.execute(select(KnowledgeChunk.kind, func.count()).group_by(KnowledgeChunk.kind))).all())
+        enriched = dict(
+            (
+                await s.execute(
+                    select(KnowledgeChunk.kind, func.count())
+                    .where(KnowledgeChunk.enrichment.is_not(None))
+                    .group_by(KnowledgeChunk.kind)
+                )
+            ).all()
+        )
+        await self._ensure_index(s)
+        meta = await s.get(SystemMeta, "embedding")
+        return {
+            "chunks": by_kind,
+            "enriched": enriched,
+            "keyword": {"engine": textindex_engine(), "indexed_chunks": self.index.size, "terms": len(self.index.postings)},
+            "embedding": {
+                "provider": self.settings.embed_provider,
+                "model": self.settings.embed_model if self.embedder.enabled else None,
+                "dim": self.settings.embed_dim if self.embedder.enabled else None,
+                "missing": await self.count_missing_embeddings(s) if self.embedder.enabled else None,
+                "model_changed": await self.embedding_changed(s),
+                "stored_with": meta.value if meta else None,
+            },
+            "rerank": {"provider": self.settings.rerank_provider, "model": self.settings.rerank_model},
+            "query_expansion": self.settings.rag_query_expansion,
+        }
 
     # ================================================================ CATIA API
     async def import_api(self, s: AsyncSession, data: dict[str, Any], *, with_chunks: bool = True) -> dict[str, int]:

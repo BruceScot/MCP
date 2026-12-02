@@ -72,7 +72,11 @@ powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local
 
 数据位置：数据库和发布的工具在 `%USERPROFILE%\KBE\data`；生成的宏和程序、测试日志、测试模型在 `%USERPROFILE%\KBE\work`。删除这两个目录即可从头开始。
 
-### 2.4 以后多人使用
+### 2.4 启用向量检索与重排（可选）
+
+本机有 NVIDIA 显卡时，可以启用 BGE-M3 向量检索和 bge-reranker 重排：安装 `kbe-platform/embed`，准备模型，然后在 `kbe-local.toml` 的 `[rag]` 中设置 `embed_service = "start"`。步骤见 [RAG.md](RAG.md) 第 4 节。不启用时，平台使用 jieba BM25 + 中英文领域词表 + 大模型查询扩展。
+
+### 2.5 以后多人使用
 
 把平台部署到一台服务器上：
 - 内网试点可以先用 `kbe-server --host 0.0.0.0` 直接提供 HTTP；

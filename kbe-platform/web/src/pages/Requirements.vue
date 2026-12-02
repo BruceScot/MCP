@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "../components/PageHeader.vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api, fmtTime, langLabel, STAGES, STATUS } from "../api";
@@ -18,10 +19,11 @@ const stageTitle = (k: string) => STAGES.find((s) => s.key === k)?.title ?? k;
 </script>
 
 <template>
+  <div class="page">
+  <PageHeader title="需求工作台" subtitle="提交的 KBE 工具需求，以及每个需求最新一次开发任务的进度">
+    <el-button type="primary" @click="$router.push('/new')">提交需求</el-button>
+  </PageHeader>
   <el-card>
-    <template #header>
-      <div class="toolbar"><b>需求工作台</b><el-button type="primary" @click="$router.push('/new')">提交需求</el-button></div>
-    </template>
     <el-table v-loading="loading" :data="rows" style="width: 100%">
       <el-table-column prop="id" label="#" width="60" />
       <el-table-column label="需求" min-width="220">
@@ -40,4 +42,5 @@ const stageTitle = (k: string) => STAGES.find((s) => s.key === k)?.title ?? k;
       <el-table-column label="提交时间" width="180"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
     </el-table>
   </el-card>
+  </div>
 </template>

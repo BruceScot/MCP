@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import sys
 from pathlib import Path
 
 
@@ -39,8 +40,13 @@ async def _with_services(fn):
         await svc.aclose()
 
 
+async def _progress(done: int, total: int) -> None:
+    print(f"\r  {done}/{total}", end="", file=sys.stderr, flush=True)
+
+
 def admin() -> None:
     ap = argparse.ArgumentParser(prog="kbe-admin", description="KBE platform maintenance")
+    ap.add_argument("--local-config", type=Path, help="use the settings of a kbe-local.toml (local edition)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init-db", help="create tables and seed the knowledge base")
     p = sub.add_parser("export-typelib", help="(Windows + CATIA) export CATIA type libraries to API JSON")
@@ -48,10 +54,18 @@ def admin() -> None:
     p.add_argument("--out", required=True)
     p = sub.add_parser("import-api", help="replace the API tables with an exported JSON")
     p.add_argument("path")
-    p = sub.add_parser("ingest", help="add files/folders to the knowledge base")
+    p = sub.add_parser("ingest", help="add files/folders (md, txt, html, docx, pdf, bas, CATScript, cs, vb); incremental")
     p.add_argument("paths", nargs="+")
     p.add_argument("--kind", default="doc", choices=["doc", "code", "case", "rule", "errorfix", "funclib"])
-    sub.add_parser("reembed", help="recompute all embeddings (after enabling/changing the embedding model)")
+    p = sub.add_parser("ingest-chm", help="import the CATIA V5 Automation help (.chm file or extracted folder)")
+    p.add_argument("path")
+    p = sub.add_parser("enrich", help="LLM enrichment of chunks (Chinese summary, questions, keywords, APIs)")
+    p.add_argument("--kinds", default="code,doc,rule,case")
+    p.add_argument("--limit", type=int)
+    p.add_argument("--concurrency", type=int, default=3)
+    sub.add_parser("embed", help="embed chunks that have no vector yet (all of them if the model changed)")
+    sub.add_parser("reembed", help="recompute all embeddings")
+    sub.add_parser("rag-status", help="index / embedding / enrichment status")
     p = sub.add_parser("search", help="query the knowledge base")
     p.add_argument("query")
     p.add_argument("--kinds")
@@ -62,64 +76,41 @@ def admin() -> None:
 
         export_main(args.catia, args.out)
         return
-    if args.cmd == "init-db":
+    if args.local_config:
+        from .config import get_settings
+        from .local import apply_env, load_config
 
-        async def run(svc, s):
+        apply_env(load_config(args.local_config), fake_catia=False)
+        get_settings.cache_clear()
+
+    async def run(svc, s):
+        cmd = args.cmd
+        if cmd == "init-db":
             return await svc.kb.seed(s)
-    elif args.cmd == "import-api":
-
-        async def run(svc, s):
+        if cmd == "import-api":
             return await svc.kb.import_api(s, json.loads(Path(args.path).read_text(encoding="utf-8-sig")))
-    elif args.cmd == "reembed":
+        if cmd == "ingest":
+            from .kb.ingest import ingest_paths
 
-        async def run(svc, s):
-            return {"chunks": await svc.kb.reembed(s)}
+            return await ingest_paths(svc, s, args.paths, args.kind, progress=_progress)
+        if cmd == "ingest-chm":
+            from .kb.chm import import_chm
 
-    elif args.cmd == "ingest":
+            return await import_chm(svc, s, Path(args.path), work_dir=Path(svc.settings.data_dir) / "chm", progress=_progress)
+        if cmd == "enrich":
+            from .kb.enrich import enrich_pending
 
-        async def run(svc, s):
-            return await _ingest(svc, s, args.paths, args.kind)
-    else:
+            return await enrich_pending(svc, args.kinds.split(","), args.limit, args.concurrency, progress=_progress)
+        if cmd == "embed":
+            return {"embedded": await svc.kb.embed_missing(s, progress=_progress)}
+        if cmd == "reembed":
+            return {"embedded": await svc.kb.reembed(s, progress=_progress)}
+        if cmd == "rag-status":
+            await svc.kb.backfill_terms(s)
+            return await svc.kb.rag_status(s)
+        hits = await svc.kb.search(s, args.query, args.kinds.split(",") if args.kinds else None, 8)
+        return [{"score": round(h.score, 4), "kind": h.kind, "title": h.title, "text": h.text[:200]} for h in hits]
 
-        async def run(svc, s):
-            hits = await svc.kb.search(s, args.query, args.kinds.split(",") if args.kinds else None, 8)
-            return [{"score": round(h.score, 4), "kind": h.kind, "title": h.title, "text": h.text[:200]} for h in hits]
-
-    print(json.dumps(asyncio.run(_with_services(run)), ensure_ascii=False, indent=1, default=str))
-
-
-TEXT_EXT = {".md", ".txt", ".html", ".htm", ".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb"}
-CODE_EXT = {".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb"}
-
-
-async def _ingest(svc, s, paths: list[str], kind: str) -> dict:
-    from .kb.chunking import html_to_text
-
-    files = []
-    for p in map(Path, paths):
-        files += [f for f in p.rglob("*") if f.suffix.lower() in TEXT_EXT] if p.is_dir() else [p]
-    added = 0
-    for f in files:
-        raw = f.read_bytes()
-        for enc in ("utf-8-sig", "gbk", "utf-16"):
-            try:
-                text = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        else:
-            continue
-        is_code = f.suffix.lower() in CODE_EXT
-        if f.suffix.lower() in (".html", ".htm"):
-            text = html_to_text(text)
-        await svc.kb.add_document(
-            s,
-            kind="code" if is_code and kind == "doc" else kind,
-            title=f.name,
-            content=text,
-            source=str(f),
-            origin="import",
-            is_code=is_code,
-        )
-        added += 1
-    return {"files": added}
+    result = asyncio.run(_with_services(run))
+    print(file=sys.stderr)
+    print(json.dumps(result, ensure_ascii=False, indent=1, default=str))

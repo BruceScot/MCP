@@ -152,6 +152,10 @@ class KnowledgeChunk(Base):
     seq: Mapped[int] = mapped_column(Integer, default=0)
     text: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float] | None] = mapped_column(Embedding(get_settings().embed_dim))
+    # Space-separated search tokens (jieba + identifiers) of text + enrichment: the BM25 index input.
+    terms: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Offline LLM enrichment: {summary, questions, keywords, apis, model, at}; NULL = not enriched yet.
+    enrichment: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     doc: Mapped[KnowledgeDoc] = relationship(back_populates="chunks")
 
 

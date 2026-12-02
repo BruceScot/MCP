@@ -53,6 +53,18 @@ rerank = "none"                          # none / llm（让大模型对检索结
 # api_db_path = "~/KBE/data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
 # macro_encoding = "ansi"
 
+[rag]
+# 向量 + 重排服务（kbe-embed，本机 NVIDIA 显卡运行 BGE-M3 / bge-reranker-v2-m3），见 docs/RAG.md
+#   none  ：只用关键词检索（BM25 + 大模型查询扩展）
+#   start ：kbe-local 启动时自动拉起本机 kbe-embed 服务（需 pip install -e kbe-platform/embed[models]）
+#   url   ：连接已在运行的服务（embed_url）
+embed_service = "none"
+embed_url = "http://127.0.0.1:8002/v1"          # 仅 url 模式使用
+embed_model = "D:/models/bge-m3"                  # 本地模型目录（或 BAAI/bge-m3，需能访问模型仓库）
+rerank_model = "D:/models/bge-reranker-v2-m3"     # 留空则不用重排模型
+device = "cuda"                                    # cuda / cpu / auto
+embed_port = 8002                                  # start 模式下服务监听的端口
+
 [bridge]
 workdir = "~/KBE/work"                   # 宏、程序、测试日志和测试模型
 consent = "ask"                          # 每次在 CATIA 中运行测试前弹窗确认（ask / auto）
@@ -107,6 +119,27 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         env["KBE_MACRO_ENCODING"] = plat.get("macro_encoding", "utf-8")
     elif plat.get("macro_encoding"):
         env["KBE_MACRO_ENCODING"] = plat["macro_encoding"]
+    rag = cfg.get("rag", {})
+    if rag.get("embed_service", "none") in ("start", "url"):
+        env.update(
+            {
+                "KBE_EMBED_PROVIDER": "openai",
+                # start: the service kbe-local launches on embed_port; url: a service started separately
+                "KBE_EMBED_BASE_URL": f"http://127.0.0.1:{rag.get('embed_port', 8002)}/v1"
+                if rag.get("embed_service") == "start"
+                else rag.get("embed_url", "http://127.0.0.1:8002/v1"),
+                "KBE_EMBED_MODEL": Path(str(rag.get("embed_model", "bge-m3"))).name or "bge-m3",
+                "KBE_EMBED_DIM": str(rag.get("embed_dim", 1024)),
+            }
+        )
+        if rag.get("rerank_model"):
+            env.update(
+                {
+                    "KBE_RERANK_PROVIDER": "openai",
+                    "KBE_RERANK_BASE_URL": env["KBE_EMBED_BASE_URL"],
+                    "KBE_RERANK_MODEL": Path(str(rag["rerank_model"])).name,
+                }
+            )
     if plat.get("api_db_path"):
         env["KBE_API_DB_PATH"] = str(_expand(plat["api_db_path"]))
     web = find_web_dist(plat.get("web_dist"))
@@ -203,6 +236,47 @@ async def _local_token(svc, user: str, data: Path) -> str:
     return token
 
 
+async def start_embed_service(rag: dict[str, Any]):
+    """[rag] embed_service = "start": launch kbe-embed next to the platform and wait until the models are loaded."""
+    if rag.get("embed_service") != "start":
+        return None
+    import httpx
+
+    port = int(rag.get("embed_port", 8002))
+    cmd = [
+        sys.executable,
+        "-m",
+        "kbe_embed",
+        "serve",
+        "--port",
+        str(port),
+        "--device",
+        str(rag.get("device", "auto")),
+        "--embed-model",
+        str(rag.get("embed_model", "BAAI/bge-m3")),
+        "--rerank-model",
+        str(rag.get("rerank_model", "")),
+    ]
+    print(f"启动向量服务：{' '.join(cmd[2:])}（首次加载模型需要一些时间）")
+    proc = await asyncio.create_subprocess_exec(*cmd)
+    url = f"http://127.0.0.1:{port}/health"
+    async with httpx.AsyncClient(trust_env=False) as c:
+        for _ in range(600):
+            if proc.returncode is not None:
+                raise SystemExit(f"kbe-embed exited with {proc.returncode}: check the model paths / CUDA (kbe-embed check)")
+            try:
+                h = (await c.get(url, timeout=2)).json()
+                emb = h.get("embedding") or {}
+                if emb.get("dim"):
+                    os.environ["KBE_EMBED_DIM"] = str(emb["dim"])
+                print(f"向量服务就绪：{emb.get('model')}（{emb.get('dim')} 维），重排 {(h.get('rerank') or {}).get('model')}")
+                return proc
+            except (httpx.HTTPError, ValueError):
+                await asyncio.sleep(1)
+    proc.terminate()
+    raise SystemExit("kbe-embed did not become ready within 10 minutes")
+
+
 async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bool) -> None:
     import uvicorn
 
@@ -212,6 +286,7 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     except ImportError as exc:
         raise SystemExit("kbe-bridge is not installed: pip install -e kbe-platform/bridge") from exc
     meta = apply_env(cfg, fake_catia)  # before anything reads (and caches) the settings
+    embed_proc = await start_embed_service(cfg.get("rag", {}))
     from .config import get_settings
 
     get_settings.cache_clear()
@@ -257,6 +332,8 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     finally:
         bridge_task.cancel()
         await asyncio.gather(bridge_task, return_exceptions=True)
+        if embed_proc and embed_proc.returncode is None:
+            embed_proc.terminate()
 
 
 async def check(cfg: dict[str, Any]) -> bool:

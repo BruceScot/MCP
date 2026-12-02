@@ -92,6 +92,8 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 
 ## 4.2 只有大模型对话接口时的设计
 
+> 检索部分的完整设计（BM25、向量、重排、离线增强、CHM 导入、评测）见 [RAG.md](RAG.md)。
+
 公司 MaaS 只提供大模型直连调用：不支持 function calling，也不支持 guided decoding；本地环境同样没有 Embedding 和 Rerank 模型。平台的对应做法如下：
 
 | 缺少的能力 | 平台的做法 | 位置 |

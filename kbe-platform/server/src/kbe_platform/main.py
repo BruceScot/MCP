@@ -16,7 +16,8 @@ from . import __version__, settings_store
 from .api import assistant, kb, nodes, releases, requirements, system, tasks
 from .config import Settings, get_settings
 from .db import init_db
-from .services import Services
+from .models import SystemMeta
+from .services import Services, start_kb_job
 from .workflow.engine import WorkflowEngine
 
 log = logging.getLogger("kbe")
@@ -40,6 +41,18 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
             applied = await settings_store.load_and_apply(svc.settings, s)
             seeded = await svc.kb.seed(s)
             await s.commit()
+            backfilled = await svc.kb.backfill_terms(s)
+            embed_needed = svc.kb.embedder.enabled and (
+                await svc.kb.embedding_changed(s) or await svc.kb.count_missing_embeddings(s) > 0
+            )
+            if svc.kb.embedder.enabled and not embed_needed and await s.get(SystemMeta, "embedding") is None:
+                await svc.kb._set_embedding_meta(s)  # vectors were made with the current model all along
+                await s.commit()
+        if backfilled:
+            log.info("BM25 terms stored for %d existing chunks", backfilled)
+        if embed_needed:  # new or changed embedding model: vectorise in the background, search works meanwhile
+            start_kb_job(svc, "embed")
+            log.info("embedding missing vectors in the background (%s)", settings.embed_model)
         if applied:
             await svc.rebuild_llm()
             log.info("System page settings applied: %s", ", ".join(applied))

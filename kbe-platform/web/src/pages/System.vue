@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "../components/PageHeader.vue";
 import { onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api, post } from "../api";
@@ -79,6 +80,8 @@ async function testLlm() {
 </script>
 
 <template>
+  <div class="page">
+  <PageHeader title="系统" subtitle="大模型连接、工作流和检索参数；保存后立即生效" />
   <el-card v-if="cfg" style="margin-bottom: 16px">
     <template #header>
       <b>运行设置</b>
@@ -195,4 +198,5 @@ async function testLlm() {
       <el-descriptions-item label="在线执行节点">{{ info.nodes_online }}</el-descriptions-item>
     </el-descriptions>
   </el-card>
+  </div>
 </template>

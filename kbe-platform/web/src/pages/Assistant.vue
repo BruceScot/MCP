@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "../components/PageHeader.vue";
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
 import { post } from "../api";
@@ -32,12 +33,12 @@ function onKey(e: KeyboardEvent) {
 </script>
 
 <template>
+  <div class="page">
+  <PageHeader title="设计助手" subtitle="用对话查询和操作本机 CATIA，查询 KBE 知识库">
+    <el-tag v-if="mode" type="info">工具调用：{{ mode === "native" ? "原生" : "平台模拟" }}</el-tag>
+    <el-button @click="msgs = []">清空对话</el-button>
+  </PageHeader>
   <el-card>
-    <template #header>
-      <div class="toolbar"><b>设计助手（操作本机 CATIA、查询知识库）</b>
-        <span><el-tag v-if="mode" size="small" type="info" style="margin-right: 8px">工具调用：{{ mode === "native" ? "原生" : "平台模拟" }}</el-tag><el-button @click="msgs = []">清空</el-button></span>
-      </div>
-    </template>
     <el-empty v-if="!msgs.length" description="例如：当前零件有哪些参数？ / 把参数 Length 改成 30mm / HybridShapeFactory 怎么创建偏移平面？" />
     <div v-for="(m, i) in msgs" :key="i" style="margin-bottom: 14px">
       <el-tag :type="m.role === 'user' ? 'primary' : 'success'" size="small">{{ m.role === "user" ? "我" : "助手" }}</el-tag>
@@ -56,4 +57,5 @@ function onKey(e: KeyboardEvent) {
       <el-button type="primary" :loading="busy" style="height: auto" @click="send">发送</el-button>
     </div>
   </el-card>
+  </div>
 </template>

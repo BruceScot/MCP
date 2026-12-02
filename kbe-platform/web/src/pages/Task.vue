@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from "../components/PageHeader.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -85,13 +86,11 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 
 <template>
   <div v-if="task" class="page">
+    <PageHeader :title="task.requirement.title" :subtitle="`任务 #${task.id} · ${langLabel(lang)} · 更新于 ${fmtTime(task.updated_at)}`">
+      <el-tag :type="STATUS[task.status]?.type" size="large">{{ STATUS[task.status]?.text ?? task.status }}</el-tag>
+    </PageHeader>
     <el-card>
-      <div class="toolbar" style="margin-bottom: 16px">
-        <div>
-          <b style="font-size: 16px">任务 #{{ task.id }} {{ task.requirement.title }}</b>
-          <el-tag :type="STATUS[task.status]?.type" style="margin-left: 8px">{{ STATUS[task.status]?.text ?? task.status }}</el-tag>
-          <el-tag type="info" style="margin-left: 4px">{{ langLabel(lang) }}</el-tag>
-        </div>
+      <div class="toolbar" style="margin-bottom: 16px; justify-content: flex-end">
         <div>
           <template v-if="task.status === 'waiting_human'">
             <el-button type="primary" @click="approve">{{ task.stage === "spec_review" ? "确认规格" : "评审通过并发布" }}</el-button>

@@ -213,6 +213,20 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
     if purpose == "assistant":
         return _assistant(body)
+    if purpose == "enrich":
+        apis = sorted(set(re.findall(r"\b(AddNew\w+|CreateDimension|AppendHybridShape|Update)\b", user)))[:4]
+        topic = "创建坐标点" if "Point" in user else "KBE 资料"
+        return {
+            "content": json.dumps(
+                {
+                    "summary": f"这段内容说明如何{topic}。",
+                    "questions": [f"怎么{topic}？", "用哪个 API？"],
+                    "keywords": [topic, "CATIA"],
+                    "apis": apis,
+                },
+                ensure_ascii=False,
+            )
+        }
     if purpose == "check":  # kbe-local check
         system = msgs[0]["content"] if msgs and msgs[0]["role"] == "system" else ""
         if user.startswith("【工具结果】"):

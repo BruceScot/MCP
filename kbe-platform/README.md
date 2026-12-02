@@ -4,12 +4,14 @@
 
 - 本地版与正式方案的切换：[docs/LOCAL_MODE.md](docs/LOCAL_MODE.md)
 - 架构说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- RAG（检索增强）设计、部署与评测：[docs/RAG.md](docs/RAG.md)
 - 现场验证清单（真实 CATIA）：[docs/M0_POC.md](docs/M0_POC.md)
 - Windows 服务器部署：[docs/DEPLOY_WINDOWS.md](docs/DEPLOY_WINDOWS.md)
 
 | 目录 | 内容 |
 |---|---|
 | `server/` | 平台后台（Python / FastAPI）：API、工作流引擎、模型网关（含工具调用模拟）、知识库、静态检查与 .NET 预检查、节点网关、外部 MCP 客户端、`kbe-local` 本地版 |
+| `embed/` | 向量 + 重排服务 kbe-embed（BGE-M3 / bge-reranker-v2-m3，本机 NVIDIA 显卡，OpenAI 兼容接口） |
 | `bridge/` | KBE Bridge：设计师电脑上的桥接程序（连接平台与 catia-mcp，并负责 C#/VB.NET 编译），内置 CATIA 模拟器 |
 | `web/` | 前端（Vue 3 + TypeScript + Element Plus + Monaco） |
 | `eval/` | 回归评测 |
@@ -60,7 +62,12 @@ kbe-local run --fake-catia          # 没有 CATIA 时使用模拟器
 | `kbe-admin export-typelib --catia <win_b64> --out api.json` | 在装有 CATIA 的电脑上导出 R34 类型库 |
 | `kbe-admin import-api api.json` | 用导出的类型库替换 API 库（启用严格的 API 校验） |
 | `kbe-admin ingest <目录> --kind code` | 批量导入历史 KBE 代码（.bas / .CATScript / .cs / .vb）或文档 |
-| `kbe-admin reembed` | 启用或更换向量模型后，重新计算所有向量 |
+| `kbe-admin ingest-chm <file.chm>` | 导入 CATIA V5 Automation 帮助（按"对象.成员"切分，补全 API 说明） |
+| `kbe-admin enrich --kinds code,rule` | 离线增强（中文摘要、提问、关键词、API） |
+| `kbe-admin embed` / `reembed` | 补全缺少的向量 / 重建全部向量（模型变更时启动也会自动进行） |
+| `kbe-admin rag-status` | 检索管道状态 |
+| `kbe-embed serve --embed-model <dir> --rerank-model <dir> --device cuda` | 单独运行向量 + 重排服务 |
+| `python eval/rag_eval.py --server <url>` | 检索评测（Recall@k、MRR，可与基线对比） |
 | `kbe-admin search "创建偏移平面"` | 在命令行中检索知识库 |
 | `python -m kbe_platform.mcp_servers.kb [--transport streamable-http]` | 以 MCP 形式提供知识库 |
 | `python -m kbe_platform.mcp_servers.code [--transport streamable-http]` | 以 MCP 形式提供代码检查 |
