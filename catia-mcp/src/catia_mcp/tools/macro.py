@@ -1,4 +1,4 @@
-"""catia_run_macro: run a macro file (CATScript / catvbs / VBA project) through SystemService.ExecuteScript.
+"""catia_run_macro / catia_run_program: run KBE macros (CATScript, catvbs, VBA projects) and compiled programs.
 
 Unlike ``catia_run_vbscript`` (inline code, ``dangerous`` tier) the code to run
 must already be a file inside ``CATIA_MCP_WORKDIR``; the tool only needs the
@@ -55,8 +55,10 @@ def catia_run_macro(
     function: Annotated[str, Field(min_length=1, description="Entry function or Sub to call.")] = "CATMain",
     args: Annotated[
         list[str],
-        Field(description=f"String arguments passed to the entry function. '{LOG_PLACEHOLDER}' is replaced "
-              "by the resolved log_path."),
+        Field(
+            description=f"String arguments passed to the entry function. '{LOG_PLACEHOLDER}' is replaced "
+            "by the resolved log_path."
+        ),
     ] = [],  # noqa: B006 - pydantic copies defaults
     library_type: Annotated[
         Literal["file", "vba_project"], Field(description="'file' for .CATScript/.catvbs, 'vba_project' for .catvba.")
@@ -64,8 +66,10 @@ def catia_run_macro(
     module: Annotated[Optional[str], Field(description="VBA module name (vba_project only).")] = None,
     log_path: Annotated[
         Optional[str],
-        Field(description="Log file the macro writes (inside the workdir, must not exist yet). "
-              "Its content is returned after the run."),
+        Field(
+            description="Log file the macro writes (inside the workdir, must not exist yet). "
+            "Its content is returned after the run."
+        ),
     ] = None,
 ) -> dict:
     """Run a macro file in CATIA (needs CATIA_MCP_SAFETY=macro or higher) and return its result and log.
@@ -97,6 +101,65 @@ def catia_run_macro(
     except Exception as exc:  # noqa: BLE001 - the caller needs the error text, not an exception
         out["ok"] = False
         out["error"] = describe_exception(exc)
+    out["duration_s"] = round(time.monotonic() - started, 3)
+    if log_file is not None:
+        out["log_path"] = str(log_file)
+        out["log"] = _read_log(log_file)
+    return out
+
+
+PROGRAM_EXTS = (".exe",)
+
+
+@tool("script", tier="macro", destructive=True)
+def catia_run_program(
+    s: Session,
+    path: Annotated[str, Field(description="Compiled KBE program (.exe) inside CATIA_MCP_WORKDIR.")],
+    args: Annotated[
+        list[str],
+        Field(description=f"Command-line arguments. '{LOG_PLACEHOLDER}' is replaced by the resolved log_path."),
+    ] = [],  # noqa: B006 - pydantic copies defaults
+    log_path: Annotated[
+        Optional[str],
+        Field(
+            description="Log file the program writes (inside the workdir, must not exist yet). Returned after the run."
+        ),
+    ] = None,
+    timeout_s: Annotated[float, Field(gt=0, le=3600, description="Kill the program after this many seconds.")] = 600,
+) -> dict:
+    """Run a compiled KBE program (C#/VB.NET Automation client) against this CATIA and return its exit code and log.
+
+    The program attaches to the running CATIA itself (GetActiveObject). Needs CATIA_MCP_SAFETY=macro or higher.
+    Never raises for failures of the program: returns ok=false with exit code, output and log.
+    """
+    import subprocess
+    import sys
+
+    p = s.check_path(path, for_write=False)
+    if p.suffix.lower() not in PROGRAM_EXTS:
+        raise SafetyError(f"{p.name}: only {PROGRAM_EXTS} programs can be run.")
+    log_file = s.check_path(log_path, for_write=True) if log_path else None
+    call_args = [str(log_file) if a == LOG_PLACEHOLDER and log_file else a for a in args]
+    cmd = [str(p), *call_args]
+    if sys.platform != "win32":  # pragma: no cover - development hosts run .NET programs through mono
+        cmd = ["mono", *cmd]
+    started = time.monotonic()
+    out: dict = {"program": str(p)}
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        r = subprocess.run(cmd, cwd=str(p.parent), capture_output=True, timeout=timeout_s, creationflags=flags)
+        out["exit_code"] = r.returncode
+        out["ok"] = r.returncode == 0
+        out["stdout"] = r.stdout.decode("utf-8", "replace")[-MAX_LOG_CHARS:]
+        out["stderr"] = r.stderr.decode("utf-8", "replace")[-MAX_LOG_CHARS:]
+        if not out["ok"]:
+            out["error"] = f"exit code {r.returncode}" + (f": {out['stderr'][-500:]}" if out["stderr"] else "")
+    except subprocess.TimeoutExpired:
+        out["ok"] = False
+        out["error"] = f"timed out after {timeout_s:.0f}s (killed); a dialog may be open in CATIA"
+    except OSError as exc:
+        out["ok"] = False
+        out["error"] = f"cannot start program: {exc}"
     out["duration_s"] = round(time.monotonic() - started, 3)
     if log_file is not None:
         out["log_path"] = str(log_file)

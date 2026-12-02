@@ -54,3 +54,32 @@ def test_run_macro_guards(tools, s, ws):
         call(tools, s, "catia_run_macro", path="m.CATScript", log_path="old.log")
     r = call(tools, s, "catia_run_macro", path="p.catvba", library_type="vba_project", module="Mod1")
     assert r["ok"] is True
+
+
+def test_run_program(tools, s, ws, monkeypatch):
+    import subprocess
+
+    (ws / "bin").mkdir()
+    (ws / "bin" / "tool.exe").write_bytes(b"MZ")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        with open(cmd[-2], "w", encoding="utf-8") as f:
+            f.write("START\nEND OK\n")
+        return subprocess.CompletedProcess(cmd, 0, b"hi", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    r = call(tools, s, "catia_run_program", path="bin/tool.exe", args=["{log}", "a=1"], log_path="bin/run.log")
+    assert r["ok"] and r["exit_code"] == 0 and "END OK" in r["log"]
+    assert seen["cmd"][-2:] == [str(ws / "bin" / "run.log"), "a=1"]
+
+    def failing(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(subprocess, "run", failing)
+    r = call(tools, s, "catia_run_program", path="bin/tool.exe", timeout_s=1)
+    assert r["ok"] is False and "timed out" in r["error"]
+    (ws / "x.bat").write_text("x")
+    with pytest.raises(SafetyError):
+        call(tools, s, "catia_run_program", path="x.bat")
