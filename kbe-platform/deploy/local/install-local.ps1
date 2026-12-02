@@ -1,5 +1,6 @@
-# KBE 本地版安装（设计师电脑 / 个人电脑，普通用户权限）
-# 前提：Python 3.11+（64 位）；Node.js 20+（只在构建前端时需要，也可以从别处拷贝 web\dist）
+﻿# KBE 本地版安装（单台 Windows 电脑演示，普通用户权限）
+# 前提：Python 3.11+（64 位，安装时勾选 Add to PATH）；Node.js 20+（只在构建前端时需要，也可以从别处拷贝 web\dist）
+# 运行：powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local.ps1
 param(
   [string]$Repo = (Resolve-Path "$PSScriptRoot\..\..\..").Path,   # 仓库根目录（含 catia-mcp、kbe-platform）
   [string]$Root = "$env:USERPROFILE\KBE"
@@ -22,10 +23,8 @@ if (Get-Command npm -ErrorAction SilentlyContinue) {
 
 Push-Location $Root
 if (-not (Test-Path "$Root\kbe-local.toml")) {
-  & "$Root\venv\Scripts\kbe-local" init --config "$Root\kbe-local.toml"
-  # 告诉本地版前端在哪里（安装包外运行时 kbe-local 找不到仓库里的 web\dist）
-  (Get-Content "$Root\kbe-local.toml") -replace '^\[platform\]', "[platform]`nweb_dist = `"$($Repo -replace '\\','/')/kbe-platform/web/dist`"" |
-    Set-Content -Encoding UTF8 "$Root\kbe-local.toml"
+  # 由 kbe-local 自己写配置（UTF-8 无 BOM），并记下前端位置
+  & "$Root\venv\Scripts\kbe-local" init --config "$Root\kbe-local.toml" --web-dist "$Repo\kbe-platform\web\dist"
 }
 Pop-Location
 Copy-Item -Force "$PSScriptRoot\start-local.bat" "$Root\start-local.bat"

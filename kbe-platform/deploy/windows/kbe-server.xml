@@ -4,8 +4,9 @@
   <name>KBE Platform Server</name>
   <description>KBE AI platform (FastAPI + workflow engine + bridge hub)</description>
   <executable>D:\KBE\venv\Scripts\kbe-server.exe</executable>
-  <!-- 只监听本机，由 IIS ARR / Caddy 对外提供 HTTPS 和 WebSocket -->
-  <arguments>--host 127.0.0.1 --port 8080 --log-level info</arguments>
+  <!-- 内网直接访问（演示/试点，HTTP）：--host 0.0.0.0，并在防火墙放行 8080 端口。
+       前面有 nginx 反向代理（HTTPS）时：改为 --host 127.0.0.1，只让 nginx 访问。 -->
+  <arguments>--host 0.0.0.0 --port 8080 --log-level info</arguments>
   <workingdirectory>D:\KBE\server</workingdirectory>
   <log mode="roll-by-size">
     <sizeThreshold>20480</sizeThreshold>

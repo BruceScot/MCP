@@ -1,4 +1,4 @@
-# KBE 平台服务端安装（Windows Server，管理员 PowerShell）
+﻿# KBE 平台服务端安装（Windows Server，管理员 PowerShell）
 # 前提：Python 3.11+（64 位）、PostgreSQL 16 + pgvector、Node.js 20+（仅构建前端时需要）
 param(
   [string]$Repo = "D:\KBE\src\MCP",

@@ -1,6 +1,0 @@
-# Caddy（Windows 原生单文件）反向代理示例；也可以用 IIS + ARR（需启用 WebSocket 协议）
-kbe.intra.example.com {
-    tls internal                     # 换成公司证书：tls C:\certs\kbe.crt C:\certs\kbe.key
-    encode gzip
-    reverse_proxy 127.0.0.1:8080     # /api、/ws/bridge（WebSocket）和前端静态文件都由平台提供
-}

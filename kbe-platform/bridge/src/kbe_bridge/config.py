@@ -53,7 +53,7 @@ class BridgeConfig:
         data: dict = {}
         p = path or default_config_path()
         if p.exists():
-            data = tomllib.loads(p.read_text(encoding="utf-8"))
+            data = tomllib.loads(p.read_text(encoding="utf-8-sig"))
         env = {k[len("KBE_BRIDGE_") :].lower(): v for k, v in os.environ.items() if k.startswith("KBE_BRIDGE_")}
         for k, v in env.items():
             if k in ("start_catia", "fake_catia"):

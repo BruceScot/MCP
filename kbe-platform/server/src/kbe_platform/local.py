@@ -40,6 +40,7 @@ timeout_s = 180
 
 [platform]
 port = 8080
+# web_dist = "D:/src/MCP/kbe-platform/web/dist"   # 前端构建产物（pip 非开发安装时需要）
 data_dir = "~/KBE/data"                  # 数据库、发布的工具
 require_spec_approval = true             # 生成代码前请你确认需求规格
 require_review = true                    # 发布前人工评审
@@ -68,7 +69,7 @@ def _expand(p: str | os.PathLike) -> Path:
 def load_config(path: Path) -> dict[str, Any]:
     if not path.exists():
         raise SystemExit(f"{path} not found: run `kbe-local init` first")
-    return tomllib.loads(path.read_text(encoding="utf-8"))
+    return tomllib.loads(path.read_text(encoding="utf-8-sig"))  # Notepad / PowerShell 5 may add a BOM
 
 
 def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
@@ -262,6 +263,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd")
     i = sub.add_parser("init", help="write a kbe-local.toml template")
     i.add_argument("--config", type=Path, default=Path(DEFAULT_CONFIG))
+    i.add_argument("--web-dist", help="folder of the built front end (kbe-platform/web/dist)")
     c = sub.add_parser("check", help="test the LLM endpoint")
     c.add_argument("--config", type=Path, default=Path(DEFAULT_CONFIG))
     r = sub.add_parser("run", help="start the platform")
@@ -274,7 +276,11 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "init":
         if args.config.exists():
             raise SystemExit(f"{args.config} already exists")
-        args.config.write_text(TEMPLATE, encoding="utf-8")
+        text = TEMPLATE
+        if args.web_dist:
+            web = Path(args.web_dist).resolve().as_posix()
+            text = text.replace('# web_dist = "D:/src/MCP/kbe-platform/web/dist"', f'web_dist = "{web}"')
+        args.config.write_text(text, encoding="utf-8")
         print(f"已生成 {args.config}，请填写 [llm] 后运行：kbe-local check，然后 kbe-local run")
         return
     cfg = load_config(args.config)

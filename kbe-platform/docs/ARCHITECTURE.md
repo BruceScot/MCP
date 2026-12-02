@@ -17,7 +17,7 @@
 ```
 设计师电脑（Windows）                       平台服务器（Windows Server）                    模型服务（GPU）
 ┌──────────────────────────┐   wss 出站    ┌───────────────────────────────────┐  HTTP   ┌──────────────────┐
-│ CATIA V5R34（用户手动启动）│◄─COM─┐       │ Caddy / IIS ARR（HTTPS、WebSocket）│        │ LLM（OpenAI 兼容）│
+│ CATIA V5R34（用户手动启动）│◄─COM─┐       │ nginx（可选：HTTPS、WebSocket）     │        │ LLM（OpenAI 兼容）│
 │ KBE Bridge ──────────────┼───────┼──────►│ kbe-server（单进程）               │──────►│ Embedding / Rerank│
 │   └ catia-mcp（stdio）────┼───────┘       │  ├ REST API + Web 前端             │        └──────────────────┘
 │ 浏览器（平台 Web）          │               │  ├ 工作流引擎（状态机，存数据库）    │
@@ -39,7 +39,7 @@
 | `kbe-platform/bridge/` | Python | 本地桥接程序，另带一个 CATIA 模拟器（用于演示和测试） |
 | `kbe-platform/web/` | TypeScript / Vue 3 / Element Plus | 平台前端，Monaco 编辑器打包在本地，不依赖 CDN |
 | `kbe-platform/eval/` | Python | 回归评测 |
-| `kbe-platform/deploy/windows/` | PowerShell / XML | Windows 部署（WinSW、Caddy） |
+| `kbe-platform/deploy/` | PowerShell / XML / nginx | 本地版安装（`local/`）、Windows 服务器部署（`windows/`，WinSW）、反向代理示例（`nginx/`） |
 
 后台模块：
 

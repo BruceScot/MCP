@@ -17,22 +17,67 @@
 
 工作流、静态检查、编译检查、CATIA 运行验证、自动修复、评审发布、知识沉淀，这些功能与正式方案完全一样。
 
-## 2. 安装与启动（Windows）
+## 2. 单台 Windows 电脑演示
+
+演示阶段的所有组件都在一台电脑上：浏览器、平台、Bridge、catia-mcp、CATIA。平台只监听 `127.0.0.1`，使用 HTTP，不需要反向代理、证书或数据库服务。
+
+### 2.1 前提条件
+
+| 项目 | 要求 | 检查方法 |
+|---|---|---|
+| 操作系统 | Windows 10/11 64 位 | — |
+| Python | 3.11 或 3.12，64 位，安装时勾选 “Add python.exe to PATH” | `python --version` |
+| Node.js | 20 及以上，只在构建前端时需要。也可以在其他电脑上构建好 `kbe-platform\web\dist` 后拷贝过来 | `npm --version` |
+| CATIA | V5R34，已注册为 COM 服务器（以管理员身份在 `...\win_b64\code\bin` 下运行一次 `cnext.exe /regserver`） | — |
+| 大模型 | 一个 OpenAI 兼容的接口地址、密钥和模型名，本机可以访问到 | 安装后运行 `kbe-local check` |
+| 网络 | 安装 Python 包和 npm 包时需要访问 PyPI / npm（或公司镜像源） | — |
+| C#/VB.NET（可选） | Windows 自带 .NET Framework 4.x 编译器即可 | 安装后运行 `kbe-bridge doctor` |
+
+### 2.2 步骤
 
 ```powershell
-# 在仓库根目录
+# 在仓库根目录（包含 catia-mcp 和 kbe-platform 的目录）
 powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local.ps1
 ```
 
-1. 编辑 `%USERPROFILE%\KBE\kbe-local.toml` 中的 `[llm]`：`base_url`（以 `/v1` 结尾）、`api_key`、`model`。
-2. 运行 `kbe-local check --config %USERPROFILE%\KBE\kbe-local.toml`，检查大模型能否完成三件事：对话、JSON 结构化输出、按协议调用工具。
-3. 启动 CATIA，然后双击 `%USERPROFILE%\KBE\start-local.bat`，浏览器会自动打开平台页面。
+1. 编辑 `%USERPROFILE%\KBE\kbe-local.toml` 的 `[llm]` 部分：`base_url`（以 `/v1` 结尾）、`api_key`、`model`。
+2. 检查大模型：`%USERPROFILE%\KBE\venv\Scripts\kbe-local check --config %USERPROFILE%\KBE\kbe-local.toml`。三项结果分别是对话、JSON 输出、工具调用：
+   - 前两项必须通过；
+   - 第三项是“警告”时，只影响设计助手，不影响主流程。
+3. 先用模拟器走一遍，确认平台本身正常：`kbe-local run --fake-catia --config ...`。
+4. 启动 CATIA，然后双击 `%USERPROFILE%\KBE\start-local.bat`，浏览器会自动打开 `http://127.0.0.1:8080`。
+5. 在“执行节点”页面确认本机节点显示“在线”，catia-mcp 显示工具数量。
+6. 在“提交需求”页面点“填入示例”，选择交付形式后提交。之后按页面提示确认规格；测试运行前，本机会弹窗请你确认（`consent = "ask"`）；最后评审并发布。
 
-没有 CATIA 时，可以运行 `kbe-local run --fake-catia`，用 CATIA 模拟器演示完整流程。
+演示时可以展示的内容：
+- 任务页的 11 步流程；
+- “代码”页的版本对比和检查结果；
+- “测试”页的断言和 CATIA 日志；
+- “追踪”页中每一次大模型调用的输入和输出；
+- “知识库”页中自动沉淀的案例和修复经验。
 
-可选配置：
-- **C# 强类型编译检查**：运行 `kbe-bridge gen-interop --catia "C:\Program Files\Dassault Systemes\B34\win_b64" --out %USERPROFILE%\KBE\interop`（需要 Windows SDK 中的 TlbImp），然后在 `[bridge]` 中设置 `dotnet_interop_dir`。
-- **正式 API 库**：用 `kbe-admin export-typelib` 导出 R34 类型库，然后在 `[platform]` 中设置 `api_db_path`。
+### 2.3 常见问题
+
+| 现象 | 原因与处理 |
+|---|---|
+| `kbe-local check` 对话失败 | 检查 `base_url`（是否以 `/v1` 结尾）、`api_key` 和 `model`，以及本机能否访问该地址（代理设置） |
+| JSON 输出失败 | 模型不能稳定输出 JSON：换用更强的模型；或者使用自定义档案增加重试次数，例如 `profile = "C:/KBE/profile.json"`，文件内容为 `{"name": "maas5", "structured_output": "prompt", "native_tools": false, "json_retries": 5}` |
+| 节点一直显示“启动中” / 任务停在“等待执行节点” | catia-mcp 连不上 CATIA：确认 CATIA 已启动并完成 COM 注册；查看 `start-local.bat` 窗口中 `[catia-mcp]` 开头的日志 |
+| 测试一直不结束 | CATIA 中弹出了对话框（宏中有 MsgBox，或 CATIA 自身的提示）：在 CATIA 中关闭对话框。C#/VB.NET 程序运行超过 600 秒会被自动终止；宏在 600 秒后被判定失败，但需要手动关闭对话框，CATIA 才能恢复 |
+| 宏中的中文变成乱码 | 宏文件编码与 CATIA 不匹配：在 `[platform]` 中设置 `macro_encoding`（`ansi` / `utf-8-sig` / `utf-16`），见 M0 清单 |
+| 端口 8080 被占用 | 修改 `[platform] port` |
+| 页面空白 / 提示找不到前端 | 前端没有构建：在 `kbe-platform\web` 下运行 `npm install`、`npm run build`，或在 `[platform]` 中用 `web_dist` 指定构建产物所在目录 |
+| C# 任务停在“检查/编译” | 本机没有找到编译器：运行 `kbe-bridge doctor` 查看 |
+
+数据位置：数据库和发布的工具在 `%USERPROFILE%\KBE\data`；生成的宏和程序、测试日志、测试模型在 `%USERPROFILE%\KBE\work`。删除这两个目录即可从头开始。
+
+### 2.4 以后多人使用
+
+把平台部署到一台服务器上：
+- 内网试点可以先用 `kbe-server --host 0.0.0.0` 直接提供 HTTP；
+- 需要 HTTPS 时，在前面加 nginx（示例：`deploy/nginx/kbe.conf`）。
+
+具体步骤见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md)。
 
 ## 3. 切换到正式方案
 

@@ -292,9 +292,10 @@ def build_files(code: str, language: str) -> dict[str, str]:
     }
 
 
+# ASCII only: cmd.exe reads .cmd files in the OEM code page.
 BUILD_CMD = r"""@echo off
-rem 用 Windows 自带的 .NET Framework 4.x 编译器构建 KBE 工具（无需安装 Visual Studio）。
-rem 如需引用 CATIA 互操作程序集（强类型），设置 KBE_INTEROP=包含 *.dll 的目录。
+rem Build the KBE tool with the .NET Framework 4.x compiler that ships with Windows (no Visual Studio needed).
+rem For CATIA interop assemblies (strongly typed code) set KBE_INTEROP to the folder with the *.dll files.
 setlocal enabledelayedexpansion
 set FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
 if not exist "%FW%\csc.exe" set FW=%WINDIR%\Microsoft.NET\Framework\v4.0.30319
@@ -302,7 +303,7 @@ set REFS=/r:Kbe.Runtime.dll /r:System.Core.dll
 if defined KBE_INTEROP for %%f in ("%KBE_INTEROP%\*.dll") do set REFS=!REFS! /r:"%%f"
 "%FW%\csc.exe" /nologo /target:library /out:Kbe.Runtime.dll /r:Microsoft.CSharp.dll /r:System.Core.dll KbeRuntime.cs KbeLib.cs || exit /b 1
 {exe_line}
-echo 构建完成：{assembly}.exe
+echo Built {assembly}.exe
 """
 
 

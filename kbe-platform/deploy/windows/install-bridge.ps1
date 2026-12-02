@@ -1,4 +1,4 @@
-# KBE Bridge 安装（设计师电脑，普通用户权限即可）
+﻿# KBE Bridge 安装（设计师电脑，普通用户权限即可）
 # 方式 A（推荐，IT 统一分发）：用 PyInstaller 打包好的 kbe-bridge.exe，见 docs/DEPLOY_WINDOWS.md
 # 方式 B（开发/试点）：Python 环境安装
 param([string]$Repo = "$env:USERPROFILE\src\MCP", [string]$Root = "$env:LOCALAPPDATA\KBE")
