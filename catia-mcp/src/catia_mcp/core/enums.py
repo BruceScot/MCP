@@ -113,3 +113,15 @@ EXPORT_FORMATS = {
     "dxf": "dxf",  # drawings only
     "dwg": "dwg",  # drawings only
 }
+
+# DMU Space Analysis clash (Product.GetTechnologicalObject("Clashes")); values to be verified on V5R34
+CLASH_INSIDE_ONE = 0  # catClashComputationTypeInsideOne
+CLASH_BETWEEN_TWO = 1  # catClashComputationTypeBetweenTwo
+CLASH_AGAINST_ALL = 2  # catClashComputationTypeAgainstAll
+CLASH_BETWEEN_ALL = 3  # catClashComputationTypeBetweenAll
+CLASH_CONTACT = 0  # catClashInterferenceTypeContact (contact + clash)
+CLASH_CLEARANCE = 1  # catClashInterferenceTypeClearance (contact + clash + clearance)
+CONFLICT_TYPES = {0: "clash", 1: "contact", 2: "clearance"}  # CatConflictType
+
+# CatProductSource (Product.Source)
+PRODUCT_SOURCES = {"unknown": 0, "made": 1, "bought": 2}

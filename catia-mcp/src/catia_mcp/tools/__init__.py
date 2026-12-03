@@ -11,6 +11,7 @@ from . import (  # noqa: F401
     measure,
     parameters,
     part_design,
+    properties,
     session_tools,
     sketch,
 )

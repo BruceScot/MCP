@@ -8,10 +8,13 @@ loop over ``Count``, creates points so that verification has something real to c
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +35,65 @@ TOOLS = {
     "catia_run_program": "Run a compiled KBE program (.exe).",
     "catia_save_as": "Save the active document.",
     "catia_close_document": "Close the active document.",
+    "catia_list_components": "Components of the active product with positions.",
+    "catia_check_interference": "Assembly clash analysis between components.",
+    "catia_measure_components": "Minimum distance between two components.",
+    "catia_move_component": "Move a component relative to where it is.",
+    "catia_get_properties": "Product properties of the active document or a component.",
+    "catia_set_properties": "Set product properties.",
+    "catia_screenshot": "Capture the active CATIA window.",
 }
+# group / tier as catia-mcp reports them in tools/list _meta
+META = {
+    "catia_status": ("session", "read"),
+    "catia_new_part": ("documents", "write"),
+    "catia_list_documents": ("documents", "read"),
+    "catia_get_tree": ("session", "read"),
+    "catia_list_parameters": ("parameters", "read"),
+    "catia_create_parameter": ("parameters", "write"),
+    "catia_new_geometrical_set": ("gsd", "write"),
+    "catia_gsd_point": ("gsd", "write"),
+    "catia_update": ("session", "write"),
+    "catia_measure_body": ("measure", "read"),
+    "catia_batch": ("batch", "write"),
+    "catia_run_macro": ("script", "macro"),
+    "catia_run_program": ("script", "macro"),
+    "catia_save_as": ("documents", "write"),
+    "catia_close_document": ("documents", "write"),
+    "catia_list_components": ("assembly", "read"),
+    "catia_check_interference": ("assembly", "read"),
+    "catia_measure_components": ("measure", "read"),
+    "catia_move_component": ("assembly", "write"),
+    "catia_get_properties": ("properties", "read"),
+    "catia_set_properties": ("properties", "write"),
+    "catia_screenshot": ("view", "read"),
+}
+CUBE = 10.0  # simulated components are 10 mm cubes; position = their minimum corner
+
+
+def _gap(a: list[float], b: list[float]) -> float:
+    """Signed gap between two cubes: > 0 apart, 0 touching, < 0 overlap depth."""
+    gaps = [max(b[i] - a[i] - CUBE, a[i] - b[i] - CUBE) for i in range(3)]
+    if all(g < 0 for g in gaps):
+        return max(gaps)
+    return sum(max(g, 0.0) ** 2 for g in gaps) ** 0.5
+
+
+def _png(width: int, height: int, boxes: list[tuple[int, int, int, int]]) -> bytes:
+    """A small top-view picture: light background, one dark rectangle per component."""
+    rows = []
+    for y in range(height):
+        row = bytearray([0])
+        for x in range(width):
+            inside = any(x0 <= x < x1 and y0 <= y < y1 for x0, y0, x1, y1 in boxes)
+            row += bytes((60, 90, 140) if inside else (236, 239, 244))
+        rows.append(bytes(row))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
 
 
 class Sim:
@@ -41,6 +102,9 @@ class Sim:
         self.docs: list[dict[str, Any]] = []
         self.active: dict[str, Any] | None = None
         self.n = 0
+        # a small assembly for the assistant: Part1.1 and Part2.1 overlap by 2 mm in X
+        self.components: dict[str, list[float]] = {"Part1.1": [0.0, 0.0, 0.0], "Part2.1": [8.0, 0.0, 0.0]}
+        self.props: dict[str, dict[str, Any]] = {}
 
     def _part(self) -> dict[str, Any]:
         if self.active is None:
@@ -226,6 +290,63 @@ class Sim:
             "log": "\n".join(lines) + "\n" if log_file else None,
         }
 
+    def _comp(self, name: str) -> list[float]:
+        if name not in self.components:
+            raise RuntimeError(f"No component instance {name!r}. Instances: {list(self.components)}")
+        return self.components[name]
+
+    def catia_list_components(self) -> dict:
+        return {
+            "product": "Product1",
+            "components": [
+                {"instance": n, "part_number": n.split(".")[0], "position": {"origin": o}} for n, o in self.components.items()
+            ],
+        }
+
+    def catia_check_interference(self, clearance: float = 0.0, **_: Any) -> dict:
+        names = list(self.components)
+        items = []
+        for i, a in enumerate(names):
+            for b in names[i + 1 :]:
+                g = _gap(self.components[a], self.components[b])
+                kind = "clash" if g < 0 else "contact" if g == 0 else "clearance" if g < clearance else None
+                if kind:
+                    items.append({"type": kind, "value_mm": round(g, 4), "first": a, "second": b})
+        counts = {k: sum(1 for i in items if i["type"] == k) for k in ("clash", "contact", "clearance")}
+        return {"ok": True, "total": len(items), "counts": counts, "conflicts": items}
+
+    def catia_measure_components(self, instance1: str, instance2: str, **_: Any) -> dict:
+        g = _gap(self._comp(instance1), self._comp(instance2))
+        return {"a": [instance1, None], "b": [instance2, None], "distance_mm": round(max(g, 0.0), 6)}
+
+    def catia_move_component(self, instance: str, translation: list[float] | None = None, angle: float = 0.0, **_: Any) -> dict:
+        o = self._comp(instance)
+        before = list(o)
+        if angle:
+            raise RuntimeError("the simulator only translates components")
+        self.components[instance] = [a + b for a, b in zip(o, translation or [0, 0, 0], strict=True)]
+        return {"ok": True, "instance": instance, "before": {"origin": before}, "after": {"origin": self.components[instance]}}
+
+    def catia_get_properties(self, instance: str | None = None) -> dict:
+        key = instance or (self.active["name"] if self.active else "Product1")
+        return {"product": key, "part_number": key.split(".")[0], **self.props.get(key, {})}
+
+    def catia_set_properties(self, instance: str | None = None, **values: Any) -> dict:
+        key = instance or (self.active["name"] if self.active else "Product1")
+        changed = {k: v for k, v in values.items() if v is not None}
+        if not changed:
+            raise RuntimeError("Nothing to set.")
+        self.props.setdefault(key, {}).update(changed)
+        return {"ok": True, "product": key, "changed": changed}
+
+    def catia_screenshot(self, **_: Any) -> dict:
+        scale, w, h = 6, 240, 150
+        boxes = [
+            (int(20 + o[0] * scale), int(40 + o[1] * scale), int(20 + (o[0] + CUBE) * scale), int(40 + (o[1] + CUBE) * scale))
+            for o in self.components.values()
+        ]
+        return {"__image__": base64.b64encode(_png(w, h, boxes)).decode("ascii")}
+
     def catia_save_as(self, path: str, document: str | None = None, overwrite: bool = False) -> dict:
         d = self._part()
         p = self._path(path)
@@ -264,7 +385,17 @@ def handle(sim: Sim, msg: dict[str, Any]) -> dict | None:
             rid,
             {
                 "tools": [
-                    {"name": n, "description": d, "inputSchema": {"type": "object", "properties": {}}} for n, d in TOOLS.items()
+                    {
+                        "name": n,
+                        "description": d,
+                        "inputSchema": {"type": "object", "properties": {}},
+                        "annotations": {
+                            "title": n.removeprefix("catia_").replace("_", " "),
+                            "readOnlyHint": META[n][1] == "read",
+                        },
+                        "_meta": {"catia-mcp/group": META[n][0], "catia-mcp/tier": META[n][1]},
+                    }
+                    for n, d in TOOLS.items()
                 ]
             },
         )
@@ -274,6 +405,10 @@ def handle(sim: Sim, msg: dict[str, Any]) -> dict | None:
             return _result(rid, {"content": [{"type": "text", "text": f"unknown tool {name}"}], "isError": True})
         try:
             out = getattr(sim, name)(**args)
+            if isinstance(out, dict) and "__image__" in out:  # like catia-mcp's catia_screenshot (MCP image content)
+                return _result(
+                    rid, {"content": [{"type": "image", "data": out["__image__"], "mimeType": "image/png"}], "isError": False}
+                )
             return _result(
                 rid,
                 {

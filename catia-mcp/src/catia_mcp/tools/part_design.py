@@ -12,6 +12,7 @@ from ..core.features import FeatureBuilder
 from ..core.session import Session
 from ..registry import tool
 from ._types import NewName, PositiveLength, Ref, RefList
+from .gsd import Direction, _direction
 
 SketchName = Annotated[str, Field(description="Profile sketch name, e.g. 'Sketch.1'.")]
 LimitMode = Annotated[
@@ -426,3 +427,58 @@ def catia_boolean(
         method = {"add": sf.AddNewAdd, "remove": sf.AddNewRemove, "intersect": sf.AddNewIntersect}[operation]
         fb.track(method(tool_body))
         return fb.commit(operation=operation, combined_body=body)
+
+
+BodyName = Annotated[Optional[str], Field(description="Body to transform. Default: the in-work body.")]
+
+
+def _in_work(s: Session, part: Any, body: str | None) -> None:
+    if body:
+        part.InWorkObject = s.find(part, body)
+
+
+@tool("part", tier="write")
+def catia_translate_body(
+    s: Session,
+    direction: Direction,
+    distance: Annotated[float, Field(description="Distance along the direction (mm); negative moves backwards.")],
+    body: BodyName = None,
+    name: NewName = None,
+) -> dict:
+    """Move a whole body (Part Design Translation feature; the body volume stays the same)."""
+    doc, part = s.part_doc()
+    _in_work(s, part, body)
+    with FeatureBuilder(s, doc, part, label="Translate", name=name) as fb:
+        feat = fb.track(part.ShapeFactory.AddNewTranslate2(0.0))
+        hs = feat.HybridShape
+        hs.VectorType = 0  # direction + distance
+        hs.Direction = _direction(s, doc, part, part.HybridShapeFactory, direction)
+        hs.DistanceValue = distance
+        return fb.commit(direction=direction, distance=distance)
+
+
+@tool("part", tier="write")
+def catia_rotate_body(
+    s: Session,
+    axis: Annotated[
+        Ref,
+        Field(
+            description="Rotation axis: a line or straight edge token. "
+            "No line yet? Create one first with catia_gsd_line_pt_dir."
+        ),
+    ],
+    angle: Annotated[float, Field(description="Angle in degrees (right-hand rule about the axis).")],
+    body: BodyName = None,
+    name: NewName = None,
+) -> dict:
+    """Rotate a whole body about an axis (Part Design Rotation feature)."""
+    doc, part = s.part_doc()
+    _in_work(s, part, body)
+    axis_ref = refs.resolve(s, doc, part, axis)
+    with FeatureBuilder(s, doc, part, label="Rotate", name=name) as fb:
+        feat = fb.track(part.ShapeFactory.AddNewRotate2(axis_ref, 0.0))
+        hs = feat.HybridShape
+        hs.RotationType = 0  # axis + angle
+        hs.Axis = axis_ref
+        hs.AngleValue = angle
+        return fb.commit(axis=axis, angle=angle)

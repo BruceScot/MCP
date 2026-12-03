@@ -95,3 +95,42 @@ async def test_native_tool_calling():
     assert r.answer == "好的" and calls == [{"name": "Part"}]
     assert tr.bodies[0]["tools"][0]["function"]["name"] == "kb_api"
     assert tr.bodies[1]["messages"][-1]["role"] == "tool"
+
+
+def confirm_tool(calls):
+    async def handler(args):
+        calls.append(args)
+        return {"ok": True}
+
+    schema = {"type": "object", "properties": {"d": {"type": "number"}}, "required": ["d"]}
+    return ToolDef("move", "移动", schema, handler, confirm=True)
+
+
+async def test_confirm_tool_is_returned_as_pending_not_run():
+    calls = []
+    tr = Scripted(
+        [
+            '{"action": "call", "tool": "move", "arguments": {}}',  # invalid: fed back, nothing pending
+            '{"action": "call", "tool": "move", "arguments": {"d": 5}, "reason": "沿 X 移动 5 mm"}',
+        ]
+    )
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    r = await run_agent(gw, [{"role": "user", "content": "移动"}], [confirm_tool(calls)], purpose="assistant")
+    assert r.pending == {"tool": "move", "args": {"d": 5}} and r.answer == "沿 X 移动 5 mm"
+    assert calls == [] and [s["ok"] for s in r.steps] == [False]
+
+    native = Scripted(
+        [
+            {
+                "content": "移动 5 mm",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "move", "arguments": '{"d": 5}'}}],
+            }
+        ]
+    )
+    r = await run_agent(
+        LLMGateway(Settings(), load_profile("medium"), transport=native),
+        [{"role": "user", "content": "移动"}],
+        [confirm_tool(calls)],
+        purpose="assistant",
+    )
+    assert r.pending == {"tool": "move", "args": {"d": 5}} and r.answer == "移动 5 mm" and calls == []

@@ -80,7 +80,7 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `CATIA_MCP_SAFETY` | `write` | `read`：只读，适合审查型 Agent；`write`：建模；`macro`：额外允许运行工作目录内的宏文件（`catia_run_macro`）；`dangerous`：允许 VBScript、覆盖文件、丢弃未保存修改 |
-| `CATIA_MCP_TOOLSETS` | `all` | 逗号分隔：`sketch,part,gsd,assembly,measure,parameters,export,view,drawing,script`。`session,documents,batch` 始终开启。被隐藏的工具仍可以在 `catia_batch` 里调用 |
+| `CATIA_MCP_TOOLSETS` | `all` | 逗号分隔：`sketch,part,gsd,assembly,measure,parameters,properties,export,view,drawing,script`。`session,documents,batch` 始终开启。被隐藏的工具仍可以在 `catia_batch` 里调用 |
 | `CATIA_MCP_WORKDIR` | 无 | 设置后，所有打开、保存、导出的路径都必须在此目录内，相对路径也以它为基准 |
 | `CATIA_MCP_START_CATIA` | `1` | 没有运行中的 CATIA 时自动启动 |
 | `CATIA_MCP_HIDE_DIALOGS` | `1` | 设置 `DisplayFileAlerts=False`，减少会阻塞调用的提示框 |
@@ -91,18 +91,19 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | `CATIA_MCP_LOG_LEVEL` / `CATIA_MCP_LOG_FILE` | `INFO` / 无 | 日志输出到 stderr 和文件（stdout 留给 MCP 协议） |
 | `CATIA_MCP_OFFLINE` | `0` | 设为 `1` 时不连接 CATIA（用于测试、CI） |
 
-## 工具一览（共 84 个；默认 `write` 模式暴露 81 个）
+## 工具一览（共 93 个；默认 `write` 模式暴露 90 个）
 
 | 组 | 工具 |
 |---|---|
 | session | `catia_status` `catia_diagnose` `catia_get_tree` `catia_update` `catia_rename` `catia_delete` |
 | documents | `catia_new_part` `catia_new_product` `catia_open_document` `catia_list_documents` `catia_activate_document` `catia_save` `catia_save_as` `catia_close_document` |
 | sketch | `catia_create_sketch`（一次调用完成画图和约束）`catia_sketch_add` `catia_sketch_constrain` `catia_sketch_set_dimension` `catia_sketch_delete` `catia_sketch_info`（几何、约束、自由度）`catia_sketch_project`（投影 / 相交三维元素到草图） |
-| part | `catia_pad` `catia_pocket` `catia_shaft` `catia_groove` `catia_hole` `catia_fillet` `catia_chamfer` `catia_shell` `catia_mirror` `catia_rect_pattern` `catia_circ_pattern` `catia_new_body` `catia_set_in_work` `catia_boolean` |
+| part | `catia_pad` `catia_pocket` `catia_shaft` `catia_groove` `catia_hole` `catia_fillet` `catia_chamfer` `catia_shell` `catia_mirror` `catia_rect_pattern` `catia_circ_pattern` `catia_new_body` `catia_set_in_work` `catia_boolean`；实体变换：`catia_translate_body` `catia_rotate_body` |
 | gsd | 点线面：`catia_gsd_point` `catia_gsd_point_on_curve` `catia_gsd_line` `catia_gsd_line_pt_dir` `catia_gsd_plane_offset` `catia_gsd_plane_3points` `catia_gsd_plane_angle` `catia_gsd_plane_normal`；曲线：`catia_gsd_spline` `catia_gsd_circle` `catia_gsd_project` `catia_gsd_intersection`；曲面：`catia_gsd_extrude` `catia_gsd_revolve` `catia_gsd_offset` `catia_gsd_sweep` `catia_gsd_loft` `catia_gsd_fill`；操作：`catia_gsd_join` `catia_gsd_split` `catia_gsd_trim` `catia_gsd_symmetry` `catia_gsd_translate` `catia_gsd_rotate`；`catia_new_geometrical_set` |
-| assembly | `catia_list_components` `catia_add_components` `catia_add_new_part` `catia_set_position` `catia_add_constraint` |
-| measure | `catia_measure` `catia_measure_body` `catia_measure_distance` `catia_measure_angle` `catia_list_edges` `catia_list_faces` |
+| assembly | `catia_list_components` `catia_add_components` `catia_add_new_part` `catia_set_position`（绝对定位）`catia_move_component`（相对移动 / 绕轴转动）`catia_add_constraint` `catia_check_interference`（干涉 / 接触 / 间隙检查，需 DMU Space Analysis 许可证；临时的干涉对象用完即删） |
+| measure | 零件：`catia_measure`（含点坐标）`catia_measure_body` `catia_measure_distance` `catia_measure_angle` `catia_list_edges` `catia_list_faces`；装配：`catia_measure_components`（部件或部件中元素之间的最小距离 / 角度）`catia_measure_component`（部件的体积、面积、质量、重心） |
 | parameters | `catia_list_parameters` `catia_set_parameter`（更新失败时自动回滚）`catia_create_parameter` `catia_create_formula` |
+| properties | `catia_get_properties` `catia_set_properties`（零件号、版本、定义、名称、来源、描述、自定义属性；当前零件 / 产品或装配中的部件）`catia_apply_material`（从材料库应用到零件或实体） |
 | export / view | `catia_export`（STEP/IGES/STL/3DXML/CGR/VRML，工程图导出 PDF/DXF/DWG）`catia_set_view` `catia_fit_all` `catia_screenshot`（直接返回图片） |
 | drawing | `catia_create_drawing`（实验性） |
 | batch | `catia_batch` |

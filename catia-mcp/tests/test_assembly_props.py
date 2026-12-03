@@ -1,0 +1,116 @@
+"""Interference, component measure / move, body transforms, properties and material (fake CATIA)."""
+
+import pytest
+
+from catia_mcp.core.errors import ValidationError_
+
+from .conftest import call
+from .test_modeling import _block
+
+
+@pytest.fixture
+def asm(tools, s, app):
+    """Product with three 10 mm cubes: A at 0, B overlapping A by 2 mm in x, C 5 mm away from B."""
+    call(tools, s, "catia_new_product")
+    prod = app.ActiveDocument.Product
+    prod.add_box("A.1", (10, 10, 10), (0, 0, 0))
+    prod.add_box("B.1", (10, 10, 10), (8, 0, 0))
+    prod.add_box("C.1", (10, 10, 10), (23, 0, 0))
+    return prod
+
+
+def test_interference_all_and_between_groups(tools, s, asm):
+    r = call(tools, s, "catia_check_interference")
+    assert r["counts"] == {"clash": 1, "contact": 0, "clearance": 0}
+    c = r["conflicts"][0]
+    assert {c["first"], c["second"]} == {"A.1", "B.1"} and c["value_mm"] == pytest.approx(-2)
+    r = call(tools, s, "catia_check_interference", group1=["B.1"], group2=["C.1"], clearance=6)
+    assert r["counts"]["clearance"] == 1 and r["conflicts"][0]["value_mm"] == pytest.approx(5)
+    assert asm.clashes.Count == 0 and asm.groups.Count == 0  # temporary objects removed
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_check_interference", group1=["A.1"])
+
+
+def test_measure_and_move_component(tools, s, asm):
+    r = call(tools, s, "catia_measure_components", instance1="B.1", instance2="C.1")
+    assert r["distance_mm"] == pytest.approx(5)
+    m = call(tools, s, "catia_measure_component", instance="A.1")
+    assert m["volume_mm3"] == pytest.approx(1000) and m["center_of_gravity"] == [5, 5, 5]
+
+    r = call(tools, s, "catia_move_component", instance="C.1", translation=[-5, 0, 0])
+    assert r["after"]["origin"] == [18, 0, 0]
+    assert call(tools, s, "catia_measure_components", instance1="B.1", instance2="C.1")["distance_mm"] == 0
+    assert call(tools, s, "catia_check_interference")["counts"]["contact"] == 1
+
+    # 90 deg about z through the component origin: x axis -> y axis, origin unchanged
+    r = call(tools, s, "catia_move_component", instance="A.1", rotation_axis="z", angle=90)
+    pos = r["after"]
+    assert pos["x_axis"] == pytest.approx([0, 1, 0], abs=1e-9) and pos["origin"] == pytest.approx([0, 0, 0])
+    # about a centre: origin (0,0,0) rotated 180 deg about z through (5,0,0) -> (10,0,0)
+    r = call(tools, s, "catia_move_component", instance="A.1", rotation_axis=[0, 0, 2], angle=180, center=[5, 0, 0])
+    assert r["after"]["origin"] == pytest.approx([10, 0, 0], abs=1e-9)
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_move_component", instance="A.1")
+
+
+def test_translate_and_rotate_body(tools, s, app):
+    _block(tools, s)
+    r = call(tools, s, "catia_translate_body", direction=[0, 0, 1], distance=15, name="Up15")
+    assert r["ok"] and r["name"] == "Up15" and r["volume_mm3"]["delta"] == 0
+    feat = app.ActiveDocument.Part.MainBody.Shapes.Item("Up15")
+    hs = feat.HybridShape
+    assert hs.VectorType == 0 and hs.DistanceValue == 15 and hs.Direction.Name.startswith("Direction")
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="O", geo_set="Ref")
+    call(tools, s, "catia_gsd_line_pt_dir", point="O", direction=[0, 0, 1], length=10, name="Zax", geo_set="Ref")
+    r = call(tools, s, "catia_rotate_body", axis="Zax", angle=30, body="PartBody")
+    assert r["ok"] and r["body"] == "PartBody"
+    rot = app.ActiveDocument.Part.MainBody.Shapes._items[-1].HybridShape
+    assert rot.RotationType == 0 and rot.AngleValue == 30 and rot.Axis.target.Name == "Zax"
+
+
+def test_measure_point(tools, s, app):
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_gsd_point", x=1, y=2, z=3, name="P")
+    assert call(tools, s, "catia_measure", target="P")["point"] == [1, 2, 3]
+
+
+def test_properties_part_and_component(tools, s, app, asm):
+    r = call(
+        tools,
+        s,
+        "catia_set_properties",
+        instance="B.1",
+        part_number="KBE-001",
+        revision="B",
+        source="bought",
+        user_properties={"Supplier": "ACME"},
+    )
+    assert r["changed"]["part_number"] == ["B", "KBE-001"] and r["changed"]["source"] == ["unknown", "bought"]
+    g = call(tools, s, "catia_get_properties", instance="B.1")
+    assert g["revision"] == "B" and g["user_properties"] == {"Supplier": "ACME"}
+    call(tools, s, "catia_set_properties", instance="B.1", user_properties={"Supplier": "Other"})
+    assert call(tools, s, "catia_get_properties", instance="B.1")["user_properties"] == {"Supplier": "Other"}
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_set_properties", instance="B.1")
+
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_set_properties", nomenclature="Bracket", description="KBE test")
+    g = call(tools, s, "catia_get_properties")
+    assert g["nomenclature"] == "Bracket" and g["description"] == "KBE test"
+
+
+def test_apply_material(tools, s, app, tmp_path):
+    _block(tools, s)
+    cat = tmp_path / "startup" / "materials" / "Catalog.CATMaterial"
+    cat.parent.mkdir(parents=True)
+    cat.write_text("x")
+    app.SystemService.env["CATStartupPath"] = str(tmp_path / "startup")
+    part_doc = app.ActiveDocument
+    r = call(tools, s, "catia_apply_material", material="Steel")
+    assert r["ok"] and part_doc.Part.material == "Steel"
+    assert app.ActiveDocument is part_doc and app.Documents.Count == 1  # catalog closed
+    call(tools, s, "catia_apply_material", material="PA66", family="Plastic", catalog=str(cat), body="PartBody")
+    assert part_doc.Part.MainBody.material == "PA66"
+    with pytest.raises(ValidationError_) as e:
+        call(tools, s, "catia_apply_material", material="Gold")
+    assert "Steel" in e.value.hint

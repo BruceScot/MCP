@@ -197,7 +197,7 @@ footer { color: var(--faint); font-size: 12px; text-align: center; }
     <div class="layer"><div class="ln">前端<small>Vue 3 · Element Plus · Monaco</small></div><div class="boxes">
       <div class="box"><b>需求工作台 / 提交需求</b><div class="sub">Requirements.vue · NewRequirement.vue</div></div>
       <div class="box"><b>任务详情</b><div class="sub">Task.vue：11 步流程、规格讨论（SpecChat）、代码版本对比、测试、追踪</div></div>
-      <div class="box"><b>设计助手</b><div class="sub">Assistant.vue：对话 + 工具调用（kb、catia）</div></div>
+      <div class="box"><b>设计助手</b><div class="sub">Assistant.vue：CATIA 操作台——按组选工具；查询 / 测量 / 干涉直接执行，移动、改属性等先确认；显示截图</div></div>
       <div class="box"><b>知识库 / 知识审核</b><div class="sub">Knowledge.vue · Review.vue</div></div>
       <div class="box"><b>工具库 / 执行节点 / 系统</b><div class="sub">Releases.vue · Nodes.vue · System.vue</div></div>
     </div></div>
@@ -364,7 +364,8 @@ feedback_factor  = 0.9 + 0.2 × (ok + 1)/(used + 2)        language_weight: 同�
       <div class="proc">代码输出：按语言的代码块提取；空结果重试</div></div>
     <div class="node"><h4>工具调用模拟 <span>llm/tools.py</span></h4>
       <div class="proc">把工具清单和回复协议写进 Prompt；平台解析、按 JSON Schema 校验参数、执行、回传结果</div>
-      <div class="proc">一次一个工具；纯文本回复视为最终答案；设计助手和规格讨论使用</div></div>
+      <div class="proc">一次一个工具；纯文本回复视为最终答案；设计助手和规格讨论使用</div>
+      <div class="proc">需确认的工具（ToolDef.confirm）不执行：循环停下，返回 pending，由页面确认后再运行</div></div>
     <div class="node"><h4>调用用途 <span>X-KBE-Purpose</span></h4>
       <div class="proc">%%PURPOSES%%</div>
       <div class="proc">Prompt 模板：<code>prompts/*.md</code>（可用 KBE_PROMPT_DIR 覆盖）；Fake 模型按用途返回固定回答，用于演示和测试</div></div>
@@ -376,7 +377,7 @@ feedback_factor  = 0.9 + 0.2 × (ok + 1)/(used + 2)        language_weight: 同�
   <p class="intro">Bridge 在设计师电脑上运行，主动连出到平台，把平台的 MCP JSON-RPC 请求转发给本机 catia-mcp（stdio）。除了 MCP，Bridge 还处理以下操作：</p>
   %%OPS%%
   <h3>catia-mcp 工具（%%NTOOLS%% 个）</h3>
-  <p class="sub">颜色表示权限级别：<span class="tool t-read">read</span> <span class="tool t-write">write</span> <span class="tool t-macro">macro</span> <span class="tool t-dangerous">dangerous</span>。工作流的测试准备只使用其中一部分；设计助手可以使用的级别由配置限制。</p>
+  <p class="sub">颜色表示权限级别：<span class="tool t-read">read</span> <span class="tool t-write">write</span> <span class="tool t-macro">macro</span> <span class="tool t-dangerous">dangerous</span>。工作流的测试准备只使用其中一部分。设计助手中 read 级别的工具直接执行，其他级别要设计师在页面上点“执行”确认；可用级别还受 Bridge 中 catia-mcp 的安全级别限制。</p>
   %%TOOLS%%
 </section>
 

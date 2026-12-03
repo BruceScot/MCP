@@ -9,7 +9,7 @@ the faces you constrain (or adding reference planes) keeps assemblies robust.
 from __future__ import annotations
 
 import math
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
 
@@ -158,3 +158,195 @@ def catia_add_constraint(
             result["ok"] = False
             result["warning"] = "Constraint is not satisfied (status != 0); check orientation and references."
     return result
+
+
+def _rotation(axis: list[float], angle_deg: float) -> list[list[float]]:
+    """Rotation matrix (right-hand rule) about a unit axis."""
+    x, y, z = _unit(axis, "rotation_axis")
+    a = math.radians(angle_deg)
+    c, s_, t = math.cos(a), math.sin(a), 1 - math.cos(a)
+    return [
+        [t * x * x + c, t * x * y - s_ * z, t * x * z + s_ * y],
+        [t * x * y + s_ * z, t * y * y + c, t * y * z - s_ * x],
+        [t * x * z - s_ * y, t * y * z + s_ * x, t * z * z + c],
+    ]
+
+
+def _apply(m: list[list[float]], v: list[float]) -> list[float]:
+    return [sum(m[i][j] * v[j] for j in range(3)) for i in range(3)]
+
+
+AXES = {"x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}
+Vec3 = Annotated[list[float], Field(min_length=3, max_length=3)]
+
+
+@tool("assembly", tier="write")
+def catia_move_component(
+    s: Session,
+    instance: Annotated[str, Field(description="Component instance name, e.g. 'Part2.1'.")],
+    translation: Annotated[Vec3, Field(description="[dx,dy,dz] mm in the product frame.")] = [0.0, 0.0, 0.0],  # noqa: B006
+    rotation_axis: Annotated[
+        Union[Literal["x", "y", "z"], Vec3], Field(description="Product axis 'x'|'y'|'z' or a [dx,dy,dz] vector.")
+    ] = "z",
+    angle: Annotated[float, Field(description="Rotation angle in degrees (right-hand rule); 0 = no rotation.")] = 0.0,
+    center: Annotated[
+        Optional[Vec3], Field(description="Point the rotation axis passes through. Default: the component origin.")
+    ] = None,
+) -> dict:
+    """Move a component relative to where it is: rotate about an axis, then translate.
+
+    Constraints, if any, win at the next update. Use catia_set_position for an absolute placement.
+    """
+    if not any(translation) and not angle:
+        raise ValidationError_("Nothing to do: give a translation and/or a non-zero angle.")
+    _, product = s.product_doc()
+    comp = _instance(product, instance)
+    pos = _position(s, comp)
+    if pos is None:
+        raise DocumentError(f"Cannot read the position of {instance!r}.")
+    axes = [pos["x_axis"], pos["y_axis"], pos["z_axis"]]
+    origin = pos["origin"]
+    if angle:
+        rot = _rotation(AXES[rotation_axis] if isinstance(rotation_axis, str) else rotation_axis, angle)
+        c = list(center) if center is not None else origin
+        axes = [_apply(rot, a) for a in axes]
+        origin = [
+            ci + di for ci, di in zip(c, _apply(rot, [o - ci for o, ci in zip(origin, c, strict=True)]), strict=True)
+        ]
+    origin = [o + d for o, d in zip(origin, translation, strict=True)]
+    comp.Position.SetComponents(axes[0] + axes[1] + axes[2] + origin)
+    return {"ok": True, "instance": instance, "before": pos, "after": _position(s, comp)}
+
+
+def _component_ref(product: Any, instance: str, element: str | None) -> Any:
+    _instance(product, instance)
+    return _ref(product, instance, element)
+
+
+@tool("measure", tier="read")
+def catia_measure_components(
+    s: Session,
+    instance1: Annotated[str, Field(description="First component instance, e.g. 'Part1.1'.")],
+    instance2: Annotated[str, Field(description="Second component instance.")],
+    element1: Annotated[
+        Optional[str], Field(description="Element inside instance1 (plane, point, published face). Default: whole.")
+    ] = None,
+    element2: Annotated[
+        Optional[str], Field(description="Element inside instance2. Default: the whole component.")
+    ] = None,
+) -> dict:
+    """Assembly: minimum distance (mm) between two components or elements of them; angle when both are planar/linear.
+
+    Distance 0 means touching or interfering: use catia_check_interference to tell which.
+    """
+    doc, product = s.product_doc()
+    r1 = _component_ref(product, instance1, element1)
+    r2 = _component_ref(product, instance2, element2)
+    m = s.spa(doc).GetMeasurable(r1)
+    out: dict[str, Any] = {"a": [instance1, element1], "b": [instance2, element2]}
+    out["distance_mm"] = round(float(m.GetMinimumDistance(r2)), 6)
+    if element1 and element2:
+        try:
+            out["angle_deg"] = round(float(m.GetAngleBetween(r2)), 6)
+        except Exception:  # noqa: BLE001 - no angle between these element types
+            pass
+    return out
+
+
+@tool("measure", tier="read")
+def catia_measure_component(
+    s: Session,
+    instance: Annotated[str, Field(description="Component instance name, e.g. 'Part1.1'.")],
+) -> dict:
+    """Assembly: volume, wet area, mass and centre of gravity of one component (product frame)."""
+    _, product = s.product_doc()
+    comp = _instance(product, instance)
+    an = comp.Analyze
+    out: dict[str, Any] = {"instance": instance, "position": _position(s, comp)}
+    for key, attr, scale in (
+        ("volume_mm3", "Volume", s.cfg.volume_scale),
+        ("area_mm2", "WetArea", s.cfg.area_scale),
+        ("mass_kg", "Mass", 1.0),
+    ):
+        v = safe_get(an, attr)
+        if v is not None:
+            out[key] = round(float(v) * scale, 6)
+    try:
+        out["center_of_gravity"] = [round(v, 4) for v in s.vbs_array(an, "GetGravityCenter", 3)]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+@tool("assembly", tier="read")
+def catia_check_interference(
+    s: Session,
+    group1: Annotated[
+        Optional[list[str]],
+        Field(description="Instances to check against group2. Default: every component against every other."),
+    ] = None,
+    group2: Annotated[Optional[list[str]], Field(description="Second group (needed with group1).")] = None,
+    clearance: Annotated[
+        float, Field(ge=0, description="Also report pairs closer than this (mm). 0 = clashes and contacts only.")
+    ] = 0.0,
+    max_conflicts: Annotated[int, Field(ge=1, le=1000)] = 200,
+) -> dict:
+    """Assembly clash analysis (DMU Space Analysis): clashes, contacts and clearance violations between components.
+
+    The temporary clash object is removed afterwards. Needs a DMU Space Analysis licence.
+    """
+    if bool(group1) != bool(group2):
+        raise ValidationError_("Give both group1 and group2, or neither (all components).")
+    _, product = s.product_doc()
+    clashes = product.GetTechnologicalObject("Clashes")
+    groups = product.GetTechnologicalObject("Groups") if group1 else None
+    made: list[Any] = []
+    clash = clashes.Add()
+    try:
+        if group1 and group2 and groups is not None:
+            for slot, names in (("Group1", group1), ("Group2", group2)):
+                g = groups.Add()
+                made.append(g)
+                for n in names:
+                    g.AddExplicit(_instance(product, n))
+                setattr(clash, slot, g)
+            clash.ComputationType = enums.CLASH_BETWEEN_TWO
+        else:
+            clash.ComputationType = enums.CLASH_BETWEEN_ALL
+        if clearance > 0:
+            clash.InterferenceType = enums.CLASH_CLEARANCE
+            clash.Clearance = clearance
+        else:
+            clash.InterferenceType = enums.CLASH_CONTACT
+        clash.Compute()
+        conflicts = list(iter_collection(clash.Conflicts))
+        items = []
+        for c in conflicts[:max_conflicts]:
+            items.append(
+                {
+                    "type": enums.CONFLICT_TYPES.get(int(safe_get(c, "Type", -1)), str(safe_get(c, "Type"))),
+                    "value_mm": round(float(safe_get(c, "Value", 0.0)), 4),
+                    "first": str(safe_get(safe_get(c, "FirstProduct"), "Name", "?")),
+                    "second": str(safe_get(safe_get(c, "SecondProduct"), "Name", "?")),
+                }
+            )
+    finally:
+        _remove_quietly(clashes, clash)
+        for g in made:
+            _remove_quietly(groups, g)
+    counts = {k: sum(1 for i in items if i["type"] == k) for k in ("clash", "contact", "clearance")}
+    return {
+        "ok": True,
+        "total": len(conflicts),
+        "counts": counts,
+        "conflicts": items,
+        "truncated": len(conflicts) > max_conflicts,
+        "note": "value_mm: penetration depth for clashes, minimum distance for clearance.",
+    }
+
+
+def _remove_quietly(coll: Any, obj: Any) -> None:
+    try:
+        coll.Remove(str(obj.Name))
+    except Exception:  # noqa: BLE001 - cleanup only
+        pass

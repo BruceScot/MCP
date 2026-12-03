@@ -71,8 +71,7 @@ def build_server(cfg: Config, apartment: Apartment | None = None) -> tuple[Any, 
     # Tools reach the config / apartment through the session; batch needs the cfg too.
     server = Server(name="catia-mcp", instructions=INSTRUCTIONS)
     for spec in exposed_specs(cfg):
-        server.add_tool(
-            _make_handler(spec, apartment),
+        kwargs: dict[str, Any] = dict(
             name=spec.name,
             description=spec.description,
             annotations=ToolAnnotations(
@@ -82,6 +81,12 @@ def build_server(cfg: Config, apartment: Apartment | None = None) -> tuple[Any, 
                 openWorldHint=False,
             ),
         )
+        # Clients (the KBE assistant) group tools by these; older SDKs without `meta` just omit them.
+        meta = {"catia-mcp/group": spec.group, "catia-mcp/tier": spec.tier}
+        try:
+            server.add_tool(_make_handler(spec, apartment), meta=meta, **kwargs)
+        except TypeError:
+            server.add_tool(_make_handler(spec, apartment), **kwargs)
     return server, apartment
 
 

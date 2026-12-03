@@ -414,6 +414,16 @@ class ShapeFactory:
         f.AddObjectToFillet = lambda x: f.edges.append(x)
         return self._add(f)
 
+    def AddNewTranslate2(self, dist):
+        f = Feature("Translate", self._body(), self.part)
+        f.HybridShape = HShape("HybridShapeTranslate", VectorType=None, Direction=None, DistanceValue=dist)
+        return self._add(f)
+
+    def AddNewRotate2(self, axis, angle):
+        f = Feature("Rotate", self._body(), self.part)
+        f.HybridShape = HShape("HybridShapeRotate", RotationType=None, Axis=axis, AngleValue=angle)
+        return self._add(f)
+
     def AddNewMirror(self, ref):
         body = self._body()
         return self._add(Feature("Mirror", body, self.part, volume_delta=body.volume()))
@@ -477,6 +487,7 @@ class Part:
         self.OriginElements = OriginElements()
         self.Parameters = Parameters(self)
         self.update_count = 0
+        self.material = None
         self.fail_update_when = None  # callable(part) -> bool
 
     def _work_body(self):
@@ -486,6 +497,10 @@ class Part:
             if isinstance(obj, Coll):
                 obj = obj.Parent
         return obj or self.MainBody
+
+    def GetItem(self, name):
+        assert name == "CATMatManagerVBExt"
+        return MatManager(self)
 
     def FindObjectByName(self, name):
         raise ComErr(E_FAIL, "not found")  # force the tree-walk fallback
@@ -590,6 +605,10 @@ class SPA:
 class SystemService:
     def __init__(self):
         self.executed = []
+        self.env = {}
+
+    def Environ(self, name):
+        return self.env.get(name, "")
 
     def ExecuteScript(self, library, lib_type, program, function, args):
         """Fake macro run: writes 'ran <program>' to args[0] if it looks like a log path."""
@@ -612,6 +631,15 @@ class SystemService:
             return tuple(args[0].xy)
         if "GetCOG" in code:
             return (0.0, 0.0, 0.0)
+        if "GetComponents" in code:
+            return tuple(args[0]._m)
+        if "GetGravityCenter" in code:
+            return tuple(args[0].cog)
+        if "GetPoint" in code:
+            xyz = getattr(args[0].ref.target, "xyz", None)
+            if xyz is None:
+                raise ComErr(E_FAIL, "not a point")
+            return tuple(xyz)
         raise ComErr(E_FAIL, "unsupported script")
 
 
@@ -625,8 +653,7 @@ class PartDocument:
         self.app = app
         self.Part = Part(self)
         self.Selection = Selection(self)
-        self.Product = Obj("Product")
-        self.Product.PartNumber = f"Part{n}"
+        self.Product = RefProduct(f"Part{n}")
 
     def GetWorkbench(self, name):
         assert name == "SPAWorkbench"
@@ -645,9 +672,20 @@ class Documents(Coll):
         self.app = app
 
     def Add(self, kind):
+        if kind == "Product":
+            doc = self._add(ProductDocument(self.app, len(self._items) + 1))
+            self.app.ActiveDocument = doc
+            return doc
         if kind != "Part":
-            raise ComErr(E_FAIL, f"fake supports Part only, not {kind}")
+            raise ComErr(E_FAIL, f"fake supports Part / Product only, not {kind}")
         doc = self._add(PartDocument(self.app, len(self._items) + 1))
+        self.app.ActiveDocument = doc
+        return doc
+
+    def Open(self, path):
+        if not str(path).lower().endswith(".catmaterial"):
+            raise ComErr(E_FAIL, "fake opens material catalogs only")
+        doc = self._add(MaterialDocument(self, path))
         self.app.ActiveDocument = doc
         return doc
 
@@ -686,3 +724,277 @@ def add_box_topology(body, w, h, d):
             edges.append(Reference(body, "edge", (x, y, d / 2), d))
     faces = [Reference(body, "face", (0, 0, 0)), Reference(body, "face", (0, 0, d))]
     body._topology = {"edge": edges, "face": faces}
+
+
+# ---------------------------------------------------------------- properties / material
+class UserProp:
+    def __init__(self, owner, name, value):
+        self.Name = f"Properties\\{name}"
+        self.Value = value
+
+    def ValueAsString(self):
+        return str(self.Value)
+
+
+class UserProps(Coll):
+    def CreateString(self, name, value):
+        return self._add(UserProp(self, name, value))
+
+
+class RefProduct:
+    _type_name = "Product"
+
+    def __init__(self, part_number):
+        self.Name = part_number
+        self.PartNumber = part_number
+        self.Revision = ""
+        self.Definition = ""
+        self.Nomenclature = ""
+        self.DescriptionRef = ""
+        self.Source = 0
+        self.UserRefProperties = UserProps(self)
+
+
+class Material(Obj):
+    def __init__(self, name):
+        super().__init__("Material")
+        self.Name = name
+
+
+class Family(Obj):
+    def __init__(self, name, materials):
+        super().__init__("Family")
+        self.Name = name
+        self.Materials = Coll(self)
+        for m in materials:
+            self.Materials._add(Material(m))
+
+
+class MaterialDocument:
+    _type_name = "MaterialDocument"
+
+    def __init__(self, docs, path):
+        self.Name = "Catalog.CATMaterial"
+        self.FullName = path
+        self.docs = docs
+        self.Families = Coll(self)
+        self.Families._add(Family("Metal", ["Steel", "Aluminium"]))
+        self.Families._add(Family("Plastic", ["PA66"]))
+
+    def Close(self):
+        self.docs._remove(self)
+
+
+class MatManager:
+    def __init__(self, part):
+        self.part = part
+
+    def ApplyMaterialOnPart(self, part, mat, link):
+        part.material = mat.Name
+
+    def ApplyMaterialOnBody(self, body, mat, link):
+        body.material = mat.Name
+
+
+# ---------------------------------------------------------------- assemblies
+class Position:
+    def __init__(self, comp):
+        self.comp = comp
+        self._m = [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0, 0, 0, 0]
+
+    def SetComponents(self, m):
+        self._m = [float(x) for x in m]
+
+
+class Analyze:
+    def __init__(self, comp):
+        self.comp = comp
+
+    @property
+    def Volume(self):
+        w, h, d = self.comp.size
+        return w * h * d / 1e9
+
+    @property
+    def WetArea(self):
+        w, h, d = self.comp.size
+        return 2 * (w * h + h * d + w * d) / 1e6
+
+    @property
+    def Mass(self):
+        return self.Volume * 7850
+
+    @property
+    def cog(self):
+        lo, hi = self.comp.box()
+        return [(a + b) / 2 for a, b in zip(lo, hi, strict=True)]
+
+
+class Component:
+    """A box-shaped part instance: size (w, h, d) from its local origin, positioned by Position."""
+
+    _type_name = "Product"
+
+    def __init__(self, product, name, size):
+        self.Name = name
+        self.Parent = product.Products
+        self.ReferenceProduct = RefProduct(name.split(".")[0])
+        self.PartNumber = self.ReferenceProduct.PartNumber
+        self.Position = Position(self)
+        self.Analyze = Analyze(self)
+        self.size = size
+
+    def box(self):
+        """Axis-aligned bounding box in the product frame (rotations are applied to the 8 corners)."""
+        m = self.Position._m
+        xa, ya, za, o = m[0:3], m[3:6], m[6:9], m[9:12]
+        w, h, d = self.size
+        pts = []
+        for a in (0, w):
+            for b in (0, h):
+                for c in (0, d):
+                    pts.append([o[i] + a * xa[i] + b * ya[i] + c * za[i] for i in range(3)])
+        lo = [min(p[i] for p in pts) for i in range(3)]
+        hi = [max(p[i] for p in pts) for i in range(3)]
+        return lo, hi
+
+
+def box_gap(a, b):
+    """Signed gap between two AABBs: > 0 apart, 0 touching, < 0 overlap depth (smallest axis)."""
+    (alo, ahi), (blo, bhi) = a, b
+    gaps = [max(blo[i] - ahi[i], alo[i] - bhi[i]) for i in range(3)]
+    if all(g < 0 for g in gaps):
+        return max(gaps)
+    return math.sqrt(sum(max(g, 0.0) ** 2 for g in gaps))
+
+
+class Products(Coll):
+    def AddNewComponent(self, kind, part_number):
+        n = sum(1 for c in self._items if c.Name.startswith(part_number + ".")) + 1
+        return self._add(Component(self.Parent, f"{part_number}.{n}", (10.0, 10.0, 10.0)))
+
+
+class Group(Obj):
+    def __init__(self):
+        super().__init__("Group")
+        self.members = []
+
+    def AddExplicit(self, comp):
+        self.members.append(comp)
+
+
+class Conflict:
+    def __init__(self, kind, value, a, b):
+        self.Type, self.Value, self.FirstProduct, self.SecondProduct = kind, value, a, b
+
+
+class Clash(Obj):
+    def __init__(self, product):
+        super().__init__("Interference")
+        self.product = product
+        self.ComputationType = 3
+        self.InterferenceType = 0
+        self.Clearance = 0.0
+        self.Group1 = self.Group2 = None
+        self.Conflicts = Coll(self)
+
+    def Compute(self):
+        comps = self.product.Products._items
+        if self.ComputationType == 1:
+            pairs = [(a, b) for a in self.Group1.members for b in self.Group2.members if a is not b]
+        else:
+            pairs = [(a, b) for i, a in enumerate(comps) for b in comps[i + 1 :]]
+        self.Conflicts = Coll(self)
+        for a, b in pairs:
+            g = box_gap(a.box(), b.box())
+            if g < -1e-9:
+                self.Conflicts._add(Conflict(0, g, a, b))
+            elif g <= 1e-9:
+                self.Conflicts._add(Conflict(1, 0.0, a, b))
+            elif self.InterferenceType == 1 and g < self.Clearance:
+                self.Conflicts._add(Conflict(2, g, a, b))
+
+
+class TechColl(Coll):
+    def __init__(self, parent, factory):
+        super().__init__(parent)
+        self.factory = factory
+
+    def Add(self):
+        return self._add(self.factory())
+
+    def Remove(self, key):
+        self._remove(self.Item(key))
+
+
+class ProductRef:
+    """Reference built from an assembly path: '<root>/<instance>/!<element>'."""
+
+    def __init__(self, comp, element):
+        self.comp, self.element = comp, element
+
+
+class Product:
+    _type_name = "Product"
+
+    def __init__(self, n):
+        self.Name = f"Product{n}"
+        self.PartNumber = self.Name
+        self.Revision = self.Definition = self.Nomenclature = self.DescriptionRef = ""
+        self.Source = 0
+        self.UserRefProperties = UserProps(self)
+        self.Products = Products(self)
+        self.clashes = TechColl(self, lambda: Clash(self))
+        self.groups = TechColl(self, Group)
+
+    def add_box(self, name, size, origin=(0.0, 0.0, 0.0)):
+        comp = self.Products._add(Component(self, name, size))
+        comp.Position._m[9:12] = list(origin)
+        return comp
+
+    def GetTechnologicalObject(self, name):
+        return {"Clashes": self.clashes, "Groups": self.groups}[name]
+
+    def CreateReferenceFromName(self, path):
+        inst = path.split("/")[1]
+        element = path.split("!", 1)[1]
+        comp = self.Products.Item(inst)
+        return ProductRef(comp, None if element.endswith(f"{inst}/") else element)
+
+
+class ProductMeasurable:
+    def __init__(self, ref):
+        self.ref = ref
+
+    def GetMinimumDistance(self, other):
+        return max(0.0, box_gap(self.ref.comp.box(), other.comp.box()))
+
+    def GetAngleBetween(self, other):
+        return 90.0
+
+
+class ProductSPA:
+    def GetMeasurable(self, ref):
+        return ProductMeasurable(ref)
+
+
+class ProductDocument:
+    _type_name = "ProductDocument"
+
+    def __init__(self, app, n):
+        self.Name = f"Product{n}.CATProduct"
+        self.FullName = self.Name
+        self.Saved = True
+        self.app = app
+        self.Product = Product(n)
+        self.Selection = Selection(self)
+
+    def GetWorkbench(self, name):
+        assert name == "SPAWorkbench"
+        return ProductSPA()
+
+    def Activate(self):
+        self.app.ActiveDocument = self
+
+    def Close(self):
+        self.app.Documents._remove(self)

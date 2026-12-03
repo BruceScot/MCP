@@ -50,6 +50,10 @@ def _measure_all(s: Session, m: Any) -> dict[str, Any]:
     cog = _try(lambda: s.vbs_array(m, "GetCOG", 3))
     if cog is not None:
         out["center_of_gravity"] = list(cog)
+    if not {"volume_mm3", "area_mm2", "length_mm"} & out.keys():  # a point: its coordinates
+        pt = _try(lambda: s.vbs_array(m, "GetPoint", 3))
+        if pt is not None:
+            out["point"] = list(pt)
     if "length_mm" in out:
         pts = _try(lambda: s.vbs_array(m, "GetPointsOnCurve", 9))
         if pts is not None:
@@ -67,7 +71,7 @@ def _measure_all(s: Session, m: Any) -> dict[str, Any]:
 
 @tool("measure", tier="read")
 def catia_measure(s: Session, target: Ref) -> dict:
-    """Measure one element: volume, area, length, radius, centre of gravity, end points, plane normal.
+    """Measure one element: volume, area, length, radius, centre of gravity, end points, plane normal, point xyz.
 
     Only the quantities that apply to the element are returned. Units: mm, mm2, mm3.
     """

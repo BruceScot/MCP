@@ -80,14 +80,14 @@ const toolText = (st: any) => `${TOOL[st.tool] ?? st.tool}${st.args?.query || st
       <div v-if="!msgs.length" class="muted empty">
         例如：验收标准能自动验证吗？ / 参数 Count 的默认值合理吗？ / 按企业规范几何集该怎么命名？
       </div>
-      <div v-for="(m, i) in msgs" :key="i" :class="['msg', m.role]">
+      <div v-for="(m, i) in msgs" :key="i" :class="['msg', `r-${m.role}`]">
         <div class="bubble">{{ m.content }}</div>
         <div v-if="m.steps?.length" class="steps">
           <span v-for="(st, j) in m.steps" :key="j" :class="['step', { bad: st.ok === false }]">{{ toolText(st) }}</span>
         </div>
         <div v-if="m.at" class="time">{{ fmtTime(m.at) }}</div>
       </div>
-      <div v-if="busy === 'chat'" class="msg assistant"><div class="bubble muted">正在思考…</div></div>
+      <div v-if="busy === 'chat'" class="msg r-assistant"><div class="bubble muted">正在思考…</div></div>
     </div>
     <template v-if="active">
       <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="输入问题或修改意见，Enter 发送，Shift+Enter 换行" :disabled="!!busy" @keydown="onKey" />
@@ -107,11 +107,11 @@ const toolText = (st: any) => `${TOOL[st.tool] ?? st.tool}${st.args?.query || st
 .msgs { max-height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px 8px; }
 .empty { font-size: 13px; line-height: 1.6; }
 .msg { display: flex; flex-direction: column; max-width: 92%; }
-.msg.user { align-self: flex-end; align-items: flex-end; }
-.msg.assistant { align-self: flex-start; }
+.msg.r-user { align-self: flex-end; align-items: flex-end; }
+.msg.r-assistant { align-self: flex-start; }
 .bubble { white-space: pre-wrap; word-break: break-word; padding: 8px 12px; border-radius: 14px; font-size: 13.5px; line-height: 1.55; }
-.user .bubble { background: var(--kbe-accent); color: #fff; border-bottom-right-radius: 4px; }
-.assistant .bubble { background: var(--kbe-fill-2); border-bottom-left-radius: 4px; }
+.r-user .bubble { background: var(--kbe-accent); color: #fff; border-bottom-right-radius: 4px; }
+.r-assistant .bubble { background: var(--kbe-fill-2); border-bottom-left-radius: 4px; }
 .steps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .step { font-size: 11.5px; color: var(--kbe-text-2); background: var(--kbe-fill-2); border-radius: 980px; padding: 1px 8px; }
 .step.bad { color: var(--kbe-red); }

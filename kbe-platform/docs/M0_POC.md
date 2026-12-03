@@ -22,6 +22,21 @@
 - [ ] `catia_gsd_split` / `catia_gsd_trim`：方向参数 1 / -1 对应保留哪一侧（在一个简单例子上确认后写进工具说明）。
 - [ ] `catia_gsd_symmetry` / `catia_gsd_translate` / `catia_gsd_rotate`：`AddNewSymmetry`、`AddNewTranslate(元素, 方向, 距离)`、`AddNewRotate(元素, 轴, 角度)` 的签名。
 
+## 1.2 干涉、测量、移动 / 转动、属性（只在模拟器上验证过）
+
+接口签名和枚举值是按 V5 Automation 文档和录制宏的写法写的，需要在 R34 上逐个确认。出错时改 `catia-mcp/src/catia_mcp/tools/assembly.py`、`part_design.py`、`properties.py` 或 `core/enums.py`。
+
+- [ ] `catia_check_interference`：`Product.GetTechnologicalObject("Clashes").Add()`、`Compute()`、`Conflicts`（`Type` / `Value` / `FirstProduct` / `SecondProduct`）。需要 DMU Space Analysis 许可证，没有许可证时报什么错。
+- [ ] 干涉枚举值：`ComputationType`（`enums.CLASH_BETWEEN_ALL = 3`、`CLASH_BETWEEN_TWO = 1`）、`InterferenceType`（接触 0 / 间隙 1）、冲突类型（干涉 0 / 接触 1 / 间隙 2）。在一个已知干涉的装配上对照 CATIA 界面的结果确认。
+- [ ] 干涉的 `Value` 在干涉时是负的穿透深度还是正值；`Group1` / `Group2` 用 `GetTechnologicalObject("Groups").Add()` 和 `AddExplicit(部件)` 是否可行；`Clashes.Remove(名称)` 能否删除临时对象。
+- [ ] `catia_measure_components`：在装配文档上 `GetWorkbench("SPAWorkbench").GetMeasurable(引用)`，引用用 `CreateReferenceFromName("Product1/Part1.1/!Product1/Part1.1/")`（整个部件）时 `GetMinimumDistance` 是否可用。
+- [ ] `catia_measure_component`：`Product.Analyze` 的 `Volume`、`WetArea`、`Mass`、`GetGravityCenter` 的单位（与 `CATIA_MCP_VOLUME_SCALE` 是否一致）。
+- [ ] `catia_move_component`：用 `Position.GetComponents` / `SetComponents` 做相对移动和绕轴转动，结果与 CATIA 罗盘移动一致；有约束时更新后是否被约束拉回。
+- [ ] `catia_translate_body` / `catia_rotate_body`：`ShapeFactory.AddNewTranslate2(0)` 后设置 `HybridShape.VectorType = 0`、`Direction`、`DistanceValue`；`AddNewRotate2(轴, 0)` 后设置 `RotationType = 0`、`Axis`、`AngleValue`。CATIA 会不会弹出“保留变换规格”的对话框而阻塞调用。
+- [ ] `catia_measure` 测点：`Measurable.GetPoint` 返回坐标。
+- [ ] `catia_get_properties` / `catia_set_properties`：`PartNumber`、`Revision`、`Definition`、`Nomenclature`、`DescriptionRef`、`Source`（0 未知 / 1 自制 / 2 外购）；`UserRefProperties.CreateString`；装配中部件的属性要设在 `ReferenceProduct` 上。
+- [ ] `catia_apply_material`：`SystemService.Environ("CATStartupPath")` 下的 `materials\Catalog.CATMaterial`；`Documents.Open` 材料库后 `Families` / `Materials`；`Part.GetItem("CATMatManagerVBExt").ApplyMaterialOnPart(零件, 材料, 0)` 和 `ApplyMaterialOnBody`；关闭材料库后材料是否仍在。
+
 ## 2. 宏执行（最关键）
 
 在 `CATIA_MCP_WORKDIR` 中放一个最小的宏 `t.CATScript`：

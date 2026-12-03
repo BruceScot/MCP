@@ -17,6 +17,7 @@ ALL_TOOLSETS = (
     "assembly",
     "measure",
     "parameters",
+    "properties",
     "export",
     "view",
     "drawing",

@@ -21,7 +21,7 @@ for f in sorted(glob.glob(f"{R}/catia-mcp/src/catia_mcp/tools/*.py")):
     for m in re.finditer(r'@tool\("(\w+)", tier="(\w+)"[^)]*\)\s*\n(?:@[^\n]*\n)*def (catia_\w+)', s):
         tools.setdefault(m.group(1), []).append((m.group(3), m.group(2)))
 ntools = sum(len(v) for v in tools.values())
-TOOLGROUP = {"session": "会话与诊断", "documents": "文档", "part": "零件设计", "sketch": "草图", "gsd": "线框与曲面", "parameters": "参数与公式",
+TOOLGROUP = {"session": "会话与诊断", "documents": "文档", "part": "零件设计", "sketch": "草图", "gsd": "线框与曲面", "parameters": "参数与公式", "properties": "属性与材料",
              "measure": "测量", "assembly": "装配", "drawing": "工程图", "export": "导出", "view": "视图", "batch": "批处理", "script": "宏与程序"}
 
 def chips(items, cls="chip"):
@@ -115,7 +115,7 @@ stagerag = table(["阶段", "检索内容", "查询"], [
     ["generate", "api（方案中列出的成员精确查询）· case · code；函数库和编码约定直接注入", "方案步骤"],
     ["repair", "errorfix · api · case，按失败类型组织查询（static / compile / runtime / assertion / review）", code("repair_queries(failure, spec_q)")],
     ["规格讨论", "rule · case · doc 预先检索；对话中 kb_search / kb_api 工具（模拟工具调用）", "当前规格 + 设计师的问题"],
-    ["设计助手", "kb_search 工具（模拟工具调用）", "用户对话"],
+    ["设计助手", "kb_search / kb_api 工具；CATIA 只读工具直接执行，修改模型的工具先确认", "用户对话"],
 ])
 
 evaltbl = table(["配置（134 条用例：api 100 · lib 16 · rule 10 · lang 8）", "R@1", "R@3", "R@5", "MRR", "API R@5", "语言 R@1"], [
@@ -181,7 +181,7 @@ API = [
     ("工具库", "/api/releases", "GET 列表 · /{id}/files/{name} 下载"),
     ("节点", "/api/nodes · /api/bridge-tokens", "节点列表、工具清单；令牌创建 / 列表 / 吊销"),
     ("系统", "/api", "health · me · system · system/settings（GET / PUT / DELETE）· system/llm-test · system/external-mcp"),
-    ("设计助手", "/api/assistant/chat", "多轮对话，模拟工具调用（kb_search、catia 工具等）"),
+    ("设计助手", "/api/assistant", "GET tools 分组工具和预设 · POST status CATIA 状态 · POST chat 多轮对话（修改模型的工具返回 pending，带 confirmed 再次调用才执行）"),
     ("WebSocket", "/ws/bridge", "Bridge 连接（令牌）；任务进度由前端轮询"),
 ]
 api_html = table(["分组", "路径", "接口"], [[E(a), code(b), E(c)] for a, b, c in API])

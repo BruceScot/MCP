@@ -39,6 +39,7 @@ class ToolDef:
     description: str
     parameters: dict[str, Any]
     handler: Handler
+    confirm: bool = False  # changes the model: stop and ask the user before running it
 
     def openai(self) -> dict[str, Any]:
         return {
@@ -67,6 +68,7 @@ class AgentResult:
     answer: str
     steps: list[dict[str, Any]] = field(default_factory=list)
     stopped: bool = False  # hit max_steps
+    pending: dict[str, Any] | None = None  # {"tool", "args"}: a confirm-tool call waiting for the user
 
 
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
@@ -106,13 +108,23 @@ def _result_text(result: Any, limit: int = 8000) -> str:
     return text if len(text) <= limit else text[:limit] + "...(已截断)"
 
 
-async def _run_tool(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> tuple[bool, Any]:
+def _check_call(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> str | None:
     tool = tools.get(name)
     if tool is None:
-        return False, {"error": f"没有工具 {name}，可用工具：{', '.join(tools)}"}
+        return f"没有工具 {name}，可用工具：{', '.join(tools)}"
     problems = validate_args(tool.parameters, args)
-    if problems:
-        return False, {"error": "参数不合法：" + "；".join(problems)}
+    return "参数不合法：" + "；".join(problems) if problems else None
+
+
+def _needs_confirm(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> bool:
+    return name in tools and tools[name].confirm and _check_call(tools, name, args) is None
+
+
+async def _run_tool(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> tuple[bool, Any]:
+    problem = _check_call(tools, name, args)
+    if problem:
+        return False, {"error": problem}
+    tool = tools[name]
     try:
         return True, await tool.handler(args)
     except Exception as exc:  # noqa: BLE001 - the model needs to see the error
@@ -129,7 +141,10 @@ async def run_agent(
     max_steps: int | None = None,
     native: bool | None = None,
 ) -> AgentResult:
-    """Loop: model -> tool call -> result -> model ... until a final answer or max_steps."""
+    """Loop: model -> tool call -> result -> model ... until a final answer or max_steps.
+
+    A valid call of a ``confirm`` tool is not run: the loop stops and returns it as ``pending``
+    (with whatever text the model wrote alongside), so the caller can ask the user first."""
     native = llm.profile.native_tools if native is None else native
     max_steps = max_steps or llm.profile.assistant_max_steps
     by_name = {t.name: t for t in tools}
@@ -156,6 +171,9 @@ async def run_agent(
                     args = json.loads(fn.get("arguments") or "{}")
                 except json.JSONDecodeError:
                     args = {}
+                if _needs_confirm(by_name, fn.get("name", ""), args):
+                    pending = {"tool": fn["name"], "args": args}
+                    return AgentResult(msg.get("content") or "", steps, pending=pending)
                 ok, result = await _run_tool(by_name, fn.get("name", ""), args)
                 text = await record(fn.get("name", ""), args, ok, result)
                 msgs.append({"role": "tool", "tool_call_id": call.get("id", fn.get("name", "")), "content": text})
@@ -194,7 +212,10 @@ async def run_agent(
             return AgentResult(str(data.get("answer", "")), steps)
         name = str(data.get("tool", ""))
         args = data.get("arguments") or {}
-        ok, result = await _run_tool(by_name, name, args if isinstance(args, dict) else {})
-        text = await record(name, args if isinstance(args, dict) else {}, ok, result)
+        args = args if isinstance(args, dict) else {}
+        if _needs_confirm(by_name, name, args):
+            return AgentResult(str(data.get("reason", "")), steps, pending={"tool": name, "args": args})
+        ok, result = await _run_tool(by_name, name, args)
+        text = await record(name, args, ok, result)
         msgs.append({"role": "user", "content": f"【工具结果】{name}（{'成功' if ok else '失败'}）：\n{text}"})
     return AgentResult("（已达到工具调用次数上限）", steps, stopped=True)

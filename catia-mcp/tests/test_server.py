@@ -40,7 +40,7 @@ def test_config_from_env(monkeypatch):
     monkeypatch.setenv("CATIA_MCP_TOOLSETS", "nope")
     with pytest.raises(ValueError):
         Config.from_env()
-    assert len(ALL_TOOLSETS) == 13
+    assert len(ALL_TOOLSETS) == 14
 
 
 def test_batch_validation_reports_every_bad_step(tools):
@@ -65,6 +65,10 @@ def test_mcp_schema_and_end_to_end_call(s):
         schema = getattr(listed["catia_pad"], "input_schema", None) or listed["catia_pad"].inputSchema
         assert "s" not in schema["properties"]
         assert set(schema["required"]) == {"sketch", "length"}
+        meta = getattr(listed["catia_pad"], "meta", None) or getattr(listed["catia_pad"], "_meta", None)
+        assert meta == {"catia-mcp/group": "part", "catia-mcp/tier": "write"}
+        dumped = listed["catia_measure"].model_dump(by_alias=True, exclude_none=True)
+        assert dumped["_meta"]["catia-mcp/tier"] == "read" and dumped["annotations"]["readOnlyHint"] is True
         result = asyncio.run(srv.call_tool("catia_status", {}))
         text = str(result)
         assert "V5R34" in text and "V5-6R2024" in text

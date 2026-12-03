@@ -156,8 +156,15 @@ def _code_answer(user: str, repair: bool) -> str:
 
 def _assistant(body: dict[str, Any]) -> dict[str, Any]:
     msgs = body.get("messages", [])
+    last_text = str(msgs[-1].get("content") or "") if msgs else ""
+    move = {"instance": "Part1.1", "translation": [10, 0, 0]}  # "移动": a model change that needs confirmation
     if body.get("tools"):  # native function calling
         tool_names = {t["function"]["name"] for t in body["tools"]}
+        if last_text.startswith("【用户已确认执行】"):
+            return {"content": "已按计划执行。"}
+        if "移动" in last_text and "catia_move_component" in tool_names:
+            call = {"name": "catia_move_component", "arguments": json.dumps(move)}
+            return {"content": "把 Part1.1 沿 X 移动 10 mm。", "tool_calls": [{"id": "c1", "type": "function", "function": call}]}
         if msgs and msgs[-1]["role"] == "tool":
             return {"content": f"已查询，结果：{msgs[-1]['content'][:300]}"}
         if "catia_status" in tool_names:
@@ -168,7 +175,12 @@ def _assistant(body: dict[str, Any]) -> dict[str, Any]:
         return {"content": "当前没有连接 CATIA。"}
     # emulated protocol: tools are listed in the system prompt, replies are JSON actions
     system = msgs[0]["content"] if msgs and msgs[0]["role"] == "system" else ""
-    last = msgs[-1]["content"] if msgs else ""
+    last = last_text
+    if last.startswith("【用户已确认执行】") and "- catia_screenshot：" in system:
+        return {"content": '{"action": "call", "tool": "catia_screenshot", "arguments": {}}'}
+    if "移动" in last and "- catia_move_component：" in system:
+        call = {"action": "call", "tool": "catia_move_component", "arguments": move, "reason": "把 Part1.1 沿 X 移动 10 mm"}
+        return {"content": json.dumps(call, ensure_ascii=False)}
     if last.startswith("【工具结果】"):
         return {
             "content": "```json\n"

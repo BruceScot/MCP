@@ -108,9 +108,22 @@ class McpClient:
             if not cursor:
                 return tools
 
-    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None, timeout: float = 600.0) -> Any:
-        """Returns the structured result (structuredContent, or JSON parsed from text content)."""
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        timeout: float = 600.0,
+        images: list[dict[str, str]] | None = None,
+    ) -> Any:
+        """Returns the structured result (structuredContent, or JSON parsed from text content).
+        Image contents (screenshots) are appended to ``images`` as {mimeType, data} when a list is given."""
         res = await self.request("tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout)
+        if images is not None:
+            images += [
+                {"mimeType": c.get("mimeType", "image/png"), "data": c.get("data", "")}
+                for c in res.get("content", [])
+                if c.get("type") == "image"
+            ]
         payload = decode_tool_result(res)
         if res.get("isError"):
             raise ToolCallError(payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False))
