@@ -264,6 +264,16 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
     if purpose == "assistant":
         return _assistant(body)
+    if purpose == "requirement_draft":
+        moved = "catia_move_component" in user
+        draft = {
+            "title": "按偏移量移动部件" if moved else "批量创建坐标点",
+            "description": "前提：打开装配。\n输入：部件名（默认 Part1.1）、X 偏移（默认 10 mm）。\n步骤：沿 X 移动部件。\n"
+            "完成标准：部件位置的 X 坐标增加了偏移量。",
+            "language": "catscript",
+            "notes": "偏移方向按对话推断为 X，请确认。",
+        }
+        return {"content": json.dumps(draft, ensure_ascii=False)}
     if purpose == "task_chat":  # discussion of a stopped task, and its conclusion
         if "## 讨论" in user:
             return {"content": "- 点的名称统一用 KBE_P1、KBE_P2\n- 坐标按 mm 输出，测试时用 catia_measure 读取点坐标"}

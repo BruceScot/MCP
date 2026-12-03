@@ -5,6 +5,7 @@
 import PageHeader from "../components/PageHeader.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
+import { useRouter } from "vue-router";
 import { api, post } from "../api";
 
 type Step = { tool: string; args?: any; ok?: boolean; result?: string; confirmed?: boolean };
@@ -14,6 +15,24 @@ type ToolInfo = { name: string; title: string; description: string; group: strin
 type Group = { group: string; label: string; tools: ToolInfo[] };
 
 const msgs = ref<Msg[]>([]);
+const router = useRouter();
+const drafting = ref(false);
+
+// What the designer did here by hand becomes a KBE tool requirement (prefilled on the "submit requirement" page).
+async function toRequirement() {
+  drafting.value = true;
+  try {
+    const draft = await post("/api/assistant/to-requirement", {
+      messages: msgs.value.filter((m) => m.content).map((m) => ({ role: m.role, content: m.content })),
+      steps: msgs.value.flatMap((m) => (m.steps ?? []).map((s) => ({ tool: s.tool, args: s.args ?? {}, ok: s.ok ?? null }))),
+    });
+    router.push({ path: "/new", state: { draft: JSON.parse(JSON.stringify(draft)) } });
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    drafting.value = false;
+  }
+}
 const input = ref("");
 const busy = ref(false);
 const mode = ref("");
@@ -180,6 +199,7 @@ const EXAMPLES = [
       <el-tag v-if="mode" type="info">工具调用：{{ mode === "native" ? "原生" : "平台模拟" }}</el-tag>
       <el-button @click="refreshStatus">刷新状态</el-button>
       <el-button :disabled="!msgs.length" @click="msgs = []">清空对话</el-button>
+      <el-button type="primary" :disabled="!msgs.some((m) => m.role === 'user') || busy" :loading="drafting" title="把这段对话中的操作整理成 KBE 工具需求，确认后提交给平台生成代码" @click="toRequirement">生成 KBE 工具</el-button>
     </PageHeader>
 
     <div class="layout">

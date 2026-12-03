@@ -80,3 +80,28 @@ async def test_hidden_tools_are_found_and_callable():
     assert result.answer == "done" and [s["tool"] for s in result.steps] == [FIND_TOOL, "catia_measure"]
     assert all(s["ok"] for s in result.steps)
     assert "- catia_measure：" not in prompts[0]  # not listed, still callable
+
+
+def test_assistant_conversation_becomes_a_requirement_draft(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from kbe_platform.config import Settings
+    from kbe_platform.main import create_app
+
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path / "d", llm_provider="fake")
+    with TestClient(create_app(settings, start_engine=False)) as c:
+        body = {
+            "messages": [
+                {"role": "user", "content": "把 Part1.1 沿 X 移动 10"},
+                {"role": "assistant", "content": "已移动"},
+            ],
+            "steps": [{"tool": "catia_move_component", "args": {"name": "Part1.1", "dx": 10}, "ok": True}],
+        }
+        r = c.post("/api/assistant/to-requirement", json=body)
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["title"] == "按偏移量移动部件" and d["language"] == "catscript" and "完成标准" in d["description"]
+        calls = c.app.state.svc.llm._transport.calls
+        prompt = next(b for p, b in calls if p == "requirement_draft")["messages"][0]["content"]
+        assert "catia_move_component" in prompt and "Part1.1 沿 X 移动 10" in prompt
+        assert c.post("/api/assistant/to-requirement", json={"messages": []}).status_code == 422

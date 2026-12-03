@@ -58,6 +58,7 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "capability_check": ("能力判断：现有 catia-mcp 工具能否满足某项需要", "reasoning"),
     "assistant": ("设计助手：对话操作 CATIA", "reasoning"),
     "task_chat": ("任务中断后与设计师讨论", "reasoning"),
+    "requirement_draft": ("把设计助手中的操作整理成 KBE 工具需求", "reasoning"),
     "expand": ("检索词扩展：中文需求 → 中英文检索词和 API 名", "general"),
     "enrich": ("知识库离线增强：为资料生成摘要、问题和关键词（批量）", "general"),
     "rerank": ("检索结果重排（选择“大模型重排”时）", "general"),

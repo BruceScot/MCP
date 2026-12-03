@@ -143,6 +143,39 @@ def _request_tool(s: AsyncSession, user: User, svc: Services, catalog: ToolCatal
     )
 
 
+class DraftStep(BaseModel):
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    ok: bool | None = None
+
+
+class DraftIn(BaseModel):
+    messages: list[ChatMessage] = Field(min_length=1)
+    steps: list[DraftStep] = Field(default_factory=list)  # the CATIA calls made in the conversation
+
+
+class RequirementDraft(BaseModel):
+    title: str = Field(description="工具做什么，一句话")
+    description: str = Field(description="需求描述：前提、输入（含默认值）、步骤、输出与完成标准")
+    language: Literal["catscript", "vba", "csharp", "vbnet"] = "catscript"
+    notes: str = Field("", description="需要设计师确认的推断")
+
+
+@router.post("/to-requirement")
+async def to_requirement(body: DraftIn, svc: Services = Depends(get_svc), _: User = Depends(current_user)):
+    """Turn what the designer did by hand in the assistant into a KBE tool requirement (a draft to edit and submit)."""
+    conversation = "\n\n".join(f"【{'设计师' if m.role == 'user' else '助手'}】{m.content}" for m in body.messages[-30:])
+    steps = "\n".join(
+        f"{i}. {st.tool} {json.dumps(st.args, ensure_ascii=False)}{'（失败）' if st.ok is False else ''}"
+        for i, st in enumerate(body.steps[-60:], 1)
+    )
+    user = prompts.render("requirement_draft", conversation=conversation[-12000:], steps=steps or "（没有执行 CATIA 操作）")
+    draft = await svc.llm.structured(
+        [{"role": "user", "content": user}], RequirementDraft, purpose="requirement_draft", tracer=svc.tracer(None, "assistant")
+    )
+    return draft.model_dump()
+
+
 def _ready(conn: NodeConnection | None) -> bool:
     return bool(conn and conn.mcp.ready.is_set())
 
