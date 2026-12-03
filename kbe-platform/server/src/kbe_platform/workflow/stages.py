@@ -461,8 +461,15 @@ async def stage_repair(ctx: StageContext) -> Transition:
         errorfix=errorfix,
         **ctx.lang_values(),
     )
-    code, text = await ctx.svc.llm.code(
-        [ctx.system(), {"role": "user", "content": user}], purpose="repair", tracer=ctx.trace, fences=ctx.lang.fences
+    llm = ctx.svc.llm
+    mf = llm.models_file
+    # models.toml: once the reasoning model has failed a few rounds, the stronger (more expensive) model repairs
+    role = "premium" if mf and llm.has_role("premium") and ctx.task.repair_round > mf.escalation.repair_after_rounds else None
+    if role:
+        info = {"role": role, "round": ctx.task.repair_round}
+        await ctx.trace({"kind": "info", "name": "escalation", "ok": True, "output": info})
+    code, text = await llm.code(
+        [ctx.system(), {"role": "user", "content": user}], purpose="repair", tracer=ctx.trace, fences=ctx.lang.fences, role=role
     )
     if code.strip() == cv.code.strip():
         return await stop_with(
@@ -760,7 +767,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
     summary = (
         (log.errors[0] if log.errors else macro.get("error"))
         if runtime_error
-        else "；".join(f"{r['assertion']['type']}: {r['detail']}" for r in failed)
+        else "；".join(_failed_text(r, ctx.spec.get("acceptance") or []) for r in failed)
     )
     if "Unknown macro function" in str(summary):
         summary = f"{summary}（CATIA 这个报错通常表示脚本编译失败：先检查语法，例如 Next 后不能带循环变量、语句必须在 Sub 内）"
@@ -774,6 +781,13 @@ async def stage_execute(ctx: StageContext) -> Transition:
         },
         repaired=cv.source == "repair",
     )
+
+
+def _failed_text(result: dict, acceptance: list[str]) -> str:
+    """A failed assertion with the acceptance criteria it checks, so repair knows what the user wanted."""
+    a = result["assertion"]
+    crit = "；".join(f"验收标准 {n}：{acceptance[n - 1]}" for n in a.get("criteria") or [] if 0 < n <= len(acceptance))
+    return f"{a['type']}: {result['detail']}" + (f"（{crit}）" if crit else "")
 
 
 async def _restart_mcp(ctx: StageContext, conn: NodeConnection) -> None:

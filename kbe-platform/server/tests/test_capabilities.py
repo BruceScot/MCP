@@ -210,3 +210,12 @@ async def test_tool_value_assertion():
     missing = await v.check(Assertion(type="tool_value", tool="catia_explode"))
     assert missing["error"] and missing["missing_tool"] == "catia_explode"
     assert dig({"a": [{"b": 3}]}, "a.0.b") == 3 and dig({"a": []}, "a.0") is None
+
+
+def test_failed_assertions_name_the_acceptance_criteria():
+    from kbe_platform.workflow.stages import _failed_text
+
+    r = {"assertion": {"type": "tool_value", "criteria": [2, 9]}, "detail": "point.0 = 0，期望 10"}
+    text = _failed_text(r, ["宏运行无错误", "点 P1 的 X 坐标为 10"])
+    assert text == "tool_value: point.0 = 0，期望 10（验收标准 2：点 P1 的 X 坐标为 10）"
+    assert _failed_text({"assertion": {"type": "macro_ok"}, "detail": "x"}, []) == "macro_ok: x"

@@ -46,6 +46,7 @@ async function save() {
   try {
     const body: any = { ...form };
     if (!body.llm_api_key) delete body.llm_api_key;
+    if (cfg.value.models_file) for (const k of Object.keys(body)) if (k.startsWith("llm_")) delete body[k];
     fill(await api("/api/system/settings", { method: "PUT", body: JSON.stringify(body) }));
     ElMessage.success("设置已保存，立即生效");
     info.value = await api("/api/system");
@@ -60,6 +61,29 @@ async function reset() {
   try {
     fill(await api("/api/system/settings", { method: "DELETE" }));
     ElMessage.success("已恢复配置文件（kbe-local.toml / 环境变量）中的设置");
+    info.value = await api("/api/system");
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  }
+}
+
+const ROLE_NAMES: Record<string, string> = {
+  reasoning: "推理模型",
+  general: "普通模型",
+  vision: "视觉模型",
+  premium: "高端模型",
+};
+const PURPOSE_NAMES: Record<string, string> = {
+  expand: "检索词扩展",
+  enrich: "知识库离线增强",
+  rerank: "检索结果重排",
+  vision: "截图理解",
+};
+
+async function reloadModels() {
+  try {
+    fill(await post("/api/system/models/reload"));
+    ElMessage.success("已重新读取模型配置");
     info.value = await api("/api/system");
   } catch (e: any) {
     ElMessage.error(e.message);
@@ -89,6 +113,39 @@ async function testLlm() {
     </template>
     <el-form label-width="150px" style="max-width: 760px">
       <el-divider content-position="left">大模型</el-divider>
+      <template v-if="cfg.models_file">
+        <el-form-item label="模型配置文件">
+          <code style="word-break: break-all">{{ cfg.models_file.path }}</code>
+          <div class="muted">大模型按角色在该文件中配置（含 API Key）；修改后点“重新加载模型配置”，无需重启</div>
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-table :data="Object.entries(cfg.models_file.roles)" size="small" style="width: 100%">
+            <el-table-column label="角色" width="110">
+              <template #default="{ row }">{{ ROLE_NAMES[row[0]] ?? row[0] }}</template>
+            </el-table-column>
+            <el-table-column label="模型" min-width="140">
+              <template #default="{ row }">{{ row[1].model }}</template>
+            </el-table-column>
+            <el-table-column label="接口" min-width="160">
+              <template #default="{ row }"><span class="muted">{{ row[1].base_url }}</span></template>
+            </el-table-column>
+            <el-table-column label="Key" width="80">
+              <template #default="{ row }">
+                <el-tag :type="row[1].api_key_set ? 'success' : 'warning'" size="small">{{ row[1].api_key_set ? "已设置" : "未设置" }}</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-form-item>
+        <el-form-item label="分工">
+          <div class="muted">
+            需求理解、计划、代码生成与修复、测试设计、设计助手：{{ ROLE_NAMES.reasoning }}；
+            <span v-for="(role, p) in cfg.models_file.routes" :key="p">{{ PURPOSE_NAMES[p] ?? p }}：{{ ROLE_NAMES[role] ?? role }}；</span>
+            <span v-if="cfg.models_file.repair_escalation">{{ cfg.models_file.repair_escalation }}；</span>
+            向量模型：{{ cfg.models_file.embedding ?? "未配置" }}；重排模型：{{ cfg.models_file.rerank ?? "未配置" }}
+          </div>
+        </el-form-item>
+      </template>
+      <template v-else>
       <el-form-item label="接口地址">
         <el-input v-model="form.llm_base_url" placeholder="https://api.example.com/v1" />
       </el-form-item>
@@ -113,6 +170,10 @@ async function testLlm() {
           推理模型的思考也计入该上限；当前生效值 {{ cfg.llm.effective_max_output_tokens }}，留空使用档案默认
         </span>
       </el-form-item>
+      <div class="muted" style="margin: -6px 0 12px 150px">
+        需要按用途使用多个模型（推理 / 普通 / 视觉 / Embedding）时，复制仓库根目录的 models.example.toml 为 models.toml 并填写。
+      </div>
+      </template>
 
       <el-divider content-position="left">工作流</el-divider>
       <el-form-item label="最多自动修复轮数">
@@ -152,14 +213,20 @@ async function testLlm() {
       <el-form-item>
         <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
         <el-button :loading="testing" @click="testLlm">测试大模型连接</el-button>
+        <el-button v-if="cfg.models_file" @click="reloadModels">重新加载模型配置</el-button>
         <el-button @click="reset">恢复配置文件默认值</el-button>
       </el-form-item>
       <el-form-item v-if="testResult">
-        <el-alert
-          :type="testResult.ok ? 'success' : 'error'"
-          :closable="false"
-          :title="testResult.ok ? `连接成功：${testResult.model} 回复「${testResult.reply}」（${testResult.duration_ms} ms）` : `连接失败：${testResult.error}`"
-        />
+        <div style="width: 100%">
+          <el-alert
+            v-for="r in testResult.roles?.length ? testResult.roles : [testResult]"
+            :key="r.role ?? 'llm'"
+            :type="r.ok ? 'success' : 'error'"
+            :closable="false"
+            style="margin-bottom: 6px"
+            :title="(r.role ? `${ROLE_NAMES[r.role] ?? r.role}：` : '') + (r.ok ? `连接成功：${r.model} 回复「${r.reply}」（${r.duration_ms} ms）` : `连接失败：${r.model ? r.model + '：' : ''}${r.error}`)"
+          />
+        </div>
       </el-form-item>
       <div class="muted">
         端口、数据目录、数据库、Bridge（workdir / consent / start_catia）等启动参数与客户端配置仍在 kbe-local.toml 中设置。
@@ -171,7 +238,12 @@ async function testLlm() {
     <template #header><b>系统信息</b></template>
     <el-descriptions :column="1" border size="small">
       <el-descriptions-item label="版本">{{ info.version }}</el-descriptions-item>
-      <el-descriptions-item label="大模型">{{ info.llm.provider }} / {{ info.llm.model }}</el-descriptions-item>
+      <el-descriptions-item label="大模型">
+        {{ info.llm.provider }} / {{ info.llm.model }}
+        <span v-if="info.models_file" class="muted">
+          （models.toml：{{ Object.entries(info.models_file.roles).map(([r, m]: [string, any]) => `${ROLE_NAMES[r] ?? r} ${m.model}`).join("、") }}）
+        </span>
+      </el-descriptions-item>
       <el-descriptions-item label="模型档案">
         {{ info.llm.profile.name }}：结构化输出 {{ info.llm.profile.structured_output === "prompt" ? "Prompt 约束 + 校验重试" : info.llm.profile.structured_output }}；
         工具调用 {{ info.llm.profile.native_tools ? "原生 function calling" : "平台模拟（不依赖模型 function calling）" }}；JSON 重试 {{ info.llm.profile.json_retries }} 次

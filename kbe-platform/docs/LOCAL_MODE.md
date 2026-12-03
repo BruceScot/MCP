@@ -40,7 +40,7 @@
 powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local.ps1
 ```
 
-1. 编辑 `%USERPROFILE%\KBE\kbe-local.toml` 的 `[llm]` 部分：`base_url`（以 `/v1` 结尾）、`api_key`、`model`。也可启动后在网页「系统 → 设置」中填写：大模型连接、超时/最大输出 Token、修复轮数、宏编码、检索参数保存后立即生效，且优先于配置文件；「恢复配置文件默认值」可清除网页设置。
+1. （公司平台提供多种模型时，改为复制仓库根目录的 `models.example.toml` 为 `models.toml` 并填写，它代替 `[llm]`，见 [MODELS.md](MODELS.md)。）编辑 `%USERPROFILE%\KBE\kbe-local.toml` 的 `[llm]` 部分：`base_url`（以 `/v1` 结尾）、`api_key`、`model`。也可启动后在网页「系统 → 设置」中填写：大模型连接、超时/最大输出 Token、修复轮数、宏编码、检索参数保存后立即生效，且优先于配置文件；「恢复配置文件默认值」可清除网页设置。
 2. 检查大模型：`%USERPROFILE%\KBE\venv\Scripts\kbe-local check --config %USERPROFILE%\KBE\kbe-local.toml`。三项结果分别是对话、JSON 输出、工具调用：
    - 前两项必须通过；
    - 第三项是“警告”时，只影响设计助手，不影响主流程。
@@ -116,7 +116,7 @@ powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local
 |---|---|---|---|
 | 部署 | `kbe-local`，单机 | `kbe-server`（Windows Server 服务）+ 各设计师电脑上的 `kbe-bridge` | 见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md) |
 | 数据库 | SQLite（或 PostgreSQL，见 2.6 节） | PostgreSQL + pgvector | `KBE_DATABASE_URL`。本地版数据可以用 `kbe-local copy-db` 复制到新库（目标库必须为空），也可以在正式环境中重新导入资料、重新积累 |
-| 大模型 | 任意 OpenAI 兼容接口 | 公司 MaaS | `KBE_LLM_BASE_URL` / `KBE_LLM_MODEL`，档案保持 `maas` |
+| 大模型 | 任意 OpenAI 兼容接口 | 公司 MaaS | `KBE_LLM_BASE_URL` / `KBE_LLM_MODEL`，档案保持 `maas`；多个模型按角色分配时用 `models.toml`（见 [MODELS.md](MODELS.md)） |
 | 工具调用 | 平台模拟 | MaaS 不支持 function calling，**仍由平台模拟** | 不变。将来 MaaS 支持后，把档案的 `native_tools` 改为 `true` |
 | guided decoding | 不使用 | MaaS 不支持，不使用 | 不变。将来支持后，把档案的 `structured_output` 改为 `json_schema` 或 `guided_json` |
 | 检索 | 关键词检索 + 大模型查询扩展 | 公司 Agent 平台以 MCP 提供 RAG，结果与内置知识库合并 | 配置 `KBE_EXTERNAL_MCP` 和 `KBE_RAG_MCP_SERVER`（见 `deploy/windows/env.example` 中的方案 C） |

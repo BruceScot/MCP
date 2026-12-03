@@ -33,6 +33,8 @@ except ImportError:  # pragma: no cover
 TEMPLATE = """\
 # KBE 本地版配置（kbe-local run 读取）。只需要一个 OpenAI 兼容的大模型接口。
 # 大模型连接、工作流与检索参数也可在网页「系统 → 设置」中修改（网页保存的设置优先，存于平台数据库）。
+# 公司平台提供多种模型（推理 / 普通 / 视觉 / Embedding）时，改用仓库根目录的 models.toml（复制 models.example.toml），
+# 它代替下面的 [llm]，并且按用途分配模型。
 
 [llm]
 base_url = "http://127.0.0.1:8000/v1"   # 大模型接口地址（以 /v1 结尾）
@@ -305,6 +307,11 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     from .main import create_app
 
     settings = get_settings()
+    from .llm import models_file
+
+    mf = models_file.load(settings)  # models.toml (several models by role) replaces [llm]
+    if mf:
+        models_file.apply(settings, mf)
     if not settings.llm_base_url or not settings.llm_model:
         raise SystemExit("set [llm] base_url and model in kbe-local.toml")
     app = create_app(settings)
@@ -333,6 +340,7 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     print(f"KBE 本地版已启动：{url}  （用户 {meta['user']}，数据 {meta['data']}，工作目录 {bcfg.workdir}）")
     print(
         f"大模型：{settings.llm_model} @ {settings.llm_base_url}  档案 {settings.llm_profile}"
+        + (f"  （{mf.path}：{'、'.join(f'{r}={m.model}' for r, m in mf.models.items())}）" if mf else "")
         + ("  [CATIA 模拟器]" if bcfg.fake_catia else "  [连接本机 CATIA]")
     )
     if settings.web_dist is None:

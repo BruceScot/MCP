@@ -117,6 +117,8 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 ## 4.2 只有大模型对话接口时的设计
 
 > 检索部分的完整设计（BM25、向量、重排、离线增强、CHM 导入、评测）见 [RAG.md](RAG.md)。
+>
+> 公司平台提供多种模型时，用仓库根目录的 `models.toml` 按角色分配：推理模型（理解、代码、修复、测试设计、助手）、普通模型（检索词扩展、离线增强、重排）、视觉模型（截图转文字）、高端模型（多轮修复失败后接手）、Embedding / Rerank。`llm/gateway.py: RoutedGateway` 按调用用途选择模型，调用方式不变。见 [MODELS.md](MODELS.md)。语义链路的评审见 [SEMANTICS.md](SEMANTICS.md)。
 
 公司 MaaS 只提供大模型直连调用：不支持 function calling，也不支持 guided decoding；本地环境同样没有 Embedding 和 Rerank 模型。平台的对应做法如下：
 

@@ -22,6 +22,8 @@ from pydantic import BaseModel, ValidationError
 
 from ..config import Settings
 from ..netutil import client_kwargs
+from . import models_file
+from .models_file import ModelsFile
 from .profiles import ModelProfile, load_profile
 
 Message = dict[str, Any]
@@ -87,6 +89,8 @@ def extract_code(text: str, prefer: tuple[str, ...] = ("vba", "vb", "vbscript", 
 
 
 class LLMGateway:
+    models_file: ModelsFile | None = None  # set on RoutedGateway
+
     def __init__(self, settings: Settings, profile: ModelProfile, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
         self.profile = profile
@@ -112,6 +116,10 @@ class LLMGateway:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    def has_role(self, role: str) -> bool:
+        """One model does everything (no models.toml)."""
+        return role == "reasoning"
 
     # ------------------------------------------------------------------ raw
     async def _complete(self, body: dict[str, Any], purpose: str) -> dict[str, Any]:
@@ -139,6 +147,7 @@ class LLMGateway:
         extra_body: dict[str, Any] | None = None,
         tracer: Tracer | None = None,
         temperature: float | None = None,
+        role: str | None = None,
     ) -> Message:
         body: dict[str, Any] = {
             "model": self.settings.llm_model,
@@ -171,7 +180,11 @@ class LLMGateway:
                         "kind": "llm",
                         "name": purpose,
                         "ok": ok,
-                        "input": {"messages": messages, "tools": [t["function"]["name"] for t in tools or []]},
+                        "input": {
+                            "model": self.settings.llm_model,
+                            "messages": messages,
+                            "tools": [t["function"]["name"] for t in tools or []],
+                        },
                         "output": out,
                         "duration_ms": int((time.monotonic() - t0) * 1000),
                         "tokens_in": int(usage.get("prompt_tokens") or 0),
@@ -191,7 +204,9 @@ class LLMGateway:
             return {"type": "json_object"}, None
         return None, None
 
-    async def structured(self, messages: list[Message], model: type[T], *, purpose: str, tracer: Tracer | None = None) -> T:
+    async def structured(
+        self, messages: list[Message], model: type[T], *, purpose: str, tracer: Tracer | None = None, role: str | None = None
+    ) -> T:
         schema_text = json.dumps(model.model_json_schema(), ensure_ascii=False)
         msgs = list(messages)
         msgs[-1] = {
@@ -220,7 +235,13 @@ class LLMGateway:
         raise LLMError(f"{purpose}: model did not return valid {model.__name__}: {last_error}")
 
     async def code(
-        self, messages: list[Message], *, purpose: str, tracer: Tracer | None = None, fences: tuple[str, ...] | None = None
+        self,
+        messages: list[Message],
+        *,
+        purpose: str,
+        tracer: Tracer | None = None,
+        fences: tuple[str, ...] | None = None,
+        role: str | None = None,
     ) -> tuple[str, str]:
         """Returns (code, full answer text). ``fences``: preferred code-block languages, e.g. ("csharp", "cs")."""
         msgs = messages
@@ -241,7 +262,47 @@ class LLMGateway:
         raise LLMError(f"{purpose}: no code in model answer")
 
 
+class RoutedGateway(LLMGateway):
+    """Same calls as LLMGateway; each call goes to the model of its role (models.toml): by purpose, or ``role=``
+    when the caller asks for one (e.g. premium for late repairs; an unconfigured role falls back by purpose)."""
+
+    def __init__(self, mf: ModelsFile, gateways: dict[str, LLMGateway]):
+        self.models_file = mf
+        self.gateways = gateways
+        self.settings, self.profile = gateways["reasoning"].settings, gateways["reasoning"].profile
+
+    def has_role(self, role: str) -> bool:
+        return role in self.gateways
+
+    def route(self, purpose: str, role: str | None = None) -> LLMGateway:
+        if role not in self.gateways:
+            role = self.models_file.role_of(purpose.split("#")[0])
+        return self.gateways[role]
+
+    async def aclose(self) -> None:
+        for g in self.gateways.values():
+            await g.aclose()
+
+    async def chat(self, messages: list[Message], *, purpose: str, role: str | None = None, **kw: Any) -> Message:
+        return await self.route(purpose, role).chat(messages, purpose=purpose, **kw)
+
+    async def structured(self, messages: list[Message], model: type[T], *, purpose: str, role: str | None = None, **kw: Any) -> T:
+        return await self.route(purpose, role).structured(messages, model, purpose=purpose, **kw)
+
+    async def code(self, messages: list[Message], *, purpose: str, role: str | None = None, **kw: Any) -> tuple[str, str]:
+        return await self.route(purpose, role).code(messages, purpose=purpose, **kw)
+
+
 def make_gateway(settings: Settings) -> LLMGateway:
+    """models.toml (several models by role) when present, else the single llm_* model."""
+    mf = models_file.load(settings)
+    if mf is not None:
+        models_file.apply(settings, mf)  # the file wins over env / kbe-local.toml / System page
+        return RoutedGateway(mf, {r: _single(mf.settings_for(settings, r)) for r in mf.models})
+    return _single(settings)
+
+
+def _single(settings: Settings) -> LLMGateway:
     profile = load_profile(settings.llm_profile)
     if settings.llm_max_output_tokens:
         profile.max_output_tokens = settings.llm_max_output_tokens

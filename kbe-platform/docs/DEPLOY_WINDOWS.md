@@ -22,7 +22,7 @@
    GRANT ALL ON DATABASE kbe TO kbe;
    ```
    然后在 kbe 库中由超级用户执行 `CREATE EXTENSION vector;`。
-2. 运行 `deploy\windows\install-server.ps1`，按提示编辑 `D:\KBE\server\.env`（模板见 `env.example`）。
+2. 运行 `deploy\windows\install-server.ps1`，按提示编辑 `D:\KBE\server\.env`（模板见 `env.example`）。公司平台提供多种模型时，复制仓库根目录的 `models.example.toml` 为 `D:\KBE\server\models.toml` 填写 API Key（见 [MODELS.md](MODELS.md)）。
 3. 把 `WinSW-x64.exe` 复制为 `D:\KBE\server\kbe-server.exe`，再次运行安装脚本完成服务注册。
 4. 对外访问方式二选一：
    - **内网 HTTP（试点）**：`kbe-server.xml` 默认 `--host 0.0.0.0 --port 8080`，在防火墙放行 8080。设计师的 Bridge 配置为 `server_url = "ws://服务器IP:8080/ws/bridge"`。注意令牌和代码会在内网中明文传输。

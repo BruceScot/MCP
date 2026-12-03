@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 180.0
     # Cap on completion tokens; reasoning models count their thinking against it. None = the profile's value.
     llm_max_output_tokens: int | None = None
+    # Several models by role (reasoning / general / vision / premium, embedding, rerank) with their API keys.
+    # Default: models.toml in the working directory or the repository root. See models.example.toml.
+    models_file: Path | None = None
 
     # --- embedding / rerank -----------------------------------------------
     # none: keyword retrieval only (local mode); openai: an OpenAI-compatible /embeddings service;

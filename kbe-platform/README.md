@@ -5,6 +5,8 @@
 - 本地版与正式方案的切换：[docs/LOCAL_MODE.md](docs/LOCAL_MODE.md)
 - 架构说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - RAG（检索增强）设计、部署与评测：[docs/RAG.md](docs/RAG.md)
+- 需要哪些大模型、如何在根目录 `models.toml` 中配置：[docs/MODELS.md](docs/MODELS.md)
+- 语义理解与传递的方案评审：[docs/SEMANTICS.md](docs/SEMANTICS.md)
 - 知识库补充操作指南：[docs/KB_GUIDE.md](docs/KB_GUIDE.md)
 - 现场验证清单（真实 CATIA）：[docs/M0_POC.md](docs/M0_POC.md)
 - Windows 服务器部署：[docs/DEPLOY_WINDOWS.md](docs/DEPLOY_WINDOWS.md)

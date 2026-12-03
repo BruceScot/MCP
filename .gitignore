@@ -13,3 +13,5 @@ data/
 *.db-shm
 .env
 kbe-platform/web/dist/
+# model API keys (copy of models.example.toml)
+models.toml

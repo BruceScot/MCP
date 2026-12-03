@@ -155,6 +155,18 @@ async def status(user: User = Depends(current_user), svc: Services = Depends(get
         return {"node": _node(conn), "catia": None, "error": str(exc)}
 
 
+async def _describe(svc: Services, image: dict[str, str], question: str, tracer: Any) -> str:
+    content = [
+        {"type": "text", "text": prompts.render("vision_describe", question=question[:1000])},
+        {"type": "image_url", "image_url": {"url": f"data:{image['mimeType']};base64,{image['data']}"}},
+    ]
+    try:
+        msg = await svc.llm.chat([{"role": "user", "content": content}], purpose="vision", tracer=tracer)
+        return (msg.get("content") or "").strip() or "（视觉模型没有返回描述）"
+    except Exception as exc:  # noqa: BLE001 - the screenshot is still shown to the user
+        return f"（截图描述失败：{exc}）"
+
+
 def _text(result: Any, limit: int = 8000) -> str:
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
     return text if len(text) <= limit else text[:limit] + "...(已截断)"
@@ -173,7 +185,12 @@ async def chat(
     if conn is not None and _ready(conn):
 
         async def catia_call(name: str, args: dict[str, Any]) -> Any:
-            return await _call(conn, name, args, images)
+            before = len(images)
+            result = await _call(conn, name, args, images)
+            if len(images) > before and svc.llm.has_role("vision"):  # text-only models get the picture in words
+                question = next((m.content for m in reversed(body.messages) if m.role == "user"), "")
+                return {"result": result, "screenshot_description": await _describe(svc, images[-1], question, tracer)}
+            return result
 
         for t in conn.mcp.tools:
             infos[t["name"]] = tool_info(t)

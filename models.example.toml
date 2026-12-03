@@ -1,0 +1,58 @@
+# KBE 平台的大模型配置：复制为同目录下的 models.toml，填入地址、模型名和 API Key。
+# models.toml 已在 .gitignore 中，不会被提交。平台启动时读取；修改后在「系统 → 设置」点“重新加载模型配置”即可生效。
+# 文件位置也可以用环境变量 KBE_MODELS_FILE 指定。有这个文件时，它代替 kbe-local.toml [llm] / KBE_LLM_* 和网页上的大模型连接设置。
+# 编码：UTF-8（带不带 BOM 都可以）。说明见 kbe-platform/docs/MODELS.md。
+
+# ---------------------------------------------------------------- 接口（一个平台一个，或者按厂商分开）
+[providers.company]
+base_url = "https://maas.example.com/v1"   # OpenAI 兼容接口，以 /v1 结尾（平台会调用 /chat/completions、/embeddings、/rerank）
+api_key  = "在这里填 API Key"
+timeout_s = 180
+
+# [providers.other]                        # 另一个平台 / 另一组 Key
+# base_url = "https://..."
+# api_key  = "..."
+
+# ---------------------------------------------------------------- 模型（按角色）
+# profile：maas = 只用 /chat/completions，不依赖 function calling / guided decoding（推荐）
+# max_output_tokens：推理型模型的思考也计入，太小会被截断成空回复
+
+[models.reasoning]          # 必填。逻辑推理强的文本模型：需求理解、计划、代码生成、修复、测试设计、能力判断、设计助手
+provider = "company"
+model = "逻辑推理模型名"
+profile = "maas"
+max_output_tokens = 16384
+
+[models.general]            # 可选。性价比高的普通模型：检索词扩展、知识库离线增强、检索结果重排（调用量大，任务简单）
+provider = "company"        # 不配置时由 reasoning 承担
+model = "普通模型名"
+max_output_tokens = 4096
+
+# [models.vision]           # 可选。图片理解模型：把设计助手中的 CATIA 截图转成文字，交给 reasoning 模型判断
+# provider = "company"      # 不配置时截图只给用户看
+# model = "视觉模型名"
+# max_output_tokens = 2048
+
+# [models.premium]          # 可选。推理和图片都擅长、成本更高的模型：reasoning 修复多轮仍失败后接手修复
+# provider = "company"      # 不配置时不升级
+# model = "高端模型名"
+# max_output_tokens = 16384
+
+# [escalation]
+# repair_after_rounds = 2   # 第几轮之后的修复改用 premium（max_repair_rounds 默认 4）
+
+# ---------------------------------------------------------------- 知识库
+# [embedding]               # 可选。向量模型（代替本机 kbe-embed）；不配置 = 关键词检索 + 大模型扩展检索词
+# provider = "company"
+# model = "Embedding 模型名"
+# dim = 1024                # 向量维度，必须与模型一致；更换模型后平台会在后台重新向量化
+#
+# [rerank]                  # 可选。重排模型（POST /rerank，vLLM / Jina / Cohere 格式）
+# provider = "company"
+# model = "Rerank 模型名"
+
+# ---------------------------------------------------------------- 高级：调整某个用途用哪个角色
+# 用途：spec spec_revise spec_chat plan generate repair testspec capability_check assistant（默认 reasoning）
+#       expand enrich rerank（默认 general）  vision（默认 vision）
+# [routes]
+# testspec = "premium"
