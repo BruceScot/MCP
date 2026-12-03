@@ -30,7 +30,7 @@ from ..models import CodeVersion, Requirement, Task, TestRun, ToolRelease
 from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpError
 from ..services import Services
-from .context import api_context, doc_context, dumps, expand_query, spec_query
+from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
 from .verify import MacroLog, Verifier
 
@@ -198,7 +198,7 @@ def failure_or_stop(ctx: StageContext, failure: dict[str, Any]) -> Transition:
 async def stage_spec(ctx: StageContext) -> Transition:
     feedback = ctx.pop("spec_feedback")
     q, _ = await ctx.query(f"{ctx.req.title}\n{ctx.req.description}")
-    knowledge = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["rule", "case", "doc"], ctx.trace)
+    knowledge = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["rule", "case", "doc"], ctx.trace, language=ctx.lang.key)
     user = prompts.render(
         "spec",
         title=ctx.req.title,
@@ -219,7 +219,7 @@ async def stage_spec(ctx: StageContext) -> Transition:
 async def stage_plan(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
     api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=apis, query=q, tracer=ctx.trace)
-    cases = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=3)
+    cases = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=3, language=ctx.lang.key)
     user = prompts.render("plan", spec=dumps(ctx.spec), api=api, cases=cases, **ctx.lang_values())
     plan = await ctx.svc.llm.structured([ctx.system(), {"role": "user", "content": user}], Plan, purpose="plan", tracer=ctx.trace)
     ctx.update(plan=plan.model_dump())
@@ -231,7 +231,7 @@ async def stage_generate(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
     names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + apis
     api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=names, query=q, tracer=ctx.trace)
-    cases = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=2)
+    cases = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=2, language=ctx.lang.key)
     user = prompts.render("generate", spec=dumps(ctx.spec), plan=dumps(plan), api=api, cases=cases, **ctx.lang_values())
     code, _ = await ctx.svc.llm.code(
         [ctx.system(), {"role": "user", "content": user}], purpose="generate", tracer=ctx.trace, fences=ctx.lang.fences
@@ -367,10 +367,17 @@ async def stage_repair(ctx: StageContext) -> Transition:
         return Transition("generate", "queued")
     q = failure.get("summary", "")
     base, apis = await ctx.query(spec_query(ctx.spec))
-    api = await api_context(
-        ctx.svc.kb, ctx.s, ctx.profile, names=failure.get("members", []) + apis, query=base + "\n" + q[:500], tracer=ctx.trace
+    rq = repair_queries(failure, base)  # what to look up depends on what failed
+    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=rq["names"] + apis, query=rq["api_query"], tracer=ctx.trace)
+    errorfix = await doc_context(
+        ctx.svc.kb, ctx.s, ctx.profile, rq["fix_query"], ["errorfix"], ctx.trace, k=3, language=ctx.lang.key
     )
-    errorfix = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q[:1000], ["errorfix"], ctx.trace, k=3)
+    if rq["case_query"]:
+        cases = await doc_context(
+            ctx.svc.kb, ctx.s, ctx.profile, rq["case_query"], ["case", "code"], ctx.trace, k=2, language=ctx.lang.key
+        )
+        if cases != "（无）":
+            errorfix += "\n\n" + cases
     user = prompts.render(
         "repair",
         failure_kind=FAILURE_NAMES.get(failure.get("kind", ""), "检查"),
@@ -689,22 +696,29 @@ def _readme(ctx: StageContext, title: str, version: int) -> str:
 
 
 async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
-    """Continuous improvement without training: successful cases and repair experience go back into RAG."""
+    """Continuous improvement without training: successful cases and repair experience go back into RAG.
+    They wait as 'pending' until an administrator approves them on the knowledge review page; only approved
+    knowledge is retrieved."""
+    status = "pending"
     kb = ctx.svc.kb
     case = (
         f"需求：{ctx.req.title}\n{ctx.req.description}\n\n规格摘要：{ctx.spec.get('summary', '')}\n"
         f"功能：{'；'.join(ctx.spec.get('behaviour', []))}\n\n语言：{ctx.lang.label}\n```{ctx.lang.fence}\n{cv.code}\n```"
     )
-    await kb.add_document(
+    learned = []
+    doc = await kb.add_document(
         ctx.s,
         kind="case",
         title=f"案例：{title}（{ctx.lang.label}）",
         content="",
         source=f"task:{ctx.task.id}",
         origin="auto",
-        meta={"task_id": ctx.task.id, "requirement_id": ctx.req.id, "language": ctx.lang.key},
+        meta={"task_id": ctx.task.id, "requirement_id": ctx.req.id, "language": ctx.lang.key, "code_version": cv.version},
         chunks=[case[:6000]],
+        status=status,
+        language=ctx.lang.key,
     )
+    learned.append(doc.title)
     versions = (
         (
             await ctx.s.execute(
@@ -728,15 +742,26 @@ async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
             f"语言：{ctx.lang.label}\n错误类型：{FAILURE_NAMES.get(failure.get('kind', ''), failure.get('kind'))}\n"
             f"错误：{failure.get('summary', '')[:800]}\n原因与修复：{notes.get('explanation', '')[:800]}"
         )
-        await kb.add_document(
+        doc = await kb.add_document(
             ctx.s,
             kind="errorfix",
             title=f"修复经验：{failure.get('summary', '')[:60]}",
             content="",
             source=f"task:{ctx.task.id}:v{v.version}",
             origin="auto",
+            meta={"task_id": ctx.task.id, "failure_kind": failure.get("kind"), "code_version": v.version},
             chunks=[text],
+            status=status,
+            language=ctx.lang.key,
         )
+        learned.append(doc.title)
+    await ctx.trace(
+        {
+            "kind": "info",
+            "name": "learn",
+            "output": {"documents": learned, "status": status},
+        }
+    )
 
 
 STAGES = {
@@ -749,4 +774,3 @@ STAGES = {
     "execute": stage_execute,
     "publish": stage_publish,
 }
-HUMAN_STAGES = {"spec_review", "review"}

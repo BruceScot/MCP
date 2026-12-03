@@ -39,6 +39,7 @@ def create_app(models: Models) -> FastAPI:
             "ok": True,
             "embedding": {"model": models.embedder.name, "dim": models.embedder.dim} if models.embedder else None,
             "rerank": {"model": models.reranker.name} if models.reranker else None,
+            "sparse": {"model": models.sparse.name} if models.sparse else None,
             "stats": stats,
         }
 
@@ -82,6 +83,21 @@ def create_app(models: Models) -> FastAPI:
             for i in order
         ]
         return {"model": models.reranker.name, "results": results}
+
+    @app.post("/v1/sparse")
+    async def sparse(body: EmbeddingsIn) -> dict[str, Any]:
+        """BGE-M3 lexical weights: {data: [{index, weights: {token: weight}}]} (KBE platform sparse_provider=openai)."""
+        if models.sparse is None:
+            raise HTTPException(404, "sparse encoding is off: start with --sparse")
+        texts = [body.input] if isinstance(body.input, str) else body.input
+        if len(texts) > MAX_BATCH:
+            raise HTTPException(413, f"at most {MAX_BATCH} inputs per request")
+        weights = await asyncio.to_thread(models.sparse.encode, texts)
+        return {
+            "object": "list",
+            "model": models.sparse.name,
+            "data": [{"index": i, "weights": w} for i, w in enumerate(weights)],
+        }
 
     app.post("/v1/rerank")(_rerank)
     app.post("/rerank")(_rerank)

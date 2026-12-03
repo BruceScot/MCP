@@ -1,25 +1,398 @@
 {
-  "_comment": "中文术语 -> CATIA 英文检索词。查询中出现左边的词时，自动加上右边的英文词参与关键词检索（docs/RAG.md）。可按需扩充。",
-  "terms": {
-    "点": ["point"], "坐标": ["coord", "coordinates"], "坐标点": ["point", "coord"], "直线": ["line"], "线": ["line"],
-    "两点": ["pt", "point"], "平面": ["plane"], "偏移": ["offset"], "曲面": ["surface"], "曲线": ["curve"],
-    "样条": ["spline"], "圆": ["circle"], "圆弧": ["circle", "arc"], "方向": ["direction"], "法线": ["normal"],
-    "拉伸": ["extrude", "pad"], "凸台": ["pad"], "凹槽": ["pocket"], "旋转": ["revol", "shaft"], "旋转体": ["shaft"],
-    "孔": ["hole"], "倒角": ["chamfer"], "圆角": ["fillet"], "倒圆角": ["fillet"], "镜像": ["mirror"], "抽壳": ["shell"],
-    "阵列": ["pattern"], "接合": ["join", "assemble"], "相交": ["intersect", "intersection"], "投影": ["project"],
-    "填充": ["fill"], "修剪": ["trim"], "分割": ["split"],
-    "几何集": ["hybridbody", "hybridbodies"], "几何图形集": ["hybridbody", "hybridbodies"], "实体": ["body", "bodies"],
-    "零件": ["part"], "零件几何体": ["partbody", "mainbody"], "产品": ["product"], "装配": ["product", "products"],
-    "组件": ["product", "component"], "文档": ["document", "documents"], "草图": ["sketch", "sketches"],
-    "参数": ["parameter", "parameters"], "长度": ["length", "dimension"], "角度": ["angle"], "实数": ["real", "realparam"],
-    "字符串": ["string", "strparam"], "公式": ["formula", "relations"], "规则": ["rule", "program"], "检查": ["check"],
-    "设计表": ["designtable"], "关系": ["relation", "relations"],
-    "测量": ["measurable", "measure", "spaworkbench"], "距离": ["distance"], "最小距离": ["minimumdistance", "distance"],
-    "体积": ["volume"], "面积": ["area"], "质心": ["cog"], "重心": ["cog"],
-    "选择集": ["selection"], "选择": ["selection", "select"], "搜索": ["search"], "查找": ["search", "find"],
-    "更新": ["update"], "删除": ["delete", "remove"], "新建": ["add", "addnew", "create"], "创建": ["add", "addnew", "create"],
-    "添加": ["add", "append"], "保存": ["save", "saveas"], "打开": ["open"], "关闭": ["close"], "导出": ["export"],
-    "引用": ["reference"], "约束": ["constraint", "constraints"], "工作台": ["workbench"], "宏": ["script", "macro"],
-    "输入": ["arg", "input"], "输出": ["result", "output"], "日志": ["log"], "提示": ["message"], "报错": ["fail", "error"]
-  }
+ "_comment": "中文术语 -> CATIA 英文检索词。查询中出现左边的词时，自动加上右边的英文词参与关键词检索（docs/RAG.md）。可按需扩充。",
+ "terms": {
+  "点": [
+   "point"
+  ],
+  "坐标": [
+   "coord",
+   "coordinates"
+  ],
+  "坐标点": [
+   "point",
+   "coord"
+  ],
+  "直线": [
+   "line"
+  ],
+  "线": [
+   "line"
+  ],
+  "两点": [
+   "pt",
+   "point"
+  ],
+  "平面": [
+   "plane"
+  ],
+  "偏移": [
+   "offset"
+  ],
+  "曲面": [
+   "surface"
+  ],
+  "曲线": [
+   "curve"
+  ],
+  "样条": [
+   "spline"
+  ],
+  "圆": [
+   "circle"
+  ],
+  "圆弧": [
+   "circle",
+   "arc"
+  ],
+  "方向": [
+   "direction"
+  ],
+  "法线": [
+   "normal"
+  ],
+  "拉伸": [
+   "extrude",
+   "pad"
+  ],
+  "凸台": [
+   "pad"
+  ],
+  "凹槽": [
+   "pocket"
+  ],
+  "旋转": [
+   "revol",
+   "shaft"
+  ],
+  "旋转体": [
+   "shaft"
+  ],
+  "孔": [
+   "hole"
+  ],
+  "倒角": [
+   "chamfer"
+  ],
+  "圆角": [
+   "fillet"
+  ],
+  "倒圆角": [
+   "fillet"
+  ],
+  "镜像": [
+   "mirror"
+  ],
+  "抽壳": [
+   "shell"
+  ],
+  "阵列": [
+   "pattern"
+  ],
+  "接合": [
+   "join",
+   "assemble"
+  ],
+  "相交": [
+   "intersect",
+   "intersection"
+  ],
+  "投影": [
+   "project"
+  ],
+  "填充": [
+   "fill"
+  ],
+  "修剪": [
+   "trim"
+  ],
+  "分割": [
+   "split"
+  ],
+  "几何集": [
+   "hybridbody",
+   "hybridbodies"
+  ],
+  "几何图形集": [
+   "hybridbody",
+   "hybridbodies"
+  ],
+  "实体": [
+   "body",
+   "bodies"
+  ],
+  "零件": [
+   "part"
+  ],
+  "零件几何体": [
+   "partbody",
+   "mainbody"
+  ],
+  "产品": [
+   "product"
+  ],
+  "装配": [
+   "product",
+   "products"
+  ],
+  "组件": [
+   "product",
+   "component"
+  ],
+  "文档": [
+   "document",
+   "documents"
+  ],
+  "草图": [
+   "sketch",
+   "sketches"
+  ],
+  "参数": [
+   "parameter",
+   "parameters"
+  ],
+  "长度": [
+   "length",
+   "dimension"
+  ],
+  "角度": [
+   "angle"
+  ],
+  "实数": [
+   "real",
+   "realparam"
+  ],
+  "字符串": [
+   "string",
+   "strparam"
+  ],
+  "公式": [
+   "formula",
+   "relations"
+  ],
+  "规则": [
+   "rule",
+   "program"
+  ],
+  "检查": [
+   "check"
+  ],
+  "设计表": [
+   "designtable"
+  ],
+  "关系": [
+   "relation",
+   "relations"
+  ],
+  "测量": [
+   "measurable",
+   "measure",
+   "spaworkbench"
+  ],
+  "距离": [
+   "distance"
+  ],
+  "最小距离": [
+   "minimumdistance",
+   "distance"
+  ],
+  "体积": [
+   "volume"
+  ],
+  "面积": [
+   "area"
+  ],
+  "质心": [
+   "cog"
+  ],
+  "重心": [
+   "cog"
+  ],
+  "选择集": [
+   "selection"
+  ],
+  "选择": [
+   "selection",
+   "select"
+  ],
+  "搜索": [
+   "search"
+  ],
+  "查找": [
+   "search",
+   "find"
+  ],
+  "更新": [
+   "update"
+  ],
+  "删除": [
+   "delete",
+   "remove"
+  ],
+  "新建": [
+   "add",
+   "addnew",
+   "create"
+  ],
+  "创建": [
+   "add",
+   "addnew",
+   "create"
+  ],
+  "添加": [
+   "add",
+   "append"
+  ],
+  "保存": [
+   "save",
+   "saveas"
+  ],
+  "打开": [
+   "open"
+  ],
+  "关闭": [
+   "close"
+  ],
+  "导出": [
+   "export"
+  ],
+  "引用": [
+   "reference"
+  ],
+  "约束": [
+   "constraint",
+   "constraints"
+  ],
+  "工作台": [
+   "workbench"
+  ],
+  "宏": [
+   "script",
+   "macro"
+  ],
+  "输入": [
+   "arg",
+   "input"
+  ],
+  "输出": [
+   "result",
+   "output"
+  ],
+  "日志": [
+   "log"
+  ],
+  "提示": [
+   "message"
+  ],
+  "报错": [
+   "fail",
+   "error"
+  ],
+  "当前": [
+   "active"
+  ],
+  "激活": [
+   "active",
+   "activate"
+  ],
+  "获取": [
+   "get"
+  ],
+  "读取": [
+   "get",
+   "read"
+  ],
+  "类型": [
+   "type"
+  ],
+  "元素": [
+   "element",
+   "shape"
+  ],
+  "编辑": [
+   "edition"
+  ],
+  "整圆": [
+   "closedcircle",
+   "circle"
+  ],
+  "视图": [
+   "viewer",
+   "view"
+  ],
+  "截图": [
+   "capture"
+  ],
+  "状态栏": [
+   "statusbar"
+  ],
+  "环境变量": [
+   "environ"
+  ],
+  "外部程序": [
+   "process",
+   "executeprocess"
+  ],
+  "刷新": [
+   "refresh"
+  ],
+  "零件号": [
+   "partnumber"
+  ],
+  "位置": [
+   "position"
+  ],
+  "夹角": [
+   "angle",
+   "anglebetween"
+  ],
+  "隐藏": [
+   "hidden",
+   "hide"
+  ],
+  "重命名": [
+   "rename"
+  ],
+  "修改": [
+   "modify",
+   "valuate"
+  ],
+  "另存为": [
+   "saveas"
+  ],
+  "文件": [
+   "file",
+   "files"
+  ],
+  "存在": [
+   "exists"
+  ],
+  "计算": [
+   "compute"
+  ],
+  "起点": [
+   "origine",
+   "start"
+  ],
+  "终点": [
+   "extremity",
+   "end"
+  ],
+  "数量": [
+   "count"
+  ],
+  "个数": [
+   "count"
+  ],
+  "工作对象": [
+   "inworkobject"
+  ],
+  "子组件": [
+   "products",
+   "product"
+  ],
+  "插入": [
+   "add",
+   "component"
+  ]
+ }
 }

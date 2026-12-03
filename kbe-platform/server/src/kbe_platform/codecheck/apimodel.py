@@ -121,9 +121,6 @@ class ApiModel:
     def all_member_names(self) -> set[str]:
         return set(self._by_name)
 
-    def is_object_type(self, t: str | None) -> bool:
-        return bool(t) and self.canonical(t) is not None
-
     def members_of(self, iface: str) -> list[Member]:
         out: dict[str, Member] = {}
         for i in reversed(self.bases(iface)):

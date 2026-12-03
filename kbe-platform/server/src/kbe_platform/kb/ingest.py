@@ -18,6 +18,21 @@ from ..models import KnowledgeDoc
 from .chunking import html_to_text
 
 CODE_EXT = {".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb"}
+_LANG_BY_EXT = {
+    ".bas": "vba",
+    ".cls": "vba",
+    ".catscript": "catscript",
+    ".catvbs": "catscript",
+    ".vbs": "catscript",
+    ".cs": "csharp",
+    ".vb": "vbnet",
+}
+
+
+def code_language(name: str) -> str | None:
+    return _LANG_BY_EXT.get(Path(name).suffix.lower())
+
+
 TEXT_EXT = {".md", ".txt", ".html", ".htm"} | CODE_EXT
 DOC_EXT = {".docx", ".pdf"}
 SUPPORTED = TEXT_EXT | DOC_EXT
@@ -109,7 +124,15 @@ async def ingest_paths(svc, s, paths: list[str | Path], kind: str = "doc", progr
             await svc.kb.delete_document(s, d.id)
         k = "code" if is_code and kind == "doc" else kind
         await svc.kb.add_document(
-            s, kind=k, title=f.name, content=text_, source=source, origin="import", meta={"sha256": sha}, is_code=is_code
+            s,
+            kind=k,
+            title=f.name,
+            content=text_,
+            source=source,
+            origin="import",
+            meta={"sha256": sha},
+            is_code=is_code,
+            language=code_language(f.name) if is_code else None,
         )
         updated += bool(old)
         added += not old

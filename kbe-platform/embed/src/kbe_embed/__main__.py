@@ -16,6 +16,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--no-fp16", action="store_true", help="full precision on GPU (more memory)")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8002)
+    s.add_argument("--sparse", action="store_true", help="also serve BGE-M3 sparse weights at /v1/sparse (FlagEmbedding)")
     c = sub.add_parser("check", help="print CUDA / library status")
     c.set_defaults()
     args = ap.parse_args(argv)
@@ -37,13 +38,19 @@ def main(argv: list[str] | None = None) -> None:
             print(f"sentence-transformers {sentence_transformers.__version__}")
         except ImportError:
             print("sentence-transformers not installed: pip install -e .[models]")
+        try:
+            import FlagEmbedding  # noqa: F401
+
+            print("FlagEmbedding installed (--sparse available)")
+        except ImportError:
+            print("FlagEmbedding not installed: --sparse needs pip install -e .[sparse]")
         return
     import uvicorn
 
     from .app import create_app
     from .backends import load
 
-    models = load(args.embed_model or None, args.rerank_model or None, args.device, fp16=not args.no_fp16)
+    models = load(args.embed_model or None, args.rerank_model or None, args.device, fp16=not args.no_fp16, sparse=args.sparse)
     uvicorn.run(create_app(models), host=args.host, port=args.port, log_level="warning")
 
 

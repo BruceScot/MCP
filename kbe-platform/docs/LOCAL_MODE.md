@@ -54,7 +54,7 @@ powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local
 - “代码”页的版本对比和检查结果；
 - “测试”页的断言和 CATIA 日志；
 - “追踪”页中每一次大模型调用的输入和输出；
-- “知识库”页中自动沉淀的案例和修复经验。
+- “知识审核”页中自动沉淀的案例和修复经验：管理员采纳后才参与检索（本地版中，本机用户就是管理员）。
 
 ### 2.3 常见问题
 

@@ -106,16 +106,63 @@ class StReranker:  # pragma: no cover - needs torch + model files
         return [float(s) for s in scores]
 
 
+class HashSparse:
+    """Test stub: lower-cased words with term-frequency weights."""
+
+    name = "hash-sparse"
+
+    def encode(self, texts: list[str]) -> list[dict[str, float]]:
+        import re
+
+        out = []
+        for t in texts:
+            words = [w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*|[一-鿿]", t)]
+            n = len(words) or 1
+            w: dict[str, float] = {}
+            for x in words:
+                w[x] = round(min(w.get(x, 0.0) + 4.0 / n, 1.0), 4)
+            out.append(w)
+        return out
+
+
+class M3Sparse:  # pragma: no cover - needs FlagEmbedding + the BGE-M3 model files
+    """BGE-M3 lexical (sparse) weights via FlagEmbedding: {token: weight}. Loads the model a second time next to
+    the dense one (about 1.1 GB more GPU memory in fp16)."""
+
+    def __init__(self, model: str, device: str = "auto", fp16: bool = True):
+        from FlagEmbedding import BGEM3FlagModel
+
+        dev = pick_device(device)
+        log.info("loading BGE-M3 sparse head %s on %s", model, dev)
+        self.model = BGEM3FlagModel(model, use_fp16=fp16 and dev.startswith("cuda"), devices=[dev])
+        self.name = model
+        self._lock = threading.Lock()
+
+    def encode(self, texts: list[str]) -> list[dict[str, float]]:
+        with self._lock:
+            res = self.model.encode(texts, batch_size=16, return_dense=False, return_sparse=True)
+        out = []
+        for lw in res["lexical_weights"]:
+            toks = self.model.convert_id_to_token(lw) if hasattr(self.model, "convert_id_to_token") else lw
+            out.append({str(k): round(float(v), 4) for k, v in toks.items()})
+        return out
+
+
 @dataclass
 class Models:
     embedder: Embedder | None
     reranker: Reranker | None
+    sparse: object | None = None
 
 
-def load(embed_model: str | None, rerank_model: str | None, device: str = "auto", fp16: bool = True) -> Models:
-    emb = rer = None
+def load(
+    embed_model: str | None, rerank_model: str | None, device: str = "auto", fp16: bool = True, sparse: bool = False
+) -> Models:
+    emb = rer = sp = None
     if embed_model:
         emb = HashEmbedder() if embed_model == "hash" else StEmbedder(embed_model, device, fp16=fp16)
     if rerank_model:
         rer = HashReranker() if rerank_model == "hash" else StReranker(rerank_model, device, fp16=fp16)
-    return Models(emb, rer)
+    if sparse and embed_model:
+        sp = HashSparse() if embed_model == "hash" else M3Sparse(embed_model, device, fp16=fp16)
+    return Models(emb, rer, sp)

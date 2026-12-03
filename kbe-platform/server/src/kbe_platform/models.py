@@ -141,6 +141,15 @@ class KnowledgeDoc(TimestampMixin, Base):
     origin: Mapped[str] = mapped_column(String(20), default="manual")  # manual | import | auto
     meta: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Review state of automatically learned knowledge: pending (waits for an admin, not retrieved) | approved |
+    # rejected. NULL = approved (documents added by people, and everything from before the review workflow).
+    status: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    # Target language of code-like knowledge (catscript | vba | csharp | vbnet); NULL = language neutral.
+    language: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Authority 0..3 (auto learned < imported < reviewed / released < official rule); NULL = default by kind/origin.
+    authority: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Review record: {decision, by, at, comment}
+    review: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     chunks: Mapped[list[KnowledgeChunk]] = relationship(back_populates="doc", cascade="all, delete-orphan")
 
 
@@ -156,6 +165,10 @@ class KnowledgeChunk(Base):
     terms: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Offline LLM enrichment: {summary, questions, keywords, apis, model, at}; NULL = not enriched yet.
     enrichment: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # BGE-M3 sparse (lexical) weights {token: weight}; NULL = not computed (sparse retrieval off).
+    sparse: Mapped[dict[str, float] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Usage feedback from finished tasks: {used, ok, fail}
+    stats: Mapped[dict[str, int] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     doc: Mapped[KnowledgeDoc] = relationship(back_populates="chunks")
 
 

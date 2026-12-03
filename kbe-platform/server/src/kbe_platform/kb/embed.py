@@ -94,6 +94,52 @@ class Embedder:
             await self._client.aclose()
 
 
+class SparseEncoder:
+    """BGE-M3 lexical weights. openai: POST {embed_base_url}/sparse {model, input} -> {data: [{index, weights}]}
+    (kbe-embed started with --sparse). hash: term-frequency stub for tests."""
+
+    def __init__(self, settings: Settings):
+        self.s = settings
+        self._client = (
+            httpx.AsyncClient(
+                base_url=settings.embed_base_url.rstrip("/"),
+                headers={"Authorization": f"Bearer {settings.embed_api_key}"},
+                timeout=120,
+                **client_kwargs(settings.embed_base_url),
+            )
+            if settings.sparse_provider == "openai"
+            else None
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return self.s.sparse_provider != "none"
+
+    async def encode(self, texts: list[str]) -> list[dict[str, float]]:
+        if not texts:
+            return []
+        if self._client is None:
+            out = []
+            for t in texts:
+                ts = terms(t)
+                n = len(ts) or 1
+                w: dict[str, float] = {}
+                for x in ts:
+                    w[x] = w.get(x, 0.0) + 1.0 / n
+                out.append({k: round(min(v * 4, 1.0), 4) for k, v in w.items()})
+            return out
+        res: list[dict[str, float]] = []
+        for i in range(0, len(texts), 32):
+            r = await self._client.post("/sparse", json={"model": self.s.embed_model, "input": texts[i : i + 32]})
+            r.raise_for_status()
+            res += [d["weights"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
+        return res
+
+    async def aclose(self) -> None:
+        if self._client:
+            await self._client.aclose()
+
+
 RERANK_PROMPT = """从下面编号的资料中，选出对回答“查询”真正有用的条目，按相关度从高到低排列，最多 {k} 条。
 只输出 JSON：{{"relevant": [编号, ...]}}
 

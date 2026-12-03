@@ -16,6 +16,7 @@ from . import __version__, settings_store
 from .api import assistant, kb, nodes, releases, requirements, system, tasks
 from .config import Settings, get_settings
 from .db import init_db
+from .kb import glossary as kb_glossary
 from .models import SystemMeta
 from .services import Services, start_kb_job
 from .workflow.engine import WorkflowEngine
@@ -39,6 +40,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         async with svc.sm() as s:
             svc.extras["settings_base"] = {k: getattr(svc.settings, k) for k in settings_store.KEYS}
             applied = await settings_store.load_and_apply(svc.settings, s)
+            await kb_glossary.load(s)  # custom glossary terms (Knowledge page) before anything is tokenised
             seeded = await svc.kb.seed(s)
             await s.commit()
             backfilled = await svc.kb.backfill_terms(s)

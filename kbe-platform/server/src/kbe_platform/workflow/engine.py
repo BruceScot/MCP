@@ -161,6 +161,11 @@ class WorkflowEngine:
             task.status = tr.status
             task.message = tr.message
             task.updated_at = utcnow()
+            if tr.status in ("done", "needs_human", "failed"):
+                try:  # usage feedback: credit the knowledge this task retrieved
+                    await self.svc.kb.record_feedback(s, task, tr.status == "done")
+                except Exception:  # noqa: BLE001 - feedback must never break the workflow
+                    log.exception("knowledge feedback for task %s failed", task_id)
             await s.commit()
         if tr.status == "queued":
             self.wake()

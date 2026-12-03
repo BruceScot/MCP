@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..kb.service import doc_authority
 from ..models import CodeVersion, KnowledgeDoc, Node, Requirement, Task, TestRun, ToolRelease, TraceEvent
 
 
@@ -103,6 +104,11 @@ def kdoc(d: KnowledgeDoc, chunks: int | None = None) -> dict[str, Any]:
         "origin": d.origin,
         "meta": d.meta,
         "enabled": d.enabled,
+        "status": d.status or "approved",
+        "language": d.language,
+        "authority": doc_authority(d),
+        "authority_set": d.authority is not None,
+        "review": d.review,
         "chunks": chunks,
         "created_at": dt(d.created_at),
     }

@@ -122,6 +122,22 @@ async def test_full_pipeline_with_bridge(server):
 
             stats = (await c.get("/api/kb/stats")).json()
             assert stats["docs"].get("case") == 1 and stats["docs"].get("errorfix") == 1
+            # learned knowledge waits for an administrator; it is not retrieved until approved
+            assert (await c.get("/api/kb/review/count")).json()["pending"] == 2
+            queue = (await c.get("/api/kb/review")).json()
+            case = next(d for d in queue if d["kind"] == "case")
+            assert case["task_id"] == tid and case["language"] == "catscript" and case["status"] == "pending"
+            hits = (await c.get("/api/kb/search", params={"q": case["text"][:200], "kinds": "case"})).json()
+            assert not hits
+            r = await c.post(f"/api/kb/review/{case['id']}", json={"decision": "approve"})  # alice is not an admin
+            assert r.status_code == 403
+            r = await c.post(
+                f"/api/kb/review/{case['id']}", json={"decision": "approve", "comment": "ok"}, headers={"X-KBE-User": "dev"}
+            )
+            assert r.status_code == 200 and r.json()["status"] == "approved" and r.json()["authority"] == 2
+            hits = (await c.get("/api/kb/search", params={"q": case["text"][:200], "kinds": "case"})).json()
+            assert hits and hits[0]["doc_id"] == case["id"] and hits[0]["authority"] == 2
+            assert (await c.get("/api/kb/review/count")).json()["pending"] == 1
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
             kinds = {e["kind"] for e in trace}
             assert {"llm", "rag", "check", "tool", "info"} <= kinds

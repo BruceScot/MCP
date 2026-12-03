@@ -4,9 +4,10 @@ Tokens: jieba search-mode words for Chinese (CATIA vocabulary added), whole iden
 CamelCase / snake parts for code and API names (AddNewPointCoord -> addnewpointcoord, add, new, point,
 coord). Without jieba, Chinese falls back to characters + bigrams.
 
-The index lives in the server process and is rebuilt lazily after the knowledge base changes; the
-tokens are stored per chunk (``knowledge_chunks.terms``) so a rebuild is cheap. Works the same on
-SQLite and PostgreSQL; at very large scale move to PostgreSQL full-text (see docs/RAG.md).
+The index lives in the server process. It is updated incrementally when documents are added, removed,
+enabled / disabled or reviewed, and rebuilt from the stored tokens (``knowledge_chunks.terms``) after a
+bulk change. Works the same on SQLite and PostgreSQL; at very large scale move to PostgreSQL full-text
+(see docs/RAG.md). ``SparseIndex`` holds BGE-M3 lexical weights the same way (third recall path).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import logging
 import math
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 log = logging.getLogger("kbe.kb")
@@ -142,27 +143,89 @@ def tokenize(text: str) -> list[str]:
     return out
 
 
-_glossary: dict[str, list[str]] | None = None
+_builtin_glossary: dict[str, list[str]] | None = None
+_custom_glossary: dict[str, list[str]] = {}
+_removed_glossary: set[str] = set()
 
 
-def glossary() -> dict[str, list[str]]:
-    """Chinese CATIA term -> English search tokens (assets/glossary.json); jieba learns the Chinese words."""
-    global _glossary
-    if _glossary is None:
+def builtin_glossary() -> dict[str, list[str]]:
+    global _builtin_glossary
+    if _builtin_glossary is None:
         import json
 
         from ..config import ASSETS_DIR
 
-        _glossary = {
+        _builtin_glossary = {
             k: [w.lower() for w in v]
             for k, v in json.loads((ASSETS_DIR / "glossary.json").read_text(encoding="utf-8"))["terms"].items()
         }
-        jb = _get_jieba()
-        if jb:
-            for w in _glossary:
-                if len(w) > 1:
-                    jb.add_word(w, freq=20000)
-    return _glossary
+        _learn_words(_builtin_glossary)
+    return _builtin_glossary
+
+
+def _learn_words(terms: Iterable[str]) -> None:
+    jb = _get_jieba()
+    if jb:
+        for w in terms:
+            if len(w) > 1:
+                jb.add_word(w, freq=20000)
+
+
+def set_custom_glossary(terms: dict[str, list[str]], removed: Iterable[str] = ()) -> None:
+    """Terms edited on the Knowledge page (stored in SystemMeta 'glossary'), layered over assets/glossary.json."""
+    global _custom_glossary, _removed_glossary
+    _custom_glossary = {k: [w.lower() for w in v if w] for k, v in terms.items() if k}
+    _removed_glossary = set(removed)
+    _learn_words(_custom_glossary)
+
+
+def glossary() -> dict[str, list[str]]:
+    """Chinese CATIA term -> English search tokens; jieba learns the Chinese words."""
+    out = {k: v for k, v in builtin_glossary().items() if k not in _removed_glossary}
+    out.update(_custom_glossary)
+    return out
+
+
+_reverse: tuple[int, dict[str, list[str]]] | None = None
+
+
+def reverse_glossary() -> dict[str, list[str]]:
+    """English token -> Chinese terms (cached until the glossary changes)."""
+    global _reverse
+    gl = glossary()
+    key = id(_custom_glossary) ^ len(gl) ^ len(_removed_glossary)
+    if _reverse is None or _reverse[0] != key:
+        rev: dict[str, list[str]] = {}
+        for zh, ens in gl.items():
+            for en in ens:
+                rev.setdefault(en, []).append(zh)
+        _reverse = (key, rev)
+    return _reverse[1]
+
+
+_SIG = re.compile(r"\b([A-Z][A-Za-z0-9]+)\.([A-Z][A-Za-z0-9]+)\b")
+
+
+def api_hint_terms(text: str) -> list[str]:
+    """Chinese search terms for the CATIA API names in an API chunk, from the glossary in reverse
+    (AddNewPointCoord -> 新建 创建 点 坐标 ...). Type-library exports carry no Chinese descriptions; without this a
+    Chinese question only reaches a member through its interface's description."""
+    rev = reverse_glossary()
+    out: list[str] = []
+    for m in _SIG.finditer(text[:400]):
+        for name in m.groups():
+            parts = [p.lower() for p in _CAMEL.findall(name)] + [name.lower()]
+            for p in parts:
+                out += rev.get(p, [])
+    return list(dict.fromkeys(out))
+
+
+def index_terms(kind: str, text: str) -> str:
+    """The BM25 tokens of a chunk (text = chunk + enrichment, see KnowledgeService.search_text)."""
+    toks = tokenize(text)
+    if kind == "api":
+        toks += api_hint_terms(text)
+    return " ".join(toks)
 
 
 def query_terms(query: str) -> dict[str, float]:
@@ -182,57 +245,128 @@ def identifiers(query: str) -> list[str]:
 
 
 @dataclass
+class ChunkInfo:
+    kind: str
+    lang: str | None = None
+    prior: float = 1.0  # authority x usage feedback, applied to the fused score
+    length: int = 0
+    terms: tuple[str, ...] = ()
+
+
+@dataclass
 class TextIndex:
+    """BM25 over chunk tokens with incremental add / remove."""
+
     k1: float = 1.2
     b: float = 0.75
-    postings: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
-    lengths: dict[int, int] = field(default_factory=dict)
-    kinds: dict[int, str] = field(default_factory=dict)
-    avgdl: float = 1.0
+    postings: dict[str, dict[int, int]] = field(default_factory=dict)  # term -> {chunk_id: tf}
+    chunks: dict[int, ChunkInfo] = field(default_factory=dict)
+    total_len: int = 0
     built_version: int = -1
 
-    def build(self, rows: Iterable[tuple[int, str, str]], version: int) -> None:
-        """rows: (chunk_id, kind, space-separated terms) of enabled chunks."""
-        postings: dict[str, list[tuple[int, int]]] = {}
-        lengths: dict[int, int] = {}
-        kinds: dict[int, str] = {}
-        for cid, kind, terms in rows:
-            toks = (terms or "").split()
-            lengths[cid] = len(toks)
-            kinds[cid] = kind
-            for t, tf in Counter(toks).items():
-                postings.setdefault(t, []).append((cid, tf))
-        self.postings, self.lengths, self.kinds = postings, lengths, kinds
-        self.avgdl = (sum(lengths.values()) / len(lengths)) if lengths else 1.0
+    def build(self, rows: Iterable[tuple], version: int) -> None:
+        """rows: (chunk_id, kind, space-separated terms[, language, prior]) of retrievable chunks."""
+        self.postings, self.chunks, self.total_len = {}, {}, 0
+        for row in rows:
+            self.add(*row)
         self.built_version = version
+
+    def add(self, cid: int, kind: str, terms: str | None, lang: str | None = None, prior: float = 1.0) -> None:
+        if cid in self.chunks:
+            self.remove(cid)
+        toks = (terms or "").split()
+        counts = Counter(toks)
+        self.chunks[cid] = ChunkInfo(kind, lang, prior, len(toks), tuple(counts))
+        self.total_len += len(toks)
+        for t, tf in counts.items():
+            self.postings.setdefault(t, {})[cid] = tf
+
+    def remove(self, cid: int) -> None:
+        info = self.chunks.pop(cid, None)
+        if info is None:
+            return
+        self.total_len -= info.length
+        for t in info.terms:
+            plist = self.postings.get(t)
+            if plist is not None:
+                plist.pop(cid, None)
+                if not plist:
+                    del self.postings[t]
 
     @property
     def size(self) -> int:
-        return len(self.lengths)
+        return len(self.chunks)
+
+    @property
+    def avgdl(self) -> float:
+        return (self.total_len / len(self.chunks)) if self.chunks else 1.0
 
     def search(self, query: str, kinds: list[str] | None, limit: int) -> tuple[list[tuple[int, float]], set[int]]:
         """BM25 ranking + ids of chunks containing an exact API identifier of the query."""
-        n = len(self.lengths)
+        n = len(self.chunks)
         if not n:
             return [], set()
         wanted = set(kinds) if kinds else None
+
+        def ok(cid: int) -> bool:
+            info = self.chunks.get(cid)
+            return info is not None and (wanted is None or info.kind in wanted)
+
+        avgdl = self.avgdl
         scores: dict[int, float] = {}
         for t, weight in query_terms(query).items():
             plist = self.postings.get(t)
             if not plist:
                 continue
             idf = weight * math.log(1 + (n - len(plist) + 0.5) / (len(plist) + 0.5))
-            for cid, tf in plist:
-                if wanted is not None and self.kinds.get(cid) not in wanted:
+            for cid, tf in plist.items():
+                if not ok(cid):
                     continue
-                dl = self.lengths[cid]
+                dl = self.chunks[cid].length
                 scores[cid] = scores.get(cid, 0.0) + idf * tf * (self.k1 + 1) / (
-                    tf + self.k1 * (1 - self.b + self.b * dl / self.avgdl)
+                    tf + self.k1 * (1 - self.b + self.b * dl / avgdl)
                 )
         exact: set[int] = set()
         for ident in identifiers(query):
-            for cid, _ in self.postings.get(ident, []):
-                if wanted is None or self.kinds.get(cid) in wanted:
-                    exact.add(cid)
+            exact.update(cid for cid in self.postings.get(ident, {}) if ok(cid))
         ranked = sorted(scores.items(), key=lambda x: -x[1])[:limit]
         return ranked, exact
+
+
+@dataclass
+class SparseIndex:
+    """Inverted index over BGE-M3 lexical weights; score = sum of query weight x chunk weight."""
+
+    postings: dict[str, dict[int, float]] = field(default_factory=dict)
+    chunk_terms: dict[int, tuple[str, ...]] = field(default_factory=dict)
+
+    def add(self, cid: int, weights: dict[str, float] | None) -> None:
+        self.remove(cid)
+        if not weights:
+            return
+        self.chunk_terms[cid] = tuple(weights)
+        for t, w in weights.items():
+            self.postings.setdefault(t, {})[cid] = float(w)
+
+    def remove(self, cid: int) -> None:
+        for t in self.chunk_terms.pop(cid, ()):
+            plist = self.postings.get(t)
+            if plist is not None:
+                plist.pop(cid, None)
+                if not plist:
+                    del self.postings[t]
+
+    def clear(self) -> None:
+        self.postings, self.chunk_terms = {}, {}
+
+    @property
+    def size(self) -> int:
+        return len(self.chunk_terms)
+
+    def search(self, query: dict[str, float], allow: Callable[[int], bool], limit: int) -> list[tuple[int, float]]:
+        scores: dict[int, float] = {}
+        for t, qw in query.items():
+            for cid, w in self.postings.get(t, {}).items():
+                if allow(cid):
+                    scores[cid] = scores.get(cid, 0.0) + qw * w
+        return sorted(scores.items(), key=lambda x: -x[1])[:limit]

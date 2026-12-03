@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Menu as MenuIcon } from "@element-plus/icons-vue";
+import { Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Stamp, Menu as MenuIcon } from "@element-plus/icons-vue";
 import { currentUser, setCurrentUser } from "./api";
+import { pendingReviews, refreshReviewCount } from "./review";
 
 const route = useRoute();
 const user = ref(currentUser());
@@ -16,6 +17,7 @@ const groups = [
   { title: "资源", items: [
     { path: "/releases", title: "工具库", icon: Tools },
     { path: "/kb", title: "知识库", icon: Reading },
+    { path: "/review", title: "知识审核", icon: Stamp },
   ] },
   { title: "管理", items: [
     { path: "/nodes", title: "执行节点", icon: Monitor },
@@ -24,6 +26,13 @@ const groups = [
 ];
 const active = computed(() => (route.path.startsWith("/tasks") ? "/" : "/" + (route.path.split("/")[1] ?? "")));
 const saveUser = () => setCurrentUser(user.value.trim());
+let timer = 0;
+onMounted(() => {
+  refreshReviewCount();
+  timer = window.setInterval(refreshReviewCount, 30000);
+});
+onBeforeUnmount(() => clearInterval(timer));
+watch(() => route.path, refreshReviewCount);
 </script>
 
 <template>
@@ -35,6 +44,7 @@ const saveUser = () => setCurrentUser(user.value.trim());
           <div class="group">{{ g.title }}</div>
           <router-link v-for="i in g.items" :key="i.path" :to="i.path" class="item" :class="{ active: active === i.path }">
             <el-icon><component :is="i.icon" /></el-icon><span>{{ i.title }}</span>
+            <span v-if="i.path === '/review' && pendingReviews" class="badge">{{ pendingReviews }}</span>
           </router-link>
         </template>
       </nav>
@@ -49,6 +59,7 @@ const saveUser = () => setCurrentUser(user.value.trim());
           <div class="group">{{ g.title }}</div>
           <router-link v-for="i in g.items" :key="i.path" :to="i.path" class="item" :class="{ active: active === i.path }" @click="drawer = false">
             <el-icon><component :is="i.icon" /></el-icon><span>{{ i.title }}</span>
+            <span v-if="i.path === '/review' && pendingReviews" class="badge">{{ pendingReviews }}</span>
           </router-link>
         </template>
       </nav>
@@ -88,6 +99,10 @@ nav { flex: 1; overflow-y: auto; }
 .item:hover { background: var(--kbe-fill-2); }
 .item.active { background: var(--kbe-accent); color: #fff; }
 .item .el-icon { font-size: 16px; }
+.badge {
+  margin-left: auto; min-width: 18px; height: 18px; padding: 0 6px; box-sizing: border-box; border-radius: 9px;
+  background: var(--kbe-red); color: #fff; font-size: 11px; font-weight: 600; display: grid; place-items: center;
+}
 .user { display: flex; align-items: center; gap: 8px; padding: 12px 6px 0; border-top: 1px solid var(--kbe-sep); }
 .avatar {
   width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 600;

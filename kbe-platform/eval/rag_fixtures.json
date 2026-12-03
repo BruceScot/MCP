@@ -1,0 +1,12 @@
+{
+ "_comment": "检索评测用的样例案例：同一功能分别用不同语言实现，标题中的 [语言-主题] 是评测时的期望标记。rag_eval.py --fixtures 会在评测前导入（仅用于测试库）。",
+ "docs": [
+  {"kind": "case", "language": "csharp", "title": "[C#-point] 案例：按坐标创建点", "content": "需求：在几何集中按坐标创建点\n语言：C#\n```csharp\nvar part = KbeHost.ActivePart();\ndynamic geo = KbeLib.GetOrCreateGeoSet(part, \"Points\");\ndynamic hsf = part.HybridShapeFactory;\ndynamic pt = hsf.AddNewPointCoord(10, 20, 30);\ngeo.AppendHybridShape(pt);\npart.Update();\n```"},
+  {"kind": "case", "language": "vba", "title": "[VBA-point] 案例：按坐标创建点", "content": "需求：在几何集中按坐标创建点\n语言：VBA\n```vba\nDim part: Set part = KBE_ActivePart()\nDim geo: Set geo = KBE_GetOrCreateGeoSet(part, \"Points\")\nDim pt: Set pt = part.HybridShapeFactory.AddNewPointCoord(10, 20, 30)\ngeo.AppendHybridShape pt\nKBE_Update part\n```"},
+  {"kind": "case", "language": "csharp", "title": "[C#-param] 案例：参数批量修改", "content": "需求：按表格批量修改零件参数\n语言：C#\n```csharp\nforeach (var kv in values) { dynamic p = KbeLib.FindParam(part, kv.Key); if (p != null) p.ValuateFromString(kv.Value); }\npart.Update();\n```"},
+  {"kind": "case", "language": "vba", "title": "[VBA-param] 案例：参数批量修改", "content": "需求：按表格批量修改零件参数\n语言：VBA\n```vba\nFor i = 1 To n\n  Set p = KBE_FindParam(part, names(i))\n  If Not p Is Nothing Then p.ValuateFromString values(i)\nNext\nKBE_Update part\n```"},
+  {"kind": "case", "language": "vbnet", "title": "[VBNET-measure] 案例：测量体积并输出", "content": "需求：测量零件体积并输出结果\n语言：VB.NET\n```vbnet\nDim spa As Object = doc.GetWorkbench(\"SPAWorkbench\")\nDim m As Object = spa.GetMeasurable(part.CreateReferenceFromObject(part.MainBody))\nKbeHost.Result(\"volume\", m.Volume)\n```"},
+  {"kind": "case", "language": "csharp", "title": "[C#-measure] 案例：测量体积并输出", "content": "需求：测量零件体积并输出结果\n语言：C#\n```csharp\ndynamic spa = doc.GetWorkbench(\"SPAWorkbench\");\ndynamic m = spa.GetMeasurable(part.CreateReferenceFromObject(part.MainBody));\nKbeHost.Result(\"volume\", m.Volume);\n```"},
+  {"kind": "case", "language": "vba", "title": "[VBA-measure] 案例：测量体积并输出", "content": "需求：测量零件体积并输出结果\n语言：VBA\n```vba\nSet spa = CATIA.ActiveDocument.GetWorkbench(\"SPAWorkbench\")\nSet m = spa.GetMeasurable(part.CreateReferenceFromObject(part.MainBody))\nKBE_Result \"volume\", m.Volume\n```"}
+ ]
+}

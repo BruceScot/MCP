@@ -1,17 +1,1363 @@
 [
-  {"id": "api-point", "query": "在几何集中按坐标创建点", "kinds": ["api"], "expect": ["AddNewPointCoord"]},
-  {"id": "api-line", "query": "用两个点创建直线", "kinds": ["api"], "expect": ["AddNewLinePtPt"]},
-  {"id": "api-offset-plane", "query": "创建偏移平面", "kinds": ["api"], "expect": ["AddNewPlaneOffset"]},
-  {"id": "api-pad", "query": "草图拉伸成凸台 AddNewPad", "kinds": ["api"], "expect": ["AddNewPad"]},
-  {"id": "api-param", "query": "创建长度参数", "kinds": ["api"], "expect": ["CreateDimension"]},
-  {"id": "api-formula", "query": "给参数添加公式", "kinds": ["api"], "expect": ["CreateFormula"]},
-  {"id": "api-update", "query": "更新零件", "kinds": ["api"], "expect": ["Part.Update"]},
-  {"id": "api-measure", "query": "测量两个元素之间的最小距离", "kinds": ["api"], "expect": ["GetMinimumDistance"]},
-  {"id": "api-geoset", "query": "新建几何图形集 HybridBodies", "kinds": ["api"], "expect": ["HybridBodies.Add"]},
-  {"id": "api-selection", "query": "在选择集中搜索对象", "kinds": ["api"], "expect": ["Selection.Search"]},
-  {"id": "lib-arg", "query": "读取用户输入参数", "kinds": ["funclib"], "expect": ["KBE_Arg"]},
-  {"id": "lib-geoset", "query": "查找或新建几何集", "kinds": ["funclib"], "expect": ["KBE_GetOrCreateGeoSet"]},
-  {"id": "lib-result", "query": "输出结果给自动测试校验", "kinds": ["funclib"], "expect": ["KBE_Result"]},
-  {"id": "rule-msgbox", "query": "能不能用 MsgBox 提示用户", "kinds": ["rule"], "expect": ["KBE_Message", "MsgBox"]},
-  {"id": "rule-next", "query": "For 循环结束怎么写", "kinds": ["rule"], "expect": ["Next"]}
+ {
+  "id": "api-point",
+  "query": "在几何集中按坐标创建点",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "HybridShapeFactory.AddNewPointCoord"
+  ]
+ },
+ {
+  "id": "api-line",
+  "query": "用两个点创建直线",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "HybridShapeFactory.AddNewLinePtPt"
+  ]
+ },
+ {
+  "id": "api-offset-plane",
+  "query": "创建偏移平面",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "HybridShapeFactory.AddNewPlaneOffset"
+  ]
+ },
+ {
+  "id": "api-pad",
+  "query": "草图拉伸成凸台 AddNewPad",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "ShapeFactory.AddNewPad"
+  ]
+ },
+ {
+  "id": "api-param",
+  "query": "创建长度参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameters.CreateDimension"
+  ]
+ },
+ {
+  "id": "api-formula",
+  "query": "给参数添加公式",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Relations.CreateFormula"
+  ]
+ },
+ {
+  "id": "api-update",
+  "query": "更新零件",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Part.Update"
+  ]
+ },
+ {
+  "id": "api-measure",
+  "query": "测量两个元素之间的最小距离",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Measurable.GetMinimumDistance"
+  ]
+ },
+ {
+  "id": "api-geoset",
+  "query": "新建几何图形集 HybridBodies",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "HybridBodies.Add"
+  ]
+ },
+ {
+  "id": "api-selection",
+  "query": "在选择集中搜索对象",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Selection.Search"
+  ]
+ },
+ {
+  "id": "api-point-curve",
+  "query": "在曲线上按百分比取点",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AddNewPointOnCurveFromPercent"
+  ]
+ },
+ {
+  "id": "api-line-normal",
+  "query": "过点作曲面的法线",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AddNewLineNormal"
+  ]
+ },
+ {
+  "id": "api-direction",
+  "query": "用坐标分量定义一个方向",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AddNewDirectionByCoord"
+  ]
+ },
+ {
+  "id": "api-extrude",
+  "query": "把曲线拉伸成曲面",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AddNewExtrude"
+  ]
+ },
+ {
+  "id": "api-join",
+  "query": "把几个曲面接合成一个",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AddNewJoin"
+  ]
+ },
+ {
+  "id": "api-geom-type",
+  "query": "判断几何元素是点、线还是面",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "GetGeometricalFeatureType"
+  ]
+ },
+ {
+  "id": "api-pocket",
+  "query": "在实体上开凹槽",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "ShapeFactory.AddNewPocket"
+  ]
+ },
+ {
+  "id": "api-shaft",
+  "query": "草图绕轴旋转生成旋转体",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "ShapeFactory.AddNewShaft"
+  ]
+ },
+ {
+  "id": "api-hole",
+  "query": "在点上打孔",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AddNewHoleFromPoint"
+  ]
+ },
+ {
+  "id": "api-fillet",
+  "query": "给边倒等半径圆角",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AddNewSolidEdgeFilletWithConstantRadius"
+  ]
+ },
+ {
+  "id": "api-chamfer",
+  "query": "对棱边倒角",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "ShapeFactory.AddNewChamfer"
+  ]
+ },
+ {
+  "id": "api-mirror",
+  "query": "把特征按平面镜像",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "ShapeFactory.AddNewMirror"
+  ]
+ },
+ {
+  "id": "api-append",
+  "query": "把新建的线框元素放进几何集",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AppendHybridShape"
+  ]
+ },
+ {
+  "id": "api-ref-obj",
+  "query": "把对象转换成引用 Reference",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "CreateReferenceFromObject"
+  ]
+ },
+ {
+  "id": "api-ref-name",
+  "query": "按名称创建引用",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "CreateReferenceFromName"
+  ]
+ },
+ {
+  "id": "api-find-obj",
+  "query": "按名字查找零件里的对象",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Part.FindObjectByName"
+  ]
+ },
+ {
+  "id": "api-uptodate",
+  "query": "检查零件是否需要更新",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Part.IsUpToDate"
+  ]
+ },
+ {
+  "id": "api-update-obj",
+  "query": "只更新某一个特征",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Part.UpdateObject"
+  ]
+ },
+ {
+  "id": "api-inwork",
+  "query": "设置当前工作对象",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Part.InWorkObject"
+  ]
+ },
+ {
+  "id": "api-density",
+  "query": "读取零件密度",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Part.Density"
+  ]
+ },
+ {
+  "id": "api-mainbody",
+  "query": "获取零件几何体 PartBody",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Part.MainBody"
+  ]
+ },
+ {
+  "id": "api-bodies-add",
+  "query": "新建一个实体 Body",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Bodies.Add"
+  ]
+ },
+ {
+  "id": "api-origin-xy",
+  "query": "取 XY 平面作为草图平面",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "OriginElements.PlaneXY"
+  ]
+ },
+ {
+  "id": "api-sketch-add",
+  "query": "在平面上新建草图",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Sketches.Add"
+  ]
+ },
+ {
+  "id": "api-sketch-open",
+  "query": "进入草图编辑并获取 2D 工厂",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Sketch.OpenEdition"
+  ]
+ },
+ {
+  "id": "api-sketch-close",
+  "query": "退出草图编辑",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Sketch.CloseEdition"
+  ]
+ },
+ {
+  "id": "api-2d-line",
+  "query": "在草图里画直线",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Factory2D.CreateLine"
+  ]
+ },
+ {
+  "id": "api-2d-circle",
+  "query": "在草图里画整圆",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Factory2D.CreateClosedCircle"
+  ]
+ },
+ {
+  "id": "api-2d-point",
+  "query": "在草图里画点",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Factory2D.CreatePoint"
+  ]
+ },
+ {
+  "id": "api-cst-mono",
+  "query": "给草图元素加尺寸约束（单个元素）",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Constraints.AddMonoEltCst"
+  ]
+ },
+ {
+  "id": "api-cst-bi",
+  "query": "两个草图元素之间加约束",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Constraints.AddBiEltCst"
+  ]
+ },
+ {
+  "id": "api-pad-limit",
+  "query": "设置凸台的拉伸长度",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Pad.FirstLimit"
+  ]
+ },
+ {
+  "id": "api-limit-dim",
+  "query": "修改限制的尺寸值",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Limit.Dimension"
+  ]
+ },
+ {
+  "id": "api-param-real",
+  "query": "新建实数参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameters.CreateReal"
+  ]
+ },
+ {
+  "id": "api-param-int",
+  "query": "新建整数参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameters.CreateInteger"
+  ]
+ },
+ {
+  "id": "api-param-str",
+  "query": "新建字符串参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameters.CreateString"
+  ]
+ },
+ {
+  "id": "api-param-bool",
+  "query": "新建布尔参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameters.CreateBoolean"
+  ]
+ },
+ {
+  "id": "api-param-item",
+  "query": "按名称取参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameters.Item"
+  ]
+ },
+ {
+  "id": "api-param-remove",
+  "query": "删除参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameters.Remove"
+  ]
+ },
+ {
+  "id": "api-param-relname",
+  "query": "公式里引用参数要用的名字",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "GetNameToUseInRelation"
+  ]
+ },
+ {
+  "id": "api-param-sublist",
+  "query": "获取某个特征下的参数子列表",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameters.SubList"
+  ]
+ },
+ {
+  "id": "api-param-value-str",
+  "query": "以字符串读取参数值",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "ValueAsString"
+  ]
+ },
+ {
+  "id": "api-param-valuate",
+  "query": "用字符串给参数赋值",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "ValuateFromString"
+  ]
+ },
+ {
+  "id": "api-param-rename",
+  "query": "重命名参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameter.Rename"
+  ]
+ },
+ {
+  "id": "api-param-hidden",
+  "query": "隐藏参数",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Parameter.Hidden"
+  ]
+ },
+ {
+  "id": "api-real-value",
+  "query": "读写实数参数的值",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "RealParam.Value"
+  ]
+ },
+ {
+  "id": "api-real-range",
+  "query": "设置实数参数的最小值和最大值",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "MinimumValue"
+  ]
+ },
+ {
+  "id": "api-rule",
+  "query": "创建知识工程规则",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Relations.CreateProgram"
+  ]
+ },
+ {
+  "id": "api-check",
+  "query": "创建检查 Check",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Relations.CreateCheck"
+  ]
+ },
+ {
+  "id": "api-designtable",
+  "query": "创建设计表",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Relations.CreateDesignTable"
+  ]
+ },
+ {
+  "id": "api-relation-modify",
+  "query": "修改公式内容",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Relation.Modify"
+  ]
+ },
+ {
+  "id": "api-relation-deactivate",
+  "query": "停用一个关系",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Relation.Deactivate"
+  ]
+ },
+ {
+  "id": "api-sel-add",
+  "query": "把对象加入选择集",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Selection.Add"
+  ]
+ },
+ {
+  "id": "api-sel-clear",
+  "query": "清空选择集",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Selection.Clear"
+  ]
+ },
+ {
+  "id": "api-sel-delete",
+  "query": "删除选中的对象",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Selection.Delete"
+  ]
+ },
+ {
+  "id": "api-sel-element",
+  "query": "让用户在屏幕上选择一个元素",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "SelectElement2"
+  ]
+ },
+ {
+  "id": "api-sel-value",
+  "query": "取选择集元素对应的对象",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "SelectedElement.Value"
+  ]
+ },
+ {
+  "id": "api-active-doc",
+  "query": "获取当前激活的文档",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Application.ActiveDocument"
+  ]
+ },
+ {
+  "id": "api-documents-open",
+  "query": "打开 CATPart 文件",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Documents.Open"
+  ]
+ },
+ {
+  "id": "api-documents-add",
+  "query": "新建零件文档",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Documents.Add"
+  ]
+ },
+ {
+  "id": "api-doc-save",
+  "query": "保存文档",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Document.Save"
+  ]
+ },
+ {
+  "id": "api-doc-saveas",
+  "query": "另存为",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Document.SaveAs"
+  ]
+ },
+ {
+  "id": "api-doc-export",
+  "query": "导出 STEP 或 IGES",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Document.ExportData"
+  ]
+ },
+ {
+  "id": "api-doc-close",
+  "query": "关闭文档",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Document.Close"
+  ]
+ },
+ {
+  "id": "api-workbench",
+  "query": "获取测量工作台 SPAWorkbench",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Document.GetWorkbench"
+  ]
+ },
+ {
+  "id": "api-measurable",
+  "query": "获取可测量对象",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "SPAWorkbench.GetMeasurable"
+  ]
+ },
+ {
+  "id": "api-volume",
+  "query": "测量体积",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Measurable.Volume"
+  ]
+ },
+ {
+  "id": "api-area",
+  "query": "测量面积",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Measurable.Area"
+  ]
+ },
+ {
+  "id": "api-cog",
+  "query": "计算质心坐标",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Measurable.GetCOG"
+  ]
+ },
+ {
+  "id": "api-angle",
+  "query": "测量两个元素的夹角",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Measurable.GetAngleBetween"
+  ]
+ },
+ {
+  "id": "api-point-coords",
+  "query": "读取点的坐标",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Point.GetCoordinates"
+  ]
+ },
+ {
+  "id": "api-pointcoord-x",
+  "query": "修改坐标点的 X 值",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "HybridShapePointCoord.X"
+  ]
+ },
+ {
+  "id": "api-product-children",
+  "query": "遍历装配下的子组件",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Products.Item"
+  ]
+ },
+ {
+  "id": "api-add-component",
+  "query": "向装配添加新组件",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Products.AddNewComponent"
+  ]
+ },
+ {
+  "id": "api-add-files",
+  "query": "把已有文件作为组件插入装配",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "AddComponentsFromFiles"
+  ]
+ },
+ {
+  "id": "api-partnumber",
+  "query": "读取零件号",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Product.PartNumber"
+  ]
+ },
+ {
+  "id": "api-position",
+  "query": "获取组件的位置矩阵",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Position.GetComponents"
+  ]
+ },
+ {
+  "id": "api-set-position",
+  "query": "设置组件位置",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Position.SetComponents"
+  ]
+ },
+ {
+  "id": "api-refresh",
+  "query": "刷新显示",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Application.RefreshDisplay"
+  ]
+ },
+ {
+  "id": "api-statusbar",
+  "query": "在状态栏显示文字",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Application.StatusBar"
+  ]
+ },
+ {
+  "id": "api-file-exists",
+  "query": "判断文件是否存在",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "FileSystem.FileExists"
+  ]
+ },
+ {
+  "id": "api-environ",
+  "query": "读取环境变量",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "SystemService.Environ"
+  ]
+ },
+ {
+  "id": "api-execute-process",
+  "query": "调用外部程序",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "SystemService.ExecuteProcess"
+  ]
+ },
+ {
+  "id": "api-reframe",
+  "query": "视图适应全部显示",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Viewer.Reframe"
+  ]
+ },
+ {
+  "id": "api-capture",
+  "query": "截图保存为图片",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Viewer.CaptureToFile"
+  ]
+ },
+ {
+  "id": "api-collection-count",
+  "query": "集合里有多少个元素",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "Collection.Count"
+  ]
+ },
+ {
+  "id": "api-geoset-shapes",
+  "query": "取几何集里的所有元素",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "HybridBody.HybridShapes"
+  ]
+ },
+ {
+  "id": "api-hybrid-compute",
+  "query": "重新计算单个线框元素",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "HybridShape.Compute"
+  ]
+ },
+ {
+  "id": "api-line-pts",
+  "query": "读取两点直线的起点",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "PtOrigine"
+  ]
+ },
+ {
+  "id": "api-offset-value",
+  "query": "修改偏移平面的偏移距离",
+  "kinds": [
+   "api"
+  ],
+  "expect": [
+   "HybridShapePlaneOffset.Offset"
+  ]
+ },
+ {
+  "id": "lib-arg",
+  "query": "读取用户输入参数",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_Arg"
+  ]
+ },
+ {
+  "id": "lib-geoset",
+  "query": "查找或新建几何集",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_GetOrCreateGeoSet"
+  ]
+ },
+ {
+  "id": "lib-result",
+  "query": "输出结果给自动测试校验",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_Result"
+  ]
+ },
+ {
+  "id": "lib-step",
+  "query": "标记当前执行到哪一步",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_Step"
+  ]
+ },
+ {
+  "id": "lib-log",
+  "query": "写调试日志",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_Log"
+  ]
+ },
+ {
+  "id": "lib-message",
+  "query": "提示用户一条信息",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_Message"
+  ]
+ },
+ {
+  "id": "lib-fail",
+  "query": "前置条件不满足时报错退出",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_Fail"
+  ]
+ },
+ {
+  "id": "lib-tonumber",
+  "query": "把输入的字符串转换成数字",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_ToNumber"
+  ]
+ },
+ {
+  "id": "lib-activepart",
+  "query": "取当前打开的零件",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_ActivePart"
+  ]
+ },
+ {
+  "id": "lib-findgeoset",
+  "query": "按名称找几何集，找不到返回空",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_FindGeoSet"
+  ]
+ },
+ {
+  "id": "lib-findparam",
+  "query": "按名字查找参数",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_FindParam"
+  ]
+ },
+ {
+  "id": "lib-setlength",
+  "query": "设置长度参数，没有就创建",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_SetLength"
+  ]
+ },
+ {
+  "id": "lib-setreal",
+  "query": "设置实数参数",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_SetReal"
+  ]
+ },
+ {
+  "id": "lib-addpoint",
+  "query": "快速建一个坐标点",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_AddPoint"
+  ]
+ },
+ {
+  "id": "lib-addline",
+  "query": "两点连线",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_AddLine"
+  ]
+ },
+ {
+  "id": "lib-update",
+  "query": "更新零件并在失败时报告步骤",
+  "kinds": [
+   "funclib"
+  ],
+  "expect": [
+   "KBE_Update"
+  ]
+ },
+ {
+  "id": "rule-msgbox",
+  "query": "能不能用 MsgBox 提示用户",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "KBE_Message",
+   "MsgBox"
+  ]
+ },
+ {
+  "id": "rule-next",
+  "query": "For 循环结束怎么写",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "Next"
+  ]
+ },
+ {
+  "id": "rule-set",
+  "query": "对象赋值要注意什么",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "Set"
+  ]
+ },
+ {
+  "id": "rule-inputbox",
+  "query": "可以用 InputBox 让用户输入吗",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "InputBox",
+   "KBE_Arg"
+  ]
+ },
+ {
+  "id": "rule-unit",
+  "query": "长度和角度用什么单位",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "mm"
+  ]
+ },
+ {
+  "id": "rule-index",
+  "query": "集合下标从几开始",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "From 1",
+   "从 1 开始",
+   "For i = 1"
+  ]
+ },
+ {
+  "id": "rule-reference",
+  "query": "几何元素作为输入参数前要做什么转换",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "CreateReferenceFromObject"
+  ]
+ },
+ {
+  "id": "rule-append",
+  "query": "线框元素建完后还要做什么",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "AppendHybridShape"
+  ]
+ },
+ {
+  "id": "rule-fake-api",
+  "query": "不确定 API 是否存在怎么办",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "不要编造"
+  ]
+ },
+ {
+  "id": "rule-unknown-macro",
+  "query": "宏报 Unknown macro function 是什么原因",
+  "kinds": [
+   "rule"
+  ],
+  "expect": [
+   "Next i",
+   "Unknown macro function"
+  ]
+ },
+ {
+  "id": "lang-cs-point",
+  "query": "C# 创建坐标点的写法",
+  "kinds": [
+   "case",
+   "code"
+  ],
+  "language": "csharp",
+  "expect": [
+   "[C#-point]"
+  ]
+ },
+ {
+  "id": "lang-vba-point",
+  "query": "VBA 创建坐标点的写法",
+  "kinds": [
+   "case",
+   "code"
+  ],
+  "language": "vba",
+  "expect": [
+   "[VBA-point]"
+  ]
+ },
+ {
+  "id": "lang-cs-param",
+  "query": "参数批量修改 示例",
+  "kinds": [
+   "case",
+   "code"
+  ],
+  "language": "csharp",
+  "expect": [
+   "[C#-param]"
+  ]
+ },
+ {
+  "id": "lang-vba-param",
+  "query": "参数批量修改 示例",
+  "kinds": [
+   "case",
+   "code"
+  ],
+  "language": "vba",
+  "expect": [
+   "[VBA-param]"
+  ]
+ },
+ {
+  "id": "lang-catscript-param",
+  "query": "参数批量修改 示例",
+  "kinds": [
+   "case",
+   "code"
+  ],
+  "language": "catscript",
+  "expect": [
+   "[VBA-param]"
+  ]
+ },
+ {
+  "id": "lang-vbnet-measure",
+  "query": "测量体积并输出结果的例子",
+  "kinds": [
+   "case",
+   "code"
+  ],
+  "language": "vbnet",
+  "expect": [
+   "[VBNET-measure]"
+  ]
+ },
+ {
+  "id": "lang-cs-measure",
+  "query": "测量体积并输出结果的例子",
+  "kinds": [
+   "case",
+   "code"
+  ],
+  "language": "csharp",
+  "expect": [
+   "[C#-measure]"
+  ]
+ },
+ {
+  "id": "lang-vba-measure",
+  "query": "测量体积并输出结果的例子",
+  "kinds": [
+   "case",
+   "code"
+  ],
+  "language": "vba",
+  "expect": [
+   "[VBA-measure]"
+  ]
+ }
 ]

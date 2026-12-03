@@ -23,8 +23,15 @@ async def health(svc: Services = Depends(get_svc)):
 
 
 @router.get("/me")
-async def me(user: User = Depends(current_user)):
-    return {"id": user.id, "username": user.username, "display_name": user.display_name, "roles": user.roles}
+async def me(user: User = Depends(current_user), svc: Services = Depends(get_svc)):
+    is_admin = user.username in svc.settings.admin_users or "admin" in (user.roles or [])
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.display_name,
+        "roles": user.roles,
+        "is_admin": is_admin,
+    }
 
 
 @router.get("/system/external-mcp")

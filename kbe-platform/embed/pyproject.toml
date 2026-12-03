@@ -12,6 +12,8 @@ dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "pydantic>=2.6"]
 [project.optional-dependencies]
 # Install PyTorch with CUDA first (see docs/RAG.md), then: pip install -e ".[models]"
 models = ["sentence-transformers>=3.0", "transformers>=4.40"]
+# BGE-M3 sparse weights (kbe-embed serve --sparse)
+sparse = ["FlagEmbedding>=1.2"]
 dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.5"]
 
 [project.scripts]

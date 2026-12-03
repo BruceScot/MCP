@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import prompts
-from ..codecheck.apimodel import load_helpers
-from ..config import ASSETS_DIR
-from ..kb.service import KnowledgeService
+from ..kb.service import Hit, KnowledgeService
 from ..llm.gateway import LLMGateway
 from ..llm.profiles import ModelProfile
 from .schemas import QueryExpansion
@@ -20,21 +19,47 @@ def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 20] + "\n...(已截断)"
 
 
-def funclib_text() -> str:
-    rows = []
-    for name, h in load_helpers().items():
-        sig = f"{name}({', '.join(h['params'])})" + (f" As {h['returns']}" if h.get("returns") else "")
-        rows.append(f"- `{sig}`：{h['doc']}")
-    return "\n".join(rows)
-
-
-def rules_text() -> str:
-    return (ASSETS_DIR / "coding_rules.md").read_text(encoding="utf-8")
-
-
 def spec_query(spec: dict[str, Any]) -> str:
     parts = [spec.get("title", ""), spec.get("summary", "")] + spec.get("behaviour", []) + spec.get("outputs", [])
     return "\n".join(p for p in parts if p)
+
+
+# How retrieved material is labelled in prompts: the model should follow rules, adapt cases, and know what
+# has been checked by a person.
+KIND_LABELS = {
+    "rule": "规范｜必须遵守",
+    "funclib": "KBE 函数库｜可直接调用",
+    "api": "API 参考",
+    "case": "案例｜参考写法",
+    "code": "历史代码｜参考写法",
+    "errorfix": "修复经验｜参考",
+    "doc": "文档｜参考",
+}
+LANG_LABELS = {"catscript": "CATScript", "vba": "VBA", "csharp": "C#", "vbnet": "VB.NET"}
+
+
+def hit_label(h: Hit) -> str:
+    if h.source.startswith("mcp:"):
+        return "企业知识库｜参考"
+    parts = [KIND_LABELS.get(h.kind, h.kind)]
+    if h.language:
+        parts.append(LANG_LABELS.get(h.language, h.language))
+    if h.origin == "auto":
+        parts.append("已审核" if h.authority >= 2 else "未审核")
+    return "｜".join(parts)
+
+
+def trace_hits(hits: list[Hit]) -> list[dict[str, Any]]:
+    """What a rag trace event records: enough to show the result and to credit the chunks later (feedback)."""
+    return [
+        {
+            "title": h.title,
+            "score": round(h.score, 4),
+            "ids": [h.chunk_id, *h.merged] if h.chunk_id else [],
+            "label": hit_label(h),
+        }
+        for h in hits
+    ]
 
 
 async def api_context(
@@ -63,14 +88,14 @@ async def api_context(
     if query:
         hits = await kb.search(s, query, kinds=["api"], k=profile.rag_api_k)
         for h in hits:
-            first = h.text.split("\n")[1] if "\n" in h.text else h.text
+            body = h.text.split("\n")[1:] if "\n" in h.text else [h.text]
+            first = body[0] if body else h.text
             if first not in seen:
                 seen.add(first)
-                lines.append("- `" + first + "`" + ("：" + " ".join(h.text.split("\n")[2:3]) if h.text.count("\n") > 1 else ""))
+                rest = " ".join(x for x in body[1:3] if x)
+                lines.append("- `" + first + "`" + ("：" + rest if rest else ""))
         if tracer:
-            await tracer(
-                {"kind": "rag", "name": "api", "input": {"query": query, "names": names}, "output": [h.title for h in hits]}
-            )
+            await tracer({"kind": "rag", "name": "api", "input": {"query": query, "names": names}, "output": trace_hits(hits)})
     limit = max(10, profile.rag_api_k * 2)
     return "\n".join(lines[:limit]) or "（无）"
 
@@ -83,21 +108,62 @@ async def doc_context(
     kinds: list[str],
     tracer=None,
     k: int | None = None,
+    language: str | None = None,
 ) -> str:
-    hits = await kb.search(s, query, kinds=kinds, k=k or profile.rag_doc_k, tracer=tracer)
+    """Retrieved material as labelled sections, rules first: 【规范｜必须遵守】 / 【案例｜C#｜已审核】 ..."""
+    hits = await kb.search(s, query, kinds=kinds, k=k or profile.rag_doc_k, tracer=tracer, language=language)
     if tracer:
         await tracer(
             {
                 "kind": "rag",
                 "name": ",".join(kinds),
-                "input": {"query": query},
-                "output": [{"title": h.title, "score": round(h.score, 4)} for h in hits],
+                "input": {"query": query, "language": language},
+                "output": trace_hits(hits),
             }
         )
     if not hits:
         return "（无）"
+    order = {"rule": 0, "funclib": 1, "api": 2, "errorfix": 3, "case": 4, "code": 5, "doc": 6}
+    hits = sorted(hits, key=lambda h: order.get(h.kind, 9))  # stable: keeps the ranking inside a kind
     per = max(400, profile.prompt_char_budget // (4 * max(1, len(hits))))
-    return "\n\n".join(f"### {h.title}\n{clip(h.text, per)}" for h in hits)
+    return "\n\n".join(f"### 【{hit_label(h)}】{h.title}\n{clip(h.text, per)}" for h in hits)
+
+
+def repair_queries(failure: dict[str, Any], spec_q: str) -> dict[str, Any]:
+    """Retrieval for a repair depends on what failed:
+    static / compile  -> the members and types named in the errors (exact API lookup) + fixes of that error
+    runtime           -> the failing step, the error message and the APIs it mentions
+    assertion         -> cases of the same behaviour (what correct code looks like) + fixes
+    review            -> the reviewer's comment against the spec"""
+    kind = failure.get("kind", "")
+    summary = failure.get("summary", "") or ""
+    detail = str(failure.get("detail") or "")
+    members = list(failure.get("members", []))
+    mentioned = re.findall(r"\b([A-Z][A-Za-z0-9]+\.[A-Z][A-Za-z0-9]+)\b", summary + "\n" + detail[:4000])
+    names = list(dict.fromkeys(members + mentioned))[:20]
+    if kind in ("static", "compile"):
+        return {
+            "api_query": " ".join(names) + "\n" + summary[:400],
+            "names": names,
+            "fix_query": f"{kind} {summary[:800]}",
+            "case_query": "",
+        }
+    if kind == "runtime":
+        step = re.findall(r"(?:步骤|step)[:：\s]*([^\n]{1,80})", summary + "\n" + detail[:2000], re.I)
+        return {
+            "api_query": " ".join(step[:2]) + "\n" + summary[:500],
+            "names": names,
+            "fix_query": f"运行错误 {summary[:800]}",
+            "case_query": "",
+        }
+    if kind == "assertion":
+        return {
+            "api_query": spec_q[:600] + "\n" + summary[:300],
+            "names": names,
+            "fix_query": f"验证失败 {summary[:600]}",
+            "case_query": spec_q[:800] + "\n" + summary[:300],
+        }
+    return {"api_query": spec_q[:600] + "\n" + summary[:400], "names": names, "fix_query": summary[:800], "case_query": ""}
 
 
 async def expand_query(llm: LLMGateway, text: str, tracer=None) -> QueryExpansion:

@@ -36,3 +36,13 @@ def test_missing_models():
     with TestClient(create_app(load(None, None))) as c:
         assert c.post("/v1/embeddings", json={"input": "x"}).status_code == 404
         assert c.post("/rerank", json={"query": "x", "documents": ["a"]}).status_code == 404
+
+
+def test_sparse_endpoint():
+    with TestClient(create_app(load("hash", None, sparse=True))) as c:
+        r = c.post("/v1/sparse", json={"input": ["AddNewPointCoord 坐标点", "Part.Update"]}).json()
+        assert [d["index"] for d in r["data"]] == [0, 1]
+        assert r["data"][0]["weights"]["addnewpointcoord"] > 0
+        assert c.get("/health").json()["sparse"]["model"] == "hash-sparse"
+    with client() as c:  # not started with --sparse
+        assert c.post("/v1/sparse", json={"input": ["x"]}).status_code == 404

@@ -67,7 +67,8 @@ kbe-local run --fake-catia          # 没有 CATIA 时使用模拟器
 | `kbe-admin embed` / `reembed` | 补全缺少的向量 / 重建全部向量（模型变更时启动也会自动进行） |
 | `kbe-admin rag-status` | 检索管道状态 |
 | `kbe-embed serve --embed-model <dir> --rerank-model <dir> --device cuda` | 单独运行向量 + 重排服务 |
-| `python eval/rag_eval.py --server <url>` | 检索评测（Recall@k、MRR，可与基线对比） |
+| `python eval/rag_eval.py --server <url>` | 检索评测（Recall@k、MRR，按组统计，可与基线对比） |
+| `python eval/mine_cases.py --local-config <toml>` | 从已完成的任务中挖掘检索评测用例 |
 | `kbe-admin search "创建偏移平面"` | 在命令行中检索知识库 |
 | `python -m kbe_platform.mcp_servers.kb [--transport streamable-http]` | 以 MCP 形式提供知识库 |
 | `python -m kbe_platform.mcp_servers.code [--transport streamable-http]` | 以 MCP 形式提供代码检查 |

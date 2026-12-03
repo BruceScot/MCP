@@ -53,16 +53,68 @@ def split_text(text: str, max_chars: int = MAX_CHARS) -> list[str]:
     return chunks
 
 
-def split_code(code: str, max_chars: int = MAX_CHARS * 2) -> list[str]:
-    """Split VBA/CATScript code by procedure."""
-    parts = re.split(r"(?im)^(?=\s*(?:public\s+|private\s+)?(?:sub|function)\s)", code)
-    out, cur = [], ""
-    for p in parts:
-        if len(cur) + len(p) > max_chars and cur:
-            out.append(cur)
-            cur = p
-        else:
-            cur += p
-    if cur.strip():
-        out.append(cur)
-    return [c.strip() for c in out if c.strip()]
+_PROC_VB = re.compile(
+    r"(?im)^(?=[ \t]*(?:(?:public|private|friend|protected|shared|static|overrides|overloads)\s+)*(?:sub|function)\s+\w)"
+)
+_PROC_CS = re.compile(
+    r"(?m)^(?=[ \t]*(?:(?:public|private|internal|protected|static|override|virtual|async|sealed)\s+)+"
+    r"(?!class\b|struct\b|interface\b|enum\b)[\w<>\[\],.]+\s+\w+\s*\()"
+)
+_NAME_VB = re.compile(r"(?i)\b(?:sub|function)\s+(\w+)")
+_NAME_CS = re.compile(r"\b(\w+)\s*\(")
+_DECL_SKIP = re.compile(r"(?i)^\s*('|//|rem\s|$)")
+
+
+def split_code(code: str, max_chars: int = MAX_CHARS * 2, language: str | None = None, title: str = "") -> list[str]:
+    """Split code by procedure (VBA / CATScript / VB.NET Sub|Function, C# methods). Each piece carries its
+    context: the file, the module-level declarations (Option / Dim / Const / using / class ...) and which
+    procedures of the same file it calls and is called by, so a single procedure still makes sense."""
+    cs = language == "csharp"
+    pattern = _PROC_CS if cs else _PROC_VB
+    parts = pattern.split(code)
+    preamble = ""
+    if parts and not pattern.match(parts[0]) and len(parts) > 1:
+        preamble, parts = parts[0], parts[1:]
+    procs = [p for p in parts if p.strip()]
+    if not procs:
+        return [c for c in [code.strip()] if c]
+
+    def name_of(p: str) -> str:
+        m = (_NAME_CS if cs else _NAME_VB).search(p.split("{", 1)[0] if cs else p)
+        return m.group(1) if m else ""
+
+    names = [name_of(p) for p in procs]
+    calls: dict[int, list[str]] = {}
+    for i, p in enumerate(procs):
+        body = p.split("\n", 1)[1] if "\n" in p else ""
+        calls[i] = [n for j, n in enumerate(names) if n and j != i and re.search(rf"\b{re.escape(n)}\b", body)]
+    callers = {n: [names[i] for i, cs_ in calls.items() if n in cs_] for n in names if n}
+    decl = [ln.strip() for ln in preamble.splitlines() if not _DECL_SKIP.match(ln)]
+    decl_text = "；".join(decl)[:400]
+
+    def header(idx: list[int]) -> str:
+        lines = []
+        if title:
+            lines.append(f"所在文件：{title}")
+        if decl_text:
+            lines.append(f"模块声明：{decl_text}")
+        called = sorted({c for i in idx for c in calls[i]} - {names[i] for i in idx})
+        if called:
+            lines.append("调用：" + "、".join(called))
+        by = sorted({c for i in idx for c in callers.get(names[i], [])} - {names[i] for i in idx})
+        if by:
+            lines.append("被调用于：" + "、".join(by))
+        return ("\n".join(lines) + "\n") if lines else ""
+
+    out: list[str] = []
+    cur: list[int] = []
+    size = 0
+    for i, p in enumerate(procs):
+        if cur and size + len(p) > max_chars:
+            out.append(header(cur) + "".join(procs[j] for j in cur).strip())
+            cur, size = [], 0
+        cur.append(i)
+        size += len(p)
+    if cur:
+        out.append(header(cur) + "".join(procs[j] for j in cur).strip())
+    return out

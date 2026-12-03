@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..kb import glossary as kb_glossary
 from ..kb.ingest import SUPPORTED, ingest_paths
 from ..kb.service import KINDS
 from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
@@ -20,9 +22,14 @@ router = APIRouter(prefix="/api/kb", tags=["knowledge"])
 
 @router.get("/search")
 async def search(
-    q: str, kinds: str | None = None, k: int = 8, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)
+    q: str,
+    kinds: str | None = None,
+    k: int = 8,
+    language: str | None = None,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
 ):
-    hits = await svc.kb.search(s, q, kinds.split(",") if kinds else None, k)
+    hits = await svc.kb.search(s, q, kinds.split(",") if kinds else None, k, language=language or None)
     return [h.to_dict() for h in hits]
 
 
@@ -52,10 +59,14 @@ async def stats(s: AsyncSession = Depends(get_session)):
 
 
 @router.get("/docs")
-async def list_docs(kind: str | None = None, limit: int = 200, s: AsyncSession = Depends(get_session)):
+async def list_docs(kind: str | None = None, status: str | None = None, limit: int = 200, s: AsyncSession = Depends(get_session)):
     q = select(KnowledgeDoc).order_by(KnowledgeDoc.id.desc()).limit(limit)
     if kind:
         q = q.where(KnowledgeDoc.kind == kind)
+    if status == "approved":
+        q = q.where(or_(KnowledgeDoc.status.is_(None), KnowledgeDoc.status == "approved"))
+    elif status:
+        q = q.where(KnowledgeDoc.status == status)
     docs = (await s.execute(q)).scalars().all()
     counts = dict(
         (
@@ -88,6 +99,8 @@ class DocIn(BaseModel):
     content: str = Field(min_length=1)
     source: str = ""
     is_code: bool = False
+    language: Literal["catscript", "vba", "csharp", "vbnet"] | None = None
+    authority: int | None = Field(None, ge=0, le=3)
 
 
 @router.post("/docs")
@@ -95,7 +108,14 @@ async def add_doc(body: DocIn, s: AsyncSession = Depends(get_session), svc: Serv
     if body.kind not in KINDS or body.kind == "api":
         raise HTTPException(400, f"kind must be one of {[k for k in KINDS if k != 'api']}")
     d = await svc.kb.add_document(
-        s, kind=body.kind, title=body.title, content=body.content, source=body.source, is_code=body.is_code
+        s,
+        kind=body.kind,
+        title=body.title,
+        content=body.content,
+        source=body.source,
+        is_code=body.is_code,
+        language=body.language,
+        authority=body.authority,
     )
     await s.commit()
     return ser.kdoc(d)
@@ -126,6 +146,8 @@ async def upload(file: UploadFile, kind: str = "doc", s: AsyncSession = Depends(
 class DocPatch(BaseModel):
     enabled: bool | None = None
     title: str | None = None
+    language: Literal["catscript", "vba", "csharp", "vbnet", ""] | None = None  # "" = language neutral
+    authority: int | None = Field(None, ge=-1, le=3)  # -1 = back to the default for the kind / origin
 
 
 @router.patch("/docs/{did}")
@@ -135,9 +157,14 @@ async def patch_doc(did: int, body: DocPatch, s: AsyncSession = Depends(get_sess
         raise HTTPException(404)
     if body.enabled is not None:
         d.enabled = body.enabled
-        svc.kb.invalidate()
     if body.title:
         d.title = body.title
+    if body.language is not None:
+        d.language = body.language or None
+    if body.authority is not None:
+        d.authority = None if body.authority < 0 else body.authority
+    await s.flush()
+    await svc.kb.sync_docs(s, [d.id])
     await s.commit()
     return ser.kdoc(d)
 
@@ -172,18 +199,23 @@ async def rag_status(s: AsyncSession = Depends(get_session), svc: Services = Dep
     return await svc.kb.rag_status(s) | {"jobs": svc.jobs.list()}
 
 
+JOB_TYPES = ("embed", "reembed", "sparse", "enrich", "backfill", "retokenize")
+
+
 class JobIn(BaseModel):
-    type: str = Field(description="embed | reembed | enrich | backfill")
+    type: str = Field(description=" | ".join(JOB_TYPES))
     kinds: list[str] | None = None
     limit: int | None = Field(None, ge=1)
 
 
 @router.post("/jobs")
 async def start_job(body: JobIn, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
-    if body.type not in ("embed", "reembed", "enrich", "backfill"):
-        raise HTTPException(400, "type must be embed / reembed / enrich / backfill")
+    if body.type not in JOB_TYPES:
+        raise HTTPException(400, "type must be " + " / ".join(JOB_TYPES))
     if body.type in ("embed", "reembed") and not svc.kb.embedder.enabled:
         raise HTTPException(409, "没有配置向量模型（KBE_EMBED_PROVIDER=none），见 docs/RAG.md")
+    if body.type == "sparse" and not svc.kb.sparse.enabled:
+        raise HTTPException(409, "没有启用稀疏检索（KBE_SPARSE_PROVIDER=none），见 docs/RAG.md")
     try:
         job = start_kb_job(svc, body.type, body.model_dump(exclude_none=True, exclude={"type"}))
     except RuntimeError as exc:
@@ -210,3 +242,124 @@ async def import_chm_upload(file: UploadFile, svc: Services = Depends(get_svc), 
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
     return job.to_dict()
+
+
+# ------------------------------------------------------------------ review of learned knowledge
+@router.get("/review")
+async def review_queue(status: str = "pending", s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Learned cases / repair experience waiting for an administrator, with their text, the task they came from
+    and the most similar knowledge already in use (to spot duplicates)."""
+    docs = (
+        (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.status == status).order_by(KnowledgeDoc.id.desc()).limit(200)))
+        .scalars()
+        .all()
+    )
+    out = []
+    for d in docs:
+        chunks = (
+            (await s.execute(select(KnowledgeChunk.text).where(KnowledgeChunk.doc_id == d.id).order_by(KnowledgeChunk.seq)))
+            .scalars()
+            .all()
+        )
+        text_ = "\n".join(chunks)
+        similar = await svc.kb.search(s, text_[:600], kinds=[d.kind], k=3, language=d.language)
+        out.append(
+            ser.kdoc(d, len(chunks))
+            | {
+                "text": text_,
+                "task_id": (d.meta or {}).get("task_id"),
+                "similar": [{"doc_id": h.doc_id, "title": h.title, "score": round(h.score, 4)} for h in similar],
+            }
+        )
+    return out
+
+
+@router.get("/review/count")
+async def review_count(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    return {"pending": await svc.kb.pending_count(s)}
+
+
+class ReviewIn(BaseModel):
+    decision: Literal["approve", "reject"]
+    comment: str = ""
+    title: str | None = Field(None, max_length=500)
+    content: str | None = None  # edited text (approve after correcting it)
+
+
+@router.post("/review/{did}")
+async def review_decide(
+    did: int,
+    body: ReviewIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    admin: User = Depends(require_admin),
+):
+    d = await s.get(KnowledgeDoc, did)
+    if d is None:
+        raise HTTPException(404)
+    if d.status not in ("pending", "rejected", "approved"):
+        raise HTTPException(409, "这份资料不需要审核")
+    await svc.kb.review_doc(s, d, body.decision, admin.username, body.comment, body.title, body.content)
+    await s.commit()
+    return ser.kdoc(d)
+
+
+@router.get("/feedback/flagged")
+async def feedback_flagged(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Chunks often retrieved by tasks that failed: candidates for a second look."""
+    return await svc.kb.flagged_chunks(s)
+
+
+# ------------------------------------------------------------------ glossary
+@router.get("/glossary")
+async def get_glossary(s: AsyncSession = Depends(get_session)):
+    return kb_glossary.view(await kb_glossary.load(s))
+
+
+class TermIn(BaseModel):
+    zh: str = Field(min_length=1, max_length=40)
+    en: list[str] = Field(min_length=1, max_length=10)
+
+
+@router.put("/glossary/terms")
+async def put_term(body: TermIn, s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+    data = await kb_glossary.load(s)
+    zh = body.zh.strip()
+    data["terms"][zh] = [w.strip().lower() for w in body.en if w.strip()]
+    data["removed"] = [x for x in data["removed"] if x != zh]
+    data["candidates"] = [c for c in data["candidates"] if c["zh"] != zh]
+    await kb_glossary.save(s, data)
+    await s.commit()
+    return kb_glossary.view(data)
+
+
+@router.delete("/glossary/terms/{zh}")
+async def delete_term(zh: str, s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+    """Remove a custom term, or hide a built-in one."""
+    data = await kb_glossary.load(s)
+    if zh in data["terms"]:
+        del data["terms"][zh]
+    elif zh not in data["removed"]:
+        data["removed"].append(zh)
+    await kb_glossary.save(s, data)
+    await s.commit()
+    return kb_glossary.view(data)
+
+
+@router.post("/glossary/mine")
+async def mine_glossary(s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+    """Propose new terms from enrichment results and API descriptions (an administrator accepts them)."""
+    data = await kb_glossary.load(s)
+    data["candidates"] = await kb_glossary.mine(s)
+    await kb_glossary.save(s, data)
+    await s.commit()
+    return kb_glossary.view(data)
+
+
+@router.post("/glossary/candidates/{zh}/dismiss")
+async def dismiss_candidate(zh: str, s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+    data = await kb_glossary.load(s)
+    data["candidates"] = [c for c in data["candidates"] if c["zh"] != zh]
+    await kb_glossary.save(s, data)
+    await s.commit()
+    return kb_glossary.view(data)

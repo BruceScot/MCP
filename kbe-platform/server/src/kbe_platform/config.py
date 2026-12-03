@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     rag_mcp_tool: str = "search"
     rag_mcp_args: dict[str, Any] = {"query": "{query}", "top_k": "{k}"}
     rag_mcp_kinds: list[str] = ["doc", "rule", "code", "case"]
+    # BGE-M3 sparse (lexical) weights as a third recall path: none | openai (kbe-embed POST {embed_base_url}/sparse)
+    # | hash (test stub). Needs kbe-embed started with --sparse.
+    sparse_provider: Literal["none", "openai", "hash"] = "none"
 
     # --- external MCP servers (company agent platform, PLM, ...) ------------------------------
     # JSON list: [{"name": "kb", "transport": "http", "url": "http://.../mcp", "headers": {...},
@@ -82,7 +85,6 @@ class Settings(BaseSettings):
     dotnet_build_timeout_s: float = 180.0
 
     # --- auth / web ---------------------------------------------------------
-    auth_mode: Literal["dev"] = "dev"  # SSO (OIDC) planned: see docs
     dev_default_user: str = "dev"
     # Who may change runtime settings on the System page (plus users with the 'admin' role).
     # kbe-local sets it to the OS user; on a server set e.g. KBE_ADMIN_USERS='["zhangsan"]'.

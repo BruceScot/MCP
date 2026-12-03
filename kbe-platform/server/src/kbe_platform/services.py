@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from .config import Settings
 from .db import is_postgres, make_engine, make_sessionmaker
-from .kb.embed import Embedder, Reranker
+from .kb.embed import Embedder, Reranker, SparseEncoder
 from .kb.jobs import JobManager
 from .kb.service import KnowledgeService
 from .llm import LLMGateway, make_gateway
@@ -37,7 +37,7 @@ class Services:
         engine = make_engine(settings)
         sm = make_sessionmaker(engine)
         llm = make_gateway(settings)
-        kb = KnowledgeService(settings, Embedder(settings), Reranker(settings, llm), is_postgres(engine))
+        kb = KnowledgeService(settings, Embedder(settings), Reranker(settings, llm), is_postgres(engine), SparseEncoder(settings))
         external = ExternalMcpManager(settings.external_mcp)
         kb.external = external
         return cls(settings, engine, sm, llm, kb, NodeHub(sm), external, JobManager())
@@ -46,6 +46,7 @@ class Services:
         await self.llm.aclose()
         await self.kb.embedder.aclose()
         await self.kb.reranker.aclose()
+        await self.kb.sparse.aclose()
         await self.jobs.stop()
         await self.external.aclose()
         await self.engine.dispose()
@@ -93,7 +94,7 @@ class Timer:
 
 
 def start_kb_job(svc: Services, type_: str, params: dict[str, Any] | None = None):
-    """Start a background knowledge-base job: embed | reembed | enrich | backfill | chm."""
+    """Start a background knowledge-base job: embed | reembed | sparse | enrich | backfill | retokenize | chm."""
     params = params or {}
 
     async def run(job, progress):
@@ -106,8 +107,12 @@ def start_kb_job(svc: Services, type_: str, params: dict[str, Any] | None = None
                 return {"embedded": await svc.kb.embed_missing(s, progress=progress)}
             if type_ == "reembed":
                 return {"embedded": await svc.kb.reembed(s, progress=progress)}
+            if type_ == "sparse":
+                return {"chunks": await svc.kb.sparse_missing(s, progress=progress)}
             if type_ == "backfill":
                 return {"chunks": await svc.kb.backfill_terms(s)}
+            if type_ == "retokenize":
+                return {"chunks": await svc.kb.retokenize(s)}
             if type_ == "chm":
                 from pathlib import Path
 

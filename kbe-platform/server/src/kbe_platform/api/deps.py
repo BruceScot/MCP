@@ -1,6 +1,6 @@
 """FastAPI dependencies: services, DB session, current user.
 
-Authentication (phase 1, ``KBE_AUTH_MODE=dev``): the user name comes from the ``X-KBE-User``
+Authentication (phase 1, development mode): the user name comes from the ``X-KBE-User``
 header (default ``KBE_DEV_DEFAULT_USER``) and users are created on first use. SSO is planned as
 an OIDC mode behind the same ``current_user`` dependency, so routes do not change.
 """

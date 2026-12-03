@@ -64,6 +64,7 @@ embed_model = "D:/models/bge-m3"                  # 本地模型目录（或 BAA
 rerank_model = "D:/models/bge-reranker-v2-m3"     # 留空则不用重排模型
 device = "cuda"                                    # cuda / cpu / auto
 embed_port = 8002                                  # start 模式下服务监听的端口
+sparse = false                                     # true：BGE-M3 稀疏向量作为第三路召回（需要 FlagEmbedding）
 
 [bridge]
 workdir = "~/KBE/work"                   # 宏、程序、测试日志和测试模型
@@ -132,6 +133,8 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
                 "KBE_EMBED_DIM": str(rag.get("embed_dim", 1024)),
             }
         )
+        if rag.get("sparse"):
+            env["KBE_SPARSE_PROVIDER"] = "openai"
         if rag.get("rerank_model"):
             env.update(
                 {
@@ -256,7 +259,7 @@ async def start_embed_service(rag: dict[str, Any]):
         str(rag.get("embed_model", "BAAI/bge-m3")),
         "--rerank-model",
         str(rag.get("rerank_model", "")),
-    ]
+    ] + (["--sparse"] if rag.get("sparse") else [])
     print(f"启动向量服务：{' '.join(cmd[2:])}（首次加载模型需要一些时间）")
     proc = await asyncio.create_subprocess_exec(*cmd)
     url = f"http://127.0.0.1:{port}/health"

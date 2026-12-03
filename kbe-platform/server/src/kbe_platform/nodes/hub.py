@@ -75,10 +75,6 @@ class NodeConnection:
             self._pending.pop(rid, None)
 
     # convenience wrappers ---------------------------------------------------
-    async def put_file(self, rel_path: str, content: str | bytes, encoding: str = "utf-8") -> dict[str, Any]:
-        raw = content.encode(encoding) if isinstance(content, str) else content
-        return await self.request("file_put", {"path": rel_path, "content_b64": base64.b64encode(raw).decode()})
-
     async def get_file(self, rel_path: str, max_bytes: int = 5_000_000) -> bytes | None:
         res = await self.request("file_get", {"path": rel_path, "max_bytes": max_bytes})
         return base64.b64decode(res["content_b64"]) if res and res.get("exists") else None

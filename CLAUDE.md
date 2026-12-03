@@ -1,0 +1,116 @@
+# CLAUDE.md
+
+本仓库：`catia-mcp/`（CATIA V5 的 MCP 服务）和 `kbe-platform/`（KBE 智能开发平台：后台、Bridge、向量服务、前端、评测、部署脚本、文档）。
+第一部分是通用的编码行为准则，第二部分是本项目的约定。两者冲突时以第二部分为准。
+
+---
+
+## 第一部分：通用准则
+
+Behavioral guidelines to reduce common LLM coding mistakes.
+
+**Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
+
+### 1. Think Before Coding
+
+**Don't assume. Don't hide confusion. Surface tradeoffs.**
+
+Before implementing:
+- State your assumptions explicitly. If uncertain, ask.
+- If multiple interpretations exist, present them - don't pick silently.
+- If a simpler approach exists, say so. Push back when warranted.
+- If something is unclear, stop. Name what's confusing. Ask.
+
+### 2. Simplicity First
+
+**Minimum code that solves the problem. Nothing speculative.**
+
+- No features beyond what was asked.
+- No abstractions for single-use code.
+- No "flexibility" or "configurability" that wasn't requested.
+- No error handling for impossible scenarios.
+- If you write 200 lines and it could be 50, rewrite it.
+
+Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
+
+### 3. Surgical Changes
+
+**Touch only what you must. Clean up only your own mess.**
+
+When editing existing code:
+- Don't "improve" adjacent code, comments, or formatting.
+- Don't refactor things that aren't broken.
+- Match existing style, even if you'd do it differently.
+- If you notice unrelated dead code, mention it - don't delete it.
+
+When your changes create orphans:
+- Remove imports/variables/functions that YOUR changes made unused.
+- Don't remove pre-existing dead code unless asked.
+
+The test: Every changed line should trace directly to the user's request.
+
+### 4. Goal-Driven Execution
+
+**Define success criteria. Loop until verified.**
+
+Transform tasks into verifiable goals:
+- "Add validation" → "Write tests for invalid inputs, then make them pass"
+- "Fix the bug" → "Write a test that reproduces it, then make it pass"
+- "Refactor X" → "Ensure tests pass before and after"
+
+For multi-step tasks, state a brief plan:
+```
+1. [Step] → verify: [check]
+2. [Step] → verify: [check]
+3. [Step] → verify: [check]
+```
+
+---
+
+## 第二部分：本项目约定
+
+### 沟通
+- 与用户的对话、文档（`kbe-platform/docs/*.md`、README）用**中文**；代码、注释、提交信息用英文。
+- 不确定的现场事实（CATIA 行为、CHM 格式、宏编码、GPU 显存）不要猜：写进 `docs/M0_POC.md` 或 `docs/RAG.md` 第 8 节的待验证清单。
+
+### 范围与约束（改动前先对照）
+- 后台部署在 **Windows**；当前是单台 Windows 电脑演示（`kbe-local`，SQLite，HTTP，无反向代理）。以后接 nginx、PostgreSQL、Teamcenter 2412。
+- **不依赖公司 AI 资源**（MaaS、公司 RAG、Agent 平台）；它们只能通过配置接入（OpenAI 兼容接口 / MCP），代码不能假设它们存在。
+- 大模型只按“能力中等、只有 `/chat/completions`”设计：**不依赖 function calling、guided decoding**（工具调用由 `llm/tools.py` 模拟，结构化输出靠 Prompt + Pydantic 校验 + 重试）。
+- CATIA 许可证在设计师电脑上，由设计师手动启动；平台只通过 Bridge → catia-mcp 操作 CATIA。CAA 暂不做。
+- 生成语言：CATScript、VBA、C#（C# 5）、VB.NET。
+- 暂不对接 Git 服务和 SSO（`api/deps.py: current_user` 是将来的接入点）。
+
+### 代码结构（新功能放在对应模块里，不另起炉灶）
+- 工作流阶段：`server/src/kbe_platform/workflow/stages.py`；检索上下文组装：`workflow/context.py`。
+- 知识库与检索：`kb/service.py`（检索管道）、`kb/textindex.py`（分词、BM25、术语表）；设计见 `docs/RAG.md`。
+- 代码检查：`codecheck/`（VBA 静态检查、.NET 预检查、语言注册表 `languages.py`）。
+- Prompt：`server/src/kbe_platform/prompts/*.md`（可用 `KBE_PROMPT_DIR` 覆盖）；不要把 Prompt 写死在代码里。
+- 数据库只做“新增可空列”的轻量升级（`db.py: _add_missing_columns`）；改名、改类型、非空列需要 Alembic 迁移，先和用户确认。
+
+### Windows 与编码（踩过的坑，必须遵守）
+- `.ps1` 文件保存为 **UTF-8 with BOM**；`.bat` / `.cmd` 只用 **ASCII**。
+- 读取 TOML / JSON 用 `utf-8-sig`。
+- CATScript / VBA 中循环结束只写 `Next`，不要写 `Next i`（CATIA 脚本引擎不接受）。
+- 访问本机服务的 HTTP 客户端要考虑系统代理（`netutil.py`、`trust_env=False`）。
+
+### 验证（声称完成之前）
+```bash
+cd kbe-platform/server && ruff check src tests && ruff format --check src tests && pytest -q
+cd kbe-platform/bridge && pytest -q
+cd kbe-platform/embed && pytest -q
+cd catia-mcp && pytest -q
+cd kbe-platform/web && npm run build        # 含 vue-tsc 类型检查
+```
+- 修改检索（分词、切分、融合、术语表、增强、模型）时，**先后各跑一次检索评测**（`server/tests/test_rag_eval.py` 或 `eval/rag_eval.py`），并在 `docs/RAG.md` 第 7 节记录前后数字；对着评测用例调出来的提升要注明“偏乐观”。
+- 修改工作流时，`tests/test_e2e.py`（真实 HTTP + WebSocket + Bridge + 模拟 CATIA）必须通过。
+- 改了页面要构建并截图看一眼（浅色 / 深色 / 手机宽度）。
+- 真实 CATIA、真实 GPU 模型在本环境无法验证：明确说明“只用模拟器 / 替身模型验证过”。
+
+### 新增配置项
+- 只有用户提出、或部署环境确实不同时才加配置项；能用常量就用常量。
+- 新配置项要同时更新：`config.py`、`deploy/windows/env.example`（服务器）或 `local.py` 的 toml 模板（本地版）、相关文档。
+
+### 提交
+- 在指定的开发分支上提交；提交信息不写模型名称。
+- 不提交 `.env`、密钥、`node_modules`、`web/dist`、数据库文件。
