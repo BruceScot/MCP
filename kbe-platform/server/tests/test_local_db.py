@@ -1,0 +1,56 @@
+"""kbe-local database settings and copying the local SQLite data into another (empty) database."""
+
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from kbe_platform.config import Settings
+from kbe_platform.db import Base, copy_database
+from kbe_platform.local import apply_env
+from kbe_platform.main import create_app
+
+
+@pytest.fixture
+def clean_env():
+    saved = dict(os.environ)  # apply_env writes a whole set of KBE_* / proxy variables
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+
+
+def test_database_url_from_toml(tmp_path, clean_env):
+    cfg = {"platform": {"data_dir": str(tmp_path)}}
+    apply_env(cfg, fake_catia=True)
+    assert os.environ["KBE_DATABASE_URL"] == f"sqlite+aiosqlite:///{tmp_path.as_posix()}/kbe.db"
+    cfg["platform"]["database_url"] = "postgresql+asyncpg://kbe:x@127.0.0.1:5432/kbe"
+    apply_env(cfg, fake_catia=True)
+    assert os.environ["KBE_DATABASE_URL"] == "postgresql+asyncpg://kbe:x@127.0.0.1:5432/kbe"
+
+
+async def test_copy_database(tmp_path):
+    src_url, dst_url = f"sqlite+aiosqlite:///{tmp_path}/a.db", f"sqlite+aiosqlite:///{tmp_path}/b.db"
+    app = create_app(Settings(database_url=src_url, data_dir=tmp_path, llm_provider="fake"), start_engine=False)
+    with TestClient(app) as c:  # seeds the knowledge base, then add a requirement and a document
+        c.post("/api/requirements", json={"title": "孔", "description": "在零件上打孔", "language": "vba"})
+        c.post("/api/kb/docs", json={"kind": "rule", "title": "孔位规范", "content": "安装孔直径 8.5mm"})
+    src, dst = create_async_engine(src_url), create_async_engine(dst_url)
+    try:
+        counts = await copy_database(src, dst)
+        for t in Base.metadata.sorted_tables:
+            async with src.connect() as a, dst.connect() as b:
+                n = (await a.execute(select(func.count()).select_from(t))).scalar()
+                assert (await b.execute(select(func.count()).select_from(t))).scalar() == n == counts[t.name]
+        assert counts["requirements"] == 1 and counts["knowledge_chunks"] > 10
+        with pytest.raises(RuntimeError, match="not empty"):
+            await copy_database(src, dst)
+    finally:
+        await src.dispose()
+        await dst.dispose()
+    app = create_app(Settings(database_url=dst_url, data_dir=tmp_path, llm_provider="fake"), start_engine=False)
+    with TestClient(app) as c:  # the copy is usable: search finds the copied document, new rows get new ids
+        assert any("8.5" in h["text"] for h in c.get("/api/kb/search", params={"q": "安装孔直径"}).json())
+        new = c.post("/api/requirements", json={"title": "槽", "description": "开槽", "language": "vba"}).json()
+        assert new["requirement"]["id"] == 2

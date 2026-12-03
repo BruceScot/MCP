@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Force $Root | Out-Null
 
 python -m venv "$Root\venv"
 & "$Root\venv\Scripts\python" -m pip install --upgrade pip
-& "$Root\venv\Scripts\pip" install "$Repo\catia-mcp" "$Repo\kbe-platform\server" "$Repo\kbe-platform\bridge"
+& "$Root\venv\Scripts\pip" install "$Repo\catia-mcp" "$Repo\kbe-platform\server[postgres]" "$Repo\kbe-platform\bridge"
 
 if (Get-Command npm -ErrorAction SilentlyContinue) {
   Push-Location "$Repo\kbe-platform\web"

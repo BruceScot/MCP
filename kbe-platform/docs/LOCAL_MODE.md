@@ -7,7 +7,7 @@
 | 能力 | 本地版的做法 | 依赖 |
 |---|---|---|
 | 平台服务 | `kbe-local` 在一个进程里同时运行后台、工作流引擎和 Bridge，只监听 127.0.0.1 | Python |
-| 数据库 | SQLite（`data_dir/kbe.db`） | 无 |
+| 数据库 | SQLite（`data_dir/kbe.db`）；也可以改用 PostgreSQL + pgvector（2.6 节） | 无 |
 | 用户 | 自动使用本机登录名，不需要登录 | 无 |
 | 执行节点 | 内置的 Bridge 自动连接，自动创建令牌，连接用户已打开的 CATIA | catia-mcp |
 | 结构化输出 | Prompt 约束 + Pydantic 校验 + 把错误反馈给模型重试（`maas` 档案） | **不需要** guided decoding |
@@ -84,6 +84,30 @@ powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local
 
 具体步骤见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md)。
 
+### 2.6 改用 PostgreSQL + pgvector（可选）
+
+整个平台共用一个数据库（任务、知识库、向量都在里面），不能只把 RAG 单独放到 PostgreSQL。切换步骤：
+
+1. **建库**（用 postgres 超级用户执行；pgvector 扩展需要超级用户创建，平台使用的普通用户没有这个权限）：
+   ```sql
+   CREATE ROLE kbe LOGIN PASSWORD '你的密码';
+   CREATE DATABASE kbe OWNER kbe ENCODING 'UTF8';
+   \c kbe
+   CREATE EXTENSION vector;
+   ```
+2. **驱动**：`install-local.ps1` 已经安装 `asyncpg` 和 `pgvector`。如果是以前装的环境，补装：
+   `%USERPROFILE%\KBE\venv\Scripts\pip install "<仓库>\kbe-platform\server[postgres]"`
+3. **配置**：在 `kbe-local.toml` 的 `[platform]` 中填写
+   `database_url = "postgresql+asyncpg://kbe:你的密码@127.0.0.1:5432/kbe"`。
+   密码中的 `@ : / # %` 等字符要做 URL 编码（例如 `@` 写成 `%40`）。
+4. **复制已有数据**（可选）：停止平台后运行 `kbe-local copy-db`。它会把 `data_dir\kbe.db` 中的全部数据复制到新库（包括知识库、向量、已审核和待审核的知识、任务历史、发布记录、网页设置），保持原来的编号；目标库必须是空的。原 SQLite 文件不会改动，删掉 `database_url` 就能切回去。不复制的话，首次启动会自动建表并写入内置知识，之前导入的资料需要重新导入。
+5. 运行 `kbe-local run`。网页“系统”页的数据库一项显示 `postgresql` 即为成功。
+
+说明：
+- 向量列是 `vector(embed_dim)`，在首次建表时确定。以后更换维度不同的向量模型，需要清空这一列后重建（`kbe-admin reembed`），并修改列类型。
+- 关键词检索（BM25）仍在平台进程内存中，与数据库无关；向量检索在 PostgreSQL 上由 pgvector 计算。片段数量在几万以内时不需要建索引；超过约 10 万时再建 HNSW 索引（见 [RAG.md](RAG.md) 第 6 节）。
+- 备份改用 `pg_dump`；`data_dir` 中的发布文件仍需一起备份。
+
 ## 3. 切换到正式方案
 
 切换只需要修改配置，**代码不用改**。数据可以迁移，也可以重新开始。
@@ -91,7 +115,7 @@ powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local
 | 项目 | 本地版 | 正式方案 | 怎么切换 |
 |---|---|---|---|
 | 部署 | `kbe-local`，单机 | `kbe-server`（Windows Server 服务）+ 各设计师电脑上的 `kbe-bridge` | 见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md) |
-| 数据库 | SQLite | PostgreSQL + pgvector | `KBE_DATABASE_URL`。原始资料用 `kbe-admin ingest` 重新导入。自动沉淀的案例和修复经验目前没有导出功能，需要迁移时可以直接迁移 SQLite 中的 `knowledge_docs` 和 `knowledge_chunks` 两张表，或者在正式环境中重新积累 |
+| 数据库 | SQLite（或 PostgreSQL，见 2.6 节） | PostgreSQL + pgvector | `KBE_DATABASE_URL`。本地版数据可以用 `kbe-local copy-db` 复制到新库（目标库必须为空），也可以在正式环境中重新导入资料、重新积累 |
 | 大模型 | 任意 OpenAI 兼容接口 | 公司 MaaS | `KBE_LLM_BASE_URL` / `KBE_LLM_MODEL`，档案保持 `maas` |
 | 工具调用 | 平台模拟 | MaaS 不支持 function calling，**仍由平台模拟** | 不变。将来 MaaS 支持后，把档案的 `native_tools` 改为 `true` |
 | guided decoding | 不使用 | MaaS 不支持，不使用 | 不变。将来支持后，把档案的 `structured_output` 改为 `json_schema` 或 `guided_json` |

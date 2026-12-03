@@ -4,8 +4,9 @@
     kbe-local check              test the LLM endpoint (chat + JSON + tool-call protocol)
     kbe-local run                start server + bridge + browser (Ctrl+C to stop)
     kbe-local run --fake-catia   ... with the CATIA simulator (no CATIA needed)
+    kbe-local copy-db            copy the SQLite data into the database set in [platform] database_url
 
-One process: FastAPI server on 127.0.0.1, SQLite in data_dir, the KBE Bridge connected to it with an
+One process: FastAPI server on 127.0.0.1, SQLite in data_dir (or PostgreSQL), the KBE Bridge connected to it with an
 automatically created token, catia-mcp talking to the CATIA the user started. Retrieval is keyword
 search over the built-in knowledge base, helped by LLM query expansion; tool calling is emulated.
 Switching to the company platform later is configuration only (see docs/LOCAL_MODE.md).
@@ -45,6 +46,10 @@ max_output_tokens = 16384                  # 输出上限（含推理模型的�
 port = 8080
 # web_dist = "D:/src/MCP/kbe-platform/web/dist"   # 前端构建产物（pip 非开发安装时需要）
 data_dir = "~/KBE/data"                  # 数据库、发布的工具
+# 数据库：留空 = SQLite（data_dir/kbe.db）。PostgreSQL + pgvector：
+#   database_url = "postgresql+asyncpg://kbe:密码@127.0.0.1:5432/kbe"   （密码含 @ : / 等字符时需 URL 编码）
+#   切换前运行 kbe-local copy-db，把 SQLite 中已有的数据复制过去
+database_url = ""
 require_spec_approval = true             # 生成代码前请你确认需求规格
 require_review = true                    # 发布前人工评审
 max_repair_rounds = 4
@@ -88,6 +93,10 @@ def load_config(path: Path) -> dict[str, Any]:
     return tomllib.loads(path.read_text(encoding="utf-8-sig"))  # Notepad / PowerShell 5 may add a BOM
 
 
+def sqlite_url(data_dir: Path) -> str:
+    return f"sqlite+aiosqlite:///{(data_dir / 'kbe.db').as_posix()}"
+
+
 def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
     """Translate kbe-local.toml into KBE_* settings (must run before kbe_platform settings are first read)."""
     llm, plat = cfg.get("llm", {}), cfg.get("platform", {})
@@ -101,7 +110,7 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_LLM_MODEL": llm.get("model", ""),
         "KBE_LLM_PROFILE": llm.get("profile", "maas"),
         "KBE_LLM_TIMEOUT_S": str(llm.get("timeout_s", 180)),
-        "KBE_DATABASE_URL": f"sqlite+aiosqlite:///{(data / 'kbe.db').as_posix()}",
+        "KBE_DATABASE_URL": plat.get("database_url") or sqlite_url(data),
         "KBE_DATA_DIR": str(data),
         "KBE_EMBED_PROVIDER": "none",
         "KBE_RERANK_PROVIDER": plat.get("rerank", "none"),
@@ -397,6 +406,32 @@ async def check(cfg: dict[str, Any]) -> bool:
     return ok
 
 
+async def copy_db(cfg: dict[str, Any]) -> None:
+    """SQLite in data_dir -> the database of [platform] database_url (must be new and empty)."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from .config import get_settings
+    from .db import copy_database, make_engine
+
+    plat = cfg.get("platform", {})
+    data = _expand(plat.get("data_dir", "~/KBE/data"))
+    if not plat.get("database_url"):
+        raise SystemExit("请先在 kbe-local.toml 的 [platform] 中填写 database_url（目标数据库）")
+    if not (data / "kbe.db").exists():
+        raise SystemExit(f"{data / 'kbe.db'} 不存在：没有需要复制的数据，直接 kbe-local run 即可")
+    apply_env(cfg, fake_catia=False)
+    get_settings.cache_clear()
+    src, dst = create_async_engine(sqlite_url(data)), make_engine(get_settings())
+    try:
+        counts = await copy_database(src, dst)
+    finally:
+        await src.dispose()
+        await dst.dispose()
+    for name, n in counts.items():
+        print(f"{name:20s} {n}")
+    print("复制完成。原 SQLite 文件保留未动；向量列已一并复制（维度须与 embed_dim 一致）。")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="kbe-local", description="KBE platform, local edition (server + bridge in one)")
     sub = ap.add_subparsers(dest="cmd")
@@ -410,6 +445,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--port", type=int)
     r.add_argument("--fake-catia", action="store_true", help="use the CATIA simulator")
     r.add_argument("--no-browser", action="store_true")
+    d = sub.add_parser("copy-db", help="copy the SQLite data into [platform] database_url")
+    d.add_argument("--config", type=Path, default=Path(DEFAULT_CONFIG))
     argv = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(argv or ["run"])
     if args.cmd == "init":
@@ -425,6 +462,9 @@ def main(argv: list[str] | None = None) -> None:
     cfg = load_config(args.config)
     if args.cmd == "check":
         sys.exit(0 if asyncio.run(check(cfg)) else 1)
+    if args.cmd == "copy-db":
+        asyncio.run(copy_db(cfg))
+        return
     import logging
 
     logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)s %(name)s: %(message)s")
