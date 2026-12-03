@@ -57,7 +57,7 @@ class NodeConnection:
         self._send_lock = asyncio.Lock()
         self.mcp = McpClient(self._send_mcp)
         self._init_task: asyncio.Task | None = None
-        self.on_tools: Callable[[list[str]], Awaitable[Any]] | None = None  # after each catia-mcp (re)start
+        self.on_tools: Callable[[list[dict[str, Any]]], Awaitable[Any]] | None = None  # after each catia-mcp start
 
     async def send(self, msg: dict[str, Any]) -> None:
         async with self._send_lock:
@@ -124,7 +124,7 @@ class NodeConnection:
             return
         if self.on_tools:
             try:
-                await self.on_tools([t["name"] for t in self.mcp.tools])
+                await self.on_tools(list(self.mcp.tools))
             except Exception:  # noqa: BLE001
                 log.exception("tools listener failed")
 
@@ -160,7 +160,7 @@ class NodeHub:
         self.sm = sessionmaker
         self.conns: dict[int, NodeConnection] = {}
         self.listeners: list[Callable[[int], Awaitable[None]]] = []  # called with user_id when a node is ready
-        self.tools_listeners: list[Callable[[list[str]], Awaitable[Any]]] = []  # tool names after each MCP start
+        self.tools_listeners: list[Callable[[list[dict[str, Any]]], Awaitable[Any]]] = []  # tools after each MCP start
         self.ready_listeners: list[Callable[[NodeConnection], Awaitable[Any]]] = []  # once per connection
 
     def for_user(self, user_id: int) -> NodeConnection | None:
@@ -238,9 +238,9 @@ class NodeHub:
                 await self._set_offline(node_id)
             log.info("node %s disconnected", node_id)
 
-    async def _tools_ready(self, names: list[str]) -> None:
+    async def _tools_ready(self, tools: list[dict[str, Any]]) -> None:
         for cb in self.tools_listeners:
-            await cb(names)
+            await cb(tools)
 
     async def _notify_when_ready(self, conn: NodeConnection) -> None:
         await conn.mcp.ready.wait()

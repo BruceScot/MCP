@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..nodes.catalog import tier_of
 from ..nodes.mcp_client import McpClient, McpError
 from .schemas import Assertion
 
@@ -106,11 +107,6 @@ def dig(value: Any, path: str | None) -> Any:
     return value
 
 
-def read_only(tool: dict[str, Any]) -> bool:
-    tier = (tool.get("_meta") or {}).get("catia-mcp/tier")
-    return tier == "read" if tier else bool((tool.get("annotations") or {}).get("readOnlyHint"))
-
-
 class MissingTool(Exception):
     pass
 
@@ -200,7 +196,7 @@ class Verifier:
             spec = next((x for x in self.mcp.tools if x.get("name") == a.tool), None)
             if spec is None:
                 raise MissingTool(a.tool or "(未填写工具名)")
-            if not read_only(spec):
+            if tier_of(spec) != "read":
                 return False, f"tool_value 只能使用只读工具，{a.tool} 会修改模型"
             value = dig(await self.mcp.call_tool(a.tool or "", a.args or {}), a.path)
             label = f"{a.tool}{'.' + a.path if a.path else ''} = {value}"

@@ -81,11 +81,11 @@ TESTSPEC = {
     "setup": [{"tool": "catia_new_part", "args": {}}],
     "inputs": {"Count": "3", "Spacing": "20"},
     "assertions": [
-        {"type": "macro_ok"},
-        {"type": "object_exists", "name": "KBE_Points"},
-        {"type": "object_count", "name_prefix": "KBE_P", "type_contains": "Point", "min": 3, "max": 3},
-        {"type": "result_value", "name": "PointCount", "expected": "3"},
-        {"type": "update_ok"},
+        {"type": "macro_ok", "criteria": [1]},
+        {"type": "object_exists", "name": "KBE_Points", "criteria": [2]},
+        {"type": "object_count", "name_prefix": "KBE_P", "type_contains": "Point", "min": 3, "max": 3, "criteria": [3, 5]},
+        {"type": "result_value", "name": "PointCount", "expected": "3", "criteria": [3]},
+        {"type": "update_ok", "criteria": [4]},
     ],
 }
 
@@ -160,11 +160,13 @@ def _assistant(body: dict[str, Any]) -> dict[str, Any]:
     move = {"instance": "Part1.1", "translation": [10, 0, 0]}  # "移动": a model change that needs confirmation
     # "爆炸图": no catia-mcp tool does that -> ask the administrators for it
     need = {"title": "生成装配爆炸图", "description": "用户要求生成当前装配的爆炸图，现有工具没有爆炸视图功能。"}
+    if "坐标" in last_text:  # a mistaken request: catia_measure returns point coordinates (the platform checks)
+        need = {"title": "读取点坐标", "description": "用户要读取点的坐标，没找到测量坐标的工具。"}
     if body.get("tools"):  # native function calling
         tool_names = {t["function"]["name"] for t in body["tools"]}
         if last_text.startswith("【用户已确认执行】"):
             return {"content": "已按计划执行。"}
-        if "爆炸图" in last_text and "request_catia_capability" in tool_names:
+        if ("爆炸图" in last_text or "坐标" in last_text) and "request_catia_capability" in tool_names:
             call = {"name": "request_catia_capability", "arguments": json.dumps(need, ensure_ascii=False)}
             return {"content": "", "tool_calls": [{"id": "c0", "type": "function", "function": call}]}
         if "移动" in last_text and "catia_move_component" in tool_names:
@@ -183,7 +185,7 @@ def _assistant(body: dict[str, Any]) -> dict[str, Any]:
     last = last_text
     if last.startswith("【用户已确认执行】") and "- catia_screenshot：" in system:
         return {"content": '{"action": "call", "tool": "catia_screenshot", "arguments": {}}'}
-    if "爆炸图" in last and "- request_catia_capability：" in system:
+    if ("爆炸图" in last or "坐标" in last) and "- request_catia_capability：" in system:
         call = {"action": "call", "tool": "request_catia_capability", "arguments": need}
         return {"content": json.dumps(call, ensure_ascii=False)}
     if "移动" in last and "- catia_move_component：" in system:
@@ -234,6 +236,12 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": "```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"}
     if purpose in ("generate", "repair"):
         return {"content": _code_answer(user, purpose == "repair")}
+    if purpose == "capability_check":  # existing tools cover coordinates (catia_measure returns point xyz)
+        need = user.split("## 需求", 1)[-1].split("##", 1)[0]
+        covered = "坐标" in need and "catia_measure" in user
+        how = "catia_measure target=点名，取结果 point（[x, y, z]）" if covered else ""
+        tools = ["catia_measure"] if covered else []
+        return {"content": json.dumps({"covered": covered, "tools": tools, "how": how}, ensure_ascii=False)}
     if purpose == "testspec":
         return {"content": json.dumps(TESTSPEC, ensure_ascii=False)}
     if purpose == "expand":

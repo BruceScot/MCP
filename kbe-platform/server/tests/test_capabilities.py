@@ -9,6 +9,7 @@ from kbe_platform import capabilities
 from kbe_platform.config import Settings
 from kbe_platform.db import init_db
 from kbe_platform.models import CapabilityRequest, CodeVersion, Notification, Requirement, Task, User
+from kbe_platform.nodes import catalog
 from kbe_platform.services import Services
 from kbe_platform.workflow import actions
 from kbe_platform.workflow.engine import WorkflowEngine
@@ -65,8 +66,12 @@ async def test_testspec_stops_and_files_a_request_when_criteria_cannot_be_verifi
         s.add(CodeVersion(task_id=t.id, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
         await s.commit()
         tid = t.id
+    await catalog.remember(svc.sm, MEASURE_TOOLS)
+    real = svc.llm.structured
 
     async def structured(messages, model, **kw):
+        if kw["purpose"] == "capability_check":
+            return await real(messages, model, **kw)  # fake model: distances are not covered
         assert "tool_value" in messages[-1]["content"] and "missing_capabilities" in messages[-1]["content"]
         need = CapabilityNeed(title="测量两个零件之间的最小距离", description="验收标准要求间隙 ≥ 2 mm")
         return TestSpec(assertions=[Assertion(type="macro_ok")], missing_capabilities=[need])
@@ -84,6 +89,104 @@ async def test_testspec_stops_and_files_a_request_when_criteria_cannot_be_verifi
         assert note.link == f"/tasks/{tid}" and "重试" in note.body
         await actions.retry(s, t)
         assert t.status == "queued" and t.stage == "testspec" and "blocker" not in t.context
+
+
+MEASURE_TOOLS = [
+    {
+        "name": "catia_measure",
+        "description": "Measure one element: volume, area, length, radius, centre of gravity, end points, plane normal, "
+        "point xyz.\n\nOnly the quantities that apply to the element are returned.",
+        "inputSchema": {"properties": {"target": {"type": "string", "description": "Geometry reference"}}},
+        "_meta": {"catia-mcp/group": "measure", "catia-mcp/tier": "read"},
+    },
+    {
+        "name": "catia_measure_body",
+        "description": "Volume, surface area, centre of gravity (and mass if a density is given) of a body.",
+        "_meta": {"catia-mcp/group": "measure", "catia-mcp/tier": "read"},
+    },
+    {
+        "name": "catia_pad",
+        "description": "Pad (extrude) a sketch.",
+        "_meta": {"catia-mcp/group": "part", "catia-mcp/tier": "write"},
+    },
+]
+
+
+async def test_testspec_rechecks_a_claimed_gap_against_existing_tools(svc):
+    """The reported bug: point coordinates can be measured (catia_measure), the model said they cannot."""
+    async with svc.sm() as s:
+        alice, _ = await _users(s)
+        r = Requirement(title="点坐标", description="d", language="catscript", created_by=alice.id)
+        s.add(r)
+        await s.flush()
+        spec = {"title": "t", "acceptance": ["宏运行无错误", "点 KBE_P1 的坐标为 (10, 0, 0)"]}
+        t = Task(requirement_id=r.id, owner_id=alice.id, stage="testspec", status="queued", context={"spec": spec})
+        s.add(t)
+        await s.flush()
+        s.add(CodeVersion(task_id=t.id, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
+        await s.commit()
+        tid = t.id
+    await catalog.remember(svc.sm, MEASURE_TOOLS)  # no node connected: the last reported tool list is used
+    real = svc.llm.structured
+    prompts_seen = []
+
+    async def structured(messages, model, **kw):
+        if kw["purpose"] == "capability_check":
+            return await real(messages, model, **kw)
+        prompts_seen.append(messages[-1]["content"])
+        if len(prompts_seen) == 1:
+            need = CapabilityNeed(title="测量点的坐标", description="验证点 KBE_P1 的坐标", criteria=[2])
+            return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1])], missing_capabilities=[need])
+        check = Assertion(type="tool_value", tool="catia_measure", args={"target": "KBE_P1"}, path="point.0", criteria=[2])
+        return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1]), check])
+
+    svc.llm.structured = structured
+    engine = WorkflowEngine(svc)
+    tr = await engine.run_stage(tid)
+    assert tr.stage == "testspec" and tr.status == "queued" and "已有工具" in tr.message
+    tr = await engine.run_stage(tid)
+    assert tr.stage == "execute", tr.message
+    assert "catia_measure" in prompts_seen[1] and "point xyz" in prompts_seen[0]  # full description, not cut off
+    assert "1. 宏运行无错误" in prompts_seen[0]
+    async with svc.sm() as s:
+        assert (await s.execute(select(CapabilityRequest))).first() is None  # nothing filed
+
+
+async def test_uncovered_criteria_are_asked_for_once(svc):
+    async with svc.sm() as s:
+        alice, _ = await _users(s)
+        r = Requirement(title="x", description="d", language="catscript", created_by=alice.id)
+        s.add(r)
+        await s.flush()
+        spec = {"title": "t", "acceptance": ["宏运行无错误", "几何集 A 存在"]}
+        t = Task(requirement_id=r.id, owner_id=alice.id, stage="testspec", status="queued", context={"spec": spec})
+        s.add(t)
+        await s.flush()
+        s.add(CodeVersion(task_id=t.id, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
+        await s.commit()
+        tid = t.id
+    seen = []
+
+    async def structured(messages, model, **kw):
+        seen.append(messages[-1]["content"])
+        return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1])])
+
+    svc.llm.structured = structured
+    engine = WorkflowEngine(svc)
+    tr = await engine.run_stage(tid)
+    assert tr.stage == "testspec" and "[2]" in tr.message
+    tr = await engine.run_stage(tid)
+    assert tr.stage == "execute" and "2. 几何集 A 存在" in seen[1].split("上一次测试设计的问题")[1]
+    async with svc.sm() as s:
+        assert (await s.get(Task, tid)).context["test_spec"]["uncovered_criteria"] == ["几何集 A 存在"]
+
+
+def test_catalog_search_bridges_chinese_and_english():
+    cat = catalog.ToolCatalog(MEASURE_TOOLS)
+    assert cat.search("测量点的坐标")[0]["name"] == "catia_measure"
+    assert {t["name"] for t in cat.search("体积", tier="read")} == {"catia_measure", "catia_measure_body"}
+    text = cat.prompt("点坐标", tier="read")
+    assert "point xyz" in text and "catia_pad" not in text
 
 
 class FakeMcp:

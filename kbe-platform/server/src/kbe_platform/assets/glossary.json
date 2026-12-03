@@ -205,7 +205,19 @@
    "cog"
   ],
   "重心": [
-   "cog"
+   "cog",
+   "gravity"
+  ],
+  "半径": [
+   "radius"
+  ],
+  "干涉": [
+   "clash",
+   "interference"
+  ],
+  "间隙": [
+   "clearance",
+   "gap"
   ],
   "选择集": [
    "selection"

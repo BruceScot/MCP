@@ -83,7 +83,14 @@ async def retry(s: AsyncSession, task: Task) -> None:
     if task.status == "needs_human" and task.stage == "repair":
         task.repair_round = 0
     # a retry starts a fresh attempt: forget why it stopped and the interruption counters
-    stale = ("blocker", "interrupted", "execute_interruptions", "testspec_attempts")
+    stale = (
+        "blocker",
+        "interrupted",
+        "execute_interruptions",
+        "testspec_attempts",
+        "capability_rechecked",
+        "coverage_retried",
+    )
     task.context = {k: v for k, v in (task.context or {}).items() if k not in stale}
     _requeue(task, task.stage, "重试")
 

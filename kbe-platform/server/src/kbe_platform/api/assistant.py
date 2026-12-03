@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import capabilities, prompts
 from ..llm.tools import ToolDef, run_agent, validate_args
 from ..models import User
+from ..nodes.catalog import GROUP_LABELS, ToolCatalog, group_of, tier_of
 from ..nodes.hub import NodeConnection
 from ..nodes.mcp_client import McpError
 from ..services import Services
@@ -26,34 +27,16 @@ from .deps import current_user, get_session, get_svc
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
 
-GROUP_LABELS = {
-    "session": "会话",
-    "documents": "文档",
-    "measure": "测量",
-    "assembly": "装配",
-    "properties": "属性与材料",
-    "parameters": "参数",
-    "part": "零件设计",
-    "sketch": "草图",
-    "gsd": "线框与曲面",
-    "view": "视图",
-    "export": "导出",
-    "drawing": "工程图",
-    "batch": "批处理",
-    "script": "宏",
-}
-
 
 def tool_info(t: dict[str, Any]) -> dict[str, Any]:
     """Group / tier of a catia-mcp tool from its _meta (catia-mcp >= this version) or its annotations."""
-    meta = t.get("_meta") or {}
     ann = t.get("annotations") or {}
-    tier = meta.get("catia-mcp/tier") or ("read" if ann.get("readOnlyHint") else "write")
+    tier = tier_of(t)
     return {
         "name": t["name"],
         "title": ann.get("title") or t["name"].removeprefix("catia_").replace("_", " "),
         "description": (t.get("description") or "").strip().splitlines()[0] if t.get("description") else "",
-        "group": meta.get("catia-mcp/group") or "other",
+        "group": group_of(t),
         "tier": tier,
         "confirm": tier != "read",
     }
@@ -93,8 +76,17 @@ REQUEST_SCHEMA = {
 }
 
 
-def _request_tool(s: AsyncSession, user: User) -> ToolDef:
+def _request_tool(s: AsyncSession, user: User, svc: Services, catalog: ToolCatalog, tracer: Any) -> ToolDef:
     async def handler(args: dict[str, Any]) -> dict[str, Any]:
+        match = await capabilities.check_existing(svc.llm, catalog, args["title"], args["description"], tracer=tracer)
+        if match:  # an existing tool does it: no request, the model carries on with it
+            return {
+                "final": False,
+                "covered": True,
+                "tools": match.tools,
+                "how": match.how,
+                "message": f"不需要提交需求：现有工具 {'、'.join(match.tools)} 可以做到。{match.how} 请用这些工具继续。",
+            }
         req = await capabilities.file_request(
             s, title=args["title"], description=args["description"], source="assistant", user_id=user.id
         )
@@ -188,7 +180,7 @@ async def chat(
             catia[t["name"]] = _mcp_tool(t, catia_call, confirm=infos[t["name"]]["confirm"])
     tools: list[ToolDef] = list(catia.values()) + kb_tools(svc.kb, s, profile.rag_doc_k)
     if catia:
-        tools.append(_request_tool(s, user))
+        tools.append(_request_tool(s, user, svc, ToolCatalog(list(conn.mcp.tools)), tracer))
     for server, names in svc.external.assistant_tools():
         try:
             for t in await server.tools():

@@ -74,6 +74,7 @@ def catia_measure(s: Session, target: Ref) -> dict:
     """Measure one element: volume, area, length, radius, centre of gravity, end points, plane normal, point xyz.
 
     Only the quantities that apply to the element are returned. Units: mm, mm2, mm3.
+    For a point the result has 'point': its coordinates [x, y, z] (point coordinates / position).
     """
     doc, part = s.part_doc()
     r = refs.resolve(s, doc, part, target)

@@ -175,6 +175,11 @@ async def test_full_pipeline_with_bridge(server):
             )
             assert bad.status_code == 409  # unknown tools cannot be confirmed
 
+            # the model wrongly says no tool reads point coordinates: checked against the catalog, nothing is filed
+            r = (await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "读取点 P1 的坐标"}]})).json()
+            assert r["capability_request"] is None and "catia_measure" in r["answer"], r
+            assert (await c.get("/api/capabilities")).json()["requests"] == []
+
             # no tool can do it: the assistant pauses and files a capability request for the administrators
             r = (await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "生成装配爆炸图"}]})).json()
             req = r["capability_request"]

@@ -12,14 +12,38 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from . import prompts
 from .models import CapabilityRequest, Notification, User, utcnow
+from .nodes.catalog import ToolCatalog, describe
 
 log = logging.getLogger("kbe.capabilities")
 
 OPEN = ("open", "accepted")
+
+
+class CapabilityMatch(BaseModel):
+    covered: bool = Field(description="现有工具（单个或组合）能否满足这项需求")
+    tools: list[str] = Field(default_factory=list, description="能满足需求的工具名")
+    how: str = Field("", description="怎么调用这些工具、取结果中的哪个字段")
+
+
+async def check_existing(
+    llm: Any, catalog: ToolCatalog, title: str, description: str, tier: str | None = None, tracer: Any = None
+) -> CapabilityMatch | None:
+    """Before filing a request: does an existing tool already do it? A model saying "no tool can do this" is
+    often a language / wording mismatch (Chinese need, English tool text). Returns the match, or None (missing)."""
+    candidates = catalog.search(f"{title}\n{description}", k=8, tier=tier)
+    if not candidates:
+        return None
+    user = prompts.render("capability_check", need=f"{title}\n{description}", tools="\n".join(describe(t) for t in candidates))
+    m = await llm.structured([{"role": "user", "content": user}], CapabilityMatch, purpose="capability_check", tracer=tracer)
+    names = {t["name"] for t in candidates}
+    m.tools = [t for t in m.tools if t in names]
+    return m if m.covered and m.tools else None
 
 
 def _stamp(at: datetime) -> str:
@@ -129,9 +153,9 @@ async def reject(s: AsyncSession, req: CapabilityRequest, by: int, note: str) ->
     await s.flush()
 
 
-async def on_node_tools(sm: async_sessionmaker[AsyncSession], tools: list[str]) -> int:
+async def on_node_tools(sm: async_sessionmaker[AsyncSession], tools: list[dict[str, Any]] | list[str]) -> int:
     """A node's catia-mcp (re)started with these tools: publish accepted requests they now satisfy."""
-    available = set(tools)
+    available = {t if isinstance(t, str) else t["name"] for t in tools}
     n = 0
     async with sm() as s:
         accepted = (await s.execute(select(CapabilityRequest).where(CapabilityRequest.status == "accepted"))).scalars().all()

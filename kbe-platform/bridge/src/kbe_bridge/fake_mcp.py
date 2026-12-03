@@ -30,6 +30,8 @@ TOOLS = {
     "catia_gsd_point": "Create a point.",
     "catia_update": "Update the active part.",
     "catia_measure_body": "Measure the in-work body.",
+    "catia_measure": "Measure one element: volume, area, length, radius, centre of gravity, end points, plane normal, "
+    "point xyz. For a point the result has 'point': its coordinates [x, y, z].",
     "catia_batch": "Run several tools.",
     "catia_run_macro": "Run a macro file.",
     "catia_run_program": "Run a compiled KBE program (.exe).",
@@ -55,6 +57,7 @@ META = {
     "catia_gsd_point": ("gsd", "write"),
     "catia_update": ("session", "write"),
     "catia_measure_body": ("measure", "read"),
+    "catia_measure": ("measure", "read"),
     "catia_batch": ("batch", "write"),
     "catia_run_macro": ("script", "macro"),
     "catia_run_program": ("script", "macro"),
@@ -175,6 +178,7 @@ class Sim:
         d = self._part()
         s = d["sets"].setdefault(geo_set or "Geometrical Set.1", [])
         s.append(name or f"Point.{len(s) + 1}")
+        d.setdefault("points", {})[s[-1]] = [float(x), float(y), float(z)]
         return {"ok": True, "name": s[-1]}
 
     def catia_update(self, **_: Any) -> dict:
@@ -184,6 +188,12 @@ class Sim:
     def catia_measure_body(self, **_: Any) -> dict:
         self._part()
         return {"body": "PartBody", "volume_mm3": 0.0}
+
+    def catia_measure(self, target: str, **_: Any) -> dict:
+        xyz = self._part().get("points", {}).get(target)
+        if xyz is None:
+            raise ValueError(f"no element named {target!r} (the simulator measures points only)")
+        return {"target": target, "point": xyz}
 
     def catia_batch(self, steps: list[dict], dry_run: bool = False, stop_on_error: bool = True) -> dict:
         results, failed = [], 0

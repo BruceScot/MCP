@@ -74,6 +74,7 @@ class Assertion(BaseModel):
     tool: str | None = Field(None, description="tool_value：只读 catia-mcp 工具名")
     args: dict[str, Any] | None = Field(None, description="tool_value：工具参数")
     path: str | None = Field(None, description="tool_value：结果中的字段路径，用点分隔，如 conflicts.0.value_mm")
+    criteria: list[int] = Field(default_factory=list, description="这条断言验证的验收标准编号（acceptance 中从 1 开始）")
 
 
 class SetupStep(BaseModel):
@@ -84,6 +85,7 @@ class SetupStep(BaseModel):
 class CapabilityNeed(BaseModel):
     title: str = Field(description="需要的 CATIA 功能，一句话，如“测量两个零件之间的最小距离”")
     description: str = Field(description="用于验证哪条验收标准、需要的输入和输出，以及现有工具为什么做不到")
+    criteria: list[int] = Field(default_factory=list, description="无法验证的验收标准编号（从 1 开始）")
 
 
 class TestSpec(BaseModel):

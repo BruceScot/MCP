@@ -19,6 +19,7 @@ from .config import Settings, get_settings
 from .db import init_db
 from .kb import glossary as kb_glossary
 from .models import SystemMeta
+from .nodes import catalog
 from .nodes.packages import PackageRollout
 from .services import Services, start_kb_job
 from .workflow.engine import WorkflowEngine
@@ -64,7 +65,8 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
             log.info("knowledge base seeded: %s", seeded)
         engine = WorkflowEngine(svc)
         svc.extras["engine"] = engine
-        svc.hub.tools_listeners.append(lambda names: capabilities.on_node_tools(svc.sm, names))
+        svc.hub.tools_listeners.append(lambda tools: catalog.remember(svc.sm, tools))
+        svc.hub.tools_listeners.append(lambda tools: capabilities.on_node_tools(svc.sm, tools))
         svc.extras["packages"] = rollout = PackageRollout(svc)
         svc.hub.ready_listeners.append(rollout.ensure)
         if start_engine:

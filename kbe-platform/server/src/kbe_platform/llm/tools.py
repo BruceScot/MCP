@@ -40,7 +40,7 @@ class ToolDef:
     parameters: dict[str, Any]
     handler: Handler
     confirm: bool = False  # changes the model: stop and ask the user before running it
-    final: bool = False  # ends the loop once run; its result's "message" is the answer
+    final: bool = False  # ends the loop once run (unless its result says "final": False); "message" is the answer
 
     def openai(self) -> dict[str, Any]:
         return {
@@ -119,7 +119,7 @@ def _check_call(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> s
 
 
 def _final(tools: dict[str, ToolDef], name: str, ok: bool, result: Any, steps: list[dict[str, Any]]) -> AgentResult | None:
-    if not (ok and name in tools and tools[name].final and isinstance(result, dict)):
+    if not (ok and name in tools and tools[name].final and isinstance(result, dict)) or result.get("final") is False:
         return None
     return AgentResult(str(result.get("message", "")), steps, final=result)
 

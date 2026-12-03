@@ -27,13 +27,14 @@ from ..codecheck.checker import CheckResult
 from ..codecheck.languages import Language, get_language
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
 from ..models import CodeVersion, Requirement, Task, TestRun, ToolRelease
+from ..nodes.catalog import load as load_catalog
 from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpError
 from ..services import Services
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
 from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
-from .verify import MacroLog, Verifier, read_only
+from .verify import MacroLog, Verifier
 
 SETUP_TOOLS = [
     "catia_new_part",
@@ -496,43 +497,70 @@ async def _tool_help(ctx: StageContext) -> str:
     return "\n".join(rows)
 
 
-def _verify_tool_help(ctx: StageContext) -> str:
-    """Read-only catia-mcp tools of the node, for tool_value assertions (one line each, kept short)."""
-    conn = ctx.node()
-    tools = [t for t in (conn.mcp.tools if conn and conn.mcp.ready.is_set() else []) if read_only(t)]
-    rows = []
-    for t in tools:
-        props = ", ".join((t.get("inputSchema") or {}).get("properties", {}))
-        first = (t.get("description") or "").strip().splitlines()[0][:60] if t.get("description") else ""
-        rows.append(f"- {t['name']}({props})：{first}")
-    return "\n".join(rows) or "（执行节点未连接，暂无法列出）"
-
-
 async def stage_testspec(ctx: StageContext) -> Transition:
     cv = await ctx.latest_code()
-    feedback = ctx.pop("testspec_feedback")
+    catalog = await load_catalog(ctx.svc, ctx.node())
+    acceptance = [str(a) for a in ctx.spec.get("acceptance") or []]
+    feedback = []
+    failed_setup = ctx.pop("testspec_feedback")
+    if failed_setup:
+        feedback.append(f"## 上一次测试准备失败\n{failed_setup}\n请修正 setup。")
+    hint = ctx.pop("testspec_hint")
+    if hint:
+        feedback.append(f"## 上一次测试设计的问题\n{hint}")
+    query = "\n".join([ctx.spec.get("summary", ""), *acceptance])
     user = prompts.render(
         "testspec",
         spec=dumps(ctx.spec),
+        acceptance="\n".join(f"{i}. {a}" for i, a in enumerate(acceptance, 1)) or "（规格中没有验收标准）",
         code=cv.code if cv else "",
         tools=await _tool_help(ctx),
-        verify_tools=_verify_tool_help(ctx),
-        feedback=f"## 上一次测试准备失败\n{feedback}\n请修正 setup。" if feedback else "",
+        verify_tools=catalog.prompt(query, tier="read", k=10),
+        feedback="\n\n".join(feedback),
         **ctx.lang_values(),
     )
     ts = await ctx.svc.llm.structured(
         [ctx.system(), {"role": "user", "content": user}], TestSpec, purpose="testspec", tracer=ctx.trace
     )
     if ts.missing_capabilities:
+        if not catalog:  # nothing to check the claim against: wait for a node to report its tools
+            return Transition("testspec", "waiting_node", "需要执行节点上报 catia-mcp 工具清单后才能确认测试所需的功能")
+        if not ctx.get("capability_rechecked"):
+            covered = []
+            for n in ts.missing_capabilities:
+                m = await capabilities.check_existing(ctx.svc.llm, catalog, n.title, n.description, tier="read", tracer=ctx.trace)
+                if m:
+                    covered.append(f"- “{n.title}”：可以用 {'、'.join(m.tools)}。{m.how}")
+            if covered:  # the model overlooked existing tools: design again with the hint
+                ctx.update(
+                    capability_rechecked=True,
+                    testspec_hint="以下功能现有工具已经能做到，请用 tool_value 断言验证，"
+                    "不要列入 missing_capabilities：\n" + "\n".join(covered),
+                )
+                await ctx.trace({"kind": "info", "name": "capability_check", "ok": True, "output": covered})
+                return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")
         needs = [(n.title, n.description) for n in ts.missing_capabilities]
         reason = "部分验收标准无法用现有的 catia-mcp 功能自动验证：" + "；".join(t for t, _ in needs)
         return await stop_for_capability(ctx, "testspec", needs, reason)
+    done = {c for a in ts.assertions for c in a.criteria}
+    uncovered = [i for i in range(1, len(acceptance) + 1) if i not in done]
+    if uncovered and not ctx.get("coverage_retried"):  # every acceptance criterion must reach a check
+        missing = "\n".join(f"{i}. {acceptance[i - 1]}" for i in uncovered)
+        ctx.update(
+            coverage_retried=True,
+            testspec_hint=f"以下验收标准没有对应的断言（criteria 中没有它们的编号）：\n{missing}\n"
+            "请为每一条补充断言；确实无法验证的，写进 missing_capabilities。",
+        )
+        return Transition("testspec", "queued", f"测试没有覆盖验收标准 {uncovered}，重新设计测试")
     ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS]
     if ctx.spec.get("target_document", "part") in ("part", "any") and (not ts.setup or ts.setup[0].tool != "catia_new_part"):
         ts.setup.insert(0, SetupStep(tool="catia_new_part"))
     if not any(a.type == "macro_ok" for a in ts.assertions):
         ts.assertions.insert(0, Assertion(type="macro_ok"))
-    ctx.update(test_spec=ts.model_dump(exclude_none=True))
+    spec = ts.model_dump(exclude_none=True)
+    if uncovered:  # shown to the reviewer
+        spec["uncovered_criteria"] = [acceptance[i - 1] for i in uncovered]
+    ctx.update(test_spec=spec)
     return Transition("execute", "queued")
 
 
