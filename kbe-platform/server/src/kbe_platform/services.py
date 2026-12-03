@@ -13,7 +13,7 @@ from .db import is_postgres, make_engine, make_sessionmaker
 from .kb.embed import Embedder, Reranker, SparseEncoder
 from .kb.jobs import JobManager
 from .kb.service import KnowledgeService
-from .llm import LLMGateway, make_gateway
+from .llm import LLMGateway, make_gateway, models_file
 from .llm.gateway import close_later
 from .models import TraceEvent
 from .nodes.external import ExternalMcpManager
@@ -36,6 +36,9 @@ class Services:
     def build(cls, settings: Settings) -> Services:
         engine = make_engine(settings)
         sm = make_sessionmaker(engine)
+        mf = models_file.load(settings)
+        if mf:  # embedding / rerank from models.toml, before the knowledge-base clients are created
+            models_file.apply(settings, mf)
         llm = make_gateway(settings)
         kb = KnowledgeService(settings, Embedder(settings), Reranker(settings, llm), is_postgres(engine), SparseEncoder(settings))
         external = ExternalMcpManager(settings.external_mcp)

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import __version__, settings_store
 from ..llm import models_file
-from ..llm.profiles import load_profile
+from ..llm.profiles import BUILTIN, load_profile
 from ..models import Task, ToolRelease, User
 from ..services import Services
 from ..settings_store import RuntimeSettings
@@ -86,6 +86,103 @@ async def reset_settings(
     await s.commit()
     await _rebuild(svc)
     return _view(svc)
+
+
+@router.get("/system/models")
+async def get_models(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+    """The model configuration for editing on the System page (API keys are never returned)."""
+    return _models_view(svc)
+
+
+@router.put("/system/models")
+async def put_models(body: dict, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+    """Save the model configuration to models.toml and use it at once (embedding / rerank: after a restart)."""
+    path = models_file.save_path(svc.settings)
+    before, keys = _current(svc, path)
+    cfg = {k: body.get(k) for k in ("providers", "models", "embedding", "rerank", "routes", "escalation") if body.get(k)}
+    for name, p in (cfg.get("providers") or {}).items():
+        if isinstance(p, dict) and not (p.get("api_key") or "").strip():
+            p["api_key"] = keys.get(name, "EMPTY")  # left empty: keep the key that is already set
+    cfg["routes"] = {k: v for k, v in (cfg.get("routes") or {}).items() if v != models_file.PURPOSES.get(k, ("", "reasoning"))[1]}
+    try:
+        mf = models_file.ModelsFile.model_validate(cfg)
+    except ValueError as exc:
+        raise HTTPException(422, f"模型配置有误：{exc}") from exc
+    models_file.write(path, mf)
+    await _rebuild(svc)
+    kb_changed = (before.embedding, before.rerank) != (mf.embedding, mf.rerank) if before else bool(mf.embedding or mf.rerank)
+    return _models_view(svc) | {"restart_needed": kb_changed}
+
+
+def _current(svc: Services, path) -> tuple[models_file.ModelsFile | None, dict[str, str]]:
+    """The saved configuration (if it parses) and the API keys by provider name, to keep keys left empty."""
+    st = svc.settings
+    if path.is_file():
+        try:
+            mf = models_file.parse(path)
+            return mf, {n: p.api_key for n, p in mf.providers.items()}
+        except ValueError:
+            pass
+    return None, {"default": st.llm_api_key, "embedding": st.embed_api_key, "rerank": st.rerank_api_key}
+
+
+def _models_view(svc: Services) -> dict:
+    st = svc.settings
+    path = models_file.save_path(st)
+    mf, error = None, None
+    if path.is_file():
+        try:
+            mf = models_file.parse(path)
+        except ValueError as exc:
+            error = str(exc)
+    if mf is not None:
+        cfg = mf.model_dump(exclude={"path"})
+        for name, p in cfg["providers"].items():
+            p["api_key_set"] = mf.providers[name].api_key not in ("", "EMPTY")
+            p["api_key"] = ""
+    else:  # no file yet: start from the single model configured so far (env / kbe-local.toml / System page)
+        cfg = {
+            "providers": {"default": _provider(st.llm_base_url, st.llm_api_key, st.llm_timeout_s)},
+            "models": {
+                "reasoning": {
+                    "provider": "default",
+                    "model": st.llm_model,
+                    "profile": st.llm_profile,
+                    "max_output_tokens": st.llm_max_output_tokens,
+                }
+            },
+            "embedding": None,
+            "rerank": None,
+            "routes": {},
+            "escalation": {"repair_after_rounds": 2},
+        }
+        if st.embed_provider == "openai":
+            cfg["providers"]["embedding"] = _provider(st.embed_base_url, st.embed_api_key)
+            cfg["embedding"] = {"provider": "embedding", "model": st.embed_model, "dim": st.embed_dim}
+        if st.rerank_provider == "openai":
+            cfg["providers"]["rerank"] = _provider(st.rerank_base_url, st.rerank_api_key)
+            cfg["rerank"] = {"provider": "rerank", "model": st.rerank_model}
+    # every purpose with the role configured for it (its default when the file says nothing)
+    cfg["routes"] = {p: (mf.routes.get(p) if mf else None) or d for p, (_, d) in models_file.PURPOSES.items()}
+    return {
+        "path": str(path),
+        "exists": path.is_file(),
+        "error": error,
+        "active": svc.llm.models_file is not None,
+        "fake": st.llm_provider == "fake",
+        "config": cfg,
+        "roles": {r: {"label": label, "description": d} for r, (label, d) in models_file.ROLE_INFO.items()},
+        "purposes": {p: {"label": label, "default": d} for p, (label, d) in models_file.PURPOSES.items()},
+        "profiles": sorted(BUILTIN),
+    }
+
+
+def _set(key: str) -> bool:
+    return bool(key) and key != "EMPTY"
+
+
+def _provider(url: str, key: str, timeout_s: float = 180.0) -> dict:
+    return {"base_url": url, "timeout_s": timeout_s, "api_key": "", "api_key_set": _set(key)}
 
 
 @router.post("/system/models/reload")

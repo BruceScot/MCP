@@ -297,7 +297,7 @@ def make_gateway(settings: Settings) -> LLMGateway:
     """models.toml (several models by role) when present, else the single llm_* model."""
     mf = models_file.load(settings)
     if mf is not None:
-        models_file.apply(settings, mf)  # the file wins over env / kbe-local.toml / System page
+        models_file.apply(settings, mf, kb=False)  # the file wins over env / kbe-local.toml / System page
         return RoutedGateway(mf, {r: _single(mf.settings_for(settings, r)) for r in mf.models})
     return _single(settings)
 

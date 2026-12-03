@@ -15,6 +15,8 @@ It is not read when ``llm_provider = "fake"`` (tests, demos without a model).
 
 from __future__ import annotations
 
+import json
+import re
 import tomllib
 from pathlib import Path
 from typing import Any, Literal
@@ -26,8 +28,43 @@ from ..config import PACKAGE_DIR, Settings
 FILE_NAME = "models.toml"
 ROLES = ("reasoning", "general", "vision", "premium")
 Role = Literal["reasoning", "general", "vision", "premium"]
-# purpose -> role; every other purpose uses reasoning
-DEFAULT_ROUTES: dict[str, str] = {"expand": "general", "enrich": "general", "rerank": "general", "vision": "vision"}
+ROLE_INFO = {
+    "reasoning": (
+        "推理模型",
+        "必填。逻辑推理强的文本模型：需求理解、计划、代码生成与修复、测试设计、设计助手。决定任务成功率，用最好的文本模型。",
+    ),
+    "general": (
+        "普通模型",
+        "可选。性价比高的模型：检索词扩展、知识库离线增强、检索结果重排。调用量大、任务简单；不配置时由推理模型承担。",
+    ),
+    "vision": (
+        "视觉模型",
+        "可选。能看图片的模型：把设计助手中的 CATIA 截图描述成文字，交给推理模型判断。不配置时截图只给用户看。",
+    ),
+    "premium": (
+        "高端模型",
+        "可选。推理和图片都擅长、成本更高的模型：推理模型修复多轮仍失败后接手修复。不配置时不升级。",
+    ),
+}
+# purpose -> (what it is, default role); every purpose not listed uses reasoning
+PURPOSES: dict[str, tuple[str, str]] = {
+    "spec": ("需求理解：把中文需求整理成结构化规格", "reasoning"),
+    "spec_chat": ("规格讨论：在规格确认时回答设计师的问题", "reasoning"),
+    "spec_revise": ("按讨论修订规格", "reasoning"),
+    "plan": ("实现方案：拆解步骤、选择 API", "reasoning"),
+    "generate": ("生成代码", "reasoning"),
+    "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),
+    "testspec": ("测试设计：把验收标准变成 CATIA 中的检查", "reasoning"),
+    "capability_check": ("能力判断：现有 catia-mcp 工具能否满足某项需要", "reasoning"),
+    "assistant": ("设计助手：对话操作 CATIA", "reasoning"),
+    "task_chat": ("任务中断后与设计师讨论", "reasoning"),
+    "expand": ("检索词扩展：中文需求 → 中英文检索词和 API 名", "general"),
+    "enrich": ("知识库离线增强：为资料生成摘要、问题和关键词（批量）", "general"),
+    "rerank": ("检索结果重排（选择“大模型重排”时）", "general"),
+    "vision": ("截图理解：设计助手中的 CATIA 截图转成文字", "vision"),
+}
+DEFAULT_ROUTES: dict[str, str] = {p: r for p, (_, r) in PURPOSES.items() if r != "reasoning"}
+NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 REPO_ROOT = PACKAGE_DIR.parents[3]  # <repo>/kbe-platform/server/src/kbe_platform
 
 
@@ -61,7 +98,7 @@ class Escalation(BaseModel):
 
 
 class ModelsFile(BaseModel):
-    providers: dict[str, Provider]
+    providers: dict[str, Provider] = Field(min_length=1)
     models: dict[Role, RoleModel]
     embedding: Embedding | None = None
     rerank: Rerank | None = None
@@ -71,6 +108,9 @@ class ModelsFile(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> ModelsFile:
+        for name in [*self.providers, *self.routes]:
+            if not NAME.match(name):
+                raise ValueError(f"名称 {name!r} 只能用英文字母、数字、下划线和减号")
         if "reasoning" not in self.models:
             raise ValueError("[models.reasoning] 是必填的（需求理解、代码生成、修复、测试设计都用它）")
         used = [(f"models.{r}", m.provider) for r, m in self.models.items()]
@@ -103,10 +143,18 @@ class ModelsFile(BaseModel):
 def find(settings: Settings) -> Path | None:
     if settings.models_file:
         return Path(settings.models_file).expanduser()
-    for d in (Path.cwd(), REPO_ROOT):
+    for d in (Path.cwd(), REPO_ROOT, Path(settings.data_dir)):
         if (d / FILE_NAME).is_file():
             return d / FILE_NAME
     return None
+
+
+def save_path(settings: Settings) -> Path:
+    """Where the System page writes the file: the one in use, else the repository root (source checkout) or data_dir."""
+    found = find(settings)
+    if found:
+        return found
+    return (REPO_ROOT if (REPO_ROOT / "kbe-platform").is_dir() else Path(settings.data_dir)) / FILE_NAME
 
 
 def load(settings: Settings) -> ModelsFile | None:
@@ -114,8 +162,10 @@ def load(settings: Settings) -> ModelsFile | None:
     if settings.llm_provider == "fake":
         return None
     path = find(settings)
-    if path is None:
-        return None
+    return parse(path) if path and path.is_file() else None  # KBE_MODELS_FILE may name a file not created yet
+
+
+def parse(path: Path) -> ModelsFile:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
         return ModelsFile.model_validate({**data, "path": str(path)})
@@ -123,12 +173,15 @@ def load(settings: Settings) -> ModelsFile | None:
         raise ValueError(f"{path}: {exc}") from exc
 
 
-def apply(settings: Settings, mf: ModelsFile) -> None:
-    """Make the file the source of the model settings: llm_* (reasoning), embedding, rerank."""
+def apply(settings: Settings, mf: ModelsFile, kb: bool = True) -> None:
+    """Make the file the source of the model settings: llm_* (reasoning), and embedding / rerank when ``kb``
+    (at startup only: the knowledge-base clients are created once, a change takes effect after a restart)."""
     main = mf.settings_for(settings, "reasoning")
     for key in ("llm_provider", "llm_base_url", "llm_api_key", "llm_model", "llm_profile", "llm_timeout_s"):
         setattr(settings, key, getattr(main, key))
     settings.llm_max_output_tokens = main.llm_max_output_tokens
+    if not kb:
+        return
     if mf.embedding:
         p = mf.providers[mf.embedding.provider]
         settings.embed_provider = "openai"
@@ -164,3 +217,49 @@ def view(mf: ModelsFile) -> dict[str, Any]:
         if "premium" in mf.models
         else None,
     }
+
+
+def _toml(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int | float):
+        return repr(v)
+    return json.dumps(str(v), ensure_ascii=False)  # a JSON string is a valid TOML basic string
+
+
+def _table(name: str, values: dict[str, Any], comment: str = "") -> str:
+    lines = [f"# {comment}"] if comment else []
+    lines.append(f"[{name}]")
+    lines += [f"{k} = {_toml(v)}" for k, v in values.items() if v is not None]
+    return "\n".join(lines)
+
+
+def dump(mf: ModelsFile) -> str:
+    """The file as the System page saves it (with explanations, so it can still be edited by hand)."""
+    out = [
+        "# KBE 大模型配置。由「系统 → 设置 → 大模型」保存，也可以手工编辑（改完在网页点“重新读取”）。",
+        "# 说明见 kbe-platform/docs/MODELS.md。API Key 是明文：注意文件权限，不要提交到 Git。",
+        "",
+        "# ---- 接口：OpenAI 兼容地址（以 /v1 结尾）和 API Key",
+    ]
+    for name, p in mf.providers.items():
+        out += [_table(f"providers.{name}", p.model_dump()), ""]
+    out.append("# ---- 模型（按角色）。profile = maas：只用 /chat/completions，不依赖 function calling / guided decoding")
+    for role in ROLES:
+        if role in mf.models:
+            out += [_table(f"models.{role}", mf.models[role].model_dump(), f"{ROLE_INFO[role][0]}：{ROLE_INFO[role][1]}"), ""]
+    if mf.embedding:
+        out += [_table("embedding", mf.embedding.model_dump(), "向量模型（知识库检索）；dim 必须与模型一致"), ""]
+    if mf.rerank:
+        out += [_table("rerank", mf.rerank.model_dump(), "重排模型（POST /rerank）"), ""]
+    if mf.routes:
+        out += [_table("routes", dict(mf.routes), "某个用途改用其他角色（默认见 docs/MODELS.md）"), ""]
+    out += [_table("escalation", mf.escalation.model_dump(), "第几轮之后的修复改用高端模型"), ""]
+    return "\n".join(out)
+
+
+def write(path: Path, mf: ModelsFile) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(dump(mf), encoding="utf-8")
+    tmp.replace(path)

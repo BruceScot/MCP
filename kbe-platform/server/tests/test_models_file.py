@@ -100,12 +100,11 @@ async def test_purposes_go_to_their_roles(tmp_path, models_toml):
     try:
         # the file replaces llm_* / embed_* (reasoning model, embedding model)
         assert (st.llm_model, st.llm_api_key, st.llm_max_output_tokens) == ("think-1", "sk-company", 8192)
-        assert (st.embed_provider, st.embed_model, st.embed_dim, st.embed_base_url) == (
-            "openai",
-            "embed-1",
-            768,
-            "https://maas.example/v1",
-        )
+        # embedding / rerank are applied once at startup (Services.build), not on every gateway rebuild
+        assert st.embed_provider == "none"
+        models_file.apply(st, models_file.load(st))
+        embed = (st.embed_provider, st.embed_model, st.embed_dim, st.embed_base_url)
+        assert embed == ("openai", "embed-1", 768, "https://maas.example/v1")
         msg = [{"role": "user", "content": "hi"}]
         await gw.chat(msg, purpose="generate")
         await gw.chat(msg, purpose="expand")
@@ -186,3 +185,45 @@ def test_system_page_shows_roles_and_keeps_the_file_in_charge(tmp_path, models_t
         r = c.post("/api/system/models/reload")
         assert r.status_code == 422 and "仍使用之前的模型" in r.json()["detail"]
         assert c.get("/api/system/settings").json()["models_file"]["roles"]["general"]["model"] == "general-2"
+
+
+def test_system_page_creates_and_edits_the_file(tmp_path, models_toml):
+    _, seen = models_toml
+    path = tmp_path / "conf" / "models.toml"  # named in the settings, not created yet
+    settings = _settings(tmp_path, path, llm_model="single-1", llm_api_key="sk-old", poll_interval_s=0.05)
+    app = create_app(settings, start_engine=False)
+    with TestClient(app) as c:
+        v = c.get("/api/system/models").json()
+        assert not v["exists"] and v["path"] == str(path)
+        cfg = v["config"]  # starts from the single model configured so far
+        assert cfg["models"]["reasoning"]["model"] == "single-1" and cfg["providers"]["default"]["api_key_set"]
+        assert cfg["routes"]["expand"] == "general" and "spec" in v["purposes"] and "reasoning" in v["roles"]
+        assert "sk-old" not in str(v)
+
+        cfg["providers"]["cheap"] = {"base_url": "https://cheap.example/v1", "api_key": "sk-cheap", "timeout_s": 60}
+        cfg["models"]["general"] = {"provider": "cheap", "model": "general-9"}
+        cfg["routes"]["testspec"] = "general"
+        r = c.put("/api/system/models", json=cfg)
+        assert r.status_code == 200, r.text
+        v = r.json()
+        assert v["exists"] and v["active"] and not v["restart_needed"]
+        saved = models_file.parse(path)
+        assert saved.providers["default"].api_key == "sk-old"  # left empty: kept
+        assert saved.providers["cheap"].api_key == "sk-cheap" and saved.routes == {"testspec": "general"}
+        assert v["config"]["routes"]["testspec"] == "general" and v["config"]["providers"]["cheap"]["api_key"] == ""
+        assert app.state.svc.llm.has_role("general")  # used at once
+
+        seen.clear()
+        assert c.post("/api/system/llm-test").json()["ok"]
+        assert {m for _, m, _ in seen} == {"single-1", "general-9"}
+
+        cfg = v["config"]
+        cfg["models"]["general"]["provider"] = "nowhere"
+        r = c.put("/api/system/models", json=cfg)
+        assert r.status_code == 422 and "providers.nowhere" in r.json()["detail"]
+        assert models_file.parse(path).models["general"].provider == "cheap"  # nothing written
+
+        cfg["models"]["general"]["provider"] = "cheap"
+        cfg["embedding"] = {"provider": "cheap", "model": "embed-2", "dim": 512}
+        assert c.put("/api/system/models", json=cfg).json()["restart_needed"]
+        assert c.put("/api/system/models", json=cfg, headers={"X-KBE-User": "designer1"}).status_code == 403
