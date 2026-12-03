@@ -1,0 +1,423 @@
+<title>KBE 平台架构</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: engineering drawing sheet — title block on top, numbered sections down one reading column, sticky section index on wide screens. */
+:root {
+  --bg: #eef1f4; --sheet: #ffffff; --ink: #15202b; --muted: #5a6877; --faint: #8794a2; --line: #d4dbe2; --grid: rgba(31, 95, 191, 0.05);
+  --accent: #1f5fbf; --accent-soft: rgba(31, 95, 191, 0.09); --ext: #0d7f73; --ext-soft: rgba(13, 127, 115, 0.1);
+  --warn: #a56a12; --warn-soft: rgba(165, 106, 18, 0.12); --human: #7a3fb5; --human-soft: rgba(122, 63, 181, 0.1);
+  --t-read: #2f7d32; --t-write: #1f5fbf; --t-macro: #a56a12; --t-dangerous: #b3261e;
+  --display: "Space Grotesk", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --body: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", "SF Mono", Consolas, "Microsoft YaHei", monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0b1016; --sheet: #121a22; --ink: #e4ebf2; --muted: #9aa8b6; --faint: #6f7d8b; --line: #26323e; --grid: rgba(91, 156, 255, 0.06);
+  --accent: #6aa5ff; --accent-soft: rgba(106, 165, 255, 0.13); --ext: #3fc4b2; --ext-soft: rgba(63, 196, 178, 0.13);
+  --warn: #e0a63a; --warn-soft: rgba(224, 166, 58, 0.14); --human: #b98cf0; --human-soft: rgba(185, 140, 240, 0.14);
+  --t-read: #6cc070; --t-write: #6aa5ff; --t-macro: #e0a63a; --t-dangerous: #ff7a70; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0b1016; --sheet: #121a22; --ink: #e4ebf2; --muted: #9aa8b6; --faint: #6f7d8b; --line: #26323e; --grid: rgba(91, 156, 255, 0.06);
+  --accent: #6aa5ff; --accent-soft: rgba(106, 165, 255, 0.13); --ext: #3fc4b2; --ext-soft: rgba(63, 196, 178, 0.13);
+  --warn: #e0a63a; --warn-soft: rgba(224, 166, 58, 0.14); --human: #b98cf0; --human-soft: rgba(185, 140, 240, 0.14);
+  --t-read: #6cc070; --t-write: #6aa5ff; --t-macro: #e0a63a; --t-dangerous: #ff7a70; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 14.5px/1.65 var(--body); margin: 0;
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 24px 24px; }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; }
+nav.toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 20px); align-self: start; font-size: 13px; }
+nav.toc a { display: flex; gap: 8px; padding: 5px 8px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+nav.toc a:hover, nav.toc a:focus-visible { background: var(--accent-soft); color: var(--ink); outline: none; }
+nav.toc a span { font-family: var(--mono); color: var(--faint); width: 22px; flex: none; }
+.filter { width: 100%; margin-bottom: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); color: var(--ink); font: inherit; }
+.filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+main { min-width: 0; display: flex; flex-direction: column; gap: 22px; }
+.sheet { background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; padding: 26px 28px; min-width: 0; }
+.titleblock { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: end; }
+.eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+h1 { font: 700 34px/1.15 var(--display); margin: 6px 0 10px; letter-spacing: -0.01em; text-wrap: balance; }
+.lede { color: var(--muted); max-width: 68ch; margin: 0; }
+.tb { border: 1.5px solid var(--ink); font-size: 12.5px; min-width: 300px; }
+.tb div { display: grid; grid-template-columns: 84px 1fr; border-top: 1px solid var(--line); }
+.tb div:first-child { border-top: 0; }
+.tb b, .tb span { padding: 5px 10px; }
+.tb b { font-weight: 500; color: var(--muted); border-right: 1px solid var(--line); }
+.tb span { font-family: var(--mono); }
+h2 { font: 600 22px/1.3 var(--display); margin: 0 0 4px; display: flex; gap: 12px; align-items: baseline; text-wrap: balance; }
+h2 .no { font-family: var(--mono); font-size: 14px; color: var(--accent); border: 1px solid var(--accent); padding: 0 6px; border-radius: 3px; }
+h3 { font: 600 15.5px/1.4 var(--body); margin: 22px 0 8px; }
+.intro { color: var(--muted); margin: 0 0 16px; max-width: 75ch; }
+p { margin: 0 0 10px; }
+code { font: 12.5px var(--mono); background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; word-break: break-word; }
+.sub { font-size: 12px; color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--muted); margin-top: 14px; }
+.legend i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+/* layered architecture */
+.layers { display: flex; flex-direction: column; gap: 8px; }
+.layer { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.layer > .ln { font: 600 13px/1.3 var(--body); padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
+.layer > .ln small { display: block; font-weight: 400; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; min-width: 0; }
+.box { border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; background: var(--sheet); min-width: 0; }
+.box b { display: block; font-size: 13.5px; }
+.box .sub { margin-top: 2px; }
+.box.ext { border-style: dashed; border-color: var(--ext); background: var(--ext-soft); }
+.box.ext b::after { content: " · 预留"; font-weight: 400; color: var(--ext); font-size: 12px; }
+.box.opt { border-style: dashed; }
+.box.human { border-color: var(--human); background: var(--human-soft); }
+.flowline { font: 12px var(--mono); color: var(--faint); padding-left: 162px; }
+/* deploy */
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.node { border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; min-width: 0; }
+.node h4 { margin: 0 0 8px; font: 600 14px var(--body); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.node h4 span { font: 12px var(--mono); color: var(--muted); }
+.proc { border-left: 2px solid var(--accent); padding: 4px 10px; margin: 6px 0; font-size: 13px; }
+.proc.ext { border-left: 2px dashed var(--ext); }
+.proc code { background: transparent; padding: 0; color: var(--accent); }
+/* workflow */
+ol.stages { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.stage { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.stage.human { border-color: var(--human); background: var(--human-soft); }
+.sn { font: 600 15px var(--mono); color: var(--accent); }
+.stage.human .sn { color: var(--human); }
+.st { font-weight: 600; font-size: 13.5px; }
+.st code { font-size: 11px; background: transparent; color: var(--faint); padding: 0; }
+.sw { font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+.sd { font-size: 12.5px; margin-top: 4px; }
+.loops { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-top: 14px; }
+.loop { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: 0 6px 6px 0; font-size: 13px; }
+.status { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.status span { font: 12px var(--mono); border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; }
+/* stack */
+.stack { display: flex; flex-direction: column; border: 1.5px solid var(--ink); border-radius: 4px; overflow: hidden; }
+.tier { display: grid; grid-template-columns: 180px minmax(0, 1fr) minmax(0, 1fr); border-top: 1px solid var(--line); }
+.tier:first-child { border-top: 0; }
+.tier > div { padding: 10px 12px; min-width: 0; font-size: 13px; }
+.tier > div:first-child { font-weight: 600; background: var(--accent-soft); }
+.tier > div:first-child small { display: block; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+.tier.head > div { font: 500 12px var(--mono); color: var(--muted); background: transparent; text-transform: uppercase; letter-spacing: 0.06em; }
+.tier.hl > div:first-child { background: var(--accent); color: #fff; }
+.tier.hl > div:first-child small { color: rgba(255, 255, 255, 0.8); }
+.libs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.lib { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font-size: 13px; min-width: 0; }
+.lib b { font-family: var(--mono); font-weight: 500; }
+.lib span { float: right; color: var(--muted); font-size: 12px; }
+/* tables */
+.tw { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-top: 1px solid var(--line); }
+thead th { border-top: 0; font: 500 11.5px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; background: var(--accent-soft); white-space: nowrap; }
+td code { white-space: normal; }
+td:first-child code, .nw { white-space: nowrap; }
+table.fn td:nth-child(4) { min-width: 220px; }
+td.wrap code, .wrapcode code { white-space: normal; }
+.pill { font: 500 11px var(--mono); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.pill.rt { background: var(--warn-soft); color: var(--warn); }
+.pill.lib { background: var(--accent-soft); color: var(--accent); }
+.tool { display: inline-block; font: 12px var(--mono); padding: 1px 7px; margin: 2px 2px 2px 0; border-radius: 4px; border: 1px solid currentColor; }
+.t-read { color: var(--t-read); } .t-write { color: var(--t-write); } .t-macro { color: var(--t-macro); } .t-dangerous { color: var(--t-dangerous); }
+.pipe { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; counter-reset: p; }
+.pipe > div { border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 4px; padding: 9px 11px; font-size: 12.8px; min-width: 0; }
+.pipe > div b { display: block; font-size: 13.5px; margin-bottom: 3px; }
+.pipe > div.ext { border-top-color: var(--ext); }
+.formula { font: 13px var(--mono); background: var(--accent-soft); border-radius: 6px; padding: 10px 12px; margin: 12px 0; overflow-x: auto; white-space: pre; }
+.chip { display: inline-block; font: 12px var(--mono); background: var(--accent-soft); border-radius: 4px; padding: 1px 7px; margin: 2px 4px 2px 0; }
+.note { font-size: 12.5px; color: var(--muted); border-left: 2px solid var(--line); padding-left: 10px; margin-top: 10px; }
+.hidden-by-filter { display: none !important; }
+mark { background: var(--warn-soft); color: inherit; border-radius: 2px; }
+footer { color: var(--faint); font-size: 12px; text-align: center; }
+@media (max-width: 900px) {
+  .wrap { grid-template-columns: minmax(0, 1fr); }
+  nav.toc { position: static; display: flex; flex-wrap: wrap; gap: 2px; }
+  nav.toc .filter { flex-basis: 100%; }
+  .titleblock { grid-template-columns: minmax(0, 1fr); }
+  .tb { min-width: 0; }
+  .layer { grid-template-columns: minmax(0, 1fr); }
+  .flowline { padding-left: 0; }
+  .tier { grid-template-columns: minmax(0, 1fr); }
+  .sheet { padding: 20px 16px; }
+}
+@media (prefers-reduced-motion: no-preference) { nav.toc a { transition: background 0.15s; } }
+</style>
+
+<div class="wrap">
+<nav class="toc" aria-label="目录">
+  <input class="filter" id="filter" type="search" placeholder="筛选：函数、工具、表、接口…" aria-label="筛选页面内容">
+  <a href="#overview"><span>01</span>总体分层</a>
+  <a href="#deploy"><span>02</span>部署拓扑</a>
+  <a href="#workflow"><span>03</span>工作流</a>
+  <a href="#stack"><span>04</span>代码栈与 KBE 函数库</a>
+  <a href="#checks"><span>05</span>检查与编译</a>
+  <a href="#rag"><span>06</span>知识库与 RAG</a>
+  <a href="#llm"><span>07</span>大模型网关</a>
+  <a href="#node"><span>08</span>执行节点与 catia-mcp</a>
+  <a href="#modules"><span>09</span>后台模块</a>
+  <a href="#data"><span>10</span>数据模型</a>
+  <a href="#api"><span>11</span>接口</a>
+  <a href="#config"><span>12</span>配置与命令</a>
+  <a href="#extend"><span>13</span>扩展点与路线</a>
+</nav>
+<main>
+
+<section class="sheet">
+  <div class="titleblock">
+    <div>
+      <div class="eyebrow">System architecture · CATIA V5R34 KBE</div>
+      <h1>KBE 智能开发平台 · 系统架构</h1>
+      <p class="lede">设计师提交 KBE 工具需求，平台借助大模型完成规格、方案、代码（CATScript / VBA / C# / VB.NET）、检查或编译，在设计师本机的 CATIA 中运行验证并自动修复，最后经人工评审发布到工具库。本页按层级列出各组成部分，细到 KBE 函数库的每个函数和 catia-mcp 的每个工具。</p>
+    </div>
+    <div class="tb" role="table" aria-label="图纸信息">
+      <div><b>版本</b><span>R1（RAG R1）</span></div>
+      <div><b>提交</b><span>%%COMMIT%%</span></div>
+      <div><b>分支</b><span>claude/serene-archimedes-6p3e2y</span></div>
+      <div><b>形态</b><span>本地版 · 单台 Windows</span></div>
+      <div><b>更新</b><span>2026-12-03</span></div>
+      <div><b>源文件</b><span>docs/architecture.html</span></div>
+    </div>
+  </div>
+  <div class="legend">
+    <span><i style="background:var(--accent-soft);border:1px solid var(--accent)"></i>已实现</span>
+    <span><i style="background:var(--ext-soft);border:1px dashed var(--ext)"></i>已预留接入点，待公司资源 / 后续阶段</span>
+    <span><i style="background:var(--sheet);border:1px dashed var(--line)"></i>可选组件（按配置启用）</span>
+    <span><i style="background:var(--human-soft);border:1px solid var(--human)"></i>人工参与</span>
+  </div>
+</section>
+
+<section class="sheet" id="overview">
+  <h2><span class="no">01</span>总体分层</h2>
+  <p class="intro">模块化单体：一个 Python 后台进程承载 API、工作流引擎和知识库；CATIA 相关操作全部发生在设计师电脑上，通过 Bridge 的出站 WebSocket 连接回平台。大模型只需要 OpenAI 兼容的 <code>/chat/completions</code>。</p>
+  <div class="layers">
+    <div class="layer"><div class="ln">用户<small>浏览器</small></div><div class="boxes">
+      <div class="box human"><b>设计师</b><div class="sub">提交需求、确认规格、本机确认运行、评审发布、使用设计助手</div></div>
+      <div class="box human"><b>管理员</b><div class="sub">系统设置、知识审核、术语表、导入 API / CHM、执行节点</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">前端<small>Vue 3 · Element Plus · Monaco</small></div><div class="boxes">
+      <div class="box"><b>需求工作台 / 提交需求</b><div class="sub">Requirements.vue · NewRequirement.vue</div></div>
+      <div class="box"><b>任务详情</b><div class="sub">Task.vue：11 步流程、代码版本对比、测试、追踪</div></div>
+      <div class="box"><b>设计助手</b><div class="sub">Assistant.vue：对话 + 工具调用（kb、catia）</div></div>
+      <div class="box"><b>知识库 / 知识审核</b><div class="sub">Knowledge.vue · Review.vue</div></div>
+      <div class="box"><b>工具库 / 执行节点 / 系统</b><div class="sub">Releases.vue · Nodes.vue · System.vue</div></div>
+    </div></div>
+    <div class="flowline">↓ HTTP /api/* · WebSocket /ws/bridge · 用户：X-KBE-User（开发模式）</div>
+    <div class="layer"><div class="ln">接入<small>当前 HTTP 直连</small></div><div class="boxes">
+      <div class="box"><b>uvicorn :8080</b><div class="sub">本地版只监听 127.0.0.1；同一进程提供前端静态文件</div></div>
+      <div class="box ext"><b>nginx</b><div class="sub">HTTPS 反向代理（deploy/nginx/kbe.conf）</div></div>
+      <div class="box ext"><b>SSO（OIDC）</b><div class="sub">接入点 api/deps.py: current_user</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">平台后台<small>Python 3.11+ · FastAPI · SQLAlchemy async</small></div><div class="boxes">
+      <div class="box"><b>API 层</b><div class="sub">api/：需求、任务、知识库、工具库、节点、系统、助手</div></div>
+      <div class="box"><b>工作流引擎</b><div class="sub">workflow/：数据库持久化的状态机，并发 worker</div></div>
+      <div class="box"><b>大模型网关</b><div class="sub">llm/：模型档案、结构化输出、工具调用模拟</div></div>
+      <div class="box"><b>知识库 / RAG</b><div class="sub">kb/：BM25 + 向量 + 精确 API、审核、术语表</div></div>
+      <div class="box"><b>代码检查</b><div class="sub">codecheck/：VBA 静态检查、.NET 预检查</div></div>
+      <div class="box"><b>节点网关</b><div class="sub">nodes/hub.py：Bridge 连接、MCP 隧道、文件、确认</div></div>
+      <div class="box"><b>外部 MCP 客户端</b><div class="sub">nodes/external.py：stdio / Streamable HTTP</div></div>
+      <div class="box"><b>后台任务</b><div class="sub">kb/jobs.py：向量、增强、CHM、重新分词</div></div>
+      <div class="box"><b>MCP 服务</b><div class="sub">kb-mcp、code-mcp：对外提供知识库和代码检查</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">数据<small>按配置切换</small></div><div class="boxes">
+      <div class="box"><b>SQLite</b><div class="sub">本地版：data_dir/kbe.db</div></div>
+      <div class="box ext"><b>PostgreSQL 16 + pgvector</b><div class="sub">正式方案：KBE_DATABASE_URL</div></div>
+      <div class="box"><b>文件</b><div class="sub">data_dir：uploads、releases、chm</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">模型服务<small>OpenAI 兼容接口</small></div><div class="boxes">
+      <div class="box"><b>对话大模型</b><div class="sub">任意 OpenAI 兼容接口；能力按“中等”设计</div></div>
+      <div class="box opt"><b>kbe-embed</b><div class="sub">BGE-M3 向量 / 稀疏 · bge-reranker-v2-m3 · NVIDIA GPU · :8002</div></div>
+      <div class="box ext"><b>公司 MaaS</b><div class="sub">只换 base_url / model，档案 maas</div></div>
+    </div></div>
+    <div class="flowline">↕ Bridge 主动连出 wss://…/ws/bridge（设计师电脑不需要开放端口）</div>
+    <div class="layer"><div class="ln">执行节点<small>设计师电脑 · Windows</small></div><div class="boxes">
+      <div class="box"><b>KBE Bridge</b><div class="sub">MCP 隧道、文件读写、运行前确认弹窗、C# / VB.NET 编译</div></div>
+      <div class="box"><b>catia-mcp</b><div class="sub">%%NTOOLS%% 个工具，分 read / write / macro / dangerous 四级</div></div>
+      <div class="box"><b>CATIA V5R34</b><div class="sub">设计师手动启动，使用本机许可证；COM Automation</div></div>
+      <div class="box opt"><b>CATIA 模拟器</b><div class="sub">kbe-bridge fake-mcp：无 CATIA 时演示和测试</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">外部系统<small>后续接入</small></div><div class="boxes">
+      <div class="box ext"><b>公司 Agent 平台</b><div class="sub">以 MCP 提供服务：KBE_EXTERNAL_MCP</div></div>
+      <div class="box ext"><b>公司 RAG</b><div class="sub">MCP 工具，结果与内置知识库合并</div></div>
+      <div class="box ext"><b>Teamcenter 2412</b><div class="sub">计划：以 MCP 或 REST 接入</div></div>
+      <div class="box ext"><b>Git 服务</b><div class="sub">计划：工具库版本化、代码同步入库</div></div>
+      <div class="box ext"><b>CAA</b><div class="sub">第二期：C++ / RADE</div></div>
+    </div></div>
+  </div>
+</section>
+
+<section class="sheet" id="deploy">
+  <h2><span class="no">02</span>部署拓扑</h2>
+  <p class="intro">切换只改配置，不改代码。左侧是当前的演示形态，右侧是正式方案。</p>
+  <div class="cols">
+    <div class="node"><h4>本地版：一台 Windows 电脑 <span>kbe-local run</span></h4>
+      <div class="proc"><code>kbe-local</code> 一个进程：后台 + 工作流引擎 + 内置 Bridge，<code>127.0.0.1:8080</code></div>
+      <div class="proc"><code>catia-mcp</code> 子进程（stdio），连接已启动的 CATIA；<code>--fake-catia</code> 时改用模拟器</div>
+      <div class="proc"><code>kbe-embed</code> 可选，<code>[rag] embed_service = "start"</code> 时自动拉起，<code>127.0.0.1:8002</code></div>
+      <div class="proc">数据：<code>%USERPROFILE%\KBE\data</code>（SQLite、发布物）· <code>%USERPROFILE%\KBE\work</code>（宏、程序、日志）</div>
+      <div class="proc">配置：<code>%USERPROFILE%\KBE\kbe-local.toml</code>；网页“系统 → 设置”覆盖其中的运行参数</div>
+      <div class="proc">安装：<code>deploy/local/install-local.ps1</code> · 启动：<code>start-local.bat</code></div>
+    </div>
+    <div class="node"><h4>正式方案：服务器 + 设计师电脑 <span>kbe-server · kbe-bridge</span></h4>
+      <div class="proc">Windows Server：<code>kbe-server</code> 以服务运行（WinSW，<code>deploy/windows/kbe-server.xml</code>）</div>
+      <div class="proc ext">nginx 提供 HTTPS 并转发 WebSocket（<code>deploy/nginx/kbe.conf</code>）</div>
+      <div class="proc ext">PostgreSQL 16 + pgvector；HNSW 向量索引</div>
+      <div class="proc ext">kbe-embed 部署到 GPU 服务器（Linux 申请后可换 TEI / vLLM，接口不变）</div>
+      <div class="proc">每台设计师电脑：<code>kbe-bridge run</code> + catia-mcp + CATIA，令牌在“执行节点”页面生成</div>
+      <div class="proc">安装：<code>install-server.ps1</code> · <code>install-bridge.ps1</code> · 环境变量见 <code>env.example</code></div>
+    </div>
+  </div>
+</section>
+
+<section class="sheet" id="workflow">
+  <h2><span class="no">03</span>工作流</h2>
+  <p class="intro">每个任务是数据库中的一条状态机记录（<code>tasks.stage</code> + <code>tasks.status</code>）。worker 认领 queued 的任务，执行当前阶段，写入转移结果和追踪事件；服务重启后从数据库恢复。紫色是需要人参与的阶段。</p>
+  <ol class="stages">%%STAGES%%</ol>
+  <div class="loops">
+    <div class="loop"><b>修复回路</b>：检查 / 编译失败、CATIA 运行失败、断言失败、评审退回 → repair → check。超过轮数进入 needs_human。</div>
+    <div class="loop"><b>等待执行节点</b>：用户的 Bridge 不在线时进入 waiting_node，节点上线后自动恢复为 queued。</div>
+    <div class="loop"><b>知识回流</b>：发布时沉淀案例和修复经验（待审核）；任务结束时把成败记到被检索过的知识片段上。</div>
+  </div>
+  <div class="status">%%STATUSES%%</div>
+</section>
+
+<section class="sheet" id="stack">
+  <h2><span class="no">04</span>代码栈与 KBE 函数库</h2>
+  <p class="intro">大模型只写最上层的业务代码。下面几层由平台提供并随交付物一起打包，保证日志、参数、结果和错误报告的格式统一，使自动测试和修复成为可能。</p>
+  <div class="stack" role="table" aria-label="代码栈">
+    <div class="tier head"><div>层级</div><div>CATScript / VBA</div><div>C# / VB.NET</div></div>
+    <div class="tier hl"><div>业务代码<small>大模型生成，每个任务不同</small></div><div><code>Sub KBEMain()</code>：调用 KBE_Step、KBE_Arg、函数库和 CATIA API</div><div><code>KbeTool.Run()</code>：C# 5 / VB 11，<code>dynamic</code> 后期绑定（有互操作程序集时可强类型）</div></div>
+    <div class="tier"><div>KBE 函数库<small>assets/kbe_lib.bas · dotnet/KbeLib.cs</small></div><div>KBE_ActivePart、KBE_GetOrCreateGeoSet、KBE_FindParam、KBE_SetLength、KBE_AddPoint、KBE_Update 等 10 个</div><div><code>Kbe.ActivePart()</code> 等同名静态方法，编译进 Kbe.Runtime.dll</div></div>
+    <div class="tier"><div>KBE 运行时<small>assets/kbe_runtime.bas · dotnet/KbeRuntime.cs</small></div><div><code>CATMain</code>（交互）· <code>KBE_TestMain(logPath, argText)</code>（测试）· <code>KBE_Run</code>：On Error 捕获，写 START / END / ERROR step=[…]</div><div><code>KbeEntry.Main</code> → <code>KbeHost.Run(argv, KbeTool.Run)</code>：无参数 = 交互运行；有参数 = 测试（日志路径、参数）</div></div>
+    <div class="tier"><div>CATIA Automation API<small>V5R34 类型库</small></div><div colspan="2" style="grid-column: span 2">接口与成员来自类型库导出（<code>kbe-admin export-typelib</code>）；当前内置 %%NIFACE%% 个接口的样例。生成时只能使用知识库中给出的 API，静态检查按 API 表校验。</div></div>
+    <div class="tier"><div>CATIA V5R34<small>设计师电脑上的进程</small></div><div style="grid-column: span 2">宏：catia-mcp <code>catia_run_macro</code> → <code>SystemService.ExecuteScript</code>（CATScript 文件库或 VBA 工程）；程序：<code>catia_run_program</code> 启动 KbeTool.exe，通过 COM 连接正在运行的 CATIA</div></div>
+  </div>
+
+  <h3>KBE 函数库与运行时：每个函数</h3>
+  <p class="sub">左列为 VBA / CATScript 名称（kbe_lib.json），中列为 .NET 名称（dotnet/kbe_lib.json，静态类 <code>Kbe</code>）。生成代码时作为 Prompt 的一部分注入；静态检查和 .NET 预检查按这里的参数个数校验调用。</p>
+  %%LIBTABLE%%
+
+  <h3>测试协议（平台 ↔ 生成的代码）</h3>
+  %%PROTO%%
+
+  <h3>交付物</h3>
+  %%DELIV%%
+
+  <h3>CATIA API 的类型库分布（内置样例）</h3>
+  <div class="libs">%%LIBS%%</div>
+</section>
+
+<section class="sheet" id="checks">
+  <h2><span class="no">05</span>检查与编译</h2>
+  <p class="intro">在交给 CATIA 运行之前尽量发现问题。错误带行号、提示和相近的正确成员名，直接作为修复阶段的输入。</p>
+  %%CHECKS%%
+</section>
+
+<section class="sheet" id="rag">
+  <h2><span class="no">06</span>知识库与 RAG</h2>
+  <p class="intro">知识库是存储（文档、片段、API 表），RAG 是“检索 → 组装 → 交给大模型”的过程。每一层都可以单独开关：没有向量模型时退化为关键词检索加大模型查询扩展。</p>
+  <h3>入库</h3>
+  %%KINDS%%
+  <h3>检索管道（kb/service.py: search）</h3>
+  <div class="pipe">
+    <div><b>① 查询理解</b>大模型查询扩展（每个任务一次，无向量模型时启用）+ 中英文术语表（内置 + 可编辑）</div>
+    <div><b>② 多路召回</b>BM25（jieba + 标识符拆分 + API 名反向中文标注）· 精确 API 标识符 · 稠密向量 · 稀疏向量</div>
+    <div class="ext"><b>③ 公司 RAG</b>MCP 工具（预留）；无重排模型时占约 40% 名额</div>
+    <div><b>④ 融合</b>RRF × 片段先验 × 语言权重；精确 API 命中 +0.05</div>
+    <div><b>⑤ 合并</b>同一“接口.成员”的类型库签名与 CHM 说明合并为一张 API 卡片</div>
+    <div><b>⑥ 重排</b>bge-reranker-v2-m3 或大模型；精确 API 命中保持最前</div>
+    <div><b>⑦ 组装</b>按模型档案限制条数和长度；规范 → 函数库 → API → 修复经验 → 案例 → 代码 → 文档，带来源标签</div>
+  </div>
+  <div class="formula">score(chunk) = Σ 1/(60 + rank_i)  ×  authority_factor  ×  feedback_factor  ×  language_weight  (+0.05 if exact API)
+authority_factor: 官方规范 1.2 · 已审核/已发布 1.1 · 一般资料 1.0 · 未审核 0.9
+feedback_factor  = 0.9 + 0.2 × (ok + 1)/(used + 2)        language_weight: 同语言 1.0 · CATScript↔VBA 0.85 · 其他 0.5</div>
+  <h3>各阶段的检索</h3>
+  %%STAGERAG%%
+  <h3>知识治理</h3>
+  <div class="cols">
+    <div class="node"><h4>自动沉淀 → 管理员审核</h4>
+      <div class="proc">发布时写入 <code>case</code>（需求 + 规格 + 代码）和 <code>errorfix</code>（错误 → 原因与修复），状态 <code>pending</code>，不参与检索</div>
+      <div class="proc">侧边栏“知识审核”显示数量；可查看来源任务和已在使用的相似知识</div>
+      <div class="proc">采纳（可先修改）→ <code>approved</code>，权威度“已审核”；驳回 → <code>rejected</code></div>
+    </div>
+    <div class="node"><h4>使用反馈与复核</h4>
+      <div class="proc">任务结束时，根据追踪中的 rag 事件给片段记 used / ok / fail</div>
+      <div class="proc">引用 ≥ 4 次且成功率 ≤ 35% 的片段列入“需复核”</div>
+      <div class="proc">文档级开关：启用 / 停用、语言、权威度；删除；同名重传替换</div>
+    </div>
+    <div class="node"><h4>不经过检索的部分</h4>
+      <div class="proc">编码约定和 KBE 函数库直接写入代码生成 Prompt</div>
+      <div class="proc">API 表用于精确查询和静态检查，不受文档开关影响</div>
+      <div class="proc">离线增强结果按 API 表校验后直接生效</div>
+    </div>
+  </div>
+  <h3>评测</h3>
+  %%EVAL%%
+</section>
+
+<section class="sheet" id="llm">
+  <h2><span class="no">07</span>大模型网关</h2>
+  <p class="intro">按“能力中等、只有 /chat/completions”设计：不依赖 function calling，也不依赖 guided decoding。将来模型支持后，只改模型档案。</p>
+  %%PROFILES%%
+  <div class="cols" style="margin-top:14px">
+    <div class="node"><h4>结构化输出 <span>gateway.structured</span></h4>
+      <div class="proc">Prompt 中给出 JSON Schema → 提取 JSON → Pydantic 校验 → 把具体错误反馈给模型重试（json_retries）</div>
+      <div class="proc">代码输出：按语言的代码块提取；空结果重试</div></div>
+    <div class="node"><h4>工具调用模拟 <span>llm/tools.py</span></h4>
+      <div class="proc">把工具清单和回复协议写进 Prompt；平台解析、按 JSON Schema 校验参数、执行、回传结果</div>
+      <div class="proc">一次一个工具；纯文本回复视为最终答案；只有设计助手使用</div></div>
+    <div class="node"><h4>调用用途 <span>X-KBE-Purpose</span></h4>
+      <div class="proc">%%PURPOSES%%</div>
+      <div class="proc">Prompt 模板：<code>prompts/*.md</code>（可用 KBE_PROMPT_DIR 覆盖）；Fake 模型按用途返回固定回答，用于演示和测试</div></div>
+  </div>
+</section>
+
+<section class="sheet" id="node">
+  <h2><span class="no">08</span>执行节点与 catia-mcp</h2>
+  <p class="intro">Bridge 在设计师电脑上运行，主动连出到平台，把平台的 MCP JSON-RPC 请求转发给本机 catia-mcp（stdio）。除了 MCP，Bridge 还处理以下操作：</p>
+  %%OPS%%
+  <h3>catia-mcp 工具（%%NTOOLS%% 个）</h3>
+  <p class="sub">颜色表示权限级别：<span class="tool t-read">read</span> <span class="tool t-write">write</span> <span class="tool t-macro">macro</span> <span class="tool t-dangerous">dangerous</span>。工作流的测试准备只使用其中一部分；设计助手可以使用的级别由配置限制。</p>
+  %%TOOLS%%
+</section>
+
+<section class="sheet" id="modules">
+  <h2><span class="no">09</span>后台模块</h2>
+  <p class="intro">仓库 <code>kbe-platform/</code> 下的组成。新功能放进对应的模块，不另起一套。</p>
+  %%MODULES%%
+</section>
+
+<section class="sheet" id="data">
+  <h2><span class="no">10</span>数据模型</h2>
+  <p class="intro">新增可空列由启动时的轻量升级自动添加（db.py: _add_missing_columns）；改名、改类型需要 Alembic 迁移。</p>
+  %%TABLES%%
+</section>
+
+<section class="sheet" id="api">
+  <h2><span class="no">11</span>接口</h2>
+  %%API%%
+</section>
+
+<section class="sheet" id="config">
+  <h2><span class="no">12</span>配置与命令</h2>
+  %%CONFIG%%
+  <h3>命令</h3>
+  %%CLI%%
+</section>
+
+<section class="sheet" id="extend">
+  <h2><span class="no">13</span>扩展点与路线</h2>
+  %%EXTEND%%
+</section>
+<footer>由仓库内容生成 · 提交 %%COMMIT%% · 迭代后重新生成并替换 docs/architecture.html</footer>
+</main>
+</div>
+<script>
+(() => {
+  const input = document.getElementById("filter");
+  const units = () => document.querySelectorAll("main tr, main .box, main .stage, main .proc, main .lib, main .pipe > div, main .tier:not(.head)");
+  input.addEventListener("input", () => {
+    const q = input.value.trim().toLowerCase();
+    units().forEach((el) => el.classList.toggle("hidden-by-filter", !!q && !el.textContent.toLowerCase().includes(q) && !el.matches("thead tr")));
+  });
+})();
+</script>

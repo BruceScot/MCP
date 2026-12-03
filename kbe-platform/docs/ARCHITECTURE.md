@@ -1,5 +1,7 @@
 # KBE 智能开发平台：架构说明
 
+> 图形化的完整架构（含 KBE 函数库、catia-mcp 工具、数据表、接口）：`docs/architecture.html`，由 `docs/arch/gen_architecture.py` 从仓库内容生成，迭代后重新运行即可。
+
 ## 1. 目标与边界
 
 设计师把 KBE 工具需求提交给平台，平台借助公司自建大模型（只用 RAG 和 MCP，不训练）完成以下流程：

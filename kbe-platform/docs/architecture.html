@@ -1,0 +1,423 @@
+<title>KBE 平台架构</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: engineering drawing sheet — title block on top, numbered sections down one reading column, sticky section index on wide screens. */
+:root {
+  --bg: #eef1f4; --sheet: #ffffff; --ink: #15202b; --muted: #5a6877; --faint: #8794a2; --line: #d4dbe2; --grid: rgba(31, 95, 191, 0.05);
+  --accent: #1f5fbf; --accent-soft: rgba(31, 95, 191, 0.09); --ext: #0d7f73; --ext-soft: rgba(13, 127, 115, 0.1);
+  --warn: #a56a12; --warn-soft: rgba(165, 106, 18, 0.12); --human: #7a3fb5; --human-soft: rgba(122, 63, 181, 0.1);
+  --t-read: #2f7d32; --t-write: #1f5fbf; --t-macro: #a56a12; --t-dangerous: #b3261e;
+  --display: "Space Grotesk", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --body: "IBM Plex Sans", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", "SF Mono", Consolas, "Microsoft YaHei", monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0b1016; --sheet: #121a22; --ink: #e4ebf2; --muted: #9aa8b6; --faint: #6f7d8b; --line: #26323e; --grid: rgba(91, 156, 255, 0.06);
+  --accent: #6aa5ff; --accent-soft: rgba(106, 165, 255, 0.13); --ext: #3fc4b2; --ext-soft: rgba(63, 196, 178, 0.13);
+  --warn: #e0a63a; --warn-soft: rgba(224, 166, 58, 0.14); --human: #b98cf0; --human-soft: rgba(185, 140, 240, 0.14);
+  --t-read: #6cc070; --t-write: #6aa5ff; --t-macro: #e0a63a; --t-dangerous: #ff7a70; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0b1016; --sheet: #121a22; --ink: #e4ebf2; --muted: #9aa8b6; --faint: #6f7d8b; --line: #26323e; --grid: rgba(91, 156, 255, 0.06);
+  --accent: #6aa5ff; --accent-soft: rgba(106, 165, 255, 0.13); --ext: #3fc4b2; --ext-soft: rgba(63, 196, 178, 0.13);
+  --warn: #e0a63a; --warn-soft: rgba(224, 166, 58, 0.14); --human: #b98cf0; --human-soft: rgba(185, 140, 240, 0.14);
+  --t-read: #6cc070; --t-write: #6aa5ff; --t-macro: #e0a63a; --t-dangerous: #ff7a70; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 14.5px/1.65 var(--body); margin: 0;
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 24px 24px; }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; }
+nav.toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 20px); align-self: start; font-size: 13px; }
+nav.toc a { display: flex; gap: 8px; padding: 5px 8px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+nav.toc a:hover, nav.toc a:focus-visible { background: var(--accent-soft); color: var(--ink); outline: none; }
+nav.toc a span { font-family: var(--mono); color: var(--faint); width: 22px; flex: none; }
+.filter { width: 100%; margin-bottom: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); color: var(--ink); font: inherit; }
+.filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+main { min-width: 0; display: flex; flex-direction: column; gap: 22px; }
+.sheet { background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; padding: 26px 28px; min-width: 0; }
+.titleblock { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: end; }
+.eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+h1 { font: 700 34px/1.15 var(--display); margin: 6px 0 10px; letter-spacing: -0.01em; text-wrap: balance; }
+.lede { color: var(--muted); max-width: 68ch; margin: 0; }
+.tb { border: 1.5px solid var(--ink); font-size: 12.5px; min-width: 300px; }
+.tb div { display: grid; grid-template-columns: 84px 1fr; border-top: 1px solid var(--line); }
+.tb div:first-child { border-top: 0; }
+.tb b, .tb span { padding: 5px 10px; }
+.tb b { font-weight: 500; color: var(--muted); border-right: 1px solid var(--line); }
+.tb span { font-family: var(--mono); }
+h2 { font: 600 22px/1.3 var(--display); margin: 0 0 4px; display: flex; gap: 12px; align-items: baseline; text-wrap: balance; }
+h2 .no { font-family: var(--mono); font-size: 14px; color: var(--accent); border: 1px solid var(--accent); padding: 0 6px; border-radius: 3px; }
+h3 { font: 600 15.5px/1.4 var(--body); margin: 22px 0 8px; }
+.intro { color: var(--muted); margin: 0 0 16px; max-width: 75ch; }
+p { margin: 0 0 10px; }
+code { font: 12.5px var(--mono); background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; word-break: break-word; }
+.sub { font-size: 12px; color: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--muted); margin-top: 14px; }
+.legend i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+/* layered architecture */
+.layers { display: flex; flex-direction: column; gap: 8px; }
+.layer { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.layer > .ln { font: 600 13px/1.3 var(--body); padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
+.layer > .ln small { display: block; font-weight: 400; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; min-width: 0; }
+.box { border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; background: var(--sheet); min-width: 0; }
+.box b { display: block; font-size: 13.5px; }
+.box .sub { margin-top: 2px; }
+.box.ext { border-style: dashed; border-color: var(--ext); background: var(--ext-soft); }
+.box.ext b::after { content: " · 预留"; font-weight: 400; color: var(--ext); font-size: 12px; }
+.box.opt { border-style: dashed; }
+.box.human { border-color: var(--human); background: var(--human-soft); }
+.flowline { font: 12px var(--mono); color: var(--faint); padding-left: 162px; }
+/* deploy */
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.node { border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; min-width: 0; }
+.node h4 { margin: 0 0 8px; font: 600 14px var(--body); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.node h4 span { font: 12px var(--mono); color: var(--muted); }
+.proc { border-left: 2px solid var(--accent); padding: 4px 10px; margin: 6px 0; font-size: 13px; }
+.proc.ext { border-left: 2px dashed var(--ext); }
+.proc code { background: transparent; padding: 0; color: var(--accent); }
+/* workflow */
+ol.stages { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.stage { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.stage.human { border-color: var(--human); background: var(--human-soft); }
+.sn { font: 600 15px var(--mono); color: var(--accent); }
+.stage.human .sn { color: var(--human); }
+.st { font-weight: 600; font-size: 13.5px; }
+.st code { font-size: 11px; background: transparent; color: var(--faint); padding: 0; }
+.sw { font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+.sd { font-size: 12.5px; margin-top: 4px; }
+.loops { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-top: 14px; }
+.loop { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: 0 6px 6px 0; font-size: 13px; }
+.status { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.status span { font: 12px var(--mono); border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; }
+/* stack */
+.stack { display: flex; flex-direction: column; border: 1.5px solid var(--ink); border-radius: 4px; overflow: hidden; }
+.tier { display: grid; grid-template-columns: 180px minmax(0, 1fr) minmax(0, 1fr); border-top: 1px solid var(--line); }
+.tier:first-child { border-top: 0; }
+.tier > div { padding: 10px 12px; min-width: 0; font-size: 13px; }
+.tier > div:first-child { font-weight: 600; background: var(--accent-soft); }
+.tier > div:first-child small { display: block; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+.tier.head > div { font: 500 12px var(--mono); color: var(--muted); background: transparent; text-transform: uppercase; letter-spacing: 0.06em; }
+.tier.hl > div:first-child { background: var(--accent); color: #fff; }
+.tier.hl > div:first-child small { color: rgba(255, 255, 255, 0.8); }
+.libs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.lib { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font-size: 13px; min-width: 0; }
+.lib b { font-family: var(--mono); font-weight: 500; }
+.lib span { float: right; color: var(--muted); font-size: 12px; }
+/* tables */
+.tw { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-top: 1px solid var(--line); }
+thead th { border-top: 0; font: 500 11.5px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; background: var(--accent-soft); white-space: nowrap; }
+td code { white-space: normal; }
+td:first-child code, .nw { white-space: nowrap; }
+table.fn td:nth-child(4) { min-width: 220px; }
+td.wrap code, .wrapcode code { white-space: normal; }
+.pill { font: 500 11px var(--mono); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.pill.rt { background: var(--warn-soft); color: var(--warn); }
+.pill.lib { background: var(--accent-soft); color: var(--accent); }
+.tool { display: inline-block; font: 12px var(--mono); padding: 1px 7px; margin: 2px 2px 2px 0; border-radius: 4px; border: 1px solid currentColor; }
+.t-read { color: var(--t-read); } .t-write { color: var(--t-write); } .t-macro { color: var(--t-macro); } .t-dangerous { color: var(--t-dangerous); }
+.pipe { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; counter-reset: p; }
+.pipe > div { border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 4px; padding: 9px 11px; font-size: 12.8px; min-width: 0; }
+.pipe > div b { display: block; font-size: 13.5px; margin-bottom: 3px; }
+.pipe > div.ext { border-top-color: var(--ext); }
+.formula { font: 13px var(--mono); background: var(--accent-soft); border-radius: 6px; padding: 10px 12px; margin: 12px 0; overflow-x: auto; white-space: pre; }
+.chip { display: inline-block; font: 12px var(--mono); background: var(--accent-soft); border-radius: 4px; padding: 1px 7px; margin: 2px 4px 2px 0; }
+.note { font-size: 12.5px; color: var(--muted); border-left: 2px solid var(--line); padding-left: 10px; margin-top: 10px; }
+.hidden-by-filter { display: none !important; }
+mark { background: var(--warn-soft); color: inherit; border-radius: 2px; }
+footer { color: var(--faint); font-size: 12px; text-align: center; }
+@media (max-width: 900px) {
+  .wrap { grid-template-columns: minmax(0, 1fr); }
+  nav.toc { position: static; display: flex; flex-wrap: wrap; gap: 2px; }
+  nav.toc .filter { flex-basis: 100%; }
+  .titleblock { grid-template-columns: minmax(0, 1fr); }
+  .tb { min-width: 0; }
+  .layer { grid-template-columns: minmax(0, 1fr); }
+  .flowline { padding-left: 0; }
+  .tier { grid-template-columns: minmax(0, 1fr); }
+  .sheet { padding: 20px 16px; }
+}
+@media (prefers-reduced-motion: no-preference) { nav.toc a { transition: background 0.15s; } }
+</style>
+
+<div class="wrap">
+<nav class="toc" aria-label="目录">
+  <input class="filter" id="filter" type="search" placeholder="筛选：函数、工具、表、接口…" aria-label="筛选页面内容">
+  <a href="#overview"><span>01</span>总体分层</a>
+  <a href="#deploy"><span>02</span>部署拓扑</a>
+  <a href="#workflow"><span>03</span>工作流</a>
+  <a href="#stack"><span>04</span>代码栈与 KBE 函数库</a>
+  <a href="#checks"><span>05</span>检查与编译</a>
+  <a href="#rag"><span>06</span>知识库与 RAG</a>
+  <a href="#llm"><span>07</span>大模型网关</a>
+  <a href="#node"><span>08</span>执行节点与 catia-mcp</a>
+  <a href="#modules"><span>09</span>后台模块</a>
+  <a href="#data"><span>10</span>数据模型</a>
+  <a href="#api"><span>11</span>接口</a>
+  <a href="#config"><span>12</span>配置与命令</a>
+  <a href="#extend"><span>13</span>扩展点与路线</a>
+</nav>
+<main>
+
+<section class="sheet">
+  <div class="titleblock">
+    <div>
+      <div class="eyebrow">System architecture · CATIA V5R34 KBE</div>
+      <h1>KBE 智能开发平台 · 系统架构</h1>
+      <p class="lede">设计师提交 KBE 工具需求，平台借助大模型完成规格、方案、代码（CATScript / VBA / C# / VB.NET）、检查或编译，在设计师本机的 CATIA 中运行验证并自动修复，最后经人工评审发布到工具库。本页按层级列出各组成部分，细到 KBE 函数库的每个函数和 catia-mcp 的每个工具。</p>
+    </div>
+    <div class="tb" role="table" aria-label="图纸信息">
+      <div><b>版本</b><span>R1（RAG R1）</span></div>
+      <div><b>提交</b><span>a9eb78b</span></div>
+      <div><b>分支</b><span>claude/serene-archimedes-6p3e2y</span></div>
+      <div><b>形态</b><span>本地版 · 单台 Windows</span></div>
+      <div><b>更新</b><span>2026-12-03</span></div>
+      <div><b>源文件</b><span>docs/architecture.html</span></div>
+    </div>
+  </div>
+  <div class="legend">
+    <span><i style="background:var(--accent-soft);border:1px solid var(--accent)"></i>已实现</span>
+    <span><i style="background:var(--ext-soft);border:1px dashed var(--ext)"></i>已预留接入点，待公司资源 / 后续阶段</span>
+    <span><i style="background:var(--sheet);border:1px dashed var(--line)"></i>可选组件（按配置启用）</span>
+    <span><i style="background:var(--human-soft);border:1px solid var(--human)"></i>人工参与</span>
+  </div>
+</section>
+
+<section class="sheet" id="overview">
+  <h2><span class="no">01</span>总体分层</h2>
+  <p class="intro">模块化单体：一个 Python 后台进程承载 API、工作流引擎和知识库；CATIA 相关操作全部发生在设计师电脑上，通过 Bridge 的出站 WebSocket 连接回平台。大模型只需要 OpenAI 兼容的 <code>/chat/completions</code>。</p>
+  <div class="layers">
+    <div class="layer"><div class="ln">用户<small>浏览器</small></div><div class="boxes">
+      <div class="box human"><b>设计师</b><div class="sub">提交需求、确认规格、本机确认运行、评审发布、使用设计助手</div></div>
+      <div class="box human"><b>管理员</b><div class="sub">系统设置、知识审核、术语表、导入 API / CHM、执行节点</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">前端<small>Vue 3 · Element Plus · Monaco</small></div><div class="boxes">
+      <div class="box"><b>需求工作台 / 提交需求</b><div class="sub">Requirements.vue · NewRequirement.vue</div></div>
+      <div class="box"><b>任务详情</b><div class="sub">Task.vue：11 步流程、代码版本对比、测试、追踪</div></div>
+      <div class="box"><b>设计助手</b><div class="sub">Assistant.vue：对话 + 工具调用（kb、catia）</div></div>
+      <div class="box"><b>知识库 / 知识审核</b><div class="sub">Knowledge.vue · Review.vue</div></div>
+      <div class="box"><b>工具库 / 执行节点 / 系统</b><div class="sub">Releases.vue · Nodes.vue · System.vue</div></div>
+    </div></div>
+    <div class="flowline">↓ HTTP /api/* · WebSocket /ws/bridge · 用户：X-KBE-User（开发模式）</div>
+    <div class="layer"><div class="ln">接入<small>当前 HTTP 直连</small></div><div class="boxes">
+      <div class="box"><b>uvicorn :8080</b><div class="sub">本地版只监听 127.0.0.1；同一进程提供前端静态文件</div></div>
+      <div class="box ext"><b>nginx</b><div class="sub">HTTPS 反向代理（deploy/nginx/kbe.conf）</div></div>
+      <div class="box ext"><b>SSO（OIDC）</b><div class="sub">接入点 api/deps.py: current_user</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">平台后台<small>Python 3.11+ · FastAPI · SQLAlchemy async</small></div><div class="boxes">
+      <div class="box"><b>API 层</b><div class="sub">api/：需求、任务、知识库、工具库、节点、系统、助手</div></div>
+      <div class="box"><b>工作流引擎</b><div class="sub">workflow/：数据库持久化的状态机，并发 worker</div></div>
+      <div class="box"><b>大模型网关</b><div class="sub">llm/：模型档案、结构化输出、工具调用模拟</div></div>
+      <div class="box"><b>知识库 / RAG</b><div class="sub">kb/：BM25 + 向量 + 精确 API、审核、术语表</div></div>
+      <div class="box"><b>代码检查</b><div class="sub">codecheck/：VBA 静态检查、.NET 预检查</div></div>
+      <div class="box"><b>节点网关</b><div class="sub">nodes/hub.py：Bridge 连接、MCP 隧道、文件、确认</div></div>
+      <div class="box"><b>外部 MCP 客户端</b><div class="sub">nodes/external.py：stdio / Streamable HTTP</div></div>
+      <div class="box"><b>后台任务</b><div class="sub">kb/jobs.py：向量、增强、CHM、重新分词</div></div>
+      <div class="box"><b>MCP 服务</b><div class="sub">kb-mcp、code-mcp：对外提供知识库和代码检查</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">数据<small>按配置切换</small></div><div class="boxes">
+      <div class="box"><b>SQLite</b><div class="sub">本地版：data_dir/kbe.db</div></div>
+      <div class="box ext"><b>PostgreSQL 16 + pgvector</b><div class="sub">正式方案：KBE_DATABASE_URL</div></div>
+      <div class="box"><b>文件</b><div class="sub">data_dir：uploads、releases、chm</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">模型服务<small>OpenAI 兼容接口</small></div><div class="boxes">
+      <div class="box"><b>对话大模型</b><div class="sub">任意 OpenAI 兼容接口；能力按“中等”设计</div></div>
+      <div class="box opt"><b>kbe-embed</b><div class="sub">BGE-M3 向量 / 稀疏 · bge-reranker-v2-m3 · NVIDIA GPU · :8002</div></div>
+      <div class="box ext"><b>公司 MaaS</b><div class="sub">只换 base_url / model，档案 maas</div></div>
+    </div></div>
+    <div class="flowline">↕ Bridge 主动连出 wss://…/ws/bridge（设计师电脑不需要开放端口）</div>
+    <div class="layer"><div class="ln">执行节点<small>设计师电脑 · Windows</small></div><div class="boxes">
+      <div class="box"><b>KBE Bridge</b><div class="sub">MCP 隧道、文件读写、运行前确认弹窗、C# / VB.NET 编译</div></div>
+      <div class="box"><b>catia-mcp</b><div class="sub">69 个工具，分 read / write / macro / dangerous 四级</div></div>
+      <div class="box"><b>CATIA V5R34</b><div class="sub">设计师手动启动，使用本机许可证；COM Automation</div></div>
+      <div class="box opt"><b>CATIA 模拟器</b><div class="sub">kbe-bridge fake-mcp：无 CATIA 时演示和测试</div></div>
+    </div></div>
+    <div class="layer"><div class="ln">外部系统<small>后续接入</small></div><div class="boxes">
+      <div class="box ext"><b>公司 Agent 平台</b><div class="sub">以 MCP 提供服务：KBE_EXTERNAL_MCP</div></div>
+      <div class="box ext"><b>公司 RAG</b><div class="sub">MCP 工具，结果与内置知识库合并</div></div>
+      <div class="box ext"><b>Teamcenter 2412</b><div class="sub">计划：以 MCP 或 REST 接入</div></div>
+      <div class="box ext"><b>Git 服务</b><div class="sub">计划：工具库版本化、代码同步入库</div></div>
+      <div class="box ext"><b>CAA</b><div class="sub">第二期：C++ / RADE</div></div>
+    </div></div>
+  </div>
+</section>
+
+<section class="sheet" id="deploy">
+  <h2><span class="no">02</span>部署拓扑</h2>
+  <p class="intro">切换只改配置，不改代码。左侧是当前的演示形态，右侧是正式方案。</p>
+  <div class="cols">
+    <div class="node"><h4>本地版：一台 Windows 电脑 <span>kbe-local run</span></h4>
+      <div class="proc"><code>kbe-local</code> 一个进程：后台 + 工作流引擎 + 内置 Bridge，<code>127.0.0.1:8080</code></div>
+      <div class="proc"><code>catia-mcp</code> 子进程（stdio），连接已启动的 CATIA；<code>--fake-catia</code> 时改用模拟器</div>
+      <div class="proc"><code>kbe-embed</code> 可选，<code>[rag] embed_service = "start"</code> 时自动拉起，<code>127.0.0.1:8002</code></div>
+      <div class="proc">数据：<code>%USERPROFILE%\KBE\data</code>（SQLite、发布物）· <code>%USERPROFILE%\KBE\work</code>（宏、程序、日志）</div>
+      <div class="proc">配置：<code>%USERPROFILE%\KBE\kbe-local.toml</code>；网页“系统 → 设置”覆盖其中的运行参数</div>
+      <div class="proc">安装：<code>deploy/local/install-local.ps1</code> · 启动：<code>start-local.bat</code></div>
+    </div>
+    <div class="node"><h4>正式方案：服务器 + 设计师电脑 <span>kbe-server · kbe-bridge</span></h4>
+      <div class="proc">Windows Server：<code>kbe-server</code> 以服务运行（WinSW，<code>deploy/windows/kbe-server.xml</code>）</div>
+      <div class="proc ext">nginx 提供 HTTPS 并转发 WebSocket（<code>deploy/nginx/kbe.conf</code>）</div>
+      <div class="proc ext">PostgreSQL 16 + pgvector；HNSW 向量索引</div>
+      <div class="proc ext">kbe-embed 部署到 GPU 服务器（Linux 申请后可换 TEI / vLLM，接口不变）</div>
+      <div class="proc">每台设计师电脑：<code>kbe-bridge run</code> + catia-mcp + CATIA，令牌在“执行节点”页面生成</div>
+      <div class="proc">安装：<code>install-server.ps1</code> · <code>install-bridge.ps1</code> · 环境变量见 <code>env.example</code></div>
+    </div>
+  </div>
+</section>
+
+<section class="sheet" id="workflow">
+  <h2><span class="no">03</span>工作流</h2>
+  <p class="intro">每个任务是数据库中的一条状态机记录（<code>tasks.stage</code> + <code>tasks.status</code>）。worker 认领 queued 的任务，执行当前阶段，写入转移结果和追踪事件；服务重启后从数据库恢复。紫色是需要人参与的阶段。</p>
+  <ol class="stages"><li class="stage "><div class="sn">01</div><div><div class="st">需求规格 <code>spec</code></div><div class="sw">大模型</div><div class="sd">需求 + 检索（规范 / 案例 / 文档）→ RequirementSpec（输入、前提、功能、输出、验收、待确认问题）</div></div></li><li class="stage human"><div class="sn">02</div><div><div class="st">规格确认 <code>spec_review</code></div><div class="sw">设计师</div><div class="sd">确认或提出修改意见；有待确认问题时必停（require_spec_approval）</div></div></li><li class="stage "><div class="sn">03</div><div><div class="st">实现方案 <code>plan</code></div><div class="sw">大模型</div><div class="sd">规格 + API（精确 + 检索）+ 案例 → Plan（步骤、每步用到的 API、风险）</div></div></li><li class="stage "><div class="sn">04</div><div><div class="st">生成代码 <code>generate</code></div><div class="sw">大模型</div><div class="sd">方案 + API 签名 + KBE 函数库 + 编码约定 → 业务代码（KBEMain / KbeTool.Run）</div></div></li><li class="stage "><div class="sn">05</div><div><div class="st">检查 / 编译 <code>check</code></div><div class="sw">平台 / 节点</div><div class="sd">VBA：静态检查；C# / VB.NET：预检查 + 在执行节点上编译</div></div></li><li class="stage "><div class="sn">06</div><div><div class="st">自动修复 <code>repair</code></div><div class="sw">大模型</div><div class="sd">按失败类型检索 API 与修复经验 → 新版本代码；最多 max_repair_rounds 轮（默认 4）</div></div></li><li class="stage "><div class="sn">07</div><div><div class="st">测试设计 <code>testspec</code></div><div class="sw">大模型</div><div class="sd">TestSpec：准备步骤（catia-mcp 工具）、输入参数、断言（result_value 等）</div></div></li><li class="stage "><div class="sn">08</div><div><div class="st">CATIA 验证 <code>execute</code></div><div class="sw">执行节点</div><div class="sd">设计师确认后，在本机 CATIA 中准备模型、运行宏 / 程序、读取日志并校验断言</div></div></li><li class="stage human"><div class="sn">09</div><div><div class="st">人工评审 <code>review</code></div><div class="sw">设计师</div><div class="sd">查看代码、测试和追踪；通过或退回修改（require_review）</div></div></li><li class="stage "><div class="sn">10</div><div><div class="st">发布 <code>publish</code></div><div class="sw">平台</div><div class="sd">写入工具库（源码、README、测试规格、.NET 二进制）；沉淀案例和修复经验（待审核）</div></div></li><li class="stage "><div class="sn">11</div><div><div class="st">完成 <code>done</code></div><div class="sw">—</div><div class="sd">使用反馈记入被检索的知识片段</div></div></li></ol>
+  <div class="loops">
+    <div class="loop"><b>修复回路</b>：检查 / 编译失败、CATIA 运行失败、断言失败、评审退回 → repair → check。超过轮数进入 needs_human。</div>
+    <div class="loop"><b>等待执行节点</b>：用户的 Bridge 不在线时进入 waiting_node，节点上线后自动恢复为 queued。</div>
+    <div class="loop"><b>知识回流</b>：发布时沉淀案例和修复经验（待审核）；任务结束时把成败记到被检索过的知识片段上。</div>
+  </div>
+  <div class="status"><span>queued 排队</span><span>running 执行中</span><span>waiting_human 等待人工</span><span>waiting_node 等待执行节点</span><span>needs_human 需人工处理</span><span>done 完成</span><span>failed 失败</span><span>cancelled 已取消</span></div>
+</section>
+
+<section class="sheet" id="stack">
+  <h2><span class="no">04</span>代码栈与 KBE 函数库</h2>
+  <p class="intro">大模型只写最上层的业务代码。下面几层由平台提供并随交付物一起打包，保证日志、参数、结果和错误报告的格式统一，使自动测试和修复成为可能。</p>
+  <div class="stack" role="table" aria-label="代码栈">
+    <div class="tier head"><div>层级</div><div>CATScript / VBA</div><div>C# / VB.NET</div></div>
+    <div class="tier hl"><div>业务代码<small>大模型生成，每个任务不同</small></div><div><code>Sub KBEMain()</code>：调用 KBE_Step、KBE_Arg、函数库和 CATIA API</div><div><code>KbeTool.Run()</code>：C# 5 / VB 11，<code>dynamic</code> 后期绑定（有互操作程序集时可强类型）</div></div>
+    <div class="tier"><div>KBE 函数库<small>assets/kbe_lib.bas · dotnet/KbeLib.cs</small></div><div>KBE_ActivePart、KBE_GetOrCreateGeoSet、KBE_FindParam、KBE_SetLength、KBE_AddPoint、KBE_Update 等 10 个</div><div><code>Kbe.ActivePart()</code> 等同名静态方法，编译进 Kbe.Runtime.dll</div></div>
+    <div class="tier"><div>KBE 运行时<small>assets/kbe_runtime.bas · dotnet/KbeRuntime.cs</small></div><div><code>CATMain</code>（交互）· <code>KBE_TestMain(logPath, argText)</code>（测试）· <code>KBE_Run</code>：On Error 捕获，写 START / END / ERROR step=[…]</div><div><code>KbeEntry.Main</code> → <code>KbeHost.Run(argv, KbeTool.Run)</code>：无参数 = 交互运行；有参数 = 测试（日志路径、参数）</div></div>
+    <div class="tier"><div>CATIA Automation API<small>V5R34 类型库</small></div><div colspan="2" style="grid-column: span 2">接口与成员来自类型库导出（<code>kbe-admin export-typelib</code>）；当前内置 75 个接口的样例。生成时只能使用知识库中给出的 API，静态检查按 API 表校验。</div></div>
+    <div class="tier"><div>CATIA V5R34<small>设计师电脑上的进程</small></div><div style="grid-column: span 2">宏：catia-mcp <code>catia_run_macro</code> → <code>SystemService.ExecuteScript</code>（CATScript 文件库或 VBA 工程）；程序：<code>catia_run_program</code> 启动 KbeTool.exe，通过 COM 连接正在运行的 CATIA</div></div>
+  </div>
+
+  <h3>KBE 函数库与运行时：每个函数</h3>
+  <p class="sub">左列为 VBA / CATScript 名称（kbe_lib.json），中列为 .NET 名称（dotnet/kbe_lib.json，静态类 <code>Kbe</code>）。生成代码时作为 Prompt 的一部分注入；静态检查和 .NET 预检查按这里的参数个数校验调用。</p>
+  <div class="tw"><table class="fn"><thead><tr><th>层</th><th>VBA / CATScript</th><th>.NET（Kbe 静态类）</th><th>说明</th></tr></thead><tbody><tr><td><span class="pill rt">运行时</span></td><td><code>KBE_Step(stepName)</code></td><td><code>Kbe.Step(string stepName) → void</code></td><td>标记当前步骤（写日志；出错时报告此步骤名）。每个业务步骤开始时调用。</td></tr><tr><td><span class="pill rt">运行时</span></td><td><code>KBE_Log(msg)</code></td><td><code>Kbe.Log(object message) → void</code></td><td>写一行日志（测试时写入日志文件，交互运行时忽略）。</td></tr><tr><td><span class="pill rt">运行时</span></td><td><code>KBE_Result(key, value)</code></td><td><code>Kbe.Result(string key, object value) → void</code></td><td>输出一个结果键值（日志行 RESULT key=value），测试断言 result_value 用它校验。</td></tr><tr><td><span class="pill rt">运行时</span></td><td><code>KBE_Message(msg)</code></td><td><code>Kbe.Message(string message) → void</code></td><td>提示信息：交互运行时弹框，测试时只写日志。不要直接用 MsgBox。</td></tr><tr><td><span class="pill rt">运行时</span></td><td><code>KBE_Fail(msg)</code></td><td><code>Kbe.Fail(string message) → void</code></td><td>主动报错并终止（前置条件不满足时使用）。</td></tr><tr><td><span class="pill rt">运行时</span></td><td><code>KBE_Arg(argName, defaultValue) As String</code></td><td><code>Kbe.Arg(string name, string defaultValue) → string</code></td><td>读取输入参数（字符串）。测试时取平台给的值，交互运行时弹出 InputBox。数值请用 KBE_ToNumber 转换。不要直接用 InputBox。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_ToNumber(text) As Double</code></td><td><code>Kbe.ToNumber(string text) → double</code></td><td>字符串转数值（兼容逗号小数点）。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_ActivePart() As Part</code></td><td><code>Kbe.ActivePart() → dynamic (Part)</code></td><td>返回当前激活 CATPart 的 Part 对象；当前文档不是零件时报错。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_FindGeoSet(part, setName) As HybridBody</code></td><td><code>Kbe.FindGeoSet(dynamic part, string name) → dynamic (HybridBody)</code></td><td>按名称查找顶层几何集，找不到返回 Nothing。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_GetOrCreateGeoSet(part, setName) As HybridBody</code></td><td><code>Kbe.GetOrCreateGeoSet(dynamic part, string name) → dynamic (HybridBody)</code></td><td>按名称查找顶层几何集，没有就新建。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_FindParam(part, paramName) As Parameter</code></td><td><code>Kbe.FindParam(dynamic part, string name) → dynamic (Parameter)</code></td><td>按名称（全名或末段名）查找参数，找不到返回 Nothing。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_SetLength(part, paramName, valueMm) As Dimension</code></td><td><code>Kbe.SetLength(dynamic part, string name, double valueMm) → dynamic (Dimension)</code></td><td>设置长度参数（mm），不存在则创建。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_SetReal(part, paramName, value) As RealParam</code></td><td><code>Kbe.SetReal(dynamic part, string name, double value) → dynamic (RealParam)</code></td><td>设置实数参数，不存在则创建。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_AddPoint(part, geoSet, x, y, z, pointName) As HybridShapePointCoord</code></td><td><code>Kbe.AddPoint(dynamic part, dynamic geoSet, double x, double y, double z, string name) → dynamic (HybridShapePointCoord)</code></td><td>在几何集中创建坐标点（mm），pointName 为空则用默认名。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_AddLine(part, geoSet, p1, p2, lineName) As HybridShapeLinePtPt</code></td><td><code>Kbe.AddLine(dynamic part, dynamic geoSet, dynamic p1, dynamic p2, string name) → dynamic (HybridShapeLinePtPt)</code></td><td>在几何集中用两个点对象创建直线。</td></tr><tr><td><span class="pill lib">函数库</span></td><td><code>KBE_Update(part)</code></td><td><code>Kbe.Update(dynamic part) → void</code></td><td>更新零件（失败时报错，错误会带上当前步骤名）。</td></tr><tr><td><span class="pill rt">运行时</span></td><td>—</td><td><code>Kbe.Catia → dynamic</code></td><td>属性：运行中的 CATIA.Application。</td></tr></tbody></table></div>
+
+  <h3>测试协议（平台 ↔ 生成的代码）</h3>
+  <div class="tw"><table class=""><thead><tr><th>环节</th><th>CATScript / VBA</th><th>C# / VB.NET</th></tr></thead><tbody><tr><td>入口</td><td><code>KBE_TestMain(logPath, argText)</code>：由测试宏调用</td><td><code>KbeTool.exe &lt;logPath&gt; &lt;argText&gt;</code></td></tr><tr><td>参数</td><td><code>KBE_Arg(name, default)</code> 读取 TestSpec.inputs</td><td><code>Kbe.Arg(name, def)</code></td></tr><tr><td>日志</td><td>START / STEP name / LOG … / RESULT key=value / END / ERROR step=[…] msg</td><td>同左（同一解析器 workflow/verify.py）</td></tr><tr><td>结果</td><td><code>KBE_Result(key, value)</code> → 断言 result_value</td><td><code>Kbe.Result(key, value)</code></td></tr><tr><td>失败</td><td>运行时错误被 KBE_Run 捕获，写 ERROR 并带当前步骤</td><td>异常由 KbeHost.Run 捕获，退出码非 0</td></tr><tr><td>交互</td><td>测试时 <code>KBE_Message</code> 只写日志；禁止 MsgBox / InputBox</td><td>同左；禁止 MessageBox / Console.ReadLine</td></tr></tbody></table></div>
+
+  <h3>交付物</h3>
+  <div class="tw"><table class=""><thead><tr><th>语言</th><th>交付文件（工具库 / tool_releases.files）</th></tr></thead><tbody><tr><td>CATScript</td><td><code>&lt;名称&gt;.CATScript</code>（运行时 + 函数库 + 业务代码合并）、<code>README.md</code></td></tr><tr><td>VBA</td><td><code>&lt;名称&gt;.bas</code>、<code>README.md</code></td></tr><tr><td>C# / VB.NET</td><td><code>KbeRuntime.cs</code>, <code>KbeLib.cs</code>, <code>KbeEntry.cs|vb</code>, <code>KbeTool.cs|vb</code>, <code>build.cmd</code>, <code>README.md</code>；以及在执行节点上编译出的 <code>KbeTool.exe</code>、<code>Kbe.Runtime.dll</code></td></tr></tbody></table></div>
+
+  <h3>CATIA API 的类型库分布（内置样例）</h3>
+  <div class="libs"><div class="lib"><b>MECMOD</b><span>23 个接口</span><div class="sub">PartDocument, Part, Bodies, Body, Shapes, Shape …</div></div><div class="lib"><b>INFITF</b><span>14 个接口</span><div class="sub">AnyObject, Collection, Application, Documents, Document, Factory …</div></div><div class="lib"><b>KnowledgewareTypeLib</b><span>14 个接口</span><div class="sub">Parameters, Parameter, RealParam, Dimension, Length, IntParam …</div></div><div class="lib"><b>PARTITF</b><span>9 个接口</span><div class="sub">ShapeFactory, Pad, Pocket, Shaft, Hole, ConstRadEdgeFillet …</div></div><div class="lib"><b>HybridShapeTypeLib</b><span>9 个接口</span><div class="sub">HybridShapeFactory, HybridShapePointCoord, HybridShapePointOnCurve, HybridShapeLinePtPt, HybridShapeLineNormal, HybridShapePlaneOffset …</div></div><div class="lib"><b>ProductStructureTypeLib</b><span>4 个接口</span><div class="sub">ProductDocument, Product, Products, Position</div></div><div class="lib"><b>SPATypeLib</b><span>2 个接口</span><div class="sub">SPAWorkbench, Measurable</div></div></div>
+</section>
+
+<section class="sheet" id="checks">
+  <h2><span class="no">05</span>检查与编译</h2>
+  <p class="intro">在交给 CATIA 运行之前尽量发现问题。错误带行号、提示和相近的正确成员名，直接作为修复阶段的输入。</p>
+  <div class="tw"><table class=""><thead><tr><th>检查</th><th>适用</th><th>实现</th><th>内容</th></tr></thead><tbody><tr><td>VBA 静态检查</td><td>CATScript / VBA</td><td><code>codecheck/vba.py · checker.py</code></td><td>语法块配对（If/For/Sub…）、<code>Next i</code> 等 CATIA 不接受的写法、保留名（CATMain / KBE_TestMain / KBE_Run）、重复定义、模块级语句、入口 KBEMain、对象赋值缺 Set、禁止的标识符 / 成员 / ProgID（删除文件、启动进程等）、MsgBox / InputBox、代码大小；按 API 表沿调用链推断类型，校验接口成员是否存在、参数个数，给出相近成员名</td></tr><tr><td>.NET 预检查</td><td>C# / VB.NET</td><td><code>codecheck/dotnet.py: lint</code></td><td>入口 KbeTool.Run、保留名、禁止的 API（Process.Start、删除文件、退出进程…）、交互调用、语法</td></tr><tr><td>编译</td><td>C# / VB.NET</td><td>Bridge <code>build</code> 操作</td><td>.NET Framework 4.x 自带 csc / vbc（无需 Visual Studio）；编译输出按行号映射回业务代码，“缺少成员”错误附 API 表中的相近成员</td></tr><tr><td>运行验证</td><td>全部</td><td><code>workflow/verify.py</code></td><td>解析日志：ERROR 行、RESULT 值、断言（macro_ok、log_contains、result_value、update_ok、object_count、parameter_value、volume_between）</td></tr><tr><td>语言注册表</td><td>全部</td><td><code>codecheck/languages.py</code></td><td>每种语言的扩展名、Prompt 片段、检查器、运行方式；新增语言只在这里注册</td></tr></tbody></table></div>
+</section>
+
+<section class="sheet" id="rag">
+  <h2><span class="no">06</span>知识库与 RAG</h2>
+  <p class="intro">知识库是存储（文档、片段、API 表），RAG 是“检索 → 组装 → 交给大模型”的过程。每一层都可以单独开关：没有向量模型时退化为关键词检索加大模型查询扩展。</p>
+  <h3>入库</h3>
+  <div class="tw"><table class=""><thead><tr><th>类型 kind</th><th>来源</th><th>默认权威度</th><th>说明</th></tr></thead><tbody><tr><td><code>rule</code></td><td>assets/coding_rules.md、rules_csharp.md、rules_vbnet.md；手工</td><td>3 官方规范</td><td>编码约定，代码生成时整段注入并参与检索</td></tr><tr><td><code>api</code></td><td>类型库导出 JSON（import-api）、CHM（ingest-chm）</td><td>2</td><td>每个接口成员一张卡片；同时写入 api_interfaces / api_members 两张表</td></tr><tr><td><code>funclib</code></td><td>kbe_lib.json</td><td>2</td><td>KBE 函数库说明</td></tr><tr><td><code>doc</code></td><td>md / txt / html / docx / pdf 上传或 ingest</td><td>1</td><td>设计规范、操作说明等</td></tr><tr><td><code>code</code></td><td>.bas / .CATScript / .cs / .vb</td><td>1</td><td>按过程切分，片段头附所在文件、模块声明、调用与被调用关系</td></tr><tr><td><code>case</code></td><td>发布时自动沉淀；手工</td><td>自动：待审核 0 → 采纳后 2</td><td>需求 + 规格 + 最终代码</td></tr><tr><td><code>errorfix</code></td><td>发布时自动沉淀（修复回路中出现过的错误）</td><td>同上</td><td>错误 → 原因 → 修复</td></tr></tbody></table></div>
+  <h3>检索管道（kb/service.py: search）</h3>
+  <div class="pipe">
+    <div><b>① 查询理解</b>大模型查询扩展（每个任务一次，无向量模型时启用）+ 中英文术语表（内置 + 可编辑）</div>
+    <div><b>② 多路召回</b>BM25（jieba + 标识符拆分 + API 名反向中文标注）· 精确 API 标识符 · 稠密向量 · 稀疏向量</div>
+    <div class="ext"><b>③ 公司 RAG</b>MCP 工具（预留）；无重排模型时占约 40% 名额</div>
+    <div><b>④ 融合</b>RRF × 片段先验 × 语言权重；精确 API 命中 +0.05</div>
+    <div><b>⑤ 合并</b>同一“接口.成员”的类型库签名与 CHM 说明合并为一张 API 卡片</div>
+    <div><b>⑥ 重排</b>bge-reranker-v2-m3 或大模型；精确 API 命中保持最前</div>
+    <div><b>⑦ 组装</b>按模型档案限制条数和长度；规范 → 函数库 → API → 修复经验 → 案例 → 代码 → 文档，带来源标签</div>
+  </div>
+  <div class="formula">score(chunk) = Σ 1/(60 + rank_i)  ×  authority_factor  ×  feedback_factor  ×  language_weight  (+0.05 if exact API)
+authority_factor: 官方规范 1.2 · 已审核/已发布 1.1 · 一般资料 1.0 · 未审核 0.9
+feedback_factor  = 0.9 + 0.2 × (ok + 1)/(used + 2)        language_weight: 同语言 1.0 · CATScript↔VBA 0.85 · 其他 0.5</div>
+  <h3>各阶段的检索</h3>
+  <div class="tw"><table class=""><thead><tr><th>阶段</th><th>检索内容</th><th>查询</th></tr></thead><tbody><tr><td>spec</td><td>rule · case · doc</td><td>需求标题 + 描述（+ 查询扩展）</td></tr><tr><td>plan</td><td>api（精确 + 检索）· case · code</td><td>规格中的功能和输出</td></tr><tr><td>generate</td><td>api（方案中列出的成员精确查询）· case · code；函数库和编码约定直接注入</td><td>方案步骤</td></tr><tr><td>repair</td><td>errorfix · api · case，按失败类型组织查询（static / compile / runtime / assertion / review）</td><td><code>repair_queries(failure, spec_q)</code></td></tr><tr><td>设计助手</td><td>kb_search 工具（模拟工具调用）</td><td>用户对话</td></tr></tbody></table></div>
+  <h3>知识治理</h3>
+  <div class="cols">
+    <div class="node"><h4>自动沉淀 → 管理员审核</h4>
+      <div class="proc">发布时写入 <code>case</code>（需求 + 规格 + 代码）和 <code>errorfix</code>（错误 → 原因与修复），状态 <code>pending</code>，不参与检索</div>
+      <div class="proc">侧边栏“知识审核”显示数量；可查看来源任务和已在使用的相似知识</div>
+      <div class="proc">采纳（可先修改）→ <code>approved</code>，权威度“已审核”；驳回 → <code>rejected</code></div>
+    </div>
+    <div class="node"><h4>使用反馈与复核</h4>
+      <div class="proc">任务结束时，根据追踪中的 rag 事件给片段记 used / ok / fail</div>
+      <div class="proc">引用 ≥ 4 次且成功率 ≤ 35% 的片段列入“需复核”</div>
+      <div class="proc">文档级开关：启用 / 停用、语言、权威度；删除；同名重传替换</div>
+    </div>
+    <div class="node"><h4>不经过检索的部分</h4>
+      <div class="proc">编码约定和 KBE 函数库直接写入代码生成 Prompt</div>
+      <div class="proc">API 表用于精确查询和静态检查，不受文档开关影响</div>
+      <div class="proc">离线增强结果按 API 表校验后直接生效</div>
+    </div>
+  </div>
+  <h3>评测</h3>
+  <div class="tw"><table class=""><thead><tr><th>配置（134 条用例：api 100 · lib 16 · rule 10 · lang 8）</th><th>R@1</th><th>R@3</th><th>R@5</th><th>MRR</th><th>API R@5</th><th>语言 R@1</th></tr></thead><tbody><tr><td>R0 代码（BM25 + 领域词表）</td><td>0.38</td><td>0.60</td><td>0.70</td><td>0.50</td><td>0.60</td><td>0.50</td></tr><tr><td>+ API 名反向中文标注 + 语言加权</td><td>0.49</td><td>0.71</td><td>0.78</td><td>0.60</td><td>0.70</td><td>1.00</td></tr><tr><td>+ 领域词表补充 32 个通用词（R1，偏乐观）</td><td><b>0.61</b></td><td><b>0.82</b></td><td><b>0.90</b></td><td><b>0.72</b></td><td>0.86</td><td>1.00</td></tr><tr><td>+ BGE-M3 + 重排 + 离线增强 + CHM</td><td>待在 GPU 机器上测</td><td></td><td></td><td></td><td></td><td></td></tr></tbody></table></div><p class="note"><code>eval/rag_eval.py</code> 评测；<code>eval/mine_cases.py</code> 从已完成的任务挖掘真实用例；单元测试 <code>test_rag_eval.py</code> 要求 R@5 ≥ 0.75。</p>
+</section>
+
+<section class="sheet" id="llm">
+  <h2><span class="no">07</span>大模型网关</h2>
+  <p class="intro">按“能力中等、只有 /chat/completions”设计：不依赖 function calling，也不依赖 guided decoding。将来模型支持后，只改模型档案。</p>
+  <div class="tw"><table class=""><thead><tr><th>档案</th><th>上下文</th><th>输出</th><th>结构化输出</th><th>原生工具</th><th>JSON 重试</th><th>API 条数</th><th>资料条数</th><th>Prompt 字符</th><th>助手步数</th></tr></thead><tbody><tr><td><code>small</code></td><td>16k</td><td>2048</td><td>guided_json</td><td>否</td><td>3</td><td>8</td><td>4</td><td>12000</td><td>8</td></tr><tr><td><code>medium</code></td><td>32k</td><td>4096</td><td>json_schema</td><td>是</td><td>2</td><td>12</td><td>6</td><td>24000</td><td>12</td></tr><tr><td><code>maas</code>（默认）</td><td>32k</td><td>4096</td><td>prompt</td><td>否</td><td>3</td><td>12</td><td>6</td><td>24000</td><td>12</td></tr><tr><td><code>large</code></td><td>128k</td><td>8192</td><td>json_schema</td><td>是</td><td>1</td><td>30</td><td>12</td><td>80000</td><td>30</td></tr></tbody></table></div><p class="note">KBE_LLM_PROFILE 可以是内置名称，也可以是 JSON 文件路径。默认 maas 档案对应“只有 /chat/completions”的模型。</p>
+  <div class="cols" style="margin-top:14px">
+    <div class="node"><h4>结构化输出 <span>gateway.structured</span></h4>
+      <div class="proc">Prompt 中给出 JSON Schema → 提取 JSON → Pydantic 校验 → 把具体错误反馈给模型重试（json_retries）</div>
+      <div class="proc">代码输出：按语言的代码块提取；空结果重试</div></div>
+    <div class="node"><h4>工具调用模拟 <span>llm/tools.py</span></h4>
+      <div class="proc">把工具清单和回复协议写进 Prompt；平台解析、按 JSON Schema 校验参数、执行、回传结果</div>
+      <div class="proc">一次一个工具；纯文本回复视为最终答案；只有设计助手使用</div></div>
+    <div class="node"><h4>调用用途 <span>X-KBE-Purpose</span></h4>
+      <div class="proc"><span class="chip">spec</span><span class="chip">plan</span><span class="chip">generate</span><span class="chip">repair</span><span class="chip">testspec</span><span class="chip">expand</span><span class="chip">enrich</span><span class="chip">rerank</span><span class="chip">assistant</span></div>
+      <div class="proc">Prompt 模板：<code>prompts/*.md</code>（可用 KBE_PROMPT_DIR 覆盖）；Fake 模型按用途返回固定回答，用于演示和测试</div></div>
+  </div>
+</section>
+
+<section class="sheet" id="node">
+  <h2><span class="no">08</span>执行节点与 catia-mcp</h2>
+  <p class="intro">Bridge 在设计师电脑上运行，主动连出到平台，把平台的 MCP JSON-RPC 请求转发给本机 catia-mcp（stdio）。除了 MCP，Bridge 还处理以下操作：</p>
+  <div class="tw"><table class=""><thead><tr><th>操作 op</th><th>方向</th><th>说明</th></tr></thead><tbody><tr><td><code>mcp</code></td><td><span class='nw'>平台 → 节点</span></td><td>JSON-RPC 透传给 catia-mcp（tools/list、tools/call）</td></tr><tr><td><code>file_put / file_get</code></td><td><span class='nw'>平台 ↔ 节点</span></td><td>写入测试宏、程序源码；读回日志和结果，路径限制在 run_dir 下</td></tr><tr><td><code>consent</code></td><td><span class='nw'>平台 → 节点</span></td><td>运行前在设计师电脑上弹窗确认（Bridge 配置 consent=true 时）</td></tr><tr><td><code>build</code></td><td><span class='nw'>平台 → 节点</span></td><td>运行 build.cmd 编译 C# / VB.NET，返回编译输出</td></tr><tr><td><code>restart_mcp</code></td><td><span class='nw'>平台 → 节点</span></td><td>CATIA 卡死或重启后重启 catia-mcp 子进程</td></tr><tr><td><code>hello / mcp_state</code></td><td><span class='nw'>节点 → 平台</span></td><td>令牌认证、主机名、工具清单；catia-mcp 状态；WebSocket ping 保活，断线自动重连</td></tr></tbody></table></div>
+  <h3>catia-mcp 工具（69 个）</h3>
+  <p class="sub">颜色表示权限级别：<span class="tool t-read">read</span> <span class="tool t-write">write</span> <span class="tool t-macro">macro</span> <span class="tool t-dangerous">dangerous</span>。工作流的测试准备只使用其中一部分；设计助手可以使用的级别由配置限制。</p>
+  <div class="tw"><table class=""><thead><tr><th>分组</th><th>工具（去掉 catia_ 前缀）</th></tr></thead><tbody><tr><td><b>装配</b><div class='sub'>assembly</div></td><td><span class="tool t-read" title="read">list_components</span> <span class="tool t-write" title="write">add_components</span> <span class="tool t-write" title="write">add_new_part</span> <span class="tool t-write" title="write">set_position</span> <span class="tool t-write" title="write">add_constraint</span></td></tr><tr><td><b>批处理</b><div class='sub'>batch</div></td><td><span class="tool t-write" title="write">batch</span></td></tr><tr><td><b>文档</b><div class='sub'>documents</div></td><td><span class="tool t-write" title="write">new_part</span> <span class="tool t-write" title="write">new_product</span> <span class="tool t-read" title="read">open_document</span> <span class="tool t-read" title="read">list_documents</span> <span class="tool t-read" title="read">activate_document</span> <span class="tool t-write" title="write">save</span> <span class="tool t-write" title="write">save_as</span> <span class="tool t-write" title="write">close_document</span></td></tr><tr><td><b>工程图</b><div class='sub'>drawing</div></td><td><span class="tool t-write" title="write">create_drawing</span></td></tr><tr><td><b>导出</b><div class='sub'>export</div></td><td><span class="tool t-write" title="write">export</span></td></tr><tr><td><b>视图</b><div class='sub'>view</div></td><td><span class="tool t-read" title="read">set_view</span> <span class="tool t-read" title="read">fit_all</span> <span class="tool t-read" title="read">screenshot</span></td></tr><tr><td><b>线框与曲面</b><div class='sub'>gsd</div></td><td><span class="tool t-write" title="write">gsd_point</span> <span class="tool t-write" title="write">gsd_line</span> <span class="tool t-write" title="write">gsd_plane_offset</span> <span class="tool t-write" title="write">gsd_plane_3points</span> <span class="tool t-write" title="write">gsd_spline</span> <span class="tool t-write" title="write">gsd_extrude</span> <span class="tool t-write" title="write">gsd_revolve</span> <span class="tool t-write" title="write">gsd_offset</span> <span class="tool t-write" title="write">gsd_join</span> <span class="tool t-write" title="write">gsd_fill</span> <span class="tool t-write" title="write">new_geometrical_set</span></td></tr><tr><td><b>宏与程序</b><div class='sub'>script</div></td><td><span class="tool t-macro" title="macro">run_macro</span> <span class="tool t-macro" title="macro">run_program</span> <span class="tool t-dangerous" title="dangerous">run_vbscript</span></td></tr><tr><td><b>测量</b><div class='sub'>measure</div></td><td><span class="tool t-read" title="read">measure</span> <span class="tool t-read" title="read">measure_body</span> <span class="tool t-read" title="read">measure_distance</span> <span class="tool t-read" title="read">measure_angle</span> <span class="tool t-read" title="read">list_edges</span> <span class="tool t-read" title="read">list_faces</span></td></tr><tr><td><b>参数与公式</b><div class='sub'>parameters</div></td><td><span class="tool t-read" title="read">list_parameters</span> <span class="tool t-write" title="write">set_parameter</span> <span class="tool t-write" title="write">create_parameter</span> <span class="tool t-write" title="write">create_formula</span></td></tr><tr><td><b>零件设计</b><div class='sub'>part</div></td><td><span class="tool t-write" title="write">pad</span> <span class="tool t-write" title="write">pocket</span> <span class="tool t-write" title="write">shaft</span> <span class="tool t-write" title="write">groove</span> <span class="tool t-write" title="write">hole</span> <span class="tool t-write" title="write">fillet</span> <span class="tool t-write" title="write">chamfer</span> <span class="tool t-write" title="write">shell</span> <span class="tool t-write" title="write">mirror</span> <span class="tool t-write" title="write">rect_pattern</span> <span class="tool t-write" title="write">circ_pattern</span> <span class="tool t-write" title="write">new_body</span> <span class="tool t-write" title="write">set_in_work</span> <span class="tool t-write" title="write">boolean</span></td></tr><tr><td><b>会话与诊断</b><div class='sub'>session</div></td><td><span class="tool t-read" title="read">status</span> <span class="tool t-read" title="read">diagnose</span> <span class="tool t-read" title="read">get_tree</span> <span class="tool t-write" title="write">update</span> <span class="tool t-write" title="write">rename</span> <span class="tool t-write" title="write">delete</span></td></tr><tr><td><b>草图</b><div class='sub'>sketch</div></td><td><span class="tool t-write" title="write">create_sketch</span> <span class="tool t-write" title="write">sketch_add</span> <span class="tool t-write" title="write">sketch_constrain</span> <span class="tool t-write" title="write">sketch_set_dimension</span> <span class="tool t-write" title="write">sketch_delete</span> <span class="tool t-read" title="read">sketch_info</span></td></tr></tbody></table></div>
+</section>
+
+<section class="sheet" id="modules">
+  <h2><span class="no">09</span>后台模块</h2>
+  <p class="intro">仓库 <code>kbe-platform/</code> 下的组成。新功能放进对应的模块，不另起一套。</p>
+  <div class="tw"><table class=""><thead><tr><th>目录</th><th>职责</th><th>关键文件</th></tr></thead><tbody><tr><td><code>server/…/api</code></td><td>HTTP 接口、用户与权限（current_user / require_admin）</td><td>requirements, tasks, kb, releases, nodes, system, assistant, serializers, deps</td></tr><tr><td><code>server/…/workflow</code></td><td>状态机、各阶段、检索上下文组装、运行验证</td><td>engine.py, stages.py, context.py, actions.py, verify.py, schemas.py</td></tr><tr><td><code>server/…/kb</code></td><td>知识库：入库、切分、BM25、向量、稀疏、术语表、CHM、增强、后台任务</td><td>service.py, textindex.py, chunking.py, ingest.py, chm.py, embed.py, enrich.py, glossary.py, jobs.py, typelib_export.py</td></tr><tr><td><code>server/…/llm</code></td><td>模型网关、档案、工具调用模拟、Fake 模型</td><td>gateway.py, profiles.py, tools.py, fake.py</td></tr><tr><td><code>server/…/codecheck</code></td><td>VBA 静态检查、.NET 预检查与交付物、API 模型、语言注册表</td><td>vba.py, checker.py, dotnet.py, apimodel.py, runtime.py, languages.py</td></tr><tr><td><code>server/…/nodes</code></td><td>Bridge 连接管理、MCP 客户端、外部 MCP</td><td>hub.py, mcp_client.py, protocol.py, external.py</td></tr><tr><td><code>server/…/mcp_servers</code></td><td>对外 MCP：知识库检索、代码检查</td><td>kb.py, code.py</td></tr><tr><td><code>server/…/prompts</code></td><td>Prompt 模板（Markdown）</td><td>spec, plan, generate, repair, testspec, expand, enrich, assistant, system</td></tr><tr><td><code>server/…/assets</code></td><td>运行时、函数库、编码约定、术语表、API 样例</td><td>kbe_runtime.bas, kbe_lib.bas/json, coding_rules.md, glossary.json, sample_api_v5r34.json, dotnet/*</td></tr><tr><td><code>server/…/local.py</code></td><td>本地版：读 toml、拉起 catia-mcp / kbe-embed、内置 Bridge</td><td>kbe-local init / check / run</td></tr><tr><td><code>bridge/</code></td><td>执行节点：relay、确认弹窗、编译、模拟 CATIA</td><td>kbe_bridge/relay.py, fake-mcp</td></tr><tr><td><code>embed/</code></td><td>向量 / 稀疏 / 重排服务（OpenAI 兼容）</td><td>app.py, backends.py：/v1/embeddings, /v1/sparse, /v1/rerank</td></tr><tr><td><code>web/</code></td><td>Vue 3 前端</td><td>pages/*.vue, api.ts, review.ts</td></tr><tr><td><code>eval/</code></td><td>检索评测</td><td>rag_eval.py, rag_cases.json, rag_fixtures.json, mine_cases.py</td></tr><tr><td><code>catia-mcp/</code></td><td>CATIA V5 MCP 服务（独立包）</td><td>69 个工具，tools/*.py</td></tr><tr><td><code>deploy/</code></td><td>Windows 安装脚本、nginx、WinSW</td><td>local/, windows/, nginx/</td></tr></tbody></table></div>
+</section>
+
+<section class="sheet" id="data">
+  <h2><span class="no">10</span>数据模型</h2>
+  <p class="intro">新增可空列由启动时的轻量升级自动添加（db.py: _add_missing_columns）；改名、改类型需要 Alembic 迁移。</p>
+  <div class="tw"><table class=""><thead><tr><th>表</th><th>内容</th></tr></thead><tbody><tr><td><code>users</code></td><td>用户与角色（admin_users 配置决定管理员）</td></tr><tr><td><code>bridge_tokens</code></td><td>执行节点令牌（只存哈希）</td></tr><tr><td><code>nodes</code></td><td>执行节点：主机、在线状态、工具清单</td></tr><tr><td><code>requirements</code></td><td>需求：标题、描述、语言</td></tr><tr><td><code>tasks</code></td><td>任务状态机：stage、status、repair_round、context（spec / plan / test_spec / last_failure）</td></tr><tr><td><code>code_versions</code></td><td>代码版本：来源 generate / repair / human，检查结果</td></tr><tr><td><code>test_runs</code></td><td>CATIA 运行：日志、断言、耗时</td></tr><tr><td><code>approvals</code></td><td>人工确认记录（规格、评审）</td></tr><tr><td><code>trace_events</code></td><td>追踪：每次大模型调用、检索、工具调用、检查</td></tr><tr><td><code>knowledge_docs</code></td><td>知识文档：kind、origin、enabled、status、language、authority、review</td></tr><tr><td><code>knowledge_chunks</code></td><td>知识片段：text、terms（BM25）、embedding、sparse、enrichment、stats</td></tr><tr><td><code>api_interfaces</code></td><td>CATIA 接口：基类、类型库、说明</td></tr><tr><td><code>api_members</code></td><td>接口成员：方法 / 属性、参数、返回类型</td></tr><tr><td><code>tool_releases</code></td><td>工具库：版本与文件</td></tr><tr><td><code>system_meta</code></td><td>键值：网页设置、术语表、索引版本等</td></tr></tbody></table></div>
+</section>
+
+<section class="sheet" id="api">
+  <h2><span class="no">11</span>接口</h2>
+  <div class="tw"><table class=""><thead><tr><th>分组</th><th>路径</th><th>接口</th></tr></thead><tbody><tr><td>需求</td><td><code>/api/requirements</code></td><td>POST 新建 · GET 列表 · GET /{id} · POST /{id}/tasks 重新运行</td></tr><tr><td>任务</td><td><code>/api/tasks</code></td><td>GET 列表 / 详情 · /{id}/trace · /{id}/trace/{eid} · /{id}/code/{v}/full · POST approve / reject / retry / cancel · POST /{id}/code 人工修改 · POST /check</td></tr><tr><td>知识库</td><td><code>/api/kb</code></td><td>search · api/{name} · stats · docs（GET / POST / PATCH / DELETE）· upload · import-api · import-chm · rag · jobs</td></tr><tr><td>知识审核</td><td><code>/api/kb/review</code></td><td>GET 列表 · GET /count · POST /{id}（approve / reject，管理员）· GET /api/kb/feedback/flagged</td></tr><tr><td>术语表</td><td><code>/api/kb/glossary</code></td><td>GET · PUT /terms · DELETE /terms/{zh} · POST /mine · POST /candidates/{zh}/dismiss</td></tr><tr><td>工具库</td><td><code>/api/releases</code></td><td>GET 列表 · /{id}/files/{name} 下载</td></tr><tr><td>节点</td><td><code>/api/nodes · /api/bridge-tokens</code></td><td>节点列表、工具清单；令牌创建 / 列表 / 吊销</td></tr><tr><td>系统</td><td><code>/api</code></td><td>health · me · system · system/settings（GET / PUT / DELETE）· system/llm-test · system/external-mcp</td></tr><tr><td>设计助手</td><td><code>/api/assistant/chat</code></td><td>多轮对话，模拟工具调用（kb_search、catia 工具等）</td></tr><tr><td>WebSocket</td><td><code>/ws/bridge</code></td><td>Bridge 连接（令牌）；任务进度由前端轮询</td></tr></tbody></table></div>
+</section>
+
+<section class="sheet" id="config">
+  <h2><span class="no">12</span>配置与命令</h2>
+  <div class="tw"><table class=""><thead><tr><th>分组</th><th>环境变量（KBE_ 前缀）</th><th>说明</th></tr></thead><tbody><tr><td>数据</td><td><code>DATABASE_URL · DATA_DIR</code></td><td>SQLite 或 PostgreSQL；文件目录</td></tr><tr><td>大模型</td><td><code>LLM_PROVIDER · LLM_BASE_URL · LLM_API_KEY · LLM_MODEL · LLM_PROFILE · LLM_TIMEOUT_S</code></td><td>openai | fake；档案见第 07 节</td></tr><tr><td>向量</td><td><code>EMBED_PROVIDER · EMBED_BASE_URL · EMBED_MODEL · EMBED_DIM</code></td><td>none | openai | hash</td></tr><tr><td>稀疏</td><td><code>SPARSE_PROVIDER</code></td><td>none | openai（kbe-embed --sparse）| hash</td></tr><tr><td>重排</td><td><code>RERANK_PROVIDER · RERANK_BASE_URL · RERANK_MODEL</code></td><td>none | openai | llm</td></tr><tr><td>检索</td><td><code>RAG_QUERY_EXPANSION · API_DB_PATH</code></td><td>auto | on | off；API 表 JSON</td></tr><tr><td>公司 RAG</td><td><code>RAG_MCP_SERVER · RAG_MCP_TOOL · RAG_MCP_ARGS · RAG_MCP_KINDS</code></td><td>预留：外部 MCP 中的检索工具</td></tr><tr><td>外部 MCP</td><td><code>EXTERNAL_MCP</code></td><td>预留：[{name, command | url, headers}]</td></tr><tr><td>工作流</td><td><code>WORKER_CONCURRENCY · MAX_REPAIR_ROUNDS · REQUIRE_SPEC_APPROVAL · REQUIRE_REVIEW · MACRO_TIMEOUT_S · MACRO_ENCODING · DOTNET_BUILD_TIMEOUT_S</code></td><td>可在网页“系统 → 设置”中覆盖</td></tr><tr><td>用户</td><td><code>DEV_DEFAULT_USER · ADMIN_USERS · CORS_ORIGINS · WEB_DIST</code></td><td>SSO 接入前的开发用户；管理员名单</td></tr></tbody></table></div><p class="note">本地版写在 kbe-local.toml 的 [llm] [rag] [catia] [workflow] 等节中，由 local.py 转换成上述变量。</p>
+  <h3>命令</h3>
+  <div class="tw"><table class=""><thead><tr><th>命令</th><th>用途</th></tr></thead><tbody><tr><td><code>kbe-local init | check | run [--fake-catia]</code></td><td>本地版：生成配置、测试大模型、启动</td></tr><tr><td><code>kbe-server</code></td><td>正式方案的后台服务</td></tr><tr><td><code>kbe-admin init-db</code></td><td>建表并写入内置知识</td></tr><tr><td><code>kbe-admin export-typelib</code></td><td>（Windows + CATIA）导出 V5R34 类型库为 API JSON</td></tr><tr><td><code>kbe-admin import-api &lt;json&gt;</code></td><td>替换 API 表</td></tr><tr><td><code>kbe-admin ingest &lt;files/folders&gt;</code></td><td>增量导入文档和代码</td></tr><tr><td><code>kbe-admin ingest-chm &lt;V5Automation.chm&gt;</code></td><td>导入 CATIA Automation 帮助</td></tr><tr><td><code>kbe-admin enrich | embed | reembed</code></td><td>离线增强、计算向量</td></tr><tr><td><code>kbe-admin rag-status | search</code></td><td>索引状态、命令行检索</td></tr><tr><td><code>kbe-bridge run | fake-mcp</code></td><td>执行节点、CATIA 模拟器</td></tr><tr><td><code>kbe-embed serve [--sparse] [--device cuda]</code></td><td>向量服务（GPU）</td></tr><tr><td><code>python eval/rag_eval.py · eval/mine_cases.py</code></td><td>检索评测、挖掘用例</td></tr></tbody></table></div>
+</section>
+
+<section class="sheet" id="extend">
+  <h2><span class="no">13</span>扩展点与路线</h2>
+  <div class="tw"><table class=""><thead><tr><th>扩展点</th><th>接入位置</th><th>状态</th></tr></thead><tbody><tr><td>SSO（OIDC）</td><td><code>api/deps.py: current_user</code></td><td>预留</td></tr><tr><td>Git 服务</td><td>工具库发布（stages.publish）、知识库 ingest</td><td>预留</td></tr><tr><td>公司 MaaS</td><td>KBE_LLM_BASE_URL / MODEL，档案 maas</td><td>配置即可</td></tr><tr><td>公司 RAG</td><td>KBE_RAG_MCP_SERVER（外部 MCP）</td><td>预留</td></tr><tr><td>公司 Agent 平台</td><td>KBE_EXTERNAL_MCP；或调用平台的 kb-mcp / code-mcp</td><td>预留</td></tr><tr><td>Teamcenter 2412</td><td>外部 MCP 工具（设计助手、测试准备）</td><td>计划</td></tr><tr><td>PostgreSQL + pgvector</td><td>KBE_DATABASE_URL；Alembic 迁移</td><td>已支持，待部署</td></tr><tr><td>nginx / HTTPS</td><td>deploy/nginx/kbe.conf</td><td>已提供，待部署</td></tr><tr><td>新语言</td><td>codecheck/languages.py 注册 + prompts + 运行时资产</td><td>架构支持</td></tr><tr><td>CAA（C++）</td><td>新语言 + Bridge 构建操作</td><td>第二期</td></tr><tr><td>更强的模型</td><td>KBE_LLM_PROFILE（large 或 JSON），不改代码</td><td>配置即可</td></tr></tbody></table></div>
+</section>
+<footer>由仓库内容生成 · 提交 a9eb78b · 迭代后重新生成并替换 docs/architecture.html</footer>
+</main>
+</div>
+<script>
+(() => {
+  const input = document.getElementById("filter");
+  const units = () => document.querySelectorAll("main tr, main .box, main .stage, main .proc, main .lib, main .pipe > div, main .tier:not(.head)");
+  input.addEventListener("input", () => {
+    const q = input.value.trim().toLowerCase();
+    units().forEach((el) => el.classList.toggle("hidden-by-filter", !!q && !el.textContent.toLowerCase().includes(q) && !el.matches("thead tr")));
+  });
+})();
+</script>
