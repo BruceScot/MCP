@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Missing catia-mcp capabilities (filed by stopped tasks and the assistant) and in-platform notifications.
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onMounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
 import PageHeader from "../components/PageHeader.vue";
+import ToolGen from "../components/ToolGen.vue";
 import { api, fmtTime, post, type TagType } from "../api";
 import { refreshReviewCount } from "../review";
 
@@ -23,6 +24,16 @@ const requests = ref<any[]>([]);
 const admin = ref(false);
 const filter = ref("active");
 const form = reactive<Record<number, { tools: string; note: string }>>({});
+const toolgen = ref<InstanceType<typeof ToolGen>>();
+const generating = ref<number | null>(null);
+
+async function generateFor(r: any) {
+  tab.value = "toolgen";
+  generating.value = r.id;
+  await nextTick();
+  await toolgen.value?.generate(r.id);
+  generating.value = null;
+}
 
 const shown = computed(() =>
   requests.value.filter((r) => filter.value === "all" || (filter.value === "active") === ["open", "accepted"].includes(r.status)),
@@ -83,6 +94,7 @@ async function decide(r: any, action: string) {
     <el-tabs v-model="tab">
       <el-tab-pane :label="unread ? `通知（${unread}）` : '通知'" name="notes" />
       <el-tab-pane :label="admin ? '能力需求（全部）' : '我的能力需求'" name="requests" />
+      <el-tab-pane v-if="admin" label="AI 生成工具" name="toolgen" />
     </el-tabs>
 
     <template v-if="tab === 'notes'">
@@ -102,6 +114,8 @@ async function decide(r: any, action: string) {
         </router-link>
       </div>
     </template>
+
+    <ToolGen v-else-if="tab === 'toolgen'" ref="toolgen" :generating="generating" @changed="load" />
 
     <template v-else>
       <el-segmented v-model="filter" style="align-self: flex-start" :options="[{ label: '处理中', value: 'active' }, { label: '全部', value: 'all' }]" />
@@ -148,6 +162,7 @@ async function decide(r: any, action: string) {
           <div class="actions">
             <template v-if="r.status === 'open' || r.status === 'accepted'">
               <el-button type="primary" @click="decide(r, 'accept')">{{ r.status === "accepted" ? "更新工具名" : "采纳" }}</el-button>
+              <el-button v-if="r.status === 'open'" :loading="generating === r.id" @click="generateFor(r)">AI 生成工具</el-button>
               <el-button @click="decide(r, 'publish')">标记已发布</el-button>
               <el-button type="danger" plain @click="decide(r, 'reject')">不采纳</el-button>
             </template>

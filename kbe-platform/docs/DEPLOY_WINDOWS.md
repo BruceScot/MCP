@@ -67,6 +67,10 @@ exe 中**不包含 catia-mcp 的代码**（`--exclude-module catia_mcp`），只
 - 使用模拟 CATIA（`fake_catia`）或自定义 `mcp_command` 的 Bridge 不接收下发。
 - `build_package.py --source-for-testing` 打的是源码包，只用于测试和演示。
 
+**平台上用 AI 生成工具**（“能力需求与通知 → AI 生成工具”，仅管理员）：生成、检查、审核后，可以直接在平台上构建包。需要：
+- 服务器上有 catia-mcp 源码，`.env` 中设置 `KBE_CATIA_MCP_SRC=D:/KBE/src/MCP/catia-mcp`；
+- 编译包：平台所在的 Python 安装 `nuitka`，并安装 Visual Studio Build Tools；平台的 Python 版本必须和 kbe-bridge.exe 一致（否则只能下载生成的代码，按上面的步骤 1～3 在构建机上手工构建）。
+
 配置文件位于 `%APPDATA%\KBE\bridge.toml`（用 `kbe-bridge init-config` 生成），令牌在平台“执行节点”页面创建。开机自启可以放入“启动”文件夹，或者由 IT 通过计划任务配置“用户登录时运行”。
 
 **试点方式**：运行 `deploy\windows\install-bridge.ps1`。

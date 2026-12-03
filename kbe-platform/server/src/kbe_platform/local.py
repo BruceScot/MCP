@@ -58,6 +58,7 @@ max_repair_rounds = 4
 rag_query_expansion = "auto"             # 让大模型把需求转成中英文检索词（没有向量模型时自动开启）
 rerank = "none"                          # none / llm（让大模型对检索结果重排，多一次调用）
 # api_db_path = "~/KBE/data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
+# catia_mcp_src = "D:/src/MCP/catia-mcp"     # catia-mcp 源码（AI 生成 catia-mcp 工具时构建新包；默认：仓库中的 catia-mcp）
 # macro_encoding = "ansi"
 
 [rag]
@@ -125,6 +126,8 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_POLL_INTERVAL_S": "0.5",
         "KBE_REQUEUE_INTERVAL_S": "5",
     }
+    if plat.get("catia_mcp_src"):
+        env["KBE_CATIA_MCP_SRC"] = str(_expand(plat["catia_mcp_src"]))
     if llm.get("max_output_tokens"):
         env["KBE_LLM_MAX_OUTPUT_TOKENS"] = str(llm["max_output_tokens"])
     if fake_catia or cfg.get("bridge", {}).get("fake_catia"):

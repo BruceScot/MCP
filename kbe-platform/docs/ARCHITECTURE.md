@@ -67,7 +67,7 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 ```
 
 - **规格确认时与 AI 讨论**（`workflow/spec_chat.py`）：任务停在 `spec_review` 时，设计师可以在任务页和大模型讨论规格。大模型能看到需求、编辑器中当前的规格，以及检索到的规范、案例和文档，也能自己调用 `kb_search` / `kb_api` 查询知识库。讨论记录保存在任务上下文的 `spec_chat` 中，并写入追踪。点“根据对话更新规格”后，大模型输出一份完整的修订版规格（`spec_revise`，结构化输出 + Pydantic 校验）。修订版只以差异对比的形式载入编辑器，**不会直接生效**：设计师核对后点“确认规格”才会采用。
-- **设计助手（CATIA 操作台）**（`api/assistant.py`、`web/src/pages/Assistant.vue`）：在页面上和大模型对话，由大模型通过 Bridge → catia-mcp 操作设计师电脑上的 CATIA，也可以查询知识库。工具按 catia-mcp 在 `tools/list` 中给出的分组和级别（`_meta` 中的 `catia-mcp/group`、`catia-mcp/tier`）展示，页面只读清单即节点当前提供的全部工具，助手每次都拿到全部工具（不设预设、不裁剪）。**只读工具**（查询、测量、干涉检查、截图）直接执行；**修改模型的工具**不会执行，`run_agent` 停下并把这次调用作为“待确认”返回，页面展示工具和参数，设计师点“执行”后平台才运行它，并把结果以“【用户已确认执行】”交还给模型，让它复查后继续。截图（MCP 图片内容）只显示在页面上，不送进 Prompt。
+- **设计助手（CATIA 操作台）**（`api/assistant.py`、`web/src/pages/Assistant.vue`）：在页面上和大模型对话，由大模型通过 Bridge → catia-mcp 操作设计师电脑上的 CATIA，也可以查询知识库。工具按 catia-mcp 在 `tools/list` 中给出的分组和级别（`_meta` 中的 `catia-mcp/group`、`catia-mcp/tier`）展示，页面只读清单即节点当前提供的全部工具。每轮对话的 Prompt 只列核心工具和与最近对话最相关的 14 个，其余工具模型可以用 `catia_find_tools` 按中文查到后直接调用（见 [SEMANTICS.md](SEMANTICS.md) S8）。页面上的“生成 KBE 工具”把这段对话中的操作整理成需求草稿，带到“提交需求”页由设计师核对后提交。**只读工具**（查询、测量、干涉检查、截图）直接执行；**修改模型的工具**不会执行，`run_agent` 停下并把这次调用作为“待确认”返回，页面展示工具和参数，设计师点“执行”后平台才运行它，并把结果以“【用户已确认执行】”交还给模型，让它复查后继续。截图（MCP 图片内容）只显示在页面上，不送进 Prompt。
 - **状态**：`queued`、`running`、`waiting_human`、`waiting_node`（等待用户电脑上线或空闲）、`needs_human`、`failed`、`done`、`cancelled`。
 - **持久化**：任务状态和上下文（规格、方案、测试规格、最近一次失败）保存在 `tasks` 表中。服务重启后，处于 `running` 状态的任务会自动回到队列；同一阶段连续被中断 3 次（例如每次运行都让服务崩溃）则停为 `needs_human`，不再无限重试。阶段正常完成后计数清零，点“重试”也会清零。
 - **停止运行中的任务**：任务页对 `running` 任务显示“停止”。服务取消该阶段的协程并把任务置为 `cancelled`，之后可点“重试”从该阶段重新开始。注意：CATIA 中已经开始运行的宏无法从外部中断。
@@ -84,12 +84,19 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
   - 处理：任务停为 `needs_human`（`blocker.category = capability`，`blocker.requests` 为需求编号），向管理员发送平台内通知，内容包括功能描述、需求人、时间、来源任务。标题相同的未完成需求会合并，后来的需求人记入 `requesters`。
   - 管理员“采纳”时填写将提供这项能力的 catia-mcp 工具名。任何执行节点的 catia-mcp（重新）启动后，平台读取工具列表；需求的工具全部出现时自动标为“已发布”，并通知所有需求人（任务需求附任务链接，由需求人点“重试”继续）。管理员也可以手动“标记已发布”或“不采纳”（附理由）。
   - 平台和 Bridge 都不需要重启：Bridge 每次重启 catia-mcp 子进程后，平台都会重新读取工具列表。
+- **管理员用 AI 生成 catia-mcp 工具**（`toolgen.py`、`api/toolgen.py`、`prompts/toolgen.md`、组件 `ToolGen.vue`，表 `generated_tools`）：
+  - 在能力需求上点“AI 生成工具”（或直接描述）。模型从 catia-mcp 源码中学习约定：`Session` / 引用解析等内部接口的签名摘要、共享参数类型、示例模块 `measure.py`、已有工具清单。
+  - 检查分两步：静态检查（只允许 catia-mcp 内部模块和少量标准库，禁止 `open`、`eval`、`exec` 等，工具名以 `catia_` 开头、第一个参数为 `s`、必须有说明、不能与已有工具重名），然后在另一个 Python 进程中用真实的 catia-mcp 注册表导入一次（检查分组、生成参数结构）。第一次没通过时把错误交给模型改一次。
+  - 管理员审核、修改代码（保存后重新检查），点“采用”：对应的能力需求变为“已采纳”，工具名就是生成的工具名。
+  - “构建”复制 catia-mcp 源码，加入所有已采用的模块，运行 `scripts/build_package.py`（Nuitka 编译；没有编译器时只能打演示用源码包），结果登记为 catia-mcp 包，可选立即发布。节点装上新包后，`on_node_tools` 自动把能力需求标为已发布并通知需求人。
+  - 生成的代码在服务器上只做导入（模块级代码），不连接 CATIA；在真实 CATIA 中的效果要在发布前用一台执行节点试用。源码位置：`KBE_CATIA_MCP_SRC`（默认：源码检出中的 `catia-mcp`）。
 - **catia-mcp 以编译包下发，不停机更新**（`catia-mcp/scripts/build_package.py`、`nodes/packages.py`、`api/mcp_packages.py`、`bridge/packages.py`）：
   - 设计师电脑上没有 catia-mcp 源码：管理员用 Nuitka 编译出包，在“执行节点”页上传、发布。每种 Python 标记各有一个当前版本。
   - 下发过程：平台先拿到节点的 CATIA 锁（等正在运行的测试或助手调用结束），在 Bridge 上执行 `mcp_install`；Bridge 用令牌下载、校验，解压到 `%APPDATA%\KBE\mcp_packages`，设为当前版本后只重启 catia-mcp 子进程（`KBE_MCP_PACKAGE` 指向包目录）。平台等新 catia-mcp 就绪并读到工具列表才算成功；如果启动后反复退出或超时，就执行 `mcp_rollback` 回滚，并在节点页显示 catia-mcp 的报错。同一个包在同一节点失败后不会自动重试，管理员可以点“重试”或重新发布。
   - 新连接的节点会自动更新到已发布版本。使用模拟 CATIA 或自定义 `mcp_command` 的 Bridge 不接收下发。
   - 新断言类型 `tool_value`：调用节点上的只读 catia-mcp 工具，按字段路径取值并比较。新发布的只读工具无需改平台代码就能用于验证。
   - 通知表 `notifications`：`user_id` 为空表示发给所有管理员（已读状态由管理员共享）。
+- **任务中断时与 AI 讨论**（`workflow/task_chat.py`、组件 `TaskChat.vue`）：任务失败、需要人工处理、被取消、等待节点，或等待代码评审时，任务页显示讨论窗口。模型能看到停下的原因、最近一次失败、测试设计和结果、最新代码，可检索知识库。讨论后生成结论（设计师可改），“按此说明重试”时保存到 `context.user_guidance`（最多 8 条），之后每个阶段的系统 Prompt 都带上；代码评审时结论作为驳回意见交给修复。规格确认阶段另有自己的讨论（`spec_chat.py`）。
 - **领取任务**：工作线程用带条件的 UPDATE 语句领取 `queued` 任务，多个工作线程或多个进程同时运行也是安全的。
 - **为什么不用 LangGraph 这类框架**：状态只存在业务数据库这一个地方，界面能直接显示；人工审批本身就是一种状态；在 Windows 上原生运行；对中等能力的模型来说，每一步做什么都是固定的。将来如果需要更复杂的编排，可以把 `workflow/stages.py` 中的阶段函数原样迁移过去。
 

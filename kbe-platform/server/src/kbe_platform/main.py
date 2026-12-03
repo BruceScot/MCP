@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, capabilities, settings_store
-from .api import assistant, kb, mcp_packages, nodes, releases, requirements, semantics, system, tasks
+from .api import assistant, kb, mcp_packages, nodes, releases, requirements, semantics, system, tasks, toolgen
 from .api import capabilities as capabilities_api
 from .config import Settings, get_settings
 from .db import init_db
@@ -97,6 +97,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         capabilities_api.router,
         mcp_packages.router,
         semantics.router,
+        toolgen.router,
     ):
         app.include_router(r)
 

@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     # Several models by role (reasoning / general / vision / premium, embedding, rerank) with their API keys.
     # Default: models.toml in the working directory or the repository root. See models.example.toml.
     models_file: Path | None = None
+    # catia-mcp source checkout (the folder with src/ and scripts/build_package.py), for AI-generated tools.
+    # Default: <repo>/catia-mcp when the platform runs from a source checkout.
+    catia_mcp_src: Path | None = None
 
     # --- embedding / rerank -----------------------------------------------
     # none: keyword retrieval only (local mode); openai: an OpenAI-compatible /embeddings service;

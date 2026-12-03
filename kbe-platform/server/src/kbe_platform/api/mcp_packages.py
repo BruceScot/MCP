@@ -85,6 +85,14 @@ async def upload(
     digest = hashlib.sha256(data).hexdigest()
     if (await s.execute(select(McpPackage).where(McpPackage.sha256 == digest))).scalar_one_or_none():
         raise HTTPException(409, "这个包已经上传过")
+    pkg = add_package(s, svc, data, manifest, note, admin.id)
+    await s.commit()
+    return {"id": pkg.id, "version": pkg.version, "ext_suffix": pkg.ext_suffix, "tools": len(manifest.get("tools", []))}
+
+
+def add_package(s: AsyncSession, svc: Services, data: bytes, manifest: dict, note: str, user_id: int) -> McpPackage:
+    """Store a checked package (uploaded, or built from AI-generated tools); the caller commits."""
+    digest = hashlib.sha256(data).hexdigest()
     path = rollout(svc).storage() / f"catia-mcp-{digest[:12]}.zip"
     path.write_bytes(data)
     pkg = McpPackage(
@@ -95,11 +103,10 @@ async def upload(
         path=str(path),
         manifest={k: v for k, v in manifest.items() if k != "files"} | {"file_count": len(manifest["files"])},
         note=note,
-        uploaded_by=admin.id,
+        uploaded_by=user_id,
     )
     s.add(pkg)
-    await s.commit()
-    return {"id": pkg.id, "version": pkg.version, "ext_suffix": pkg.ext_suffix, "tools": len(manifest.get("tools", []))}
+    return pkg
 
 
 @router.post("/mcp-packages/{pid}/publish")

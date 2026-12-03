@@ -245,6 +245,22 @@ class Notification(TimestampMixin, Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class GeneratedTool(TimestampMixin, Base):
+    """A catia-mcp tool module written by the model for a capability request, reviewed by an administrator."""
+
+    __tablename__ = "generated_tools"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("capability_requests.id"), index=True)
+    module: Mapped[str] = mapped_column(String(80), unique=True)  # catia_mcp/tools/<module>.py
+    code: Mapped[str] = mapped_column(Text, default="")
+    tool_names: Mapped[list[str]] = mapped_column(JSON, default=list)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)  # draft | approved | retired
+    check: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # {ok, errors, warnings, tools}
+    package_id: Mapped[int | None] = mapped_column(ForeignKey("mcp_packages.id"))  # last package that holds it
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
 class McpPackage(TimestampMixin, Base):
     """A compiled catia-mcp build (catia-mcp/scripts/build_package.py) that the platform pushes to the nodes."""
 

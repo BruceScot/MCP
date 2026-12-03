@@ -90,6 +90,27 @@ TESTSPEC = {
 }
 
 
+FAKE_TOOL = '''"""Generated on the KBE platform: elements of a geometrical set."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import Field
+
+from ..core.session import Session, iter_collection, safe_get
+from ..registry import tool
+
+
+@tool("gsd", tier="read")
+def catia_count_geoset_elements(s: Session, geoset: Annotated[str, Field(description="Geometrical set name.")]) -> dict:
+    """Count and names of the elements in a geometrical set (number of points, lines, ...)."""
+    doc, part = s.part_doc()
+    hb = s.find(part, geoset)
+    names = [str(safe_get(x, "Name", "")) for x in iter_collection(hb.HybridShapes)]
+    return {"geoset": geoset, "count": len(names), "names": names}
+'''
+
 CSHARP = """using System;
 
 public static class KbeTool
@@ -264,6 +285,8 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
     if purpose == "assistant":
         return _assistant(body)
+    if purpose == "toolgen":
+        return {"content": f"```python\n{FAKE_TOOL}```\n新增 catia_count_geoset_elements：读取几何集中元素的数量和名称。"}
     if purpose == "requirement_draft":
         moved = "catia_move_component" in user
         draft = {
