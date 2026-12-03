@@ -7,6 +7,21 @@
 - [ ] 按照 `catia-mcp/docs/R34_VALIDATION.md` 完成 R34 验收（`catia_status`、`catia_diagnose`、建模、测量）。
 - [ ] `CATIA_MCP_SAFETY=macro` 时，`python -m catia_mcp --list-tools` 的输出中包含 `catia_run_macro`。
 
+## 1.1 新增的草图和曲面工具（只在模拟器上验证过）
+
+下面的接口签名是按 V5 Automation 文档写的，需要在 R34 上逐个运行一次。不通过的，记下 CATIA 返回的错误，再改 `catia-mcp/src/catia_mcp/tools/gsd.py` 或 `sketch.py`。
+
+- [ ] `catia_sketch_project`：`Factory2D.CreateProjections` / `CreateIntersections`，返回 GeometricElements；投影结果能否设为构造元素；投影面时得到的是否是边界。
+- [ ] 草图 `slot` 元素：4 个相切约束在 CATIA 中的状态是否为 OK（不过约束）。
+- [ ] `catia_gsd_point_on_curve`：`AddNewPointOnCurveFromPercent` / `FromDistance` 的第三个参数（方向）是否为 Boolean。
+- [ ] `catia_gsd_line_pt_dir`：`AddNewLinePtDir(点, 方向, 起点, 终点, 方向反转)`；起点取负值（反向长度）是否可行。
+- [ ] `catia_gsd_plane_angle`：`AddNewPlaneAngle(平面, 轴, 角度, 方向)`；`catia_gsd_plane_normal`：`AddNewPlaneNormal(曲线, 点)`。
+- [ ] `catia_gsd_circle`：`AddNewCircleCtrRad(中心, 支持面, 测地线, 半径)` 后调用 `SetLimitation(1)` 是否得到整圆。
+- [ ] `catia_gsd_project`：沿方向投影时设置 `Normal = False` 和 `Direction` 是否生效。
+- [ ] `catia_gsd_sweep`：`AddNewSweepExplicit(轮廓, 引导线)`；`catia_gsd_loft`：`AddSectionToLoft(截面, 1, Nothing)` 中 `Nothing` 用 Python 的 None 传入是否被接受。
+- [ ] `catia_gsd_split` / `catia_gsd_trim`：方向参数 1 / -1 对应保留哪一侧（在一个简单例子上确认后写进工具说明）。
+- [ ] `catia_gsd_symmetry` / `catia_gsd_translate` / `catia_gsd_rotate`：`AddNewSymmetry`、`AddNewTranslate(元素, 方向, 距离)`、`AddNewRotate(元素, 轴, 角度)` 的签名。
+
 ## 2. 宏执行（最关键）
 
 在 `CATIA_MCP_WORKDIR` 中放一个最小的宏 `t.CATScript`：

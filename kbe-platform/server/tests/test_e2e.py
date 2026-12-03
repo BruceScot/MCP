@@ -75,7 +75,24 @@ async def test_full_pipeline_with_bridge(server):
 
         t = await wait_status(c, tid, {"waiting_human"})
         assert t["stage"] == "spec_review" and t["context"]["spec"]["title"] == "批量创建坐标点"
-        assert (await c.post(f"/api/tasks/{tid}/approve", json={"comment": "ok"})).status_code == 200
+        # discuss the spec with the model (it searches the knowledge base), then turn the discussion into a revision
+        assert (await c.post(f"/api/tasks/{tid}/spec-revise", json={})).status_code == 409  # nothing discussed yet
+        r = (await c.post(f"/api/tasks/{tid}/spec-chat", json={"message": "验收标准够不够？"})).json()
+        assert "KBE_Points" in r["answer"] and r["steps"][0]["tool"] == "kb_search"
+        assert [m["role"] for m in r["history"]] == ["user", "assistant"]
+        edited = dict(t["context"]["spec"], summary="设计师在编辑器里改过的概述")
+        revised = (await c.post(f"/api/tasks/{tid}/spec-revise", json={"spec": edited})).json()["spec"]
+        assert revised["summary"] == edited["summary"]  # the revision starts from the editor content
+        assert revised["acceptance"][-1] == "几何集 KBE_Points 中的点数等于参数 Count"
+        t = (await c.get(f"/api/tasks/{tid}")).json()
+        assert t["context"]["spec"]["acceptance"] != revised["acceptance"]  # a proposal only, until confirmed
+        assert len(t["context"]["spec_chat"]) == 2
+        trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
+        assert {"spec_chat", "spec_revise"} <= {e["name"] for e in trace if e["stage"] == "spec_review"}
+        assert (await c.post(f"/api/tasks/{tid}/approve", json={"comment": "ok", "spec": revised})).status_code == 200
+        t = (await c.get(f"/api/tasks/{tid}")).json()
+        assert t["context"]["spec"]["acceptance"] == revised["acceptance"]
+        assert (await c.post(f"/api/tasks/{tid}/spec-chat", json={"message": "还有问题吗"})).status_code == 409
 
         # no node yet -> the task waits for one after passing the static checks
         t = await wait_status(c, tid, {"waiting_node"})

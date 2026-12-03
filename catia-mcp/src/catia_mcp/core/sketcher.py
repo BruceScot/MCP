@@ -13,7 +13,8 @@ Sketch element references (``SkRef``), used by constraints:
     <id>.<part>               a part of it: line .start/.end, circle .center,
                               arc .center/.start/.end, rectangle .bottom/.right/.top/.left
                               and corners .p1 (bottom-left) .p2 .p3 .p4 (counter-clockwise),
-                              polyline .seg1.. and .p1..
+                              polyline .seg1.. and .p1..,
+                              slot .side1/.side2 (lines), .arc1/.arc2, .c1/.c2 (arc centres)
     <CATIA name>              any element already in the sketch: 'Line.3', 'Point.7'
     <CATIA name>.start|.end|.center   end/centre point of such an element
 
@@ -101,13 +102,27 @@ class PolylineEl(_El):
     closed: bool = True
 
 
+class SlotEl(_El):
+    """Obround / elongated hole: two half circles joined by two tangent lines."""
+
+    type: Literal["slot"]
+    x1: float = Field(description="Centre of the first end arc (H).")
+    y1: float = Field(description="Centre of the first end arc (V).")
+    x2: float = Field(description="Centre of the second end arc (H).")
+    y2: float = Field(description="Centre of the second end arc (V).")
+    r: float = Field(gt=0, description="End radius (half the slot width).")
+    shape_constraints: bool = Field(True, description="Add the four line/arc tangencies, like CATIA's tool.")
+
+
 class PointEl(_El):
     type: Literal["point"]
     x: float
     y: float
 
 
-Element = Annotated[Union[LineEl, CircleEl, ArcEl, RectangleEl, PolylineEl, PointEl], Field(discriminator="type")]
+Element = Annotated[
+    Union[LineEl, CircleEl, ArcEl, RectangleEl, PolylineEl, SlotEl, PointEl], Field(discriminator="type")
+]
 
 CstType = Literal[
     "coincident",
@@ -196,6 +211,9 @@ def check_elements(elements: list[Any]) -> None:
     for i in ids:
         if i.upper() in ("H", "V", "O"):
             raise ValidationError_(f"Element id {i!r} is reserved for the sketch axes.")
+    for e in elements:
+        if isinstance(e, SlotEl) and math.hypot(e.x2 - e.x1, e.y2 - e.y1) < 1e-9:
+            raise ValidationError_("Slot arc centres coincide; use a circle.")
 
 
 # ---------------------------------------------------------------- drawing
@@ -206,6 +224,7 @@ class Drawn:
     ids: dict[str, dict[str, Any]] = field(default_factory=dict)
     count: int = 0
     rectangles: list[dict[str, Any]] = field(default_factory=list)
+    slots: list[dict[str, Any]] = field(default_factory=list)
 
     def names(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -265,18 +284,9 @@ class Drawer:
             self._finish(circ, c)
             parts = {"_": circ, "center": center}
         elif isinstance(el, ArcEl):
-            a0, a1 = math.radians(el.start_angle), math.radians(el.end_angle)
-            if math.isclose(a0 % (2 * math.pi), a1 % (2 * math.pi), abs_tol=1e-9):
-                raise ValidationError_("Arc start_angle == end_angle; use a circle.")
-            arc = self.f2d.CreateCircle(el.cx, el.cy, el.r, a0, a1)
-            center = self._pt(el.cx, el.cy)
-            start = self._pt(el.cx + el.r * math.cos(a0), el.cy + el.r * math.sin(a0))
-            end = self._pt(el.cx + el.r * math.cos(a1), el.cy + el.r * math.sin(a1))
-            arc.CenterPoint = center
-            arc.StartPoint = start
-            arc.EndPoint = end
-            self._finish(arc, c)
-            parts = {"_": arc, "center": center, "start": start, "end": end}
+            parts = self._arc(el.cx, el.cy, el.r, math.radians(el.start_angle), math.radians(el.end_angle), c)
+        elif isinstance(el, SlotEl):
+            parts = self._slot(el)
         elif isinstance(el, RectangleEl):
             x0 = el.x - el.width / 2 if el.centered else el.x
             y0 = el.y - el.height / 2 if el.centered else el.y
@@ -303,6 +313,34 @@ class Drawer:
             raise ValidationError_(f"Unknown element {el!r}")
         if el.id:
             self.out.ids[el.id] = parts
+
+    def _arc(self, cx: float, cy: float, r: float, a0: float, a1: float, construction: bool) -> dict[str, Any]:
+        """Counter-clockwise arc from angle a0 to a1 (radians), end points shared with touching elements."""
+        if math.isclose(a0 % (2 * math.pi), a1 % (2 * math.pi), abs_tol=1e-9):
+            raise ValidationError_("Arc start_angle == end_angle; use a circle.")
+        arc = self.f2d.CreateCircle(cx, cy, r, a0, a1)
+        center = self._pt(cx, cy)
+        start = self._pt(cx + r * math.cos(a0), cy + r * math.sin(a0))
+        end = self._pt(cx + r * math.cos(a1), cy + r * math.sin(a1))
+        arc.CenterPoint = center
+        arc.StartPoint = start
+        arc.EndPoint = end
+        self._finish(arc, construction)
+        return {"_": arc, "center": center, "start": start, "end": end}
+
+    def _slot(self, el: SlotEl) -> dict[str, Any]:
+        u = math.atan2(el.y2 - el.y1, el.x2 - el.x1)  # slot axis; side1 is on its left (+90 deg), side2 on its right
+        nx, ny = -math.sin(u) * el.r, math.cos(u) * el.r
+        c = el.construction
+        side1 = self._line(el.x1 + nx, el.y1 + ny, el.x2 + nx, el.y2 + ny, c)
+        arc2 = self._arc(el.x2, el.y2, el.r, u - math.pi / 2, u + math.pi / 2, c)  # outer half at the second end
+        side2 = self._line(el.x2 - nx, el.y2 - ny, el.x1 - nx, el.y1 - ny, c)
+        arc1 = self._arc(el.x1, el.y1, el.r, u + math.pi / 2, u + 3 * math.pi / 2, c)
+        parts = {"side1": side1["_"], "side2": side2["_"], "arc1": arc1["_"], "arc2": arc2["_"]}
+        parts |= {"c1": arc1["center"], "c2": arc2["center"]}
+        if el.shape_constraints:
+            self.out.slots.append(parts)
+        return parts
 
     def _poly(self, pts: list[tuple[float, float]], closed: bool, construction: bool) -> list[dict[str, Any]]:
         if closed and len(pts) < 3:
@@ -396,9 +434,15 @@ def add_constraints(s: Session, part: Any, sk: Any, constraints: list[Constraint
     return created
 
 
-def add_rectangle_shape_constraints(part: Any, sk: Any, drawn: Drawn) -> list[Any]:
+def add_shape_constraints(part: Any, sk: Any, drawn: Drawn) -> list[Any]:
+    """The constraints CATIA's own rectangle / elongated hole tools add."""
     coll = sk.Constraints
     out = []
+    ref = part.CreateReferenceFromObject
+    for slot in drawn.slots:
+        for line in ("side1", "side2"):
+            for arc in ("arc1", "arc2"):
+                out.append(coll.AddBiEltCst(enums.CST_TANGENT, ref(slot[line]), ref(slot[arc])))
     for rect in drawn.rectangles:
         for side, ctype in (
             ("bottom", enums.CST_HORIZONTAL),

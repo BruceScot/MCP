@@ -180,6 +180,22 @@ def _assistant(body: dict[str, Any]) -> dict[str, Any]:
     return {"content": '{"action": "call", "tool": "kb_api", "arguments": {"name": "HybridShapeFactory"}}'}
 
 
+def _spec_chat(body: dict[str, Any]) -> dict[str, Any]:
+    """Spec discussion: look something up in the knowledge base once, then suggest a concrete change."""
+    msgs = body.get("messages", [])
+    last = msgs[-1] if msgs else {"role": "user", "content": ""}
+    answer = "建议在 acceptance 中增加一条：“几何集 KBE_Points 中的点数等于参数 Count”。"
+    looked_up = last["role"] == "tool" or str(last.get("content", "")).startswith("【工具结果】")
+    if body.get("tools"):  # native function calling
+        if looked_up:
+            return {"content": answer}
+        call = {"name": "kb_search", "arguments": json.dumps({"query": "几何集 命名规范"}, ensure_ascii=False)}
+        return {"content": "", "tool_calls": [{"id": "call_1", "type": "function", "function": call}]}
+    if looked_up:
+        return {"content": json.dumps({"action": "final", "answer": answer}, ensure_ascii=False)}
+    return {"content": '{"action": "call", "tool": "kb_search", "arguments": {"query": "几何集 命名规范"}}'}
+
+
 def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
     msgs = body.get("messages", [])
     user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
@@ -187,6 +203,13 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         m = re.search(r"## 需求标题\n(.+)", user)
         spec = dict(SPEC, title=m.group(1).strip() if m else SPEC["title"])
         return {"content": json.dumps(spec, ensure_ascii=False)}
+    if purpose == "spec_revise":
+        spec = json.loads(re.search(r"## 当前规格（JSON）\n(.*?)\n## 讨论记录", user, re.S).group(1))
+        spec["acceptance"] = spec.get("acceptance", []) + ["几何集 KBE_Points 中的点数等于参数 Count"]
+        spec["open_questions"] = []
+        return {"content": json.dumps(spec, ensure_ascii=False)}
+    if purpose == "spec_chat":
+        return _spec_chat(body)
     if purpose == "plan":
         return {"content": "```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"}
     if purpose in ("generate", "repair"):

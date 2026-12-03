@@ -57,7 +57,7 @@ liblist = "".join(f'<div class="lib"><b>{E(k or "—")}</b><span>{len(v)} 个接
 
 STAGES = [
     ("spec", "需求规格", "大模型", "需求 + 检索（规范 / 案例 / 文档）→ RequirementSpec（输入、前提、功能、输出、验收、待确认问题）"),
-    ("spec_review", "规格确认", "设计师", "确认或提出修改意见；有待确认问题时必停（require_spec_approval）"),
+    ("spec_review", "规格确认", "设计师", "确认、编辑或驳回；可与 AI 讨论规格（AI 检索知识库），并生成修订版供核对；有待确认问题时必停"),
     ("plan", "实现方案", "大模型", "规格 + API（精确 + 检索）+ 案例 → Plan（步骤、每步用到的 API、风险）"),
     ("generate", "生成代码", "大模型", "方案 + API 签名 + KBE 函数库 + 编码约定 → 业务代码（KBEMain / KbeTool.Run）"),
     ("check", "检查 / 编译", "平台 / 节点", "VBA：静态检查；C# / VB.NET：预检查 + 在执行节点上编译"),
@@ -114,6 +114,7 @@ stagerag = table(["阶段", "检索内容", "查询"], [
     ["plan", "api（精确 + 检索）· case · code", "规格中的功能和输出"],
     ["generate", "api（方案中列出的成员精确查询）· case · code；函数库和编码约定直接注入", "方案步骤"],
     ["repair", "errorfix · api · case，按失败类型组织查询（static / compile / runtime / assertion / review）", code("repair_queries(failure, spec_q)")],
+    ["规格讨论", "rule · case · doc 预先检索；对话中 kb_search / kb_api 工具（模拟工具调用）", "当前规格 + 设计师的问题"],
     ["设计助手", "kb_search 工具（模拟工具调用）", "用户对话"],
 ])
 
@@ -130,7 +131,7 @@ profiles = table(["档案", "上下文", "输出", "结构化输出", "原生工
     [code("maas") + "（默认）", "32k", "4096", "prompt", "否", "3", "12", "6", "24000", "12"],
     [code("large"), "128k", "8192", "json_schema", "是", "1", "30", "12", "80000", "30"],
 ]) + '<p class="note">KBE_LLM_PROFILE 可以是内置名称，也可以是 JSON 文件路径。默认 maas 档案对应“只有 /chat/completions”的模型。</p>'
-purposes = chips(["spec", "plan", "generate", "repair", "testspec", "expand", "enrich", "rerank", "assistant"])
+purposes = chips(["spec", "spec_chat", "spec_revise", "plan", "generate", "repair", "testspec", "expand", "enrich", "rerank", "assistant"])
 
 ops = table(["操作 op", "方向", "说明"], [
     [code("mcp"), "<span class='nw'>平台 → 节点</span>", "JSON-RPC 透传给 catia-mcp（tools/list、tools/call）"],
@@ -144,13 +145,13 @@ tooltbl = table(["分组", "工具（去掉 catia_ 前缀）"], toolrows)
 
 modules = table(["目录", "职责", "关键文件"], [
     [code("server/…/api"), "HTTP 接口、用户与权限（current_user / require_admin）", "requirements, tasks, kb, releases, nodes, system, assistant, serializers, deps"],
-    [code("server/…/workflow"), "状态机、各阶段、检索上下文组装、运行验证", "engine.py, stages.py, context.py, actions.py, verify.py, schemas.py"],
+    [code("server/…/workflow"), "状态机、各阶段、检索上下文组装、运行验证", "engine.py, stages.py, context.py, actions.py, spec_chat.py, verify.py, schemas.py"],
     [code("server/…/kb"), "知识库：入库、切分、BM25、向量、稀疏、术语表、CHM、增强、后台任务", "service.py, textindex.py, chunking.py, ingest.py, chm.py, embed.py, enrich.py, glossary.py, jobs.py, typelib_export.py"],
     [code("server/…/llm"), "模型网关、档案、工具调用模拟、Fake 模型", "gateway.py, profiles.py, tools.py, fake.py"],
     [code("server/…/codecheck"), "VBA 静态检查、.NET 预检查与交付物、API 模型、语言注册表", "vba.py, checker.py, dotnet.py, apimodel.py, runtime.py, languages.py"],
     [code("server/…/nodes"), "Bridge 连接管理、MCP 客户端、外部 MCP", "hub.py, mcp_client.py, protocol.py, external.py"],
     [code("server/…/mcp_servers"), "对外 MCP：知识库检索、代码检查", "kb.py, code.py"],
-    [code("server/…/prompts"), "Prompt 模板（Markdown）", "spec, plan, generate, repair, testspec, expand, enrich, assistant, system"],
+    [code("server/…/prompts"), "Prompt 模板（Markdown）", "spec, spec_chat, spec_revise, plan, generate, repair, testspec, expand, enrich, assistant, system"],
     [code("server/…/assets"), "运行时、函数库、编码约定、术语表、API 样例", "kbe_runtime.bas, kbe_lib.bas/json, coding_rules.md, glossary.json, sample_api_v5r34.json, dotnet/*"],
     [code("server/…/local.py"), "本地版：读 toml、拉起 catia-mcp / kbe-embed、内置 Bridge", "kbe-local init / check / run"],
     [code("bridge/"), "执行节点：relay、确认弹窗、编译、模拟 CATIA", "kbe_bridge/relay.py, fake-mcp"],
@@ -173,7 +174,7 @@ tables_html = table(["表", "内容"], [[code(k), E(v)] for k, v in TABLEDOC.ite
 
 API = [
     ("需求", "/api/requirements", "POST 新建 · GET 列表 · GET /{id} · POST /{id}/tasks 重新运行"),
-    ("任务", "/api/tasks", "GET 列表 / 详情 · /{id}/trace · /{id}/trace/{eid} · /{id}/code/{v}/full · POST approve / reject / retry / cancel · POST /{id}/code 人工修改 · POST /check"),
+    ("任务", "/api/tasks", "GET 列表 / 详情 · /{id}/trace · /{id}/trace/{eid} · /{id}/code/{v}/full · POST approve / reject / retry / cancel · POST /{id}/spec-chat 讨论规格 · POST /{id}/spec-revise 生成修订版 · POST /{id}/code 人工修改 · POST /check"),
     ("知识库", "/api/kb", "search · api/{name} · stats · docs（GET / POST / PATCH / DELETE）· upload · import-api · import-chm · rag · jobs"),
     ("知识审核", "/api/kb/review", "GET 列表 · GET /count · POST /{id}（approve / reject，管理员）· GET /api/kb/feedback/flagged"),
     ("术语表", "/api/kb/glossary", "GET · PUT /terms · DELETE /terms/{zh} · POST /mine · POST /candidates/{zh}/dismiss"),

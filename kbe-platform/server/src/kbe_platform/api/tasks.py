@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +12,7 @@ from ..codecheck.languages import get_language
 from ..codecheck.runtime import assemble
 from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
 from ..services import Services
-from ..workflow import actions
+from ..workflow import actions, spec_chat
 from . import serializers as ser
 from .deps import current_user, get_session, get_svc
 
@@ -98,6 +98,39 @@ async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_sessio
         }
     title = (t.context or {}).get("spec", {}).get("title", "")
     return {"version": version, "language": lang.key, "source": assemble(cv.code, title=title, task_id=tid, version=version)}
+
+
+class SpecChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    spec: dict[str, Any] | None = None  # the spec as currently in the editor (may have unsaved edits)
+
+
+class SpecIn(BaseModel):
+    spec: dict[str, Any] | None = None
+
+
+async def _spec_call(s: AsyncSession, tid: int, fn, *args) -> Any:
+    t = await _task(s, tid)
+    req = await s.get(Requirement, t.requirement_id)
+    try:
+        return t, await fn(s, t, req, *args)
+    except (actions.ActionError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/{tid}/spec-chat")
+async def spec_chat_message(tid: int, body: SpecChatIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Discuss the spec with the model (knowledge-base tools available); the conversation is kept in the task."""
+    _, out = await _spec_call(s, tid, lambda *a: spec_chat.chat(svc, *a), body.message, body.spec)
+    await s.commit()
+    return out
+
+
+@router.post("/{tid}/spec-revise")
+async def spec_revise(tid: int, body: SpecIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """A revised spec from the discussion, for the designer to review in the editor (nothing is stored)."""
+    _, spec = await _spec_call(s, tid, lambda *a: spec_chat.revise(svc, *a), body.spec)
+    return {"spec": spec}
 
 
 class Decision(BaseModel):

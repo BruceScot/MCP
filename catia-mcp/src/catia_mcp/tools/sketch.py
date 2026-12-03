@@ -5,7 +5,7 @@ See ``core/sketcher.py`` for the element-reference grammar and the DOF estimate.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field
 
@@ -20,20 +20,21 @@ from ..core.sketcher import (
     Drawn,
     Element,
     add_constraints,
-    add_rectangle_shape_constraints,
+    add_shape_constraints,
     analyse,
     check_constraints,
     check_elements,
     remove_constraints,
 )
 from ..registry import tool
-from ._types import NewName
+from ._types import NewName, RefList
 
 Elements = Annotated[
     list[Element],
     Field(
         description="Geometry in sketch coordinates (mm, local H/V axes). Types: line, circle, arc, rectangle, "
-        "polyline (closed by default), point. Give elements an 'id' to constrain them in the same call."
+        "polyline (closed by default), slot (obround: arc centres x1,y1 / x2,y2 and radius r), point. "
+        "Give elements an 'id' to constrain them in the same call."
     ),
 ]
 Constraints = Annotated[
@@ -65,7 +66,7 @@ def _edit(
     try:
         for el in elements:
             drawer.draw(el)
-        created_csts += add_rectangle_shape_constraints(part, sk, drawer.out)
+        created_csts += add_shape_constraints(part, sk, drawer.out)
         created_csts += add_constraints(s, part, sk, constraints, drawer.out)
     except Exception:
         remove_constraints(s, sk, created_csts)
@@ -271,6 +272,67 @@ def catia_sketch_delete(
     except Exception:  # noqa: BLE001
         updated = False
     return {"ok": True, "deleted": items, "part_updated": updated, **_report(s, sk, None, 0)}
+
+
+def _delete(doc: Any, objs: list[Any]) -> None:
+    if not objs:
+        return
+    try:
+        sel = doc.Selection
+        sel.Clear()
+        for o in objs:
+            sel.Add(o)
+        sel.Delete()
+        sel.Clear()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@tool("sketch", tier="write")
+def catia_sketch_project(
+    s: Session,
+    sketch: SketchName,
+    elements: Annotated[RefList, Field(description="3D edges, curves, points or faces (their boundary).")],
+    mode: Annotated[
+        Literal["projection", "intersection"],
+        Field(description="projection: onto the sketch plane; intersection: where they cross the sketch plane."),
+    ] = "projection",
+    construction: Annotated[bool, Field(description="Mark the result as construction geometry.")] = False,
+) -> dict:
+    """Bring existing 3D geometry into a sketch (CATIA 'Project 3D Elements' / 'Intersect 3D Elements').
+
+    The result stays linked to the 3D element and follows its changes; constrain your own geometry to it by the
+    returned CATIA names (e.g. a hole centre coincident with a projected edge's end point).
+    """
+    doc, part = s.part_doc()
+    sk = s.find(part, sketch)
+    targets = refs.resolve_many(s, doc, part, elements)  # before the edition: proximity tokens use the selection
+    f2d = sk.OpenEdition()
+    created: list[Any] = []
+    try:
+        for r in targets:
+            coll = f2d.CreateProjections(r) if mode == "projection" else f2d.CreateIntersections(r)
+            for g in iter_collection(coll):
+                if construction:
+                    g.Construction = True
+                created.append(g)
+    except Exception as exc:  # noqa: BLE001
+        _delete(doc, created)
+        raise FeatureError(
+            f"{mode.capitalize()} into {sk.Name} failed: {describe_exception(exc)}. Nothing was kept.",
+            hint="An intersection needs elements that cross the sketch plane; a projection of a face uses its edges.",
+        ) from exc
+    finally:
+        sk.CloseEdition()
+    if not created:
+        raise FeatureError(f"The {mode} produced no geometry in {sk.Name}.")
+    try:
+        part.Update()
+    except Exception as exc:  # noqa: BLE001
+        _delete(doc, created)
+        msg = f"The part failed to update after the {mode}: {describe_exception(exc)}. Removed it."
+        raise FeatureError(msg) from exc
+    return {"ok": True, "created": [str(g.Name) for g in created], **_report(s, sk, None, 0)}
 
 
 def _element_info(s: Session, e: Any) -> dict[str, Any]:

@@ -91,15 +91,15 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | `CATIA_MCP_LOG_LEVEL` / `CATIA_MCP_LOG_FILE` | `INFO` / 无 | 日志输出到 stderr 和文件（stdout 留给 MCP 协议） |
 | `CATIA_MCP_OFFLINE` | `0` | 设为 `1` 时不连接 CATIA（用于测试、CI） |
 
-## 工具一览（共 69 个；默认 `write` 模式暴露 66 个）
+## 工具一览（共 84 个；默认 `write` 模式暴露 81 个）
 
 | 组 | 工具 |
 |---|---|
 | session | `catia_status` `catia_diagnose` `catia_get_tree` `catia_update` `catia_rename` `catia_delete` |
 | documents | `catia_new_part` `catia_new_product` `catia_open_document` `catia_list_documents` `catia_activate_document` `catia_save` `catia_save_as` `catia_close_document` |
-| sketch | `catia_create_sketch`（一次调用完成画图和约束）`catia_sketch_add` `catia_sketch_constrain` `catia_sketch_set_dimension` `catia_sketch_delete` `catia_sketch_info`（几何、约束、自由度） |
+| sketch | `catia_create_sketch`（一次调用完成画图和约束）`catia_sketch_add` `catia_sketch_constrain` `catia_sketch_set_dimension` `catia_sketch_delete` `catia_sketch_info`（几何、约束、自由度）`catia_sketch_project`（投影 / 相交三维元素到草图） |
 | part | `catia_pad` `catia_pocket` `catia_shaft` `catia_groove` `catia_hole` `catia_fillet` `catia_chamfer` `catia_shell` `catia_mirror` `catia_rect_pattern` `catia_circ_pattern` `catia_new_body` `catia_set_in_work` `catia_boolean` |
-| gsd | `catia_gsd_point` `catia_gsd_line` `catia_gsd_plane_offset` `catia_gsd_plane_3points` `catia_gsd_spline` `catia_gsd_extrude` `catia_gsd_revolve` `catia_gsd_offset` `catia_gsd_join` `catia_gsd_fill` `catia_new_geometrical_set` |
+| gsd | 点线面：`catia_gsd_point` `catia_gsd_point_on_curve` `catia_gsd_line` `catia_gsd_line_pt_dir` `catia_gsd_plane_offset` `catia_gsd_plane_3points` `catia_gsd_plane_angle` `catia_gsd_plane_normal`；曲线：`catia_gsd_spline` `catia_gsd_circle` `catia_gsd_project` `catia_gsd_intersection`；曲面：`catia_gsd_extrude` `catia_gsd_revolve` `catia_gsd_offset` `catia_gsd_sweep` `catia_gsd_loft` `catia_gsd_fill`；操作：`catia_gsd_join` `catia_gsd_split` `catia_gsd_trim` `catia_gsd_symmetry` `catia_gsd_translate` `catia_gsd_rotate`；`catia_new_geometrical_set` |
 | assembly | `catia_list_components` `catia_add_components` `catia_add_new_part` `catia_set_position` `catia_add_constraint` |
 | measure | `catia_measure` `catia_measure_body` `catia_measure_distance` `catia_measure_angle` `catia_list_edges` `catia_list_faces` |
 | parameters | `catia_list_parameters` `catia_set_parameter`（更新失败时自动回滚）`catia_create_parameter` `catia_create_formula` |
@@ -132,6 +132,7 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | `c`、`c.center` | 圆及其圆心；圆弧还有 `.start` / `.end` |
 | `r.bottom` / `r.right` / `r.top` / `r.left`，`r.p1`…`r.p4` | 矩形的四条边和四个角点（p1 为左下角，逆时针编号） |
 | `p.seg1…`、`p.p1…` | 折线的各段和各顶点 |
+| `s.side1` / `s.side2`，`s.arc1` / `s.arc2`，`s.c1` / `s.c2` | 长圆孔（`slot`：两端圆心 x1,y1 / x2,y2 和半径 r）的两条直边、两段端弧和两个圆心；自动加 4 个相切约束，两端半径需要自己约束 |
 | `Line.3`、`Circle.2.center` | 草图中已有元素的 CATIA 名字（见 `catia_sketch_info`） |
 
 约束类型：

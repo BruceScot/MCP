@@ -198,3 +198,55 @@ def test_unknown_reference_message(tools, s):
         )
     assert "No sketch element 'Line.999'" in str(e.value)
     assert isinstance(e.value.__cause__, ReferenceError_)
+
+
+def test_slot_is_closed_tangent_and_constrainable(tools, s, app):
+    call(tools, s, "catia_new_part")
+    slot = {"type": "slot", "id": "slot1", "x1": 0, "y1": 0, "x2": 40, "y2": 0, "r": 5}
+    r = call(
+        tools,
+        s,
+        "catia_create_sketch",
+        elements=[slot],
+        constraints=[{"type": "radius", "elements": ["slot1.arc1"], "value": 5, "name": "R"}],
+        name="Hole",
+    )
+    assert r["elements_drawn"] == 4 and r["constraints_added"] == 5  # 2 lines + 2 arcs; 4 tangencies + radius
+    assert set(r["ids"]["slot1"]["parts"]) == {"side1", "side2", "arc1", "arc2", "c1", "c2"}
+    sk = _sketch(app, "Hole")
+    parts = {g.Name: g for g in sk.GeometricElements._items}
+    names = r["ids"]["slot1"]["parts"]
+    side1, side2, arc1, arc2 = (parts[names[k]] for k in ("side1", "side2", "arc1", "arc2"))
+    assert side1.coords == (0, 5, 40, 5) and side2.coords == (40, -5, 0, -5)
+    # one closed contour: every end point is shared
+    assert side1.EndPoint is arc2.EndPoint and arc2.StartPoint is side2.StartPoint
+    assert side2.EndPoint is arc1.EndPoint and arc1.StartPoint is side1.StartPoint
+    tangents = [k for k in sk.Constraints._items if k.Type == 4]
+    assert len(tangents) == 4
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_create_sketch", elements=[dict(slot, x2=0)], name="Bad")
+
+
+def test_project_and_intersect_3d_geometry(tools, s, app):
+    from .fake_catia import Factory2D
+
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_gsd_point", x=10, y=0, z=30, name="P1", geo_set="Inputs")
+    call(tools, s, "catia_gsd_point", x=60, y=0, z=30, name="P2", geo_set="Inputs")
+    call(tools, s, "catia_gsd_line", start="P1", end="P2", name="L1", geo_set="Inputs")
+    call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="S")
+    r = call(tools, s, "catia_sketch_project", sketch="S", elements=["L1", "P2"], construction=True)
+    sk = _sketch(app, "S")
+    made = [sk.GeometricElements.Item(n) for n in r["created"]]
+    assert [g._type_name for g in made] == ["Line2D", "Point2D"] and all(g.Construction for g in made)
+    assert made[0].source.Name == "L1"
+    r = call(tools, s, "catia_sketch_project", sketch="S", elements=["L1"], mode="intersection")
+    assert sk.GeometricElements.Item(r["created"][0])._type_name == "Point2D"
+    before = sk.GeometricElements.Count
+    Factory2D.fail_3d = True
+    try:
+        with pytest.raises(FeatureError, match="Nothing was kept"):
+            call(tools, s, "catia_sketch_project", sketch="S", elements=["L1"])
+    finally:
+        Factory2D.fail_3d = False
+    assert sk.GeometricElements.Count == before and not sk.editing

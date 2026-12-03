@@ -125,6 +125,24 @@ class Factory2D:
         g.Radius = r
         return self._add(g)
 
+    fail_3d = False  # projections / intersections fail (e.g. the element does not cross the sketch plane)
+
+    def _from_3d(self, ref, point):
+        if Factory2D.fail_3d:
+            raise ComErr(E_FAIL, "Method failed", "no result")
+        out = Coll(self.sk)
+        is_point = point or getattr(ref.target, "xyz", None) is not None
+        g = Geom("Mark" if is_point else "Projection", "Point2D" if is_point else "Line2D")
+        g.source = ref.target
+        out._add(self._add(g))
+        return out
+
+    def CreateProjections(self, ref):
+        return self._from_3d(ref, False)
+
+    def CreateIntersections(self, ref):
+        return self._from_3d(ref, True)
+
 
 class Axis2D:
     def __init__(self):
@@ -310,6 +328,60 @@ class HybridShapeFactory:
 
     def AddNewExtrude(self, profile, l1, l2, d):
         return HShape("Extrude")
+
+    # the shapes keep their inputs so tests can check what was passed to CATIA
+    def AddNewDirection(self, ref):
+        return HShape("Direction", ref=ref)
+
+    def AddNewPointOnCurveFromPercent(self, curve, ratio, orientation):
+        return HShape("Point", curve=curve, ratio=ratio, orientation=orientation)
+
+    def AddNewPointOnCurveFromDistance(self, curve, dist, orientation):
+        return HShape("Point", curve=curve, dist=dist, orientation=orientation)
+
+    def AddNewLinePtDir(self, pt, d, start, end, orientation):
+        return HShape("Line", pt=pt, dir=d, start=start, end=end)
+
+    def AddNewPlaneAngle(self, plane, axis, angle, orientation):
+        return HShape("Plane", plane=plane, axis=axis, angle=angle)
+
+    def AddNewPlaneNormal(self, curve, pt):
+        return HShape("Plane", curve=curve, pt=pt)
+
+    def AddNewCircleCtrRad(self, center, support, geodesic, r):
+        c = HShape("Circle", center=center, support=support, r=r, limitation=0)
+        c.SetLimitation = lambda v: setattr(c, "limitation", v)
+        return c
+
+    def AddNewProject(self, elem, support):
+        return HShape("Project", elem=elem, support=support, Normal=True, Direction=None)
+
+    def AddNewIntersection(self, a, b):
+        return HShape("Intersect", a=a, b=b)
+
+    def AddNewSweepExplicit(self, profile, guide):
+        return HShape("Sweep", profile=profile, guide=guide)
+
+    def AddNewLoft(self):
+        loft = HShape("Loft", sections=[], guides=[])
+        loft.AddSectionToLoft = lambda r, orient, closing: loft.sections.append(r)
+        loft.AddGuide = loft.guides.append
+        return loft
+
+    def AddNewHybridSplit(self, elem, cutting, orientation):
+        return HShape("Split", elem=elem, cutting=cutting, orientation=orientation)
+
+    def AddNewHybridTrim(self, a, oa, b, ob):
+        return HShape("Trim", orient=(oa, ob))
+
+    def AddNewSymmetry(self, elem, ref):
+        return HShape("Symmetry", elem=elem, ref=ref)
+
+    def AddNewTranslate(self, elem, d, dist):
+        return HShape("Translate", elem=elem, dir=d, dist=dist)
+
+    def AddNewRotate(self, elem, axis, angle):
+        return HShape("Rotate", elem=elem, axis=axis, angle=angle)
 
 
 class ShapeFactory:

@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage } from "element-plus";
 import CodeEditor from "../components/CodeEditor.vue";
+import SpecChat from "../components/SpecChat.vue";
 import { api, editorLanguage, fmtTime, langLabel, post, STAGES, STATUS } from "../api";
 
 const TERMINAL = new Set(["done", "cancelled", "failed", "needs_human", "waiting_human"]);
@@ -16,6 +17,7 @@ const version = ref<number | null>(null);
 const diff = ref(false);
 const editCode = ref<string | null>(null);
 const specText = ref<string | null>(null);
+const specBefore = ref<string | null>(null); // set while a revision from the discussion is shown as a diff
 const rejecting = ref(false);
 const comment = ref("");
 const traceDetail = ref<any>(null);
@@ -59,6 +61,7 @@ async function act(path: string, body: any = {}) {
     rejecting.value = false;
     comment.value = "";
     specText.value = null;
+    specBefore.value = null;
     load();
   } catch (e: any) {
     ElMessage.error(e.message);
@@ -69,6 +72,16 @@ function approve() {
     try { return act("approve", { spec: JSON.parse(specText.value) }); } catch { return ElMessage.error("规格 JSON 格式错误"); }
   }
   return act("approve");
+}
+// The spec in the editor (with unsaved edits) for the discussion; throws on invalid JSON.
+const editorSpec = () => (specText.value !== null ? JSON.parse(specText.value) : ctx.value.spec);
+function onRevised(spec: any) {
+  specBefore.value = specText.value ?? json(ctx.value.spec);
+  specText.value = json(spec);
+}
+function discardRevision() {
+  specText.value = specBefore.value === json(ctx.value.spec) ? null : specBefore.value;
+  specBefore.value = null;
 }
 async function submitCode() {
   try {
@@ -128,10 +141,19 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 <h4>检索关键词（大模型生成）</h4>
                 <el-tag v-for="k in ctx.rag_terms.keywords" :key="k" size="small" style="margin: 0 4px 4px 0">{{ k }}</el-tag>
               </template>
+              <SpecChat v-if="canEditSpec || ctx.spec_chat?.length" :task-id="id" :history="ctx.spec_chat ?? []" :active="canEditSpec" :current-spec="editorSpec" @revised="onRevised" @changed="load" />
             </el-col>
             <el-col :xs="24" :lg="14">
               <h4>结构化规格 <el-tag v-if="canEditSpec" type="warning" size="small">可直接编辑后确认</el-tag></h4>
-              <CodeEditor v-if="ctx.spec" :model-value="specText ?? json(ctx.spec)" language="json" :read-only="!canEditSpec" :height="460" @update:model-value="specText = $event" />
+              <el-alert v-if="specBefore !== null" type="success" :closable="false" style="margin-bottom: 8px" title="根据对话生成的修订版（左：修订前，右：修订后）">
+                <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px">
+                  <el-button size="small" type="primary" @click="specBefore = null">采用并继续编辑</el-button>
+                  <el-button size="small" @click="discardRevision">放弃修订</el-button>
+                  <span class="muted" style="font-size: 12px; align-self: center">点“确认规格”即按修订版继续</span>
+                </div>
+              </el-alert>
+              <CodeEditor v-if="ctx.spec && specBefore !== null" :model-value="specText ?? ''" :original="specBefore" language="json" :height="460" />
+              <CodeEditor v-else-if="ctx.spec" :model-value="specText ?? json(ctx.spec)" language="json" :read-only="!canEditSpec" :height="460" @update:model-value="specText = $event" />
               <el-empty v-else description="规格生成中" />
             </el-col>
           </el-row>

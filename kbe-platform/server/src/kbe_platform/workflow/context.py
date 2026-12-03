@@ -12,6 +12,7 @@ from .. import prompts
 from ..kb.service import Hit, KnowledgeService
 from ..llm.gateway import LLMGateway
 from ..llm.profiles import ModelProfile
+from ..llm.tools import ToolDef
 from .schemas import QueryExpansion
 
 
@@ -179,3 +180,41 @@ async def expand_query(llm: LLMGateway, text: str, tracer=None) -> QueryExpansio
 
 def dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=1)
+
+
+_KINDS = ["api", "doc", "funclib", "case", "errorfix", "rule", "code"]
+
+
+def kb_tools(kb: KnowledgeService, s: AsyncSession, k: int) -> list[ToolDef]:
+    """kb_search / kb_api for chats with (native or emulated) tool calling: the assistant, the spec discussion."""
+
+    async def kb_search(args: dict[str, Any]) -> Any:
+        hits = await kb.search(s, args.get("query", ""), args.get("kinds"), k)
+        return [{"title": h.title, "text": h.text[:1500]} for h in hits]
+
+    async def kb_api(args: dict[str, Any]) -> Any:
+        name = str(args.get("name", "")).strip()
+        mems = (await kb.interface_members(s, name) if "." not in name else []) or await kb.lookup_api(s, [name])
+        return [m.signature for m in mems[:60]] or "API 库中没有找到"
+
+    return [
+        ToolDef(
+            "kb_search",
+            "检索 KBE 知识库（API 文档、函数库、设计规范、案例、修复经验）",
+            {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "检索内容"},
+                    "kinds": {"type": "array", "items": {"type": "string", "enum": _KINDS}, "description": "限定类型"},
+                },
+                "required": ["query"],
+            },
+            kb_search,
+        ),
+        ToolDef(
+            "kb_api",
+            "精确查询 CATIA API：接口名（列出全部成员）或 接口.成员 / 成员名",
+            {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+            kb_api,
+        ),
+    ]

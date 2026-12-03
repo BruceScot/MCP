@@ -196,7 +196,7 @@ footer { color: var(--faint); font-size: 12px; text-align: center; }
     </div></div>
     <div class="layer"><div class="ln">前端<small>Vue 3 · Element Plus · Monaco</small></div><div class="boxes">
       <div class="box"><b>需求工作台 / 提交需求</b><div class="sub">Requirements.vue · NewRequirement.vue</div></div>
-      <div class="box"><b>任务详情</b><div class="sub">Task.vue：11 步流程、代码版本对比、测试、追踪</div></div>
+      <div class="box"><b>任务详情</b><div class="sub">Task.vue：11 步流程、规格讨论（SpecChat）、代码版本对比、测试、追踪</div></div>
       <div class="box"><b>设计助手</b><div class="sub">Assistant.vue：对话 + 工具调用（kb、catia）</div></div>
       <div class="box"><b>知识库 / 知识审核</b><div class="sub">Knowledge.vue · Review.vue</div></div>
       <div class="box"><b>工具库 / 执行节点 / 系统</b><div class="sub">Releases.vue · Nodes.vue · System.vue</div></div>
@@ -364,7 +364,7 @@ feedback_factor  = 0.9 + 0.2 × (ok + 1)/(used + 2)        language_weight: 同�
       <div class="proc">代码输出：按语言的代码块提取；空结果重试</div></div>
     <div class="node"><h4>工具调用模拟 <span>llm/tools.py</span></h4>
       <div class="proc">把工具清单和回复协议写进 Prompt；平台解析、按 JSON Schema 校验参数、执行、回传结果</div>
-      <div class="proc">一次一个工具；纯文本回复视为最终答案；只有设计助手使用</div></div>
+      <div class="proc">一次一个工具；纯文本回复视为最终答案；设计助手和规格讨论使用</div></div>
     <div class="node"><h4>调用用途 <span>X-KBE-Purpose</span></h4>
       <div class="proc">%%PURPOSES%%</div>
       <div class="proc">Prompt 模板：<code>prompts/*.md</code>（可用 KBE_PROMPT_DIR 覆盖）；Fake 模型按用途返回固定回答，用于演示和测试</div></div>

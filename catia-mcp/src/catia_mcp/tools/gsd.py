@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
 
@@ -218,6 +218,274 @@ def catia_gsd_fill(
         return fill
 
     return _build(s, "Fill", name, geo_set, make)
+
+
+# ---------------------------------------------------------------- reference elements on existing geometry
+Direction = Annotated[
+    Union[Annotated[list[float], Field(min_length=3, max_length=3)], str],
+    Field(description="[dx,dy,dz] vector, or a line/plane token (plane = its normal)."),
+]
+
+
+@tool("gsd", tier="write")
+def catia_gsd_point_on_curve(
+    s: Session,
+    curve: Annotated[Ref, Field(description="Curve, line or edge.")],
+    value: Annotated[float, Field(description="Ratio 0..1 (mode 'ratio') or distance along the curve in mm.")],
+    mode: Literal["ratio", "distance"] = "ratio",
+    reverse: Annotated[bool, Field(description="Measure from the other end of the curve.")] = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Point on a curve at a ratio of its length or at a distance from its start."""
+    if mode == "ratio" and not 0.0 <= value <= 1.0:
+        raise ValidationError_("ratio must be between 0 and 1.")
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        ref = refs.resolve(s, d, p, curve)
+        if mode == "ratio":
+            return f.AddNewPointOnCurveFromPercent(ref, value, reverse)
+        return f.AddNewPointOnCurveFromDistance(ref, value, reverse)
+
+    return _build(s, "Point", name, geo_set, make, mode=mode, value=value)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_line_pt_dir(
+    s: Session,
+    point: Annotated[Ref, Field(description="Start point.")],
+    direction: Direction,
+    length: Annotated[float, Field(description="Length in the direction (mm).")],
+    length_back: Annotated[float, Field(description="Length against the direction (mm).")] = 0.0,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Line from a point along a direction."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        dirn = _direction(s, d, p, f, direction)
+        return f.AddNewLinePtDir(refs.resolve(s, d, p, point), dirn, -length_back, length, False)
+
+    return _build(s, "Line", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_plane_angle(
+    s: Session,
+    reference: Annotated[Ref, Field(description="Reference plane.")],
+    axis: Annotated[Ref, Field(description="Rotation axis: a line or straight edge lying in the reference plane.")],
+    angle: Angle,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Plane through an axis at an angle to a reference plane."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewPlaneAngle(refs.resolve(s, d, p, reference), refs.resolve(s, d, p, axis), angle, False)
+
+    return _build(s, "Plane", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_plane_normal(
+    s: Session,
+    curve: Annotated[Ref, Field(description="Curve the plane is normal to.")],
+    point: Annotated[Ref, Field(description="Point on the curve.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Plane normal to a curve at a point (e.g. the section plane for a sweep profile)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewPlaneNormal(refs.resolve(s, d, p, curve), refs.resolve(s, d, p, point))
+
+    return _build(s, "Plane", name, geo_set, make)
+
+
+# ---------------------------------------------------------------- curves
+@tool("gsd", tier="write")
+def catia_gsd_circle(
+    s: Session,
+    center: Annotated[Ref, Field(description="Centre point.")],
+    support: Annotated[Ref, Field(description="Support plane or surface.")],
+    radius: Annotated[float, Field(gt=0, description="Radius (mm).")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Whole circle by centre and radius on a support."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        c = f.AddNewCircleCtrRad(refs.resolve(s, d, p, center), refs.resolve(s, d, p, support), False, radius)
+        c.SetLimitation(1)  # whole circle
+        return c
+
+    return _build(s, "Circle", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_project(
+    s: Session,
+    element: Annotated[Ref, Field(description="Point or curve to project.")],
+    support: Annotated[Ref, Field(description="Plane or surface to project onto.")],
+    direction: Annotated[
+        Optional[Union[Annotated[list[float], Field(min_length=3, max_length=3)], str]],
+        Field(description="Projection direction ([dx,dy,dz] or a line/plane token); default: normal to the support."),
+    ] = None,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Projection of a point or curve onto a plane or surface (normal, or along a direction)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        pr = f.AddNewProject(refs.resolve(s, d, p, element), refs.resolve(s, d, p, support))
+        if direction is not None:
+            pr.Normal = False
+            pr.Direction = _direction(s, d, p, f, direction)
+        return pr
+
+    return _build(s, "Project", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_intersection(
+    s: Session,
+    first: Annotated[Ref, Field(description="Curve, surface or plane.")],
+    second: Annotated[Ref, Field(description="Curve, surface or plane.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Intersection of two elements (surface x surface = curve, curve x surface = point...)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewIntersection(refs.resolve(s, d, p, first), refs.resolve(s, d, p, second))
+
+    return _build(s, "Intersect", name, geo_set, make)
+
+
+# ---------------------------------------------------------------- surfaces
+@tool("gsd", tier="write")
+def catia_gsd_sweep(
+    s: Session,
+    profile: Annotated[Ref, Field(description="Profile curve or sketch (ideally in a plane normal to the guide).")],
+    guide: Annotated[Ref, Field(description="Guide curve.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Explicit sweep: a profile swept along a guide curve."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewSweepExplicit(refs.resolve(s, d, p, profile), refs.resolve(s, d, p, guide))
+
+    return _build(s, "Sweep", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_loft(
+    s: Session,
+    sections: Annotated[RefList, Field(min_length=2, description="Section curves, in order.")],
+    guides: Annotated[Optional[list[str]], Field(description="Optional guide curves.")] = None,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Multi-section surface through ordered sections (optionally along guides)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        loft = f.AddNewLoft()
+        for r in refs.resolve_many(s, d, p, sections):
+            loft.AddSectionToLoft(r, 1, None)
+        for r in refs.resolve_many(s, d, p, guides) if guides else []:
+            loft.AddGuide(r)
+        return loft
+
+    return _build(s, "Loft", name, geo_set, make, sections=len(sections))
+
+
+# ---------------------------------------------------------------- operations
+@tool("gsd", tier="write")
+def catia_gsd_split(
+    s: Session,
+    element: Annotated[Ref, Field(description="Curve or surface to split.")],
+    cutting: Annotated[Ref, Field(description="Cutting element (point, curve, plane or surface).")],
+    keep_other_side: bool = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Split a curve or surface by a cutting element, keeping one side (keep_other_side flips it)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        side = -1 if keep_other_side else 1
+        return f.AddNewHybridSplit(refs.resolve(s, d, p, element), refs.resolve(s, d, p, cutting), side)
+
+    return _build(s, "Split", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_trim(
+    s: Session,
+    first: Ref,
+    second: Ref,
+    flip_first: Annotated[bool, Field(description="Keep the other side of the first element.")] = False,
+    flip_second: Annotated[bool, Field(description="Keep the other side of the second element.")] = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Trim two intersecting curves or surfaces against each other into one element."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        a, b = refs.resolve(s, d, p, first), refs.resolve(s, d, p, second)
+        return f.AddNewHybridTrim(a, -1 if flip_first else 1, b, -1 if flip_second else 1)
+
+    return _build(s, "Trim", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_symmetry(
+    s: Session,
+    element: Ref,
+    reference: Annotated[Ref, Field(description="Mirror plane (or point / line).")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Symmetric copy of a wireframe element or surface (e.g. left/right parts about the zx plane)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewSymmetry(refs.resolve(s, d, p, element), refs.resolve(s, d, p, reference))
+
+    return _build(s, "Symmetry", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_translate(
+    s: Session,
+    element: Ref,
+    direction: Direction,
+    distance: Annotated[float, Field(description="Distance (mm).")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Translated copy of a wireframe element or surface."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewTranslate(refs.resolve(s, d, p, element), _direction(s, d, p, f, direction), distance)
+
+    return _build(s, "Translate", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_rotate(
+    s: Session,
+    element: Ref,
+    axis: Annotated[Ref, Field(description="Rotation axis: a line or straight edge.")],
+    angle: Angle,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Rotated copy of a wireframe element or surface."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewRotate(refs.resolve(s, d, p, element), refs.resolve(s, d, p, axis), angle)
+
+    return _build(s, "Rotate", name, geo_set, make)
 
 
 @tool("gsd", tier="write")
