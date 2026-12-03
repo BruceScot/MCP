@@ -219,3 +219,33 @@ def test_failed_assertions_name_the_acceptance_criteria():
     text = _failed_text(r, ["宏运行无错误", "点 P1 的 X 坐标为 10"])
     assert text == "tool_value: point.0 = 0，期望 10（验收标准 2：点 P1 的 X 坐标为 10）"
     assert _failed_text({"assertion": {"type": "macro_ok"}, "detail": "x"}, []) == "macro_ok: x"
+
+
+async def test_spec_stage_knows_what_can_be_read_back(svc):
+    async with svc.sm() as s:
+        alice, _ = await _users(s)
+        r = Requirement(title="创建点", description="在几何集中按坐标创建点", language="catscript", created_by=alice.id)
+        s.add(r)
+        await s.flush()
+        t = Task(requirement_id=r.id, owner_id=alice.id, stage="spec", status="queued", context={})
+        s.add(t)
+        await s.commit()
+        tid = t.id
+    seen = []
+    real = svc.llm.structured
+
+    async def structured(messages, model, **kw):
+        if kw["purpose"] == "spec":
+            seen.append(messages[-1]["content"])
+        return await real(messages, model, **kw)
+
+    svc.llm.structured = structured
+    await WorkflowEngine(svc).run_stage(tid)
+    assert "尚未连接过执行节点" in seen[0]  # no tool list yet: the standard read capabilities
+    await catalog.remember(svc.sm, MEASURE_TOOLS)
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.stage, t.status = "spec", "queued"
+        await s.commit()
+    await WorkflowEngine(svc).run_stage(tid)
+    assert "point xyz" in seen[-1] and "catia_pad" not in seen[-1]  # read-only tools, full text

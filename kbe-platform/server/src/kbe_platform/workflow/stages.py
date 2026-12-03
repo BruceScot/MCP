@@ -255,15 +255,27 @@ async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: 
 
 
 # =================================================================== spec / plan / generate
+# Used until a node has reported its catia-mcp tool list (what the standard read-only tools can read back).
+VERIFIABLE_DEFAULT = (
+    "（尚未连接过执行节点，以下为 catia-mcp 常用只读能力）结构树与对象名称、几何集中的元素及数量、参数名与值、"
+    "零件更新状态与错误、点坐标、长度 / 面积 / 体积 / 半径、重心、两元素间距离与角度、装配组件位置、干涉与间隙、"
+    "产品属性（零件号、材料等）、宏运行日志中输出的结果值。"
+)
+
+
 async def stage_spec(ctx: StageContext) -> Transition:
     feedback = ctx.pop("spec_feedback")
     q, _ = await ctx.query(f"{ctx.req.title}\n{ctx.req.description}")
     knowledge = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["rule", "case", "doc"], ctx.trace, language=ctx.lang.key)
+    # acceptance criteria are only useful if the test can read the quantity back: show what catia-mcp can read
+    catalog = await load_catalog(ctx.svc, ctx.node())
+    verifiable = catalog.prompt(f"{ctx.req.title}\n{ctx.req.description}", tier="read", k=6) if catalog else VERIFIABLE_DEFAULT
     user = prompts.render(
         "spec",
         title=ctx.req.title,
         description=ctx.req.description,
         knowledge=knowledge,
+        verifiable=verifiable,
         feedback=f"## 用户对上一版规格的意见\n{feedback}\n" if feedback else "",
     )
     spec = await ctx.svc.llm.structured(
@@ -537,12 +549,13 @@ async def stage_testspec(ctx: StageContext) -> Transition:
             for n in ts.missing_capabilities:
                 m = await capabilities.check_existing(ctx.svc.llm, catalog, n.title, n.description, tier="read", tracer=ctx.trace)
                 if m:
-                    covered.append(f"- “{n.title}”：可以用 {'、'.join(m.tools)}。{m.how}")
+                    covered.append({"need": n.title, "tools": m.tools, "how": m.how})
             if covered:  # the model overlooked existing tools: design again with the hint
                 ctx.update(
                     capability_rechecked=True,
                     testspec_hint="以下功能现有工具已经能做到，请用 tool_value 断言验证，"
-                    "不要列入 missing_capabilities：\n" + "\n".join(covered),
+                    "不要列入 missing_capabilities：\n"
+                    + "\n".join(f"- “{c['need']}”：可以用 {'、'.join(c['tools'])}。{c['how']}" for c in covered),
                 )
                 await ctx.trace({"kind": "info", "name": "capability_check", "ok": True, "output": covered})
                 return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")

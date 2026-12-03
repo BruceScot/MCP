@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import capabilities, prompts
 from ..llm.tools import ToolDef, run_agent, validate_args
 from ..models import User
-from ..nodes.catalog import GROUP_LABELS, ToolCatalog, group_of, tier_of
+from ..nodes.catalog import GROUP_LABELS, ToolCatalog, describe, group_of, tier_of
 from ..nodes.hub import NodeConnection
 from ..nodes.mcp_client import McpError
 from ..services import Services
@@ -74,6 +74,41 @@ REQUEST_SCHEMA = {
     },
     "required": ["title", "description"],
 }
+
+
+# Listed in every prompt; the others are found by relevance (and with catia_find_tools), so a mid-size model is not
+# handed ~90 tool descriptions at once.
+CORE_TOOLS = ("catia_status", "catia_get_tree", "catia_list_documents", "catia_screenshot")
+SHOWN_TOOLS = 14
+FIND_TOOL = "catia_find_tools"
+
+
+def _split_tools(catalog: ToolCatalog, catia: dict[str, ToolDef], query: str) -> tuple[list[ToolDef], list[ToolDef]]:
+    """(listed in the prompt, callable but not listed): core tools plus the most relevant ones for the conversation."""
+    names = [n for n in CORE_TOOLS if n in catia]
+    names += [t["name"] for t in catalog.search(query, k=SHOWN_TOOLS, exclude=set(names))]
+    shown = [catia[n] for n in names if n in catia]
+    return shown, [d for n, d in catia.items() if n not in names]
+
+
+def _find_tool(catalog: ToolCatalog) -> ToolDef:
+    async def handler(args: dict[str, Any]) -> dict[str, Any]:
+        found = catalog.search(str(args.get("query", "")), k=8)
+        if not found:
+            return {"tools": [], "message": "没有找到相关工具，可以换个说法（中文或英文）再查"}
+        return {"tools": "\n".join(describe(t) for t in found), "message": "以上工具都可以直接调用"}
+
+    schema = {
+        "type": "object",
+        "properties": {"query": {"type": "string", "description": "要做的事，例如“测量两点距离”“修改零件材料”"}},
+        "required": ["query"],
+    }
+    return ToolDef(
+        FIND_TOOL,
+        "按用途查找 CATIA 工具（上面只列出了与当前问题最相关的一部分，还有更多工具）。没有合适的工具时先用它查找。",
+        schema,
+        handler,
+    )
 
 
 def _request_tool(s: AsyncSession, user: User, svc: Services, catalog: ToolCatalog, tracer: Any) -> ToolDef:
@@ -195,9 +230,13 @@ async def chat(
         for t in conn.mcp.tools:
             infos[t["name"]] = tool_info(t)
             catia[t["name"]] = _mcp_tool(t, catia_call, confirm=infos[t["name"]]["confirm"])
-    tools: list[ToolDef] = list(catia.values()) + kb_tools(svc.kb, s, profile.rag_doc_k)
+    tools: list[ToolDef] = kb_tools(svc.kb, s, profile.rag_doc_k)
+    hidden: list[ToolDef] = []
     if catia:
-        tools.append(_request_tool(s, user, svc, ToolCatalog(list(conn.mcp.tools)), tracer))
+        catalog = ToolCatalog(list(conn.mcp.tools))
+        recent = [m.content for m in body.messages if m.role == "user"][-3:]
+        shown, hidden = _split_tools(catalog, catia, "\n".join(recent + ([body.confirmed.tool] if body.confirmed else [])))
+        tools = shown + tools + [_find_tool(catalog), _request_tool(s, user, svc, catalog, tracer)]
     for server, names in svc.external.assistant_tools():
         try:
             for t in await server.tools():
@@ -232,7 +271,7 @@ async def chat(
             }
         )
 
-    result = await run_agent(svc.llm, messages, tools, purpose="assistant", tracer=tracer)
+    result = await run_agent(svc.llm, messages, tools, purpose="assistant", tracer=tracer, hidden=hidden)
     steps += result.steps
     pending = None
     if result.pending:

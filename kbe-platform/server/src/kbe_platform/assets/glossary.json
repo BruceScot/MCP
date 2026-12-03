@@ -211,6 +211,27 @@
   "半径": [
    "radius"
   ],
+  "移动": [
+   "move",
+   "translation",
+   "translate"
+  ],
+  "平移": [
+   "translation",
+   "translate",
+   "move"
+  ],
+  "转动": [
+   "rotate",
+   "rotation"
+  ],
+  "属性": [
+   "property",
+   "properties"
+  ],
+  "材料": [
+   "material"
+  ],
   "干涉": [
    "clash",
    "interference"

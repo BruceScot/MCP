@@ -179,6 +179,9 @@ async def test_full_pipeline_with_bridge(server):
             r = (await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "读取点 P1 的坐标"}]})).json()
             assert r["capability_request"] is None and "catia_measure" in r["answer"], r
             assert (await c.get("/api/capabilities")).json()["requests"] == []
+            rev = (await c.get("/api/semantics/review", headers={"X-KBE-User": "dev"})).json()
+            assert rev["rechecked"][0]["where"] == "设计助手" and rev["rechecked"][0]["tools"] == ["catia_measure"]
+            assert (await c.get("/api/semantics/review")).status_code == 403  # administrators only
 
             # no tool can do it: the assistant pauses and files a capability request for the administrators
             r = (await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "生成装配爆炸图"}]})).json()

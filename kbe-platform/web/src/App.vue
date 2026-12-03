@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Stamp, Bell, Menu as MenuIcon } from "@element-plus/icons-vue";
+import { Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Stamp, Bell, DataAnalysis, Menu as MenuIcon } from "@element-plus/icons-vue";
 import { currentUser, setCurrentUser } from "./api";
 import { pendingReviews, refreshReviewCount, unreadNotes } from "./review";
 
@@ -21,6 +21,7 @@ const groups = [
   ] },
   { title: "管理", items: [
     { path: "/capabilities", title: "能力需求与通知", icon: Bell },
+    { path: "/semantics", title: "语义复盘", icon: DataAnalysis },
     { path: "/nodes", title: "执行节点", icon: Monitor },
     { path: "/system", title: "系统", icon: Setting },
   ] },

@@ -148,15 +148,20 @@ async def run_agent(
     tracer: Tracer | None = None,
     max_steps: int | None = None,
     native: bool | None = None,
+    hidden: list[ToolDef] | None = None,
 ) -> AgentResult:
     """Loop: model -> tool call -> result -> model ... until a final answer or max_steps.
 
     A valid call of a ``confirm`` tool is not run: the loop stops and returns it as ``pending``
     (with whatever text the model wrote alongside), so the caller can ask the user first.
-    A successful call of a ``final`` tool ends the loop with its result."""
+    A successful call of a ``final`` tool ends the loop with its result.
+    ``hidden`` tools can be called but are not listed in the prompt (the model finds them with a search tool);
+    with native function calling they are declared like the others."""
     native = llm.profile.native_tools if native is None else native
     max_steps = max_steps or llm.profile.assistant_max_steps
-    by_name = {t.name: t for t in tools}
+    if native:
+        tools = list(tools) + list(hidden or [])
+    by_name = {t.name: t for t in [*(hidden or []), *tools]}
     msgs = list(messages)
     steps: list[dict[str, Any]] = []
 
