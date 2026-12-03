@@ -12,7 +12,7 @@ from ..codecheck.languages import get_language
 from ..codecheck.runtime import assemble
 from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
 from ..services import Services
-from ..workflow import actions, spec_chat
+from ..workflow import actions, spec_chat, task_chat
 from . import serializers as ser
 from .deps import current_user, get_session, get_svc
 
@@ -178,9 +178,32 @@ async def reject(
     return await _act(s, svc, actions.reject, await _task(s, tid), user, body.comment)
 
 
+class RetryIn(BaseModel):
+    guidance: str = Field("", max_length=4000)  # the designer's instruction (e.g. the discussion's conclusion)
+
+
 @router.post("/{tid}/retry")
-async def retry(tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    return await _act(s, svc, actions.retry, await _task(s, tid))
+async def retry(tid: int, body: RetryIn | None = None, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    return await _act(s, svc, actions.retry, await _task(s, tid), body.guidance if body else "")
+
+
+class TaskChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/{tid}/chat")
+async def task_chat_message(tid: int, body: TaskChatIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Discuss why a task stopped (or the code under review) with the model; the conversation is kept in the task."""
+    _, out = await _spec_call(s, tid, lambda *a: task_chat.chat(svc, *a), body.message)
+    await s.commit()
+    return out
+
+
+@router.post("/{tid}/chat-conclude")
+async def task_chat_conclude(tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """The discussion as an instruction for the designer to edit, then send with retry (or as the review comment)."""
+    _, text = await _spec_call(s, tid, lambda *a: task_chat.conclude(svc, *a))
+    return {"text": text}
 
 
 @router.post("/{tid}/cancel")

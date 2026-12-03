@@ -5,6 +5,7 @@ import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import CodeEditor from "../components/CodeEditor.vue";
 import SpecChat from "../components/SpecChat.vue";
+import TaskChat from "../components/TaskChat.vue";
 import { api, editorLanguage, fmtTime, langLabel, post, STAGES, STATUS } from "../api";
 
 const TERMINAL = new Set(["done", "cancelled", "failed", "needs_human", "waiting_human"]);
@@ -46,6 +47,8 @@ const cv = computed(() => versions.value.find((v) => v.version === version.value
 const prev = computed(() => (cv.value ? versions.value.find((v) => v.version === cv.value.version - 1) : undefined));
 const current = computed(() => Math.max(0, STAGES.findIndex((s) => s.key === task.value?.stage)));
 const stepStatus = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "finish" : "process"));
+// stopped, or waiting for code review: the designer can discuss it with the model (spec review has SpecChat)
+const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node"].includes(task.value?.status) || (task.value?.status === "waiting_human" && task.value?.stage === "review"));
 const canEditSpec = computed(() => task.value?.stage === "spec_review" && task.value?.status === "waiting_human");
 const repairNote = computed(() => {
   if (!cv.value?.notes || cv.value.source !== "repair") return null;
@@ -133,6 +136,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
         </template>
       </el-alert>
+      <TaskChat v-if="canDiscuss" :task-id="id" :history="ctx.task_chat ?? []" :stage="task.stage" :guidance="ctx.user_guidance ?? []" @changed="load" />
       <el-descriptions :column="narrow ? 2 : 4" size="small" style="margin-top: 12px">
         <el-descriptions-item label="自动修复轮数">{{ task.repair_round }}</el-descriptions-item>
         <el-descriptions-item label="代码版本">{{ versions.length }}</el-descriptions-item>

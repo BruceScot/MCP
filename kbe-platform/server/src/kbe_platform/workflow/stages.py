@@ -34,6 +34,7 @@ from ..services import Services
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
 from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
+from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier
 
 SETUP_TOOLS = [
@@ -169,7 +170,8 @@ class StageContext:
         return cv
 
     def system(self) -> dict[str, str]:
-        return {"role": "system", "content": prompts.load("system")}
+        # the designer's instructions from discussions of earlier stops reach every later stage
+        return {"role": "system", "content": prompts.load("system") + guidance_prompt(self.task.context or {})}
 
     def lang_values(self) -> dict[str, Any]:
         return {

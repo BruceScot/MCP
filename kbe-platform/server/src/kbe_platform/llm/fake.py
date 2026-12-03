@@ -264,6 +264,10 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
     if purpose == "assistant":
         return _assistant(body)
+    if purpose == "task_chat":  # discussion of a stopped task, and its conclusion
+        if "## 讨论" in user:
+            return {"content": "- 点的名称统一用 KBE_P1、KBE_P2\n- 坐标按 mm 输出，测试时用 catia_measure 读取点坐标"}
+        return {"content": "停下的直接原因是测试断言没有通过。建议把点的名称统一为 KBE_P1，然后重试。"}
     if purpose == "enrich":
         apis = sorted(set(re.findall(r"\b(AddNew\w+|CreateDimension|AppendHybridShape|Update)\b", user)))[:4]
         topic = "创建坐标点" if "Point" in user else "KBE 资料"

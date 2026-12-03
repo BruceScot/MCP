@@ -77,9 +77,13 @@ async def reject(s: AsyncSession, task: Task, user: User, comment: str) -> None:
         raise ActionError(f"阶段 {task.stage} 不支持驳回")
 
 
-async def retry(s: AsyncSession, task: Task) -> None:
+async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
     if task.status not in ("failed", "needs_human", "cancelled", "waiting_node"):
         raise ActionError(f"任务当前状态为 {task.status}，不能重试")
+    if guidance.strip():  # conclusion of the discussion, confirmed by the designer: seen by every later stage
+        from .task_chat import add_guidance
+
+        add_guidance(task, guidance)
     if task.status == "needs_human" and task.stage == "repair":
         task.repair_round = 0
     # a retry starts a fresh attempt: forget why it stopped and the interruption counters
