@@ -17,6 +17,7 @@ const router = createRouter({
     { path: "/releases", component: () => import("./pages/Releases.vue") },
     { path: "/kb", component: () => import("./pages/Knowledge.vue") },
     { path: "/review", component: () => import("./pages/Review.vue") },
+    { path: "/capabilities", component: () => import("./pages/Capabilities.vue") },
     { path: "/nodes", component: () => import("./pages/Nodes.vue") },
     { path: "/system", component: () => import("./pages/System.vue") },
   ],

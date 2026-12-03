@@ -9,7 +9,7 @@ import { api, post } from "../api";
 
 type Step = { tool: string; args?: any; ok?: boolean; result?: string; confirmed?: boolean };
 type Pending = { tool: string; args: Record<string, any>; title?: string; group?: string; state: "waiting" | "done" | "cancelled" };
-type Msg = { role: "user" | "assistant"; content: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null };
+type Msg = { role: "user" | "assistant"; content: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null; request?: { request_id: number; title: string } | null };
 type ToolInfo = { name: string; title: string; description: string; group: string; tier: string; confirm: boolean };
 type Group = { group: string; label: string; tools: ToolInfo[] };
 
@@ -110,7 +110,14 @@ async function ask(history: Msg[], confirmed?: { tool: string; args: any }) {
     mode.value = r.mode;
     msgs.value = [
       ...msgs.value,
-      { role: "assistant", content: r.answer, steps: r.steps, images: r.images, pending: r.pending ? { ...r.pending, state: "waiting" } : null },
+      {
+        role: "assistant",
+        content: r.answer,
+        steps: r.steps,
+        images: r.images,
+        pending: r.pending ? { ...r.pending, state: "waiting" } : null,
+        request: r.capability_request,
+      },
     ];
     return true;
   } catch (e: any) {
@@ -208,6 +215,9 @@ const EXAMPLES = [
                 class="shot"
               />
             </div>
+            <router-link v-if="m.request" :to="`/capabilities?id=${m.request.request_id}`" class="request-link">
+              已提交能力需求 #{{ m.request.request_id }}：{{ m.request.title }} →
+            </router-link>
             <div v-if="m.pending" :class="['plan', m.pending.state]">
               <div class="plan-head">
                 <span class="plan-badge">{{ m.pending.state === "waiting" ? "待确认" : m.pending.state === "done" ? "已执行" : "已取消" }}</span>
@@ -330,4 +340,5 @@ const EXAMPLES = [
   .msg { max-width: 100%; }
   .msgs { max-height: none; min-height: 240px; }
 }
+.request-link { display: inline-block; margin-top: 8px; font-size: 13px; }
 </style>

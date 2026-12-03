@@ -46,7 +46,11 @@ async def current_user(
     return user
 
 
+def is_admin(user: User, svc: Services) -> bool:
+    return user.username in svc.settings.admin_users or "admin" in (user.roles or [])
+
+
 async def require_admin(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:
-    if user.username in svc.settings.admin_users or "admin" in (user.roles or []):
+    if is_admin(user, svc):
         return user
     raise HTTPException(403, "只有管理员可以修改系统设置")

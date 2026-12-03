@@ -54,6 +54,7 @@ class NodeConnection:
         self._send_lock = asyncio.Lock()
         self.mcp = McpClient(self._send_mcp)
         self._init_task: asyncio.Task | None = None
+        self.on_tools: Callable[[list[str]], Awaitable[Any]] | None = None  # after each catia-mcp (re)start
 
     async def send(self, msg: dict[str, Any]) -> None:
         async with self._send_lock:
@@ -115,6 +116,12 @@ class NodeConnection:
             log.info("node %s: %s ready (%d tools)", self.node_id, info.get("name"), len(self.mcp.tools))
         except McpError as exc:
             log.warning("node %s: MCP initialize failed: %s", self.node_id, exc)
+            return
+        if self.on_tools:
+            try:
+                await self.on_tools([t["name"] for t in self.mcp.tools])
+            except Exception:  # noqa: BLE001
+                log.exception("tools listener failed")
 
     def close(self) -> None:
         self.mcp.fail_all("node disconnected")
@@ -143,6 +150,7 @@ class NodeHub:
         self.sm = sessionmaker
         self.conns: dict[int, NodeConnection] = {}
         self.listeners: list[Callable[[int], Awaitable[None]]] = []  # called with user_id when a node is ready
+        self.tools_listeners: list[Callable[[list[str]], Awaitable[Any]]] = []  # tool names after each MCP start
 
     def for_user(self, user_id: int) -> NodeConnection | None:
         ready = [c for c in self.conns.values() if c.user_id == user_id]
@@ -196,6 +204,7 @@ class NodeHub:
         if old:  # same PC reconnected: drop the stale socket
             old.close()
         conn = NodeConnection(ws, node_id, user_id, username, str(hello.get("hostname")), hello)
+        conn.on_tools = self._tools_ready
         self.conns[node_id] = conn
         await conn.send({"type": "welcome", "node_id": node_id, "user": username, "protocol": PROTOCOL_VERSION})
         log.info("node %s connected (%s@%s)", node_id, username, conn.hostname)
@@ -217,6 +226,10 @@ class NodeHub:
                 del self.conns[node_id]
                 await self._set_offline(node_id)
             log.info("node %s disconnected", node_id)
+
+    async def _tools_ready(self, names: list[str]) -> None:
+        for cb in self.tools_listeners:
+            await cb(names)
 
     async def _notify_when_ready(self, conn: NodeConnection) -> None:
         await conn.mcp.ready.wait()

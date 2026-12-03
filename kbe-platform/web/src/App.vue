@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Stamp, Menu as MenuIcon } from "@element-plus/icons-vue";
+import { Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Stamp, Bell, Menu as MenuIcon } from "@element-plus/icons-vue";
 import { currentUser, setCurrentUser } from "./api";
-import { pendingReviews, refreshReviewCount } from "./review";
+import { pendingReviews, refreshReviewCount, unreadNotes } from "./review";
 
 const route = useRoute();
 const user = ref(currentUser());
@@ -20,6 +20,7 @@ const groups = [
     { path: "/review", title: "知识审核", icon: Stamp },
   ] },
   { title: "管理", items: [
+    { path: "/capabilities", title: "能力需求与通知", icon: Bell },
     { path: "/nodes", title: "执行节点", icon: Monitor },
     { path: "/system", title: "系统", icon: Setting },
   ] },
@@ -45,6 +46,7 @@ watch(() => route.path, refreshReviewCount);
           <router-link v-for="i in g.items" :key="i.path" :to="i.path" class="item" :class="{ active: active === i.path }">
             <el-icon><component :is="i.icon" /></el-icon><span>{{ i.title }}</span>
             <span v-if="i.path === '/review' && pendingReviews" class="badge">{{ pendingReviews }}</span>
+            <span v-if="i.path === '/capabilities' && unreadNotes" class="badge">{{ unreadNotes }}</span>
           </router-link>
         </template>
       </nav>
@@ -60,6 +62,7 @@ watch(() => route.path, refreshReviewCount);
           <router-link v-for="i in g.items" :key="i.path" :to="i.path" class="item" :class="{ active: active === i.path }" @click="drawer = false">
             <el-icon><component :is="i.icon" /></el-icon><span>{{ i.title }}</span>
             <span v-if="i.path === '/review' && pendingReviews" class="badge">{{ pendingReviews }}</span>
+            <span v-if="i.path === '/capabilities' && unreadNotes" class="badge">{{ unreadNotes }}</span>
           </router-link>
         </template>
       </nav>
@@ -69,6 +72,7 @@ watch(() => route.path, refreshReviewCount);
         <el-button :icon="MenuIcon" circle @click="drawer = true" />
         <b>KBE</b>
         <span style="flex: 1" />
+        <router-link to="/capabilities" class="bell"><el-badge :value="unreadNotes" :hidden="!unreadNotes"><el-icon><Bell /></el-icon></el-badge></router-link>
         <el-input v-model="user" size="small" style="width: 120px" placeholder="默认用户" @change="saveUser" />
       </header>
       <main class="main"><router-view :key="route.fullPath" /></main>
@@ -109,6 +113,7 @@ nav { flex: 1; overflow-y: auto; }
   background: var(--kbe-fill); color: var(--kbe-text);
 }
 .content { flex: 1; min-width: 0; }
+.bell { color: var(--kbe-text); font-size: 18px; display: flex; padding: 4px; }
 .topbar {
   position: sticky; top: 0; z-index: 10; height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 16px;
   background: var(--kbe-bar); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px);

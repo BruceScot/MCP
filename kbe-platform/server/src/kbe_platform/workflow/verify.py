@@ -94,6 +94,27 @@ def tree_objects(tree: dict[str, Any]) -> list[tuple[str, str]]:
     return out
 
 
+def dig(value: Any, path: str | None) -> Any:
+    """``a.b.0.c`` inside a tool result (dicts by key, lists by index); None when the path does not exist."""
+    for part in [x for x in (path or "").split(".") if x]:
+        if isinstance(value, dict):
+            value = value.get(part)
+        elif isinstance(value, list) and part.lstrip("-").isdigit() and -len(value) <= int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return None
+    return value
+
+
+def read_only(tool: dict[str, Any]) -> bool:
+    tier = (tool.get("_meta") or {}).get("catia-mcp/tier")
+    return tier == "read" if tier else bool((tool.get("annotations") or {}).get("readOnlyHint"))
+
+
+class MissingTool(Exception):
+    pass
+
+
 class Verifier:
     def __init__(self, mcp: McpClient, macro: dict[str, Any], log: MacroLog):
         self.mcp = mcp
@@ -112,7 +133,10 @@ class Verifier:
             ok, detail = await self._check(a)
         except McpError as exc:
             ok, detail, error = False, f"工具调用失败：{exc}", True
-        if detail.startswith("未知断言类型"):
+        except MissingTool as exc:
+            out = {"assertion": a.model_dump(exclude_none=True), "ok": False, "error": True, "missing_tool": str(exc)}
+            return out | {"detail": f"执行节点的 catia-mcp 没有工具 {exc}"}
+        if detail.startswith("未知断言类型") or detail.startswith("tool_value 只能"):
             error = True
         out = {"assertion": a.model_dump(exclude_none=True), "ok": ok, "detail": detail}
         return out | {"error": True} if error else out
@@ -172,4 +196,18 @@ class Verifier:
             lo = a.min if a.min is not None else float("-inf")
             hi = a.max if a.max is not None else float("inf")
             return lo <= v <= hi, f"体积 {v} mm³（要求 {a.min}~{a.max}）"
+        if t == "tool_value":
+            spec = next((x for x in self.mcp.tools if x.get("name") == a.tool), None)
+            if spec is None:
+                raise MissingTool(a.tool or "(未填写工具名)")
+            if not read_only(spec):
+                return False, f"tool_value 只能使用只读工具，{a.tool} 会修改模型"
+            value = dig(await self.mcp.call_tool(a.tool or "", a.args or {}), a.path)
+            label = f"{a.tool}{'.' + a.path if a.path else ''} = {value}"
+            if a.min is not None or a.max is not None:
+                v = _num(value)
+                lo = a.min if a.min is not None else float("-inf")
+                hi = a.max if a.max is not None else float("inf")
+                return v is not None and lo <= v <= hi, f"{label}（要求 {a.min}~{a.max}）"
+            return values_match(value, a.expected, a.tolerance), f"{label}，期望 {a.expected}"
         return False, f"未知断言类型 {t}"

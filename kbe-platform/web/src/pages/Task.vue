@@ -128,7 +128,11 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
         </el-steps>
       </div>
-      <el-alert v-if="task.message" :title="task.message" :type="['failed', 'needs_human'].includes(task.status) ? 'error' : 'info'" show-icon :closable="false" style="margin-top: 12px" />
+      <el-alert v-if="task.message" :title="task.message" :type="['failed', 'needs_human'].includes(task.status) ? 'error' : 'info'" show-icon :closable="false" style="margin-top: 12px">
+        <template v-if="ctx.blocker?.requests?.length">
+          查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
+        </template>
+      </el-alert>
       <el-descriptions :column="narrow ? 2 : 4" size="small" style="margin-top: 12px">
         <el-descriptions-item label="自动修复轮数">{{ task.repair_round }}</el-descriptions-item>
         <el-descriptions-item label="代码版本">{{ versions.length }}</el-descriptions-item>

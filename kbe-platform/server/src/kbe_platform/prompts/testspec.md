@@ -13,6 +13,9 @@
 ## 准备测试模型时可用的 catia-mcp 工具
 {tools}
 
+## 验证时可用的只读 catia-mcp 工具（tool_value 断言）
+{verify_tools}
+
 {feedback}
 
 要求：
@@ -27,3 +30,5 @@
    - result_value：name = KBE_Result 的键，expected = 期望值
    - volume_between：min / max（mm³），可选 body
    - log_contains：text
+   - tool_value：调用上面的只读工具，tool = 工具名，args = 参数，path = 结果中的字段（点分隔，如 volume_mm3、conflicts.0.value_mm），再用 expected（+ tolerance）或 min / max 判断
+4. missing_capabilities：如果某条验收标准用上面的断言类型和只读工具都无法验证（例如需要的测量或检查没有对应工具），不要勉强编写、也不要省略，在这里写明需要的新功能（title：一句话；description：验证哪条标准、需要的输入和输出、现有工具为什么做不到）。能验证时保持为空列表。

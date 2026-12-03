@@ -163,6 +163,27 @@ async def test_full_pipeline_with_bridge(server):
             )
             assert bad.status_code == 409  # unknown tools cannot be confirmed
 
+            # no tool can do it: the assistant pauses and files a capability request for the administrators
+            r = (await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "生成装配爆炸图"}]})).json()
+            req = r["capability_request"]
+            assert req and f"#{req['request_id']}" in r["answer"] and r["pending"] is None
+            mine = (await c.get("/api/capabilities")).json()
+            assert not mine["admin"] and mine["requests"][0]["requested_by"] == "alice"
+            admin = {"X-KBE-User": "dev"}
+            note = (await c.get("/api/notifications", headers=admin)).json()
+            assert note["unread"] >= 1 and "生成装配爆炸图" in note["items"][0]["title"] and "alice" in note["items"][0]["body"]
+            rid = req["request_id"]
+            accept = {"action": "accept", "tool_names": ["catia_status"]}
+            assert (await c.post(f"/api/capabilities/{rid}", json=accept)).status_code == 403  # alice is not an admin
+            # the tool is already on the connected node (published without downtime): published at once, alice notified
+            r = await c.post(f"/api/capabilities/{rid}", json=accept, headers=admin)
+            assert r.json()["status"] == "published"
+            note = (await c.get("/api/notifications")).json()
+            assert note["unread"] == 1 and note["items"][0]["kind"] == "capability_published"
+            assert note["items"][0]["link"] == "/assistant"
+            assert (await c.post("/api/notifications/read", json={})).status_code == 200
+            assert (await c.get("/api/notifications")).json()["unread"] == 0
+
             assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 200
             t = await wait_status(c, tid, {"done"})
             rel = (await c.get("/api/releases")).json()[0]

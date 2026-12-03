@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import prompts
+from .. import capabilities, prompts
 from ..llm.tools import ToolDef, run_agent, validate_args
 from ..models import User
 from ..nodes.hub import NodeConnection
@@ -80,6 +80,40 @@ def _mcp_tool(t: dict[str, Any], call, confirm: bool = False) -> ToolDef:
 
     schema = t.get("inputSchema") or {"type": "object", "properties": {}}
     return ToolDef(t["name"], t.get("description") or "", schema, handler, confirm=confirm)
+
+
+REQUEST_TOOL = "request_catia_capability"
+REQUEST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string", "description": "需要的 CATIA 功能，一句话"},
+        "description": {"type": "string", "description": "用户想做什么、需要的输入和输出、现有工具为什么做不到"},
+    },
+    "required": ["title", "description"],
+}
+
+
+def _request_tool(s: AsyncSession, user: User) -> ToolDef:
+    async def handler(args: dict[str, Any]) -> dict[str, Any]:
+        req = await capabilities.file_request(
+            s, title=args["title"], description=args["description"], source="assistant", user_id=user.id
+        )
+        await s.commit()
+        return {
+            "request_id": req.id,
+            "title": req.title,
+            "message": f"现有的 CATIA 工具无法完成这一步，已暂停并向管理员提交能力需求 #{req.id}：{req.title}。"
+            "管理员发布新功能后会在平台内通知你，届时可以回到这里重新提问。",
+        }
+
+    return ToolDef(
+        REQUEST_TOOL,
+        "现有 CATIA 工具都无法完成用户的要求时调用：暂停当前操作，向管理员提交新增 catia-mcp 功能的需求。"
+        "只在确实没有合适工具（包括组合使用）时调用。",
+        REQUEST_SCHEMA,
+        handler,
+        final=True,
+    )
 
 
 def _ready(conn: NodeConnection | None) -> bool:
@@ -153,6 +187,8 @@ async def chat(
             infos[t["name"]] = tool_info(t)
             catia[t["name"]] = _mcp_tool(t, catia_call, confirm=infos[t["name"]]["confirm"])
     tools: list[ToolDef] = list(catia.values()) + kb_tools(svc.kb, s, profile.rag_doc_k)
+    if catia:
+        tools.append(_request_tool(s, user))
     for server, names in svc.external.assistant_tools():
         try:
             for t in await server.tools():
@@ -199,5 +235,6 @@ async def chat(
         "steps": steps,
         "pending": pending,
         "images": images,
+        "capability_request": result.final if result.final and "request_id" in result.final else None,
         "mode": "native" if profile.native_tools else "emulated",
     }

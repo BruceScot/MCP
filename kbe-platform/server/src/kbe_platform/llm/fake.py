@@ -158,10 +158,15 @@ def _assistant(body: dict[str, Any]) -> dict[str, Any]:
     msgs = body.get("messages", [])
     last_text = str(msgs[-1].get("content") or "") if msgs else ""
     move = {"instance": "Part1.1", "translation": [10, 0, 0]}  # "移动": a model change that needs confirmation
+    # "爆炸图": no catia-mcp tool does that -> ask the administrators for it
+    need = {"title": "生成装配爆炸图", "description": "用户要求生成当前装配的爆炸图，现有工具没有爆炸视图功能。"}
     if body.get("tools"):  # native function calling
         tool_names = {t["function"]["name"] for t in body["tools"]}
         if last_text.startswith("【用户已确认执行】"):
             return {"content": "已按计划执行。"}
+        if "爆炸图" in last_text and "request_catia_capability" in tool_names:
+            call = {"name": "request_catia_capability", "arguments": json.dumps(need, ensure_ascii=False)}
+            return {"content": "", "tool_calls": [{"id": "c0", "type": "function", "function": call}]}
         if "移动" in last_text and "catia_move_component" in tool_names:
             call = {"name": "catia_move_component", "arguments": json.dumps(move)}
             return {"content": "把 Part1.1 沿 X 移动 10 mm。", "tool_calls": [{"id": "c1", "type": "function", "function": call}]}
@@ -178,6 +183,9 @@ def _assistant(body: dict[str, Any]) -> dict[str, Any]:
     last = last_text
     if last.startswith("【用户已确认执行】") and "- catia_screenshot：" in system:
         return {"content": '{"action": "call", "tool": "catia_screenshot", "arguments": {}}'}
+    if "爆炸图" in last and "- request_catia_capability：" in system:
+        call = {"action": "call", "tool": "request_catia_capability", "arguments": need}
+        return {"content": json.dumps(call, ensure_ascii=False)}
     if "移动" in last and "- catia_move_component：" in system:
         call = {"action": "call", "tool": "catia_move_component", "arguments": move, "reason": "把 Part1.1 沿 X 移动 10 mm"}
         return {"content": json.dumps(call, ensure_ascii=False)}

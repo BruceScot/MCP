@@ -40,6 +40,7 @@ class ToolDef:
     parameters: dict[str, Any]
     handler: Handler
     confirm: bool = False  # changes the model: stop and ask the user before running it
+    final: bool = False  # ends the loop once run; its result's "message" is the answer
 
     def openai(self) -> dict[str, Any]:
         return {
@@ -69,6 +70,7 @@ class AgentResult:
     steps: list[dict[str, Any]] = field(default_factory=list)
     stopped: bool = False  # hit max_steps
     pending: dict[str, Any] | None = None  # {"tool", "args"}: a confirm-tool call waiting for the user
+    final: dict[str, Any] | None = None  # result of a ``final`` tool that ended the loop
 
 
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
@@ -116,6 +118,12 @@ def _check_call(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> s
     return "参数不合法：" + "；".join(problems) if problems else None
 
 
+def _final(tools: dict[str, ToolDef], name: str, ok: bool, result: Any, steps: list[dict[str, Any]]) -> AgentResult | None:
+    if not (ok and name in tools and tools[name].final and isinstance(result, dict)):
+        return None
+    return AgentResult(str(result.get("message", "")), steps, final=result)
+
+
 def _needs_confirm(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> bool:
     return name in tools and tools[name].confirm and _check_call(tools, name, args) is None
 
@@ -144,7 +152,8 @@ async def run_agent(
     """Loop: model -> tool call -> result -> model ... until a final answer or max_steps.
 
     A valid call of a ``confirm`` tool is not run: the loop stops and returns it as ``pending``
-    (with whatever text the model wrote alongside), so the caller can ask the user first."""
+    (with whatever text the model wrote alongside), so the caller can ask the user first.
+    A successful call of a ``final`` tool ends the loop with its result."""
     native = llm.profile.native_tools if native is None else native
     max_steps = max_steps or llm.profile.assistant_max_steps
     by_name = {t.name: t for t in tools}
@@ -176,6 +185,9 @@ async def run_agent(
                     return AgentResult(msg.get("content") or "", steps, pending=pending)
                 ok, result = await _run_tool(by_name, fn.get("name", ""), args)
                 text = await record(fn.get("name", ""), args, ok, result)
+                done = _final(by_name, fn.get("name", ""), ok, result, steps)
+                if done:
+                    return done
                 msgs.append({"role": "tool", "tool_call_id": call.get("id", fn.get("name", "")), "content": text})
         return AgentResult("（已达到工具调用次数上限）", steps, stopped=True)
 
@@ -217,5 +229,8 @@ async def run_agent(
             return AgentResult(str(data.get("reason", "")), steps, pending={"tool": name, "args": args})
         ok, result = await _run_tool(by_name, name, args)
         text = await record(name, args, ok, result)
+        done = _final(by_name, name, ok, result, steps)
+        if done:
+            return done
         msgs.append({"role": "user", "content": f"【工具结果】{name}（{'成功' if ok else '失败'}）：\n{text}"})
     return AgentResult("（已达到工具调用次数上限）", steps, stopped=True)

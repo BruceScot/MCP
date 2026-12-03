@@ -54,6 +54,7 @@ AssertionType = Literal[
     "volume_between",
     "log_contains",
     "result_value",
+    "tool_value",
 ]
 
 
@@ -70,11 +71,19 @@ class Assertion(BaseModel):
     tolerance: float | None = Field(None, description="数值比较容差")
     text: str | None = Field(None, description="log_contains：日志应包含的文字")
     body: str | None = Field(None, description="volume_between：实体名，默认工作实体")
+    tool: str | None = Field(None, description="tool_value：只读 catia-mcp 工具名")
+    args: dict[str, Any] | None = Field(None, description="tool_value：工具参数")
+    path: str | None = Field(None, description="tool_value：结果中的字段路径，用点分隔，如 conflicts.0.value_mm")
 
 
 class SetupStep(BaseModel):
     tool: str = Field(description="catia-mcp 工具名，如 catia_new_part、catia_create_sketch、catia_pad")
     args: dict[str, Any] = Field(default_factory=dict)
+
+
+class CapabilityNeed(BaseModel):
+    title: str = Field(description="需要的 CATIA 功能，一句话，如“测量两个零件之间的最小距离”")
+    description: str = Field(description="用于验证哪条验收标准、需要的输入和输出，以及现有工具为什么做不到")
 
 
 class TestSpec(BaseModel):
@@ -87,6 +96,9 @@ class TestSpec(BaseModel):
     )
     inputs: dict[str, str] = Field(default_factory=dict, description="传给工具的输入参数 名称->值")
     assertions: list[Assertion] = Field(min_length=1)
+    missing_capabilities: list[CapabilityNeed] = Field(
+        default_factory=list, description="现有断言和 catia-mcp 工具无法验证的验收标准所需要的新功能；没有则为空"
+    )
 
 
 class QueryExpansion(BaseModel):

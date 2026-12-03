@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import prompts
+from .. import capabilities, prompts
 from ..codecheck import check_code, dotnet
 from ..codecheck.checker import CheckResult
 from ..codecheck.languages import Language, get_language
@@ -33,7 +33,7 @@ from ..services import Services
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
 from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
-from .verify import MacroLog, Verifier
+from .verify import MacroLog, Verifier, read_only
 
 SETUP_TOOLS = [
     "catia_new_part",
@@ -207,6 +207,33 @@ async def stop_with(ctx: StageContext, stage: str, blocker: Blocker, status: str
     ctx.update(blocker=blocker.to_dict() | {"stage": stage})
     await ctx.trace({"kind": "info", "name": "blocked", "ok": False, "output": blocker.to_dict()})
     return Transition(stage, status, blocker.message())
+
+
+async def stop_for_capability(
+    ctx: StageContext, stage: str, needs: list[tuple[str, str]], reason: str, details: dict[str, Any] | None = None
+) -> Transition:
+    """catia-mcp lacks something the task needs: file request(s) to the administrators and stop until published."""
+    ids = []
+    for title, description in needs:
+        req = await capabilities.file_request(
+            ctx.s,
+            title=title,
+            description=description,
+            source="workflow",
+            user_id=ctx.task.owner_id,
+            task_id=ctx.task.id,
+            details={"stage": stage, "requirement": ctx.req.title, "reason": reason, **(details or {})},
+        )
+        ids.append(req.id)
+    refs = "、".join(f"#{i}" for i in ids)
+    blocker = Blocker(
+        "capability",
+        reason,
+        f"已向管理员提交 CATIA 能力需求 {refs}；管理员发布新功能后会在平台内通知你，届时在任务页点“重试”继续",
+    )
+    tr = await stop_with(ctx, stage, blocker)
+    ctx.update(blocker=ctx.get("blocker") | {"requests": ids})
+    return tr
 
 
 async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: bool = False) -> Transition:
@@ -469,6 +496,18 @@ async def _tool_help(ctx: StageContext) -> str:
     return "\n".join(rows)
 
 
+def _verify_tool_help(ctx: StageContext) -> str:
+    """Read-only catia-mcp tools of the node, for tool_value assertions (one line each, kept short)."""
+    conn = ctx.node()
+    tools = [t for t in (conn.mcp.tools if conn and conn.mcp.ready.is_set() else []) if read_only(t)]
+    rows = []
+    for t in tools:
+        props = ", ".join((t.get("inputSchema") or {}).get("properties", {}))
+        first = (t.get("description") or "").strip().splitlines()[0][:60] if t.get("description") else ""
+        rows.append(f"- {t['name']}({props})：{first}")
+    return "\n".join(rows) or "（执行节点未连接，暂无法列出）"
+
+
 async def stage_testspec(ctx: StageContext) -> Transition:
     cv = await ctx.latest_code()
     feedback = ctx.pop("testspec_feedback")
@@ -477,12 +516,17 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         spec=dumps(ctx.spec),
         code=cv.code if cv else "",
         tools=await _tool_help(ctx),
+        verify_tools=_verify_tool_help(ctx),
         feedback=f"## 上一次测试准备失败\n{feedback}\n请修正 setup。" if feedback else "",
         **ctx.lang_values(),
     )
     ts = await ctx.svc.llm.structured(
         [ctx.system(), {"role": "user", "content": user}], TestSpec, purpose="testspec", tracer=ctx.trace
     )
+    if ts.missing_capabilities:
+        needs = [(n.title, n.description) for n in ts.missing_capabilities]
+        reason = "部分验收标准无法用现有的 catia-mcp 功能自动验证：" + "；".join(t for t, _ in needs)
+        return await stop_for_capability(ctx, "testspec", needs, reason)
     ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS]
     if ctx.spec.get("target_document", "part") in ("part", "any") and (not ts.setup or ts.setup[0].tool != "catia_new_part"):
         ts.setup.insert(0, SetupStep(tool="catia_new_part"))
@@ -510,15 +554,19 @@ async def stage_execute(ctx: StageContext) -> Transition:
     needed += ["catia_run_program" if ctx.lang.is_dotnet else "catia_run_macro", "catia_status"]
     missing = sorted({n for n in needed if n not in available})
     if missing:
-        return await stop_with(
+        names = "、".join(missing)
+        return await stop_for_capability(
             ctx,
             "execute",
-            Blocker(
-                "capability",
-                f"执行节点的 catia-mcp 没有测试需要的工具：{'、'.join(missing)}",
-                "请升级设计师电脑上的 catia-mcp，或检查 CATIA_MCP_TOOLSETS / CATIA_MCP_SAFETY（运行宏需要 macro 级别），"
-                "重启 Bridge 后点“重试”",
-            ),
+            [
+                (
+                    f"执行节点缺少 catia-mcp 工具：{names}",
+                    f"节点 {conn.hostname} 的 catia-mcp 没有 {names}，CATIA 验证需要它们。"
+                    "可能是 catia-mcp 版本较旧，或 CATIA_MCP_TOOLSETS / CATIA_MCP_SAFETY 限制了工具（运行宏需要 macro 级别）。",
+                )
+            ],
+            f"执行节点的 catia-mcp 没有测试需要的工具：{names}",
+            {"missing_tools": missing, "node": conn.hostname},
         )
     title = ctx.spec.get("title") or ctx.req.title
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
@@ -658,6 +706,16 @@ async def stage_execute(ctx: StageContext) -> Transition:
             return Transition("review", "waiting_human", "自动测试通过，请评审代码")
         return Transition("publish", "queued")
     blocker = run_blocker(macro, log.started, results)
+    absent = sorted({r["missing_tool"] for r in results if r.get("missing_tool")})
+    if blocker and blocker.category == "verification" and absent:
+        names = "、".join(absent)
+        return await stop_for_capability(
+            ctx,
+            "testspec",
+            [(f"验证需要 catia-mcp 工具：{names}", f"测试规格用 tool_value 断言调用了 {names}，但执行节点上没有。")],
+            f"代码运行完成，但验证需要的 catia-mcp 工具 {names} 在执行节点上不存在",
+            {"missing_tools": absent},
+        )
     if blocker:
         return await stop_with(ctx, "testspec" if blocker.category == "verification" else "execute", blocker)
     failed = [r for r in results if not r["ok"]]

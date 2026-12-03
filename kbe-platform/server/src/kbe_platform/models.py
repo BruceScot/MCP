@@ -211,3 +211,35 @@ class SystemMeta(Base):
     __tablename__ = "system_meta"
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
     value: Mapped[Any] = mapped_column(JSON, nullable=True)
+
+
+class CapabilityRequest(TimestampMixin, Base):
+    """A catia-mcp capability the platform needed but did not have (filed by a stopped task or the assistant)."""
+
+    __tablename__ = "capability_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(300))
+    description: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(20))  # workflow | assistant
+    status: Mapped[str] = mapped_column(String(20), default="open", index=True)  # open | accepted | published | rejected
+    requested_by: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"), index=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # stage, reason, missing tools, ...
+    requesters: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # later {user_id, task_id, at}
+    tool_names: Mapped[list[str]] = mapped_column(JSON, default=list)  # the catia-mcp tools that provide it
+    admin_note: Mapped[str] = mapped_column(Text, default="")
+    resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Notification(TimestampMixin, Base):
+    """In-platform message. ``user_id`` None = for every administrator."""
+
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(40))  # capability_request | capability_published | capability_rejected
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text, default="")
+    link: Mapped[str] = mapped_column(String(300), default="")
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
