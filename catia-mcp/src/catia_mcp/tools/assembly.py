@@ -218,6 +218,16 @@ def catia_move_component(
     return {"ok": True, "instance": instance, "before": pos, "after": _position(s, comp)}
 
 
+def _load_shapes(product: Any) -> None:
+    """Activate every component's shape representation; measurement and clash results are empty until then."""
+    for comp in iter_collection(product.Products):
+        try:
+            comp.ActivateDefaultShape()
+        except Exception:  # noqa: BLE001 - component without a shape representation
+            pass
+    product.Update()
+
+
 def _component_ref(product: Any, instance: str, element: str | None) -> Any:
     _instance(product, instance)
     return _ref(product, instance, element)
@@ -240,6 +250,7 @@ def catia_measure_components(
     Distance 0 means touching or interfering: use catia_check_interference to tell which.
     """
     doc, product = s.product_doc()
+    _load_shapes(product)
     r1 = _component_ref(product, instance1, element1)
     r2 = _component_ref(product, instance2, element2)
     m = s.spa(doc).GetMeasurable(r1)
@@ -261,16 +272,16 @@ def catia_measure_component(
     """Assembly: volume, wet area, mass and centre of gravity of one component (product frame)."""
     _, product = s.product_doc()
     comp = _instance(product, instance)
+    try:
+        comp.ActivateDefaultShape()  # Analyze reads zero until the shape representation is loaded
+    except Exception:  # noqa: BLE001 - component without a shape representation
+        pass
     an = comp.Analyze
     out: dict[str, Any] = {"instance": instance, "position": _position(s, comp)}
-    for key, attr, scale in (
-        ("volume_mm3", "Volume", s.cfg.volume_scale),
-        ("area_mm2", "WetArea", s.cfg.area_scale),
-        ("mass_kg", "Mass", 1.0),
-    ):
+    for key, attr in (("volume_mm3", "Volume"), ("area_mm2", "WetArea"), ("mass_kg", "Mass")):
         v = safe_get(an, attr)
         if v is not None:
-            out[key] = round(float(v) * scale, 6)
+            out[key] = round(float(v), 6)
     try:
         out["center_of_gravity"] = [round(v, 4) for v in s.vbs_array(an, "GetGravityCenter", 3)]
     except Exception:  # noqa: BLE001
@@ -290,59 +301,82 @@ def catia_check_interference(
         float, Field(ge=0, description="Also report pairs closer than this (mm). 0 = clashes and contacts only.")
     ] = 0.0,
     max_conflicts: Annotated[int, Field(ge=1, le=1000)] = 200,
+    keep: Annotated[
+        bool,
+        Field(description="Keep the clash object and its groups in the product (e.g. to inspect them in DMU) instead of deleting them."),
+    ] = False,
 ) -> dict:
     """Assembly clash analysis (DMU Space Analysis): clashes, contacts and clearance violations between components.
 
-    The temporary clash object is removed afterwards. Needs a DMU Space Analysis licence.
+    Each interfering pair is reported once. By default the temporary clash object and its groups are removed
+    afterwards; keep=True leaves them in the product and returns their names.
+    Needs a DMU Space Analysis licence.
     """
     if bool(group1) != bool(group2):
         raise ValidationError_("Give both group1 and group2, or neither (all components).")
     _, product = s.product_doc()
+    _load_shapes(product)
     clashes = product.GetTechnologicalObject("Clashes")
-    groups = product.GetTechnologicalObject("Groups") if group1 else None
+    groups = product.GetTechnologicalObject("Groups")
     made: list[Any] = []
     clash = clashes.Add()
     try:
-        if group1 and group2 and groups is not None:
-            for slot, names in (("Group1", group1), ("Group2", group2)):
-                g = groups.Add()
-                made.append(g)
+        g1, g2 = groups.Add(), groups.Add()
+        made.extend([g1, g2])
+        if group1 and group2:
+            for g, names in ((g1, group1), (g2, group2)):
                 for n in names:
                     g.AddExplicit(_instance(product, n))
-                setattr(clash, slot, g)
-            clash.ComputationType = enums.CLASH_BETWEEN_TWO
         else:
-            clash.ComputationType = enums.CLASH_BETWEEN_ALL
+            for comp in iter_collection(product.Products):
+                g1.AddExplicit(comp)
+                g2.AddExplicit(comp)
+        clash.FirstGroup = g1
+        clash.SecondGroup = g2
+        # R34 only computes with BETWEEN_ALL; the group pair still restricts the checked pairs
+        # (live-verified: BETWEEN_TWO yields no conflicts, and no groups yields none either).
+        clash.ComputationType = enums.CLASH_BETWEEN_ALL
         if clearance > 0:
             clash.InterferenceType = enums.CLASH_CLEARANCE
             clash.Clearance = clearance
         else:
             clash.InterferenceType = enums.CLASH_CONTACT
         clash.Compute()
-        conflicts = list(iter_collection(clash.Conflicts))
         items = []
-        for c in conflicts[:max_conflicts]:
+        seen: set[frozenset[str]] = set()
+        for c in iter_collection(clash.Conflicts):
+            first = str(safe_get(safe_get(c, "FirstProduct"), "Name", "?"))
+            second = str(safe_get(safe_get(c, "SecondProduct"), "Name", "?"))
+            key = frozenset((first, second))
+            if key in seen:  # overlapping groups yield each ordered pair twice
+                continue
+            seen.add(key)
             items.append(
                 {
                     "type": enums.CONFLICT_TYPES.get(int(safe_get(c, "Type", -1)), str(safe_get(c, "Type"))),
                     "value_mm": round(float(safe_get(c, "Value", 0.0)), 4),
-                    "first": str(safe_get(safe_get(c, "FirstProduct"), "Name", "?")),
-                    "second": str(safe_get(safe_get(c, "SecondProduct"), "Name", "?")),
+                    "first": first,
+                    "second": second,
                 }
             )
     finally:
-        _remove_quietly(clashes, clash)
-        for g in made:
-            _remove_quietly(groups, g)
+        if not keep:
+            _remove_quietly(clashes, clash)
+            for g in made:
+                _remove_quietly(groups, g)
     counts = {k: sum(1 for i in items if i["type"] == k) for k in ("clash", "contact", "clearance")}
-    return {
+    out = {
         "ok": True,
-        "total": len(conflicts),
+        "total": len(items),
         "counts": counts,
-        "conflicts": items,
-        "truncated": len(conflicts) > max_conflicts,
-        "note": "value_mm: penetration depth for clashes, minimum distance for clearance.",
+        "conflicts": items[:max_conflicts],
+        "truncated": len(items) > max_conflicts,
+        "note": "value_mm is negative for clashes and positive for clearance gaps; clash depth is CATIA's mesh-sampled estimate, not the exact geometric overlap.",
     }
+    if keep:
+        out["clash"] = str(safe_get(clash, "Name", ""))
+        out["groups"] = [str(safe_get(g, "Name", "")) for g in made]
+    return out
 
 
 def _remove_quietly(coll: Any, obj: Any) -> None:

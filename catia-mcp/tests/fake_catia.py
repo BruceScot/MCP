@@ -813,12 +813,12 @@ class Analyze:
     @property
     def Volume(self):
         w, h, d = self.comp.size
-        return w * h * d / 1e9
+        return w * h * d
 
     @property
     def WetArea(self):
         w, h, d = self.comp.size
-        return 2 * (w * h + h * d + w * d) / 1e6
+        return 2 * (w * h + h * d + w * d)
 
     @property
     def Mass(self):
@@ -895,16 +895,18 @@ class Clash(Obj):
         self.ComputationType = 3
         self.InterferenceType = 0
         self.Clearance = 0.0
-        self.Group1 = self.Group2 = None
+        self.FirstGroup = self.SecondGroup = None
         self.Conflicts = Coll(self)
 
     def Compute(self):
+        self.Conflicts = Coll(self)
+        if self.ComputationType != 3:  # R34 computes only BETWEEN_ALL (live-verified)
+            return
         comps = self.product.Products._items
-        if self.ComputationType == 1:
-            pairs = [(a, b) for a in self.Group1.members for b in self.Group2.members if a is not b]
+        if self.FirstGroup is not None and self.SecondGroup is not None:
+            pairs = [(a, b) for a in self.FirstGroup.members for b in self.SecondGroup.members if a is not b]
         else:
             pairs = [(a, b) for i, a in enumerate(comps) for b in comps[i + 1 :]]
-        self.Conflicts = Coll(self)
         for a, b in pairs:
             g = box_gap(a.box(), b.box())
             if g < -1e-9:
@@ -951,6 +953,9 @@ class Product:
         comp = self.Products._add(Component(self, name, size))
         comp.Position._m[9:12] = list(origin)
         return comp
+
+    def Update(self):
+        pass
 
     def GetTechnologicalObject(self, name):
         return {"Clashes": self.clashes, "Groups": self.groups}[name]

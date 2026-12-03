@@ -312,7 +312,11 @@ def catia_gsd_circle(
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Whole circle by centre and radius on a support."""
+    """Whole circle by centre and radius; it lies in the plane through the centre parallel to the support.
+
+    The support only orients the circle: an off-plane centre is not projected, so project the
+    centre onto the support first (catia_gsd_project) if the circle must lie on it.
+    """
 
     def make(d: Any, p: Any, f: Any) -> Any:
         c = f.AddNewCircleCtrRad(refs.resolve(s, d, p, center), refs.resolve(s, d, p, support), False, radius)

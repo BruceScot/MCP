@@ -3,7 +3,7 @@
 // Read-only tools (query, measure, interference, screenshot) run directly; tools that change the model come back
 // as a plan ("pending") and only run after the user clicks 执行.
 import PageHeader from "../components/PageHeader.vue";
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { api, post } from "../api";
 
@@ -12,20 +12,14 @@ type Pending = { tool: string; args: Record<string, any>; title?: string; group?
 type Msg = { role: "user" | "assistant"; content: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null };
 type ToolInfo = { name: string; title: string; description: string; group: string; tier: string; confirm: boolean };
 type Group = { group: string; label: string; tools: ToolInfo[] };
-type Preset = { key: string; label: string; tools: string[] };
 
-const STORE = "kbe.assistant.tools";
 const msgs = ref<Msg[]>([]);
 const input = ref("");
 const busy = ref(false);
 const mode = ref("");
 const node = ref<any>({ connected: false, ready: false });
 const catia = ref<any>(null);
-const limit = ref(12);
 const groups = ref<Group[]>([]);
-const presets = ref<Preset[]>([]);
-const preset = ref("inspect");
-const selected = ref<string[]>([]);
 const list = ref<HTMLDivElement>();
 
 // Chinese names for the common tools; others show catia-mcp's own title.
@@ -47,39 +41,16 @@ const byName = computed(
 );
 const groupLabel = computed(() => Object.fromEntries(groups.value.map((g) => [g.group, g.label])) as Record<string, string>);
 const waiting = computed(() => msgs.value.some((m) => m.pending?.state === "waiting"));
-const writeCount = computed(() => selected.value.filter((n) => byName.value[n]?.confirm).length);
+const allTools = computed(() => groups.value.flatMap((g) => g.tools));
+const writeCount = computed(() => allTools.value.filter((t) => t.confirm).length);
 
-function loadSaved(): { preset: string; tools: string[] } | null {
-  try {
-    return JSON.parse(localStorage.getItem(STORE) || "null");
-  } catch {
-    return null;
-  }
-}
-watch([preset, selected], () => {
-  try {
-    localStorage.setItem(STORE, JSON.stringify({ preset: preset.value, tools: selected.value }));
-  } catch {
-    /* private mode: not remembered */
-  }
-});
 watch(() => msgs.value.length, async () => { await nextTick(); list.value?.scrollTo({ top: list.value.scrollHeight, behavior: "smooth" }); });
 
 async function loadTools() {
   try {
     const r = await api("/api/assistant/tools");
     node.value = r.node;
-    limit.value = r.limit;
     groups.value = r.groups;
-    presets.value = r.presets;
-    const saved = loadSaved();
-    const names = new Set(r.groups.flatMap((g: Group) => g.tools.map((t) => t.name)));
-    if (saved?.preset === "custom" && saved.tools.length) {
-      preset.value = "custom";
-      selected.value = saved.tools.filter((n) => names.has(n));
-    } else {
-      applyPreset(saved?.preset && r.presets.some((p: Preset) => p.key === saved.preset) ? saved.preset : "inspect");
-    }
   } catch (e: any) {
     ElMessage.error(e.message);
   }
@@ -89,19 +60,39 @@ async function refreshStatus() {
   node.value = r.node;
   catia.value = r.catia;
   if (r.error) ElMessage.warning(r.error);
-  if (r.node.ready && !groups.value.length) loadTools();
+  if (r.node.ready) loadTools();
 }
-onMounted(async () => { await loadTools(); if (node.value.ready) refreshStatus(); });
-
-function applyPreset(key: string) {
-  preset.value = key;
-  const p = presets.value.find((x) => x.key === key);
-  if (p) selected.value = [...p.tools];
+// The bridge may still be connecting when the page opens: keep polling until the node is ready and its
+// tool list is loaded, then stop (the 刷新状态 button re-checks manually).
+let poller: number | undefined;
+function stopPoll() {
+  if (poller !== undefined) {
+    window.clearInterval(poller);
+    poller = undefined;
+  }
 }
-function toggle(name: string, on: boolean) {
-  preset.value = "custom";
-  selected.value = on ? [...selected.value, name] : selected.value.filter((n) => n !== name);
+async function poll() {
+  if (busy.value) return;
+  try {
+    const r = await post("/api/assistant/status");
+    node.value = r.node;
+    catia.value = r.catia;
+    if (r.node.ready && !groups.value.length) await loadTools();
+    if (r.node.ready && groups.value.length) stopPoll();
+  } catch {
+    /* server not reachable yet: keep polling */
+  }
 }
+onMounted(async () => {
+  await loadTools();
+  if (node.value.ready && groups.value.length) {
+    await refreshStatus();
+    return;
+  }
+  await poll();
+  if (!groups.value.length) poller = window.setInterval(poll, 6000);
+});
+onUnmounted(stopPoll);
 
 // What the model sees of earlier turns: its plans and whether they were cancelled.
 function historyText(m: Msg): string {
@@ -114,11 +105,9 @@ async function ask(history: Msg[], confirmed?: { tool: string; args: any }) {
   try {
     const r = await post("/api/assistant/chat", {
       messages: history.map((m) => ({ role: m.role, content: historyText(m) })),
-      tools: selected.value,
       confirmed,
     });
     mode.value = r.mode;
-    if (r.omitted?.length) ElMessage.warning(`工具超过上限 ${limit.value} 个，未使用：${r.omitted.join(", ")}`);
     msgs.value = [
       ...msgs.value,
       { role: "assistant", content: r.answer, steps: r.steps, images: r.images, pending: r.pending ? { ...r.pending, state: "waiting" } : null },
@@ -255,33 +244,30 @@ const EXAMPLES = [
       <el-card class="tools" shadow="never">
         <div class="tools-head">
           <b>可用的 CATIA 工具</b>
-          <span :class="['count', { over: selected.length > limit }]">{{ selected.length }} / {{ limit }}</span>
+          <span class="count">{{ allTools.length }} 个</span>
         </div>
         <template v-if="groups.length">
-          <div class="presets">
-            <button v-for="p in presets" :key="p.key" :class="['chip', { on: preset === p.key }]" @click="applyPreset(p.key)">{{ p.label }}</button>
-            <span v-if="preset === 'custom'" class="chip on">自定义</span>
-          </div>
           <p class="muted hint">
-            模型一次只看前 {{ limit }} 个工具。<span class="lock">需确认</span> 的工具会修改模型（当前选中 {{ writeCount }} 个）。
+            助手可直接使用下列全部工具。<span class="lock">需确认</span> 的工具会修改模型，执行前需要你确认（共 {{ writeCount }} 个）。
           </p>
           <el-collapse class="group-list">
             <el-collapse-item v-for="g in groups" :key="g.group" :name="g.group">
               <template #title>
                 <span class="g-title">{{ g.label }}</span>
-                <span class="muted g-count">{{ g.tools.filter((t) => selected.includes(t.name)).length }} / {{ g.tools.length }}</span>
+                <span class="muted g-count">{{ g.tools.length }}</span>
               </template>
               <div v-for="t in g.tools" :key="t.name" class="tool-row">
-                <el-checkbox :model-value="selected.includes(t.name)" @change="(v: any) => toggle(t.name, !!v)">
-                  <span class="t-name">{{ byName[t.name]?.title ?? t.title }}</span>
+                <div class="t-name">
+                  {{ byName[t.name]?.title ?? t.title }}
                   <span v-if="t.confirm" class="lock">需确认</span>
-                </el-checkbox>
+                  <span class="muted t-id">{{ t.name }}</span>
+                </div>
                 <div class="muted t-desc">{{ t.description }}</div>
               </div>
             </el-collapse-item>
           </el-collapse>
         </template>
-        <el-empty v-else :image-size="64" description="未连接执行节点：只能查询知识库。请在设计师电脑上启动 Bridge 并打开 CATIA。" />
+        <el-empty v-else :image-size="64" description="执行节点未连接或未就绪：只能查询知识库。请确认设计师电脑上的 Bridge 已启动并连接 CATIA，稍候自动刷新。" />
       </el-card>
     </div>
   </div>
@@ -328,18 +314,15 @@ const EXAMPLES = [
 .tools { position: sticky; top: 16px; }
 .tools-head { display: flex; justify-content: space-between; align-items: baseline; }
 .count { font-size: 12.5px; color: var(--kbe-text-2); font-variant-numeric: tabular-nums; }
-.count.over { color: var(--kbe-red); font-weight: 600; }
-.presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
-.chip { border: 1px solid var(--kbe-sep); background: var(--kbe-surface); color: var(--kbe-text); border-radius: 980px; padding: 4px 11px; font-size: 12.5px; cursor: pointer; }
-.chip.on { background: var(--kbe-accent); border-color: var(--kbe-accent); color: #fff; }
-.hint { font-size: 12px; line-height: 1.5; margin: 4px 0 6px; }
+.hint { font-size: 12px; line-height: 1.5; margin: 8px 0 6px; }
 .lock { font-size: 11px; color: var(--kbe-orange); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-left: 6px; }
 .group-list { border: none; max-height: calc(100vh - 360px); overflow-y: auto; }
 .g-title { font-weight: 600; }
 .g-count { font-size: 12px; margin-left: 8px; }
 .tool-row { padding: 2px 0 6px; }
 .t-name { font-size: 13px; }
-.t-desc { font-size: 11.5px; line-height: 1.4; padding-left: 24px; }
+.t-id { font-size: 11px; margin-left: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.t-desc { font-size: 11.5px; line-height: 1.4; }
 @media (max-width: 960px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .tools { position: static; }

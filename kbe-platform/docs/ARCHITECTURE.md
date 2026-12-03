@@ -67,7 +67,7 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 ```
 
 - **规格确认时与 AI 讨论**（`workflow/spec_chat.py`）：任务停在 `spec_review` 时，设计师可以在任务页和大模型讨论规格。大模型能看到需求、编辑器中当前的规格，以及检索到的规范、案例和文档，也能自己调用 `kb_search` / `kb_api` 查询知识库。讨论记录保存在任务上下文的 `spec_chat` 中，并写入追踪。点“根据对话更新规格”后，大模型输出一份完整的修订版规格（`spec_revise`，结构化输出 + Pydantic 校验）。修订版只以差异对比的形式载入编辑器，**不会直接生效**：设计师核对后点“确认规格”才会采用。
-- **设计助手（CATIA 操作台）**（`api/assistant.py`、`web/src/pages/Assistant.vue`）：在页面上和大模型对话，由大模型通过 Bridge → catia-mcp 操作设计师电脑上的 CATIA，也可以查询知识库。工具按 catia-mcp 在 `tools/list` 中给出的分组和级别（`_meta` 中的 `catia-mcp/group`、`catia-mcp/tier`）展示，页面提供“查询与测量 / 零件修改 / 装配与干涉 / 属性与材料 / 建模”等预设，每次最多给模型 `max_tools_per_step` 个。**只读工具**（查询、测量、干涉检查、截图）直接执行；**修改模型的工具**不会执行，`run_agent` 停下并把这次调用作为“待确认”返回，页面展示工具和参数，设计师点“执行”后平台才运行它，并把结果以“【用户已确认执行】”交还给模型，让它复查后继续。截图（MCP 图片内容）只显示在页面上，不送进 Prompt。
+- **设计助手（CATIA 操作台）**（`api/assistant.py`、`web/src/pages/Assistant.vue`）：在页面上和大模型对话，由大模型通过 Bridge → catia-mcp 操作设计师电脑上的 CATIA，也可以查询知识库。工具按 catia-mcp 在 `tools/list` 中给出的分组和级别（`_meta` 中的 `catia-mcp/group`、`catia-mcp/tier`）展示，页面只读清单即节点当前提供的全部工具，助手每次都拿到全部工具（不设预设、不裁剪）。**只读工具**（查询、测量、干涉检查、截图）直接执行；**修改模型的工具**不会执行，`run_agent` 停下并把这次调用作为“待确认”返回，页面展示工具和参数，设计师点“执行”后平台才运行它，并把结果以“【用户已确认执行】”交还给模型，让它复查后继续。截图（MCP 图片内容）只显示在页面上，不送进 Prompt。
 - **状态**：`queued`、`running`、`waiting_human`、`waiting_node`（等待用户电脑上线或空闲）、`needs_human`、`failed`、`done`、`cancelled`。
 - **持久化**：任务状态和上下文（规格、方案、测试规格、最近一次失败）保存在 `tasks` 表中。服务重启后，处于 `running` 状态的任务会自动回到队列。
 - **领取任务**：工作线程用带条件的 UPDATE 语句领取 `queued` 任务，多个工作线程或多个进程同时运行也是安全的。

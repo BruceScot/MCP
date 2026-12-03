@@ -30,6 +30,12 @@ def test_interference_all_and_between_groups(tools, s, asm):
     with pytest.raises(ValidationError_):
         call(tools, s, "catia_check_interference", group1=["A.1"])
 
+    r = call(tools, s, "catia_check_interference", keep=True)
+    assert r["clash"].startswith("Interference.") and len(r["groups"]) == 2  # kept for inspection
+    assert asm.clashes.Count == 1 and asm.groups.Count == 2
+    call(tools, s, "catia_check_interference")  # a later run cleans only its own temporary objects
+    assert asm.clashes.Count == 1 and asm.groups.Count == 2
+
 
 def test_measure_and_move_component(tools, s, asm):
     r = call(tools, s, "catia_measure_components", instance1="B.1", instance2="C.1")

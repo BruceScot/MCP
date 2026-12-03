@@ -43,100 +43,6 @@ GROUP_LABELS = {
     "script": "宏",
 }
 
-# Tool sets offered on the page (a model only handles ~12 tools well at once: profile.max_tools_per_step).
-PRESETS: list[dict[str, Any]] = [
-    {
-        "key": "inspect",
-        "label": "查询与测量",
-        "tools": [
-            "catia_status",
-            "catia_get_tree",
-            "catia_list_documents",
-            "catia_list_parameters",
-            "catia_measure",
-            "catia_measure_body",
-            "catia_measure_distance",
-            "catia_measure_angle",
-            "catia_list_faces",
-            "catia_list_edges",
-            "catia_get_properties",
-            "catia_screenshot",
-        ],
-    },
-    {
-        "key": "part",
-        "label": "零件修改",
-        "tools": [
-            "catia_status",
-            "catia_get_tree",
-            "catia_list_parameters",
-            "catia_set_parameter",
-            "catia_measure_body",
-            "catia_measure_distance",
-            "catia_translate_body",
-            "catia_rotate_body",
-            "catia_gsd_translate",
-            "catia_gsd_rotate",
-            "catia_update",
-            "catia_screenshot",
-        ],
-    },
-    {
-        "key": "assembly",
-        "label": "装配与干涉",
-        "tools": [
-            "catia_status",
-            "catia_list_components",
-            "catia_check_interference",
-            "catia_measure_components",
-            "catia_measure_component",
-            "catia_move_component",
-            "catia_set_position",
-            "catia_add_constraint",
-            "catia_get_properties",
-            "catia_set_properties",
-            "catia_fit_all",
-            "catia_screenshot",
-        ],
-    },
-    {
-        "key": "properties",
-        "label": "属性与材料",
-        "tools": [
-            "catia_status",
-            "catia_get_tree",
-            "catia_get_properties",
-            "catia_set_properties",
-            "catia_apply_material",
-            "catia_list_parameters",
-            "catia_set_parameter",
-            "catia_create_parameter",
-            "catia_measure_body",
-            "catia_save",
-            "catia_screenshot",
-        ],
-    },
-    {
-        "key": "model",
-        "label": "建模",
-        "tools": [
-            "catia_status",
-            "catia_new_part",
-            "catia_get_tree",
-            "catia_create_sketch",
-            "catia_pad",
-            "catia_pocket",
-            "catia_fillet",
-            "catia_gsd_point",
-            "catia_measure_body",
-            "catia_update",
-            "catia_batch",
-            "catia_screenshot",
-        ],
-    },
-]
-DEFAULT_TOOLS: list[str] = PRESETS[0]["tools"]
-
 
 def tool_info(t: dict[str, Any]) -> dict[str, Any]:
     """Group / tier of a catia-mcp tool from its _meta (catia-mcp >= this version) or its annotations."""
@@ -165,7 +71,6 @@ class Confirmed(BaseModel):
 
 class ChatIn(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
-    tools: list[str] | None = None  # catia-mcp tool names; default: DEFAULT_TOOLS
     confirmed: Confirmed | None = None  # a pending call the user approved: run it first, then continue
 
 
@@ -196,22 +101,19 @@ async def _call(conn: NodeConnection, name: str, args: dict[str, Any], images: l
 
 @router.get("/tools")
 async def list_tools(user: User = Depends(current_user), svc: Services = Depends(get_svc)):
-    """CATIA tools of the user's node, grouped, plus the presets the page offers."""
+    """Every CATIA tool the user's node currently offers, grouped (confirm=true: changes the model)."""
     conn = svc.hub.for_user(user.id)
     infos = [tool_info(t) for t in conn.mcp.tools] if _ready(conn) else []
-    available = {i["name"] for i in infos}
     order = list(GROUP_LABELS)
     groups: dict[str, list[dict[str, Any]]] = {}
     for i in infos:
         groups.setdefault(i["group"], []).append(i)
     return {
         "node": _node(conn),
-        "limit": svc.llm.profile.max_tools_per_step,
         "groups": [
             {"group": g, "label": GROUP_LABELS.get(g, g), "tools": groups[g]}
             for g in sorted(groups, key=lambda g: order.index(g) if g in order else len(order))
         ],
-        "presets": [{**p, "tools": [n for n in p["tools"] if n in available]} for p in PRESETS],
     }
 
 
@@ -241,19 +143,15 @@ async def chat(
     images: list[dict[str, str]] = []
     catia: dict[str, ToolDef] = {}
     infos: dict[str, dict[str, Any]] = {}
-    omitted: list[str] = []
     conn = svc.hub.for_user(user.id)
     if conn is not None and _ready(conn):
-        by_name = {t["name"]: t for t in conn.mcp.tools}
 
         async def catia_call(name: str, args: dict[str, Any]) -> Any:
             return await _call(conn, name, args, images)
 
-        wanted = [n for n in dict.fromkeys(body.tools or DEFAULT_TOOLS) if n in by_name]
-        omitted = wanted[profile.max_tools_per_step :]
-        for n in wanted[: profile.max_tools_per_step]:
-            infos[n] = tool_info(by_name[n])
-            catia[n] = _mcp_tool(by_name[n], catia_call, confirm=infos[n]["confirm"])
+        for t in conn.mcp.tools:
+            infos[t["name"]] = tool_info(t)
+            catia[t["name"]] = _mcp_tool(t, catia_call, confirm=infos[t["name"]]["confirm"])
     tools: list[ToolDef] = list(catia.values()) + kb_tools(svc.kb, s, profile.rag_doc_k)
     for server, names in svc.external.assistant_tools():
         try:
@@ -270,7 +168,7 @@ async def chat(
         name, args = body.confirmed.tool, body.confirmed.args
         tool = catia.get(name)
         if tool is None:
-            raise HTTPException(409, f"无法执行 {name}：执行节点未连接，或该工具不在当前选中的工具中")
+            raise HTTPException(409, f"无法执行 {name}：执行节点未连接，或节点上没有这个工具")
         problems = validate_args(tool.parameters, args)
         if problems:
             raise HTTPException(422, "参数不合法：" + "；".join(problems))
@@ -301,6 +199,5 @@ async def chat(
         "steps": steps,
         "pending": pending,
         "images": images,
-        "omitted": omitted,
         "mode": "native" if profile.native_tools else "emulated",
     }

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "catia-mcp"
-version = "0.1.0"
+version = "0.1.2"
 description = "Model Context Protocol server for CATIA V5 (COM automation)"
 readme = "README.md"
 requires-python = ">=3.10"

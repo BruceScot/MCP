@@ -97,6 +97,14 @@ def catia_save_as(
     p = s.check_path(path, for_write=True, overwrite=overwrite)
     if expected and p.suffix.lower() != expected:
         raise SafetyError(f"{doc.Name} must be saved with extension {expected}, got {p.suffix!r}.")
+    if p.exists():
+        try:
+            p.unlink()  # CATIA's SaveAs refuses to replace an existing file
+        except OSError as exc:
+            raise DocumentError(
+                f"Cannot replace {p}: {exc}",
+                hint="The file may be open in another application; close it and retry.",
+            ) from exc
     doc.SaveAs(str(p))
     return {"ok": True, "path": str(p), "document": str(doc.Name)}
 

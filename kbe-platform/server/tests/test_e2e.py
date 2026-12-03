@@ -129,23 +129,21 @@ async def test_full_pipeline_with_bridge(server):
             ).json()
             assert chat["steps"][0]["tool"] == "catia_status" and chat["steps"][0]["ok"]
 
-            # CATIA console: grouped tools, read-only tools run directly, model changes wait for confirmation
+            # CATIA console: grouped tools (all of the node's), read-only tools run directly, model changes wait
             info = (await c.get("/api/assistant/tools")).json()
-            assert info["node"]["ready"] and info["limit"] == 12
+            assert info["node"]["ready"]
             groups = {g["group"]: {x["name"]: x for x in g["tools"]} for g in info["groups"]}
             assert groups["assembly"]["catia_move_component"]["confirm"] is True
             assert groups["assembly"]["catia_check_interference"]["confirm"] is False
-            asm = next(p for p in info["presets"] if p["key"] == "assembly")["tools"]
-            assert "catia_move_component" in asm and "catia_set_position" not in asm  # simulator lacks it
             st = (await c.post("/api/assistant/status")).json()
             assert st["catia"]["catia"]["label"].startswith("V5R34")
 
             history = [{"role": "user", "content": "把 Part1.1 沿 X 移动 10 mm"}]
-            r = (await c.post("/api/assistant/chat", json={"messages": history, "tools": asm})).json()
+            r = (await c.post("/api/assistant/chat", json={"messages": history})).json()
             assert r["pending"]["tool"] == "catia_move_component" and r["pending"]["group"] == "assembly"
             assert r["answer"] == "把 Part1.1 沿 X 移动 10 mm" and not r["steps"]
             clash = (
-                await c.post("/api/assistant/chat", json={"messages": history, "tools": ["catia_check_interference"]})
+                await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "检查当前装配有没有干涉"}]})
             ).json()
             assert clash["pending"] is None  # read-only: not asked
 
@@ -153,11 +151,7 @@ async def test_full_pipeline_with_bridge(server):
             r = (
                 await c.post(
                     "/api/assistant/chat",
-                    json={
-                        "messages": history,
-                        "tools": asm,
-                        "confirmed": {"tool": r["pending"]["tool"], "args": r["pending"]["args"]},
-                    },
+                    json={"messages": history, "confirmed": {"tool": r["pending"]["tool"], "args": r["pending"]["args"]}},
                 )
             ).json()
             assert r["steps"][0]["confirmed"] and r["steps"][0]["ok"] and '"origin": [10.0, 0.0, 0.0]' in r["steps"][0]["result"]
@@ -165,9 +159,9 @@ async def test_full_pipeline_with_bridge(server):
             assert r["images"][0]["mimeType"] == "image/png" and len(r["images"][0]["data"]) > 100
             bad = await c.post(
                 "/api/assistant/chat",
-                json={"messages": history, "tools": ["catia_status"], "confirmed": {"tool": "catia_move_component", "args": {}}},
+                json={"messages": history, "confirmed": {"tool": "catia_no_such_tool", "args": {}}},
             )
-            assert bad.status_code == 409  # only tools selected for this chat can be confirmed
+            assert bad.status_code == 409  # unknown tools cannot be confirmed
 
             assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 200
             t = await wait_status(c, tid, {"done"})
