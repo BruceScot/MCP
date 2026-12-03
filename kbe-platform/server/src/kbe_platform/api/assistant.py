@@ -128,7 +128,7 @@ def _node(conn: NodeConnection | None) -> dict[str, Any]:
 
 async def _call(conn: NodeConnection, name: str, args: dict[str, Any], images: list[dict[str, str]] | None = None) -> Any:
     if conn.lock.locked():
-        raise McpError(f"CATIA 正在执行任务 {conn.busy_task}，请稍后")
+        raise McpError(f"CATIA {conn.busy_text()}，请稍后")
     async with conn.lock:
         return await conn.mcp.call_tool(name, args, timeout=300, images=images)
 

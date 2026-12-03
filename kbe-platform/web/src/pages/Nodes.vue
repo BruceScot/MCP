@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PageHeader from "../components/PageHeader.vue";
+import McpPackages from "../components/McpPackages.vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, fmtTime, post } from "../api";
@@ -40,7 +41,7 @@ const dotnet = (n: any) => n.info?.info?.dotnet;
         <el-table-column label="状态" width="80"><template #default="{ row }"><el-tag :type="row.online ? 'success' : 'info'" size="small">{{ row.online ? "在线" : "离线" }}</el-tag></template></el-table-column>
         <el-table-column label="catia-mcp" min-width="190">
           <template #default="{ row }">
-            <template v-if="row.live"><el-tag v-if="row.live.mcp_ready" size="small">{{ row.live.mcp_server }} · {{ row.live.tools }} 个工具</el-tag><el-tag v-else type="warning" size="small">启动中</el-tag></template>
+            <template v-if="row.live"><el-tag v-if="row.live.updating" type="warning" size="small">正在更新</el-tag><el-tag v-else-if="row.live.mcp_ready" size="small">{{ row.live.mcp_package?.version ?? row.live.mcp_server }} · {{ row.live.tools }} 个工具</el-tag><el-tag v-else type="warning" size="small">启动中</el-tag></template>
             <span v-else>-</span>
           </template>
         </el-table-column>
@@ -50,10 +51,11 @@ const dotnet = (n: any) => n.info?.info?.dotnet;
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="正在执行" width="100"><template #default="{ row }">{{ row.live?.busy_task ? `任务 #${row.live.busy_task}` : "-" }}</template></el-table-column>
+        <el-table-column label="正在执行" width="110"><template #default="{ row }">{{ row.live?.updating ? "更新 catia-mcp" : row.live?.busy_task ? `任务 #${row.live.busy_task}` : "-" }}</template></el-table-column>
         <el-table-column label="最后在线" width="170"><template #default="{ row }">{{ fmtTime(row.last_seen_at) }}</template></el-table-column>
       </el-table>
     </el-card>
+    <McpPackages />
     <el-card>
       <template #header>
         <div class="toolbar"><b>我的 Bridge 令牌</b><span><el-input v-model="name" style="width: 160px; margin-right: 8px" /><el-button type="primary" @click="create">创建令牌</el-button></span></div>

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections import deque
 from typing import Any
 
 import websockets
@@ -15,6 +16,7 @@ from .builder import build, discover
 from .config import BridgeConfig
 from .consent import ask
 from .files import FileOpError, file_get, file_put
+from .packages import PackageStore, download, ext_suffix, http_base
 
 log = logging.getLogger("kbe.bridge")
 LINE_LIMIT = 64 * 1024 * 1024  # screenshots / big trees come back as one JSON line
@@ -33,6 +35,15 @@ class Bridge:
         self._tasks: set[asyncio.Task] = set()
         self.node_id: int | None = None
         self.toolchain = discover(cfg.dotnet_compiler, cfg.dotnet_interop_dir, fake=cfg.fake_catia)
+        self.packages = PackageStore(cfg.packages_dir)
+        self.stderr_tail: deque[str] = deque(maxlen=8)  # reported when catia-mcp exits
+
+    def package(self) -> dict[str, Any] | None:
+        return self.packages.current() if self.cfg.uses_packages else None
+
+    def _package_info(self) -> dict[str, Any] | None:
+        p = self.package()
+        return {"version": p["version"], "sha256": p["sha256"]} if p else None
 
     # ------------------------------------------------------------------ io
     async def send(self, msg: dict[str, Any]) -> None:
@@ -45,12 +56,13 @@ class Bridge:
         cmd = self.cfg.mcp_cmd()
         self.cfg.workdir.mkdir(parents=True, exist_ok=True)
         log.info("starting catia-mcp: %s", " ".join(cmd))
+        self.stderr_tail.clear()
         self.proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=self.cfg.mcp_env(),
+            env=self.cfg.mcp_env((self.package() or {}).get("dir")),
             cwd=str(self.cfg.workdir),
             limit=LINE_LIMIT,
         )
@@ -75,7 +87,9 @@ class Bridge:
                 code = await proc.wait()
                 if self.proc is proc:
                     log.warning("catia-mcp exited with %s; restarting in 3 s", code)
-                    await self.send({"type": "mcp_state", "state": "exited", "detail": f"exit code {code}"})
+                    tail = " | ".join(self.stderr_tail)[-1500:]
+                    detail = f"exit code {code}" + (f": {tail}" if tail else "")
+                    await self.send({"type": "mcp_state", "state": "exited", "detail": detail})
                     await asyncio.sleep(3)
                     if self.proc is proc:
                         await self.start_mcp()
@@ -97,7 +111,9 @@ class Bridge:
             if not line:
                 await asyncio.sleep(0.2)
                 continue
-            log.info("[catia-mcp] %s", line.decode("utf-8", "replace").rstrip())
+            text = line.decode("utf-8", "replace").rstrip()
+            self.stderr_tail.append(text)
+            log.info("[catia-mcp] %s", text)
 
     async def to_mcp(self, data: dict[str, Any]) -> None:
         proc = self.proc
@@ -137,12 +153,33 @@ class Bridge:
                 await self.stop_mcp()
                 await self.start_mcp()
                 result = {"restarted": True}
+            elif op == "mcp_install":
+                result = await self.install_package(args)
+            elif op == "mcp_rollback":
+                previous = self.packages.rollback()
+                await self.stop_mcp()
+                await self.start_mcp()
+                result = {"package": previous and {k: previous[k] for k in ("version", "sha256")}}
             else:
                 raise FileOpError(f"unknown op {op!r}")
             await self.send({"type": "res", "id": rid, "ok": True, "result": result})
         except Exception as exc:  # noqa: BLE001 - report to the server
             log.warning("request %s failed: %s", op, exc)
             await self.send({"type": "res", "id": rid, "ok": False, "error": str(exc)})
+
+    async def install_package(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Download, check and activate a catia-mcp package, then restart catia-mcp on it (the platform holds
+        the node's CATIA lock meanwhile, so no tool call is cut off)."""
+        if not self.cfg.uses_packages:
+            raise FileOpError("this bridge runs the CATIA simulator or a custom catia-mcp command")
+        url = http_base(self.cfg.server_url) + args["path"]
+        data = await asyncio.to_thread(download, url, self.cfg.token)
+        entry = await asyncio.to_thread(self.packages.install, data, args["sha256"])
+        self.packages.activate(entry)
+        log.info("catia-mcp package %s installed; restarting catia-mcp", entry["version"])
+        await self.stop_mcp()
+        await self.start_mcp()
+        return {"package": {"version": entry["version"], "sha256": entry["sha256"]}}
 
     def _spawn(self, coro) -> None:
         t = asyncio.create_task(coro)
@@ -160,10 +197,13 @@ class Bridge:
                     "hostname": self.cfg.hostname,
                     "bridge_version": __version__,
                     "workdir": str(self.cfg.workdir),
+                    "mcp_package": self._package_info(),
                     "info": {
                         "consent": self.cfg.consent,
                         "fake_catia": self.cfg.fake_catia,
                         "dotnet": self.toolchain.capabilities(),
+                        "packages": self.cfg.uses_packages,
+                        "ext_suffix": ext_suffix(),
                     },
                 }
             )

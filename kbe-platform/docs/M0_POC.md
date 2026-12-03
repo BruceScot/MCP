@@ -80,6 +80,14 @@ End Sub
 - [ ] CATIA 关闭或崩溃后，Bridge 能自动重启 catia-mcp；之后重新打开 CATIA，任务可以恢复。
 - [ ] 断网重连后，处于 `waiting_node` 状态的任务能自动继续执行。
 
+## 4.1 catia-mcp 编译包（Linux 上已验证编译、加载和热替换；Windows 待验证）
+
+- [ ] 在 Windows 构建机上 `python scripts\build_package.py --version x` 编译成功（Nuitka + MSVC），生成 `cp3xx-win_amd64` 包。
+- [ ] PyInstaller 打包的 kbe-bridge.exe（`--exclude-module catia_mcp`）能加载下发的 `.pyd`：`kbe-bridge.exe mcp` 启动，节点页显示工具数量。
+- [ ] 编译后的 catia-mcp 在真实 R34 上运行 1.1 / 1.2 节的用例（重点：pywin32 COM 调用、`catia_run_macro`）。
+- [ ] 发布新版本时，正在运行的测试结束后才更新；更新过程中 CATIA 不受影响（只重启 catia-mcp 进程）。
+- [ ] 杀毒软件 / 应用白名单是否拦截 `%APPDATA%\KBE\mcp_packages` 下的 `.pyd`（如拦截，需要 IT 加白名单或改目录）。
+
 ## 5. 模型
 
 - [ ] 运行 `kbe-local check`（或使用相同配置），确认对话、JSON 结构化输出、平台模拟的工具调用三项都通过。MaaS 不支持 guided decoding 和 function calling，档案使用 `maas`。

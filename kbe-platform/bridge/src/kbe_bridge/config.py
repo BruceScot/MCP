@@ -47,6 +47,7 @@ class BridgeConfig:
     dotnet_interop_dir: str | None = None  # CATIA interop assemblies (kbe-bridge gen-interop)
     hostname: str = field(default_factory=socket.gethostname)
     log_file: str | None = None
+    packages_dir: Path = field(default_factory=lambda: default_config_path().parent / "mcp_packages")
 
     @classmethod
     def load(cls, path: Path | None = None) -> BridgeConfig:
@@ -69,6 +70,11 @@ class BridgeConfig:
             raise ValueError("consent must be ask / auto / deny")
         return cfg
 
+    @property
+    def uses_packages(self) -> bool:
+        """catia-mcp comes from packages the platform pushes (not with the simulator or a custom command)."""
+        return not (self.fake_catia or self.mcp_command)
+
     def mcp_cmd(self) -> list[str]:
         if self.mcp_command:
             return list(self.mcp_command)
@@ -76,8 +82,11 @@ class BridgeConfig:
         sub = "fake-mcp" if self.fake_catia else "mcp"
         return [sys.executable, sub] if frozen else [sys.executable, "-m", "kbe_bridge", sub]
 
-    def mcp_env(self) -> dict[str, str]:
+    def mcp_env(self, package_dir: str | None = None) -> dict[str, str]:
         env = dict(os.environ)
+        env.pop("KBE_MCP_PACKAGE", None)
+        if package_dir:
+            env["KBE_MCP_PACKAGE"] = package_dir
         env.update(
             {
                 "CATIA_MCP_WORKDIR": str(self.workdir),

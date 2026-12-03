@@ -83,7 +83,11 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
   - 发现的地方：测试设计阶段（大模型在 `missing_capabilities` 中说明哪些验收标准用现有断言和只读工具无法验证）、CATIA 验证阶段（节点缺少测试需要的工具，或 `tool_value` 断言用到的工具不存在）、设计助手（大模型调用 `request_catia_capability`，`run_agent` 立即结束本轮）。
   - 处理：任务停为 `needs_human`（`blocker.category = capability`，`blocker.requests` 为需求编号），向管理员发送平台内通知，内容包括功能描述、需求人、时间、来源任务。标题相同的未完成需求会合并，后来的需求人记入 `requesters`。
   - 管理员“采纳”时填写将提供这项能力的 catia-mcp 工具名。任何执行节点的 catia-mcp（重新）启动后，平台读取工具列表；需求的工具全部出现时自动标为“已发布”，并通知所有需求人（任务需求附任务链接，由需求人点“重试”继续）。管理员也可以手动“标记已发布”或“不采纳”（附理由）。
-  - 平台和 Bridge 都不需要重启：Bridge 每次重启 catia-mcp 子进程后，平台都会重新读取工具列表。新功能如何下发到设计师电脑见第 9 节。
+  - 平台和 Bridge 都不需要重启：Bridge 每次重启 catia-mcp 子进程后，平台都会重新读取工具列表。
+- **catia-mcp 以编译包下发，不停机更新**（`catia-mcp/scripts/build_package.py`、`nodes/packages.py`、`api/mcp_packages.py`、`bridge/packages.py`）：
+  - 设计师电脑上没有 catia-mcp 源码：管理员用 Nuitka 编译出包，在“执行节点”页上传、发布。每种 Python 标记各有一个当前版本。
+  - 下发过程：平台先拿到节点的 CATIA 锁（等正在运行的测试或助手调用结束），在 Bridge 上执行 `mcp_install`；Bridge 用令牌下载、校验，解压到 `%APPDATA%\KBE\mcp_packages`，设为当前版本后只重启 catia-mcp 子进程（`KBE_MCP_PACKAGE` 指向包目录）。平台等新 catia-mcp 就绪并读到工具列表才算成功；如果启动后反复退出或超时，就执行 `mcp_rollback` 回滚，并在节点页显示 catia-mcp 的报错。同一个包在同一节点失败后不会自动重试，管理员可以点“重试”或重新发布。
+  - 新连接的节点会自动更新到已发布版本。使用模拟 CATIA 或自定义 `mcp_command` 的 Bridge 不接收下发。
   - 新断言类型 `tool_value`：调用节点上的只读 catia-mcp 工具，按字段路径取值并比较。新发布的只读工具无需改平台代码就能用于验证。
   - 通知表 `notifications`：`user_id` 为空表示发给所有管理员（已读状态由管理员共享）。
 - **领取任务**：工作线程用带条件的 UPDATE 语句领取 `queued` 任务，多个工作线程或多个进程同时运行也是安全的。
@@ -179,4 +183,4 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 - 设计助手在模型不支持 function calling 时，使用平台模拟的工具调用（一次调用一个工具），效果取决于模型遵守 JSON 协议的能力，可以用 `kbe-local check` 检查。
 - C# 路线已用 Mono 在 Linux 上验证过运行时和示例代码的编译；VB.NET 只经过模拟编译器的测试，需要在 Windows 上用 vbc 验证（见 M0 清单）。
 - 本地版没有向量检索，关键词检索的效果依赖大模型查询扩展的质量。
-- **catia-mcp 新功能的下发（待定）**：目前 catia-mcp 以 Python 源码形式安装在每台设计师电脑上，设计师能看到实现代码。“黑盒、不停机下发”的方案尚未确定（编译后下发 / 服务器端执行 + COM 中转），见当次评审记录。能力需求流程不依赖下发方式：只要节点上的 catia-mcp 报告了新工具，需求就会自动发布并通知需求人。
+- **catia-mcp 编译包**：已在 Linux 上验证 Nuitka 编译、加载、热替换和回滚。Windows（MSVC 编译、PyInstaller exe 加载 `.pyd`、杀毒软件）待现场验证，见 M0 清单 4.1 节。

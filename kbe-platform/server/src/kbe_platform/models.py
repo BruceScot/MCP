@@ -243,3 +243,19 @@ class Notification(TimestampMixin, Base):
     body: Mapped[str] = mapped_column(Text, default="")
     link: Mapped[str] = mapped_column(String(300), default="")
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class McpPackage(TimestampMixin, Base):
+    """A compiled catia-mcp build (catia-mcp/scripts/build_package.py) that the platform pushes to the nodes."""
+
+    __tablename__ = "mcp_packages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    version: Mapped[str] = mapped_column(String(50))
+    ext_suffix: Mapped[str] = mapped_column(String(80))  # Python tag of the compiled module, or "source"
+    sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    size: Mapped[int] = mapped_column(Integer)
+    path: Mapped[str] = mapped_column(String(500))  # under data_dir
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    note: Mapped[str] = mapped_column(Text, default="")
+    uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

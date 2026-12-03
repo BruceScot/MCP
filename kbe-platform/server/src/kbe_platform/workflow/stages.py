@@ -574,7 +574,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
     target = f"{run_dir}/bin/{dotnet.ASSEMBLY}.exe" if ctx.lang.is_dotnet else f"{run_dir}/kbe_test.CATScript"
     started = datetime.now(UTC)
     if conn.lock.locked():
-        return Transition("execute", "waiting_node", f"执行节点正在运行任务 {conn.busy_task}，稍后自动重试")
+        return Transition("execute", "waiting_node", f"执行节点{conn.busy_text()}，稍后自动重试")
     run: TestRun | None = None
     async with conn.lock:
         conn.busy_task = ctx.task.id

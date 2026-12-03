@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -30,7 +31,13 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv or ["run"])
 
     if args.cmd == "mcp":
-        from catia_mcp.server import run as run_catia_mcp
+        package = os.environ.get("KBE_MCP_PACKAGE")
+        if package:  # compiled catia-mcp pushed by the platform (packages.py)
+            sys.path.insert(0, package)
+        try:
+            from catia_mcp.server import run as run_catia_mcp
+        except ImportError as exc:
+            sys.exit(f"catia-mcp is not installed ({exc}); waiting for the platform to push a package")
 
         run_catia_mcp("stdio")
         return

@@ -40,10 +40,32 @@
 
 ```bat
 pip install pyinstaller ..\..\catia-mcp .
-pyinstaller --onefile --name kbe-bridge --collect-submodules catia_mcp --collect-submodules mcp --hidden-import win32com.client pyinstaller_entry.py
+pyinstaller --onefile --name kbe-bridge --exclude-module catia_mcp --collect-submodules mcp --collect-submodules pydantic pyinstaller_entry.py
 ```
 
-打包后，exe 的 `kbe-bridge.exe mcp` 子命令就是 catia-mcp 本身，Bridge 会自动用它启动 catia-mcp。
+exe 中**不包含 catia-mcp 的代码**（`--exclude-module catia_mcp`），只包含 catia-mcp 依赖的库（`pyinstaller_entry.py` 中列出，测试会检查是否齐全）。catia-mcp 由平台以编译包的形式下发，见下一节。Bridge 第一次连接平台时会自动安装已发布的版本；在此之前 catia-mcp 无法启动，节点页显示“无可用版本”。
+
+### catia-mcp 编译包：构建、发布、不停机更新
+
+设计师电脑上只有编译后的 catia-mcp（Nuitka 编译成 `.pyd`），没有源码。新增或修改 catia-mcp 功能的流程：
+
+1. 管理员在 catia-mcp 源码中增加工具（`tools/` 下新建模块，并在 `tools/__init__.py` 中导入），跑 `pytest`。
+2. 在一台 Windows 构建机上编译。Python 版本（主.次版本、64 位）必须和打包 kbe-bridge.exe 时用的一致；还需要 Visual Studio Build Tools（C++）：
+   ```bat
+   pip install nuitka
+   python scripts\build_package.py --version 1.4.0
+   ```
+   生成 `dist\catia-mcp-1.4.0-cp313-win_amd64.zip`，内含编译模块和 `manifest.json`（版本、Python 标记、工具清单、文件校验值）。
+3. 在平台“执行节点”页的“catia-mcp 版本”中上传，点“发布”。
+4. 在线的 Bridge 会在 CATIA 空闲时（等正在运行的测试或助手调用结束）下载、校验，只重启 catia-mcp 子进程；平台和 Bridge 都不停。新 catia-mcp 启动失败时自动回滚到上一版本，节点页显示失败原因和 catia-mcp 的报错。离线的电脑下次连接时自动更新。
+5. 平台读到新工具后，等待这些工具的能力需求自动标为“已发布”，并通知需求人。
+
+说明：
+- 编译包仍保留工具的名称、参数说明和文档字符串（它们本来就通过 MCP 公开），实现代码是机器码。反编译机器码非常困难，但不是做不到。
+- 只有管理员能上传和发布。Bridge 用自己的令牌下载，并校验 SHA-256 和包内每个文件的校验值。生产环境请使用 `wss://` / HTTPS。
+- 包保存在设计师电脑的 `%APPDATA%\KBE\mcp_packages`，保留最近 3 个版本。
+- 使用模拟 CATIA（`fake_catia`）或自定义 `mcp_command` 的 Bridge 不接收下发。
+- `build_package.py --source-for-testing` 打的是源码包，只用于测试和演示。
 
 配置文件位于 `%APPDATA%\KBE\bridge.toml`（用 `kbe-bridge init-config` 生成），令牌在平台“执行节点”页面创建。开机自启可以放入“启动”文件夹，或者由 IT 通过计划任务配置“用户登录时运行”。
 

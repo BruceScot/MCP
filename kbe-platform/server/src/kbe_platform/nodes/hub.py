@@ -50,6 +50,9 @@ class NodeConnection:
         self.workdir: str = hello.get("workdir", "")
         self.lock = asyncio.Lock()
         self.busy_task: int | None = None
+        self.updating = False  # installing a catia-mcp package (holds the lock)
+        self.mcp_exits: list[str] = []  # details of catia-mcp exits on this connection
+        self.package: dict[str, Any] | None = hello.get("mcp_package")  # {version, sha256} installed on the node
         self._pending: dict[str, asyncio.Future] = {}
         self._send_lock = asyncio.Lock()
         self.mcp = McpClient(self._send_mcp)
@@ -108,6 +111,8 @@ class NodeConnection:
                 self.mcp.fail_all("catia-mcp restarted")
                 self._init_task = asyncio.create_task(self._init_mcp())
             else:
+                if msg.get("state") == "exited":
+                    self.mcp_exits.append(str(msg.get("detail", "")))
                 self.mcp.fail_all(f"catia-mcp {msg.get('state')}: {msg.get('detail', '')}")
 
     async def _init_mcp(self) -> None:
@@ -131,6 +136,9 @@ class NodeConnection:
         if self._init_task:
             self._init_task.cancel()
 
+    def busy_text(self) -> str:
+        return "正在更新 catia-mcp" if self.updating else f"正在运行任务 {self.busy_task}"
+
     def summary(self) -> dict[str, Any]:
         return {
             "node_id": self.node_id,
@@ -142,6 +150,8 @@ class NodeConnection:
             "tools": len(self.mcp.tools),
             "busy_task": self.busy_task,
             "bridge_version": self.hello.get("bridge_version"),
+            "mcp_package": self.package,
+            "updating": self.updating,
         }
 
 
@@ -151,6 +161,7 @@ class NodeHub:
         self.conns: dict[int, NodeConnection] = {}
         self.listeners: list[Callable[[int], Awaitable[None]]] = []  # called with user_id when a node is ready
         self.tools_listeners: list[Callable[[list[str]], Awaitable[Any]]] = []  # tool names after each MCP start
+        self.ready_listeners: list[Callable[[NodeConnection], Awaitable[Any]]] = []  # once per connection
 
     def for_user(self, user_id: int) -> NodeConnection | None:
         ready = [c for c in self.conns.values() if c.user_id == user_id]
@@ -233,6 +244,11 @@ class NodeHub:
 
     async def _notify_when_ready(self, conn: NodeConnection) -> None:
         await conn.mcp.ready.wait()
+        for cb in self.ready_listeners:
+            try:
+                await cb(conn)
+            except Exception:  # noqa: BLE001
+                log.exception("node listener failed")
         for cb in self.listeners:
             try:
                 await cb(conn.user_id)

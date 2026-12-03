@@ -63,6 +63,18 @@ async def wait_status(c: httpx.AsyncClient, tid: int, statuses: set[str], timeou
     raise AssertionError(f"task {tid} stuck in {t['stage']}/{t['status']}: {t['message']}")
 
 
+async def wait_until(get, ok, timeout: float = 30):
+    """Poll ``await get()`` until ``ok(value)``."""
+    t0 = time.monotonic()
+    value = None
+    while time.monotonic() - t0 < timeout:
+        value = await get()
+        if ok(value):
+            return value
+        await asyncio.sleep(0.2)
+    raise AssertionError(f"condition not met within {timeout}s: {value}")
+
+
 async def test_full_pipeline_with_bridge(server):
     base, tmp = server
     headers = {"X-KBE-User": "alice"}
