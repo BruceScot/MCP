@@ -2,6 +2,8 @@
 
 平台代码已经在模拟 CATIA 上跑通了全流程。下面这些事项只有在真实环境中才能确认。请依次验证，并把结果记在每一项后面。
 
+Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_M0.md)。
+
 ## 1. catia-mcp 基础
 
 - [ ] 按照 `catia-mcp/docs/R34_VALIDATION.md` 完成 R34 验收（`catia_status`、`catia_diagnose`、建模、测量）。
