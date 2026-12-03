@@ -303,7 +303,10 @@ def catia_check_interference(
     max_conflicts: Annotated[int, Field(ge=1, le=1000)] = 200,
     keep: Annotated[
         bool,
-        Field(description="Keep the clash object and its groups in the product (e.g. to inspect them in DMU) instead of deleting them."),
+        Field(
+            description="Keep the clash object and its groups in the product (e.g. to inspect them in DMU) "
+            "instead of deleting them."
+        ),
     ] = False,
 ) -> dict:
     """Assembly clash analysis (DMU Space Analysis): clashes, contacts and clearance violations between components.
@@ -371,7 +374,8 @@ def catia_check_interference(
         "counts": counts,
         "conflicts": items[:max_conflicts],
         "truncated": len(items) > max_conflicts,
-        "note": "value_mm is negative for clashes and positive for clearance gaps; clash depth is CATIA's mesh-sampled estimate, not the exact geometric overlap.",
+        "note": "value_mm is negative for clashes and positive for clearance gaps; clash depth is CATIA's "
+        "mesh-sampled estimate, not the exact geometric overlap.",
     }
     if keep:
         out["clash"] = str(safe_get(clash, "Name", ""))

@@ -185,7 +185,10 @@ async def retry(tid: int, s: AsyncSession = Depends(get_session), svc: Services 
 
 @router.post("/{tid}/cancel")
 async def cancel(tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    return await _act(s, svc, actions.cancel, await _task(s, tid))
+    t = await _task(s, tid)
+    if t.status == "running" and svc.extras["engine"].cancel_running(tid):
+        return {"ok": True, "stopping": True}  # the engine marks it cancelled once the stage has stopped
+    return await _act(s, svc, actions.cancel, t)
 
 
 class CodeIn(BaseModel):

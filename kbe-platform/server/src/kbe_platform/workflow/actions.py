@@ -82,6 +82,9 @@ async def retry(s: AsyncSession, task: Task) -> None:
         raise ActionError(f"任务当前状态为 {task.status}，不能重试")
     if task.status == "needs_human" and task.stage == "repair":
         task.repair_round = 0
+    # a retry starts a fresh attempt: forget why it stopped and the interruption counters
+    stale = ("blocker", "interrupted", "execute_interruptions", "testspec_attempts")
+    task.context = {k: v for k, v in (task.context or {}).items() if k not in stale}
     _requeue(task, task.stage, "重试")
 
 
@@ -89,7 +92,7 @@ async def cancel(s: AsyncSession, task: Task) -> None:
     if task.status in ("done", "cancelled"):
         raise ActionError("任务已结束")
     if task.status == "running":
-        raise ActionError("任务正在运行，请等当前步骤结束后再取消")
+        raise ActionError("任务正在运行，但不在本服务进程中，无法停止；请稍后再试")
     task.status = "cancelled"
     task.message = "已取消"
 

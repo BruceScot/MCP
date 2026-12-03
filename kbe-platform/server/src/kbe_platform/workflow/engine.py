@@ -14,11 +14,16 @@ import traceback
 
 from sqlalchemy import select, update
 
-from ..models import Requirement, Task, utcnow
+from ..models import Requirement, Task, TraceEvent, utcnow
 from ..services import Services
+from .failures import Blocker
 from .stages import STAGES, StageContext, Transition
 
 log = logging.getLogger("kbe.workflow")
+
+# A stage interrupted this many times in a row (service killed / restarted while it ran) is not retried again:
+# it may be what brings the service down, and a designer should look at it.
+MAX_INTERRUPTIONS = 3
 
 
 class WorkflowEngine:
@@ -30,6 +35,7 @@ class WorkflowEngine:
         self._loop_task: asyncio.Task | None = None
         self._requeue_task: asyncio.Task | None = None
         self._running: set[asyncio.Task] = set()
+        self._cancelling: set[int] = set()  # task ids the user stopped while they ran
         svc.hub.listeners.append(self.on_node_ready)
 
     async def start(self) -> None:
@@ -51,9 +57,57 @@ class WorkflowEngine:
         self._wake.set()
 
     async def recover(self) -> None:
-        """Tasks left 'running' by a crash/restart go back to the queue."""
+        """Tasks left 'running' by a crash/restart go back to the queue, unless the same stage keeps being
+        interrupted (then they stop with a reason instead of looping)."""
         async with self.svc.sm() as s:
-            await s.execute(update(Task).where(Task.status == "running").values(status="queued", updated_at=utcnow()))
+            tasks = (await s.execute(select(Task).where(Task.status == "running"))).scalars().all()
+            for task in tasks:
+                ctx = dict(task.context or {})
+                prev = ctx.get("interrupted") or {}
+                n = prev.get("count", 0) + 1 if prev.get("stage") == task.stage else 1
+                ctx["interrupted"] = {"stage": task.stage, "count": n}
+                if n >= MAX_INTERRUPTIONS:
+                    blocker = Blocker(
+                        "interrupted",
+                        f"{task.stage} 阶段连续 {n} 次在运行中被中断（服务重启或崩溃）",
+                        "请查看服务日志和任务追踪，确认原因后点“重试”",
+                    )
+                    ctx["blocker"] = blocker.to_dict() | {"stage": task.stage}
+                    task.status, task.message = "needs_human", blocker.message()
+                else:
+                    task.status, task.message = "queued", f"服务重启，{task.stage} 阶段重新运行"
+                task.context = ctx
+                task.updated_at = utcnow()
+                s.add(
+                    TraceEvent(
+                        task_id=task.id,
+                        stage=task.stage,
+                        kind="info",
+                        name="recovered",
+                        ok=n < MAX_INTERRUPTIONS,
+                        output=ctx["interrupted"],
+                    )
+                )
+            await s.commit()
+
+    def cancel_running(self, task_id: int) -> bool:
+        """Stop a task whose stage is running in this process. False if it is not running here."""
+        for t in self._running:
+            if t.get_name() == f"kbe-task-{task_id}" and not t.done():
+                self._cancelling.add(task_id)
+                t.cancel()
+                return True
+        return False
+
+    async def _mark_cancelled(self, task_id: int) -> None:
+        async with self.svc.sm() as s:
+            task = await s.get(Task, task_id)
+            if task is None:
+                return
+            note = "；CATIA 中已经开始运行的宏不会被中断，需要等它结束或在 CATIA 中处理" if task.stage == "execute" else ""
+            task.status, task.message = "cancelled", f"已在 {task.stage} 阶段运行中停止{note}"
+            task.updated_at = utcnow()
+            s.add(TraceEvent(task_id=task_id, stage=task.stage, kind="info", name="cancelled", ok=True, output=task.message))
             await s.commit()
 
     async def on_node_ready(self, user_id: int) -> None:
@@ -113,7 +167,12 @@ class WorkflowEngine:
     async def _run_guarded(self, task_id: int) -> None:
         try:
             await self.run_stage(task_id)
+        except asyncio.CancelledError:
+            if task_id not in self._cancelling:
+                raise  # shutdown: the task stays 'running' and recover() requeues it on the next start
+            await self._mark_cancelled(task_id)
         finally:
+            self._cancelling.discard(task_id)
             self._sem.release()
 
     async def run_stage(self, task_id: int) -> Transition | None:
@@ -157,6 +216,8 @@ class WorkflowEngine:
                 }
             )
             ctx.flush_events()
+            if "interrupted" in (task.context or {}):  # the stage completed: the interruption streak is over
+                task.context = {k: v for k, v in task.context.items() if k != "interrupted"}
             task.stage = tr.stage
             task.status = tr.status
             task.message = tr.message

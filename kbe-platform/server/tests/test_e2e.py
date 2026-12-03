@@ -192,6 +192,16 @@ async def test_full_pipeline_with_bridge(server):
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
             kinds = {e["kind"] for e in trace}
             assert {"llm", "rag", "check", "tool", "info"} <= kinds
+
+            # code that waits for a selection in CATIA cannot be tested unattended: stop with a reason, no repair
+            code = (
+                "Sub KBEMain()\n    Dim sel\n    Set sel = CATIA.ActiveDocument.Selection\n"
+                '    st = sel.SelectElement2(f, "选择面", False)\nEnd Sub'
+            )
+            assert (await c.post(f"/api/tasks/{tid}/code", json={"code": code})).status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"})
+            assert t["stage"] == "review" and "SelectElement2" in t["message"] and "已停止自动处理" in t["message"]
+            assert t["context"]["blocker"]["category"] == "interactive" and t["repair_round"] == 0
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)

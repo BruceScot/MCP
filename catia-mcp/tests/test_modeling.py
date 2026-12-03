@@ -192,3 +192,20 @@ def test_solid_feature_after_wireframe_goes_back_into_the_body(tools, s, app):
     r = call(tools, s, "catia_pad", sketch="BossSk", length=10, name="Boss")
     assert r["body"] == "PartBody" and r["verified"] is True
     assert [f.Name for f in part.MainBody.Shapes._items] == ["Block", "Boss"]
+
+
+def test_save_as_overwrite_keeps_the_old_file_when_saving_fails(tools, s, app, tmp_path):
+    s.cfg = Config(workdir=tmp_path, safety="dangerous")
+    call(tools, s, "catia_new_part")
+    target = tmp_path / "Block.CATPart"
+    target.write_text("old version")
+    app.fail_save = True
+    with pytest.raises(Exception, match="SaveAs failed"):
+        call(tools, s, "catia_save_as", path=str(target), overwrite=True)
+    assert target.read_text() == "old version" and not (tmp_path / "Block.CATPart.bak").exists()
+    app.fail_save = False
+    r = call(tools, s, "catia_save_as", path=str(target), overwrite=True)
+    assert r["replaced"] and target.read_text().startswith("saved")
+    assert not (tmp_path / "Block.CATPart.bak").exists()
+    r = call(tools, s, "catia_save_as", path=str(target), overwrite=True)  # its own file: a plain save
+    assert target.read_text().startswith("saved again") and "replaced" not in r

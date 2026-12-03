@@ -107,11 +107,15 @@ class Verifier:
         return self._tree
 
     async def check(self, a: Assertion) -> dict[str, Any]:
+        error = False  # the check itself could not be carried out (not a verdict on the code)
         try:
             ok, detail = await self._check(a)
         except McpError as exc:
-            ok, detail = False, f"工具调用失败：{exc}"
-        return {"assertion": a.model_dump(exclude_none=True), "ok": ok, "detail": detail}
+            ok, detail, error = False, f"工具调用失败：{exc}", True
+        if detail.startswith("未知断言类型"):
+            error = True
+        out = {"assertion": a.model_dump(exclude_none=True), "ok": ok, "detail": detail}
+        return out | {"error": True} if error else out
 
     async def _check(self, a: Assertion) -> tuple[bool, str]:
         t = a.type

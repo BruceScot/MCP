@@ -1,0 +1,188 @@
+"""Stopping instead of repairing when the platform cannot fix a failure; interrupted / stopped tasks."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from kbe_platform.config import Settings
+from kbe_platform.db import init_db
+from kbe_platform.models import Requirement, Task, TraceEvent, User
+from kbe_platform.services import Services
+from kbe_platform.workflow import actions, stages
+from kbe_platform.workflow.engine import MAX_INTERRUPTIONS, WorkflowEngine
+from kbe_platform.workflow.failures import interactive_blocker, no_progress, run_blocker, transient
+from kbe_platform.workflow.stages import StageContext, Transition, failure_or_stop
+
+
+# ------------------------------------------------------------------ classification
+def test_run_blocker_environment_vs_code():
+    lic = run_blocker({"ok": False, "error": "No license available for DMU"}, True, [])
+    assert lic and lic.category == "environment" and "已停止自动处理" in lic.message()
+    rpc = run_blocker({"ok": False, "error": "The RPC server is unavailable. (0x800706BA)"}, True, [])
+    assert rpc and rpc.category == "environment"
+    missing = run_blocker({"ok": False, "error": "D:/w/kbe_test.CATScript does not exist"}, False, [])
+    assert missing and missing.category == "environment"
+    # code problems still go to repair
+    assert run_blocker({"ok": False, "error": "Unknown macro function KBE_TestMain"}, False, []) is None
+    assert run_blocker({"ok": False, "error": "Expected 'Next' not found"}, False, []) is None  # compile error wins
+    assert run_blocker({"ok": False, "error": "Item not found: Geometrical Set.2"}, True, []) is None  # ran: code
+    assert run_blocker({"ok": True}, True, [{"ok": False, "detail": "PointCount = 3，期望 5"}]) is None
+
+
+def test_run_blocker_verification_only_when_every_failure_is_a_tool_error():
+    tool_err = {"ok": False, "detail": "工具调用失败：unknown tool catia_measure_body", "error": True}
+    real = {"ok": False, "detail": "PointCount = 3，期望 5"}
+    b = run_blocker({"ok": True}, True, [{"ok": True}, tool_err])
+    assert b and b.category == "verification"
+    assert run_blocker({"ok": True}, True, [tool_err, real]) is None
+
+
+def test_interactive_and_transient():
+    code = 'Set sel = CATIA.ActiveDocument.Selection\nst = sel.SelectElement2(filter, "选择面", False)\n'
+    b = interactive_blocker(code)
+    assert b and "SelectElement2" in b.reason
+    assert interactive_blocker("Sub KBEMain()\nEnd Sub") is None
+    assert transient("node disconnected") and transient("catia-mcp restarted")
+    assert not transient("tools/call: no answer within 600s")
+
+
+def test_no_progress_signature():
+    prev = {"kind": "runtime", "version": 2, "summary": "ERROR step=[建点] number=438 desc=对象不支持该属性 (line 12)"}
+    same = {"kind": "runtime", "version": 3, "summary": "ERROR step=[建点] number=438 desc=对象不支持该属性 (line 15)"}
+    assert no_progress(prev, same, 3).category == "no_progress"  # line numbers moved, same error
+    assert no_progress(prev, same | {"version": 4}, 4) is None  # previous failure is not from the version before
+    other = {"kind": "runtime", "version": 3, "summary": "ERROR step=[建点] number=91 desc=对象变量未设置"}
+    assert no_progress(prev, other, 3) is None
+    a1 = {"kind": "assertion", "version": 2, "summary": "result_value: PointCount = 3，期望 5"}
+    a2 = {"kind": "assertion", "version": 3, "summary": "result_value: PointCount = 4，期望 5"}
+    assert no_progress(a1, a2, 3) is None  # a changed value may be progress
+    assert no_progress(a1, a2 | {"summary": a1["summary"]}, 3) is not None
+
+
+# ------------------------------------------------------------------ engine / stages with a database
+@pytest.fixture
+async def svc(tmp_path):
+    svc = Services.build(Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path, llm_provider="fake"))
+    await init_db(svc.engine)
+    yield svc
+    await svc.aclose()
+
+
+async def _task(svc, **fields) -> int:
+    async with svc.sm() as s:
+        u = User(username="alice")
+        s.add(u)
+        await s.flush()
+        r = Requirement(title="t", description="d", language="catscript", created_by=u.id)
+        s.add(r)
+        await s.flush()
+        t = Task(requirement_id=r.id, owner_id=u.id, context={}, **fields)
+        s.add(t)
+        await s.commit()
+        return t.id
+
+
+async def test_recover_requeues_then_stops_a_stage_that_keeps_being_interrupted(svc):
+    tid = await _task(svc, stage="execute", status="running")
+    engine = WorkflowEngine(svc)
+    for i in range(1, MAX_INTERRUPTIONS + 1):
+        await engine.recover()
+        async with svc.sm() as s:
+            t = await s.get(Task, tid)
+            assert t.context["interrupted"] == {"stage": "execute", "count": i}
+            if i < MAX_INTERRUPTIONS:
+                assert t.status == "queued"
+                t.status = "running"  # claimed again and interrupted again
+                await s.commit()
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        assert t.status == "needs_human" and "连续 3 次" in t.message and t.context["blocker"]["category"] == "interrupted"
+        await actions.retry(s, t)  # a retry starts a fresh streak
+        assert t.status == "queued" and "interrupted" not in t.context and "blocker" not in t.context
+
+
+async def test_completed_stage_ends_the_interruption_streak(svc, monkeypatch):
+    tid = await _task(svc, stage="publish", status="queued")
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = {"interrupted": {"stage": "publish", "count": 2}}
+        await s.commit()
+
+    async def fake_publish(ctx):
+        return Transition("done", "done", "ok")
+
+    monkeypatch.setitem(stages.STAGES, "publish", fake_publish)
+    monkeypatch.setattr("kbe_platform.workflow.engine.STAGES", stages.STAGES)
+    await WorkflowEngine(svc).run_stage(tid)
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        assert t.status == "done" and "interrupted" not in t.context
+
+
+async def test_stop_a_running_task(svc, monkeypatch):
+    tid = await _task(svc, stage="plan", status="queued")
+    started = asyncio.Event()
+
+    async def slow_plan(ctx):
+        started.set()
+        await asyncio.sleep(60)
+        return Transition("generate", "queued")
+
+    monkeypatch.setitem(stages.STAGES, "plan", slow_plan)
+    engine = WorkflowEngine(svc)
+    await engine.start()
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+        assert engine.cancel_running(tid)
+        for _ in range(100):
+            async with svc.sm() as s:
+                t = await s.get(Task, tid)
+                if t.status == "cancelled":
+                    break
+            await asyncio.sleep(0.05)
+        assert t.status == "cancelled" and "plan 阶段运行中停止" in t.message
+        assert not engine.cancel_running(tid)  # nothing running any more
+        async with svc.sm() as s:
+            await actions.retry(s, await s.get(Task, tid))
+            await s.commit()
+    finally:
+        await engine.stop()
+    async with svc.sm() as s:
+        names = [e.name for e in (await s.execute(TraceEvent.__table__.select())).all()]
+        assert "cancelled" in names
+
+
+async def test_repair_that_changes_nothing_stops(svc):
+    tid = await _task(svc, stage="repair", status="running")
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        from kbe_platform.models import CodeVersion
+
+        s.add(CodeVersion(task_id=tid, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
+        t.context = {"last_failure": {"kind": "runtime", "version": 1, "summary": "x"}}
+        await s.commit()
+
+    async def same_code(*a, **k):
+        return "Sub KBEMain()\nEnd Sub", "没有发现问题"
+
+    svc.llm.code = same_code
+    tr = await WorkflowEngine(svc).run_stage(tid)
+    assert tr.status == "needs_human" and tr.stage == "repair" and "没有改动代码" in tr.message
+
+
+async def test_failure_or_stop_no_progress_only_after_a_repair(svc):
+    tid = await _task(svc, stage="execute", status="running")
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = {"last_failure": {"kind": "runtime", "version": 1, "summary": "ERROR number=438 line 3"}}
+        req = await s.get(Requirement, t.requirement_id)
+        ctx = StageContext(svc, s, t, req)
+        again = {"kind": "runtime", "version": 2, "summary": "ERROR number=438 line 9"}
+        tr = await failure_or_stop(ctx, dict(again), repaired=False)  # e.g. a designer's edit: still repaired
+        assert tr.stage == "repair" and tr.status == "queued"
+        t.context = {"last_failure": {"kind": "runtime", "version": 1, "summary": "ERROR number=438 line 3"}}
+        tr = await failure_or_stop(ctx, dict(again), repaired=True)
+        assert tr.status == "needs_human" and ctx.get("blocker")["category"] == "no_progress"
+        assert any(e["name"] == "blocked" for e in ctx.events)

@@ -2,7 +2,7 @@
 import PageHeader from "../components/PageHeader.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import CodeEditor from "../components/CodeEditor.vue";
 import SpecChat from "../components/SpecChat.vue";
 import { api, editorLanguage, fmtTime, langLabel, post, STAGES, STATUS } from "../api";
@@ -67,6 +67,15 @@ async function act(path: string, body: any = {}) {
     ElMessage.error(e.message);
   }
 }
+async function stop() {
+  const note = task.value.stage === "execute" ? "CATIA 中已经开始运行的宏不会被中断。" : "";
+  try {
+    await ElMessageBox.confirm(`停止正在运行的 ${task.value.stage} 阶段？${note}停止后可以点“重试”从这个阶段重新开始。`, "停止任务", { type: "warning" });
+  } catch {
+    return;
+  }
+  act("cancel");
+}
 function approve() {
   if (task.value.stage === "spec_review" && specText.value !== null) {
     try { return act("approve", { spec: JSON.parse(specText.value) }); } catch { return ElMessage.error("规格 JSON 格式错误"); }
@@ -111,6 +120,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           </template>
           <el-button v-if="['failed', 'needs_human', 'cancelled', 'waiting_node'].includes(task.status)" @click="act('retry')">重试</el-button>
           <el-button v-if="!['done', 'cancelled', 'running'].includes(task.status)" @click="act('cancel')">取消</el-button>
+          <el-button v-if="task.status === 'running'" type="danger" plain @click="stop">停止</el-button>
         </div>
       </div>
       <div style="overflow-x: auto">

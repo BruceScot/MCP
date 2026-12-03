@@ -659,6 +659,19 @@ class PartDocument:
         assert name == "SPAWorkbench"
         return SPA(self)
 
+    def SaveAs(self, path):
+        if self.app.fail_save:
+            raise ComErr(E_FAIL, "SaveAs failed")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"saved {self.Name}")
+        self.FullName = path
+        self.Saved = True
+
+    def Save(self):
+        with open(self.FullName, "w", encoding="utf-8") as f:
+            f.write(f"saved again {self.Name}")
+        self.Saved = True
+
     def Activate(self):
         self.app.ActiveDocument = self
 
@@ -706,6 +719,7 @@ class Application:
         self.Visible = True
         self.DisplayFileAlerts = True
         self.RefreshDisplay = True
+        self.fail_save = False
 
 
 def add_box_topology(body, w, h, d):

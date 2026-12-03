@@ -31,6 +31,7 @@ from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpError
 from ..services import Services
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
+from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
 from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
 from .verify import MacroLog, Verifier
 
@@ -89,6 +90,7 @@ SETUP_TOOL_HELP = {
     "catia_gsd_sweep": '扫掠曲面 {"profile": "C1", "guide": "L1", "geo_set": "Inputs", "name": "Tube"}',
     "catia_create_parameter": '新建参数 {"name": "Length", "kind": "length", "value": 20}',
 }
+MAX_EXECUTE_INTERRUPTIONS = 3
 FAILURE_NAMES = {
     "static": "静态检查",
     "compile": "编译",
@@ -200,8 +202,21 @@ class StageContext:
         return (f"{base}\n{extra}" if extra else base), list(terms.get("apis", []))
 
 
-def failure_or_stop(ctx: StageContext, failure: dict[str, Any]) -> Transition:
+async def stop_with(ctx: StageContext, stage: str, blocker: Blocker, status: str = "needs_human") -> Transition:
+    """Stop automatic processing with a reason the designer can act on (kept in the context for the page)."""
+    ctx.update(blocker=blocker.to_dict() | {"stage": stage})
+    await ctx.trace({"kind": "info", "name": "blocked", "ok": False, "output": blocker.to_dict()})
+    return Transition(stage, status, blocker.message())
+
+
+async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: bool = False) -> Transition:
+    """Send a failure to repair, unless rounds are used up or the last repair made no progress."""
+    previous = ctx.get("last_failure")
     ctx.update(last_failure=failure)
+    if repaired and failure.get("version") is not None:
+        blocker = no_progress(previous, failure, failure["version"])
+        if blocker:
+            return await stop_with(ctx, "repair", blocker)
     if ctx.task.repair_round >= ctx.svc.settings.max_repair_rounds:
         return Transition(
             "repair",
@@ -281,9 +296,10 @@ async def stage_check(ctx: StageContext) -> Transition:
     )
     if not result.ok:
         kind = "compile" if ctx.lang.is_dotnet and result.stats.get("stage") == "compile" else "static"
-        return failure_or_stop(
+        return await failure_or_stop(
             ctx,
             {"kind": kind, "version": cv.version, "summary": result.summary(30), "members": _members_in_issues(result.to_dict())},
+            repaired=cv.source == "repair",
         )
     if not ctx.get("test_spec"):
         return Transition("testspec", "queued")
@@ -337,11 +353,14 @@ async def _dotnet_check(ctx: StageContext, cv: CodeVersion, api) -> tuple[CheckR
         return lint, None
     conn = ctx.node()
     caps = ctx.dotnet_caps()
-    if conn is None or not caps.get(ctx.lang.key):
+    if conn is None:
         cv.check = lint.to_dict() | {"compiled": False}
         return lint, Transition(
             "check", "waiting_node", f"需要执行节点编译 {ctx.lang.label}：请在本机启动 KBE Bridge（需要 .NET Framework 编译器）"
         )
+    if not caps.get(ctx.lang.key):  # connected, but it cannot compile this language: waiting will not help
+        cv.check = lint.to_dict() | {"compiled": False}
+        return lint, await stop_with(ctx, "check", _no_compiler(ctx))
     build = await _build(ctx, conn, cv.code, f"kbe_builds/task{ctx.task.id}_v{cv.version}")
     issues = lint.issues + compile_issues(build, ctx.lang, api)
     errors = [i for i in issues if i.severity == "error"]
@@ -358,6 +377,14 @@ async def _dotnet_check(ctx: StageContext, cv: CodeVersion, api) -> tuple[CheckR
     )
     cv.check = result.to_dict() | {"compiled": True}
     return result, None
+
+
+def _no_compiler(ctx: StageContext) -> Blocker:
+    return Blocker(
+        "capability",
+        f"已连接的执行节点没有 {ctx.lang.label} 编译器",
+        "请在设计师电脑上安装 .NET Framework 4.x（或在 Bridge 配置中指定编译器路径），重启 KBE Bridge 后点“重试”",
+    )
 
 
 def _members_in_issues(check: dict[str, Any]) -> list[str]:
@@ -409,6 +436,16 @@ async def stage_repair(ctx: StageContext) -> Transition:
     code, text = await ctx.svc.llm.code(
         [ctx.system(), {"role": "user", "content": user}], purpose="repair", tracer=ctx.trace, fences=ctx.lang.fences
     )
+    if code.strip() == cv.code.strip():
+        return await stop_with(
+            ctx,
+            "repair",
+            Blocker(
+                "no_progress",
+                f"第 {ctx.task.repair_round} 轮修复没有改动代码，模型找不到修复办法",
+                "请人工修改代码，或补充相关 API 说明、修复经验后点“重试”",
+            ),
+        )
     explanation = text.split("```")[0].strip()[:1000]
     await ctx.add_code(code, "repair", notes=json.dumps({"failure": failure, "explanation": explanation}, ensure_ascii=False))
     return Transition("check", "queued", f"第 {ctx.task.repair_round} 轮修复")
@@ -462,9 +499,27 @@ async def stage_execute(ctx: StageContext) -> Transition:
     if conn is None or not conn.mcp.ready.is_set():
         return Transition("execute", "waiting_node", "等待执行节点：请在本机启动 CATIA 和 KBE Bridge")
     if ctx.lang.is_dotnet and not ctx.dotnet_caps().get(ctx.lang.key):
-        return Transition("execute", "waiting_node", f"执行节点没有 {ctx.lang.label} 编译器")
+        return await stop_with(ctx, "execute", _no_compiler(ctx))
     cv = await ctx.latest_code()
     ts = TestSpec.model_validate(ctx.get("test_spec"))
+    blocker = interactive_blocker(cv.code)
+    if blocker:  # an unattended run would hang until the timeout: hand it to the reviewer instead
+        return await stop_with(ctx, "review", blocker, status="waiting_human")
+    available = {t["name"] for t in conn.mcp.tools}
+    needed = [s.tool for s in ts.setup] + (["catia_batch"] if ts.setup else [])
+    needed += ["catia_run_program" if ctx.lang.is_dotnet else "catia_run_macro", "catia_status"]
+    missing = sorted({n for n in needed if n not in available})
+    if missing:
+        return await stop_with(
+            ctx,
+            "execute",
+            Blocker(
+                "capability",
+                f"执行节点的 catia-mcp 没有测试需要的工具：{'、'.join(missing)}",
+                "请升级设计师电脑上的 catia-mcp，或检查 CATIA_MCP_TOOLSETS / CATIA_MCP_SAFETY（运行宏需要 macro 级别），"
+                "重启 Bridge 后点“重试”",
+            ),
+        )
     title = ctx.spec.get("title") or ctx.req.title
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     run_dir = f"{st.run_dir}/task{ctx.task.id}_v{cv.version}_{stamp}"
@@ -494,7 +549,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     issues = compile_issues(build, ctx.lang, api)
                     run.macro = {"build": {k: v for k, v in build.items() if k != "files"}}
                     summary_ = CheckResult(ok=False, issues=issues).summary(30)
-                    return failure_or_stop(
+                    return await failure_or_stop(
                         ctx,
                         {
                             "kind": "compile",
@@ -502,6 +557,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                             "summary": summary_,
                             "members": _members_in_issues({"issues": [i.__dict__ for i in issues]}),
                         },
+                        repaired=cv.source == "repair",
                     )
             else:
                 full = assemble(cv.code, title=title, task_id=ctx.task.id, version=cv.version)
@@ -555,11 +611,39 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 except McpError as exc:
                     await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
         except (NodeError, McpError) as exc:
+            err = str(exc)
             if run is not None:
-                run.macro = {"error": str(exc)}
-            await ctx.trace({"kind": "error", "name": "execute", "ok": False, "output": str(exc)})
-            if conn.node_id not in ctx.svc.hub.conns:
-                return Transition("execute", "waiting_node", f"执行节点断开：{exc}")
+                run.macro = {"error": err}
+            await ctx.trace({"kind": "error", "name": "execute", "ok": False, "output": err})
+            # A reconnecting bridge replaces the connection object under the same node id.
+            if ctx.svc.hub.conns.get(conn.node_id) is not conn or transient(err):
+                n = ctx.get("execute_interruptions", 0) + 1
+                ctx.update(execute_interruptions=n)
+                if n >= MAX_EXECUTE_INTERRUPTIONS:
+                    return await stop_with(
+                        ctx,
+                        "execute",
+                        Blocker(
+                            "interrupted",
+                            f"测试过程中执行节点或 catia-mcp 连续中断 {n} 次（最近一次：{err[:200]}）",
+                            "如果每次都在运行宏时中断，可能是代码让 CATIA 崩溃，请人工检查代码；"
+                            "否则请检查设计师电脑、CATIA 和网络，然后点“重试”",
+                        ),
+                    )
+                return Transition("execute", "waiting_node", f"执行中断（第 {n} 次），执行节点恢复后自动重试：{err}")
+            if "no answer within" in err:
+                await _restart_mcp(ctx, conn)
+                return await stop_with(
+                    ctx,
+                    "execute",
+                    Blocker(
+                        "environment",
+                        f"CATIA 没有在规定时间内完成：{err}",
+                        "CATIA 可能停在对话框上，或宏运行时间过长 / 陷入死循环。"
+                        "请在 CATIA 中关闭对话框（必要时等宏结束或重启 CATIA）；"
+                        "如果是死循环请人工修改代码；然后点“重试”。平台已重启 catia-mcp，下次运行不会排在卡住的调用后面",
+                    ),
+                )
             return Transition("execute", "needs_human", f"执行出错：{exc}")
         finally:
             conn.busy_task = None
@@ -568,11 +652,14 @@ async def stage_execute(ctx: StageContext) -> Transition:
     run.assertions = results
     run.ok = all(r["ok"] for r in results)
     run.duration_s = (datetime.now(UTC) - started).total_seconds()
-    ctx.update(testspec_attempts=0)
+    ctx.update(testspec_attempts=0, execute_interruptions=0)
     if run.ok:
         if st.require_review:
             return Transition("review", "waiting_human", "自动测试通过，请评审代码")
         return Transition("publish", "queued")
+    blocker = run_blocker(macro, log.started, results)
+    if blocker:
+        return await stop_with(ctx, "testspec" if blocker.category == "verification" else "execute", blocker)
     failed = [r for r in results if not r["ok"]]
     runtime_error = not macro.get("ok") or log.errors
     detail = {
@@ -591,7 +678,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
     )
     if "Unknown macro function" in str(summary):
         summary = f"{summary}（CATIA 这个报错通常表示脚本编译失败：先检查语法，例如 Next 后不能带循环变量、语句必须在 Sub 内）"
-    return failure_or_stop(
+    return await failure_or_stop(
         ctx,
         {
             "kind": "runtime" if runtime_error else "assertion",
@@ -599,7 +686,18 @@ async def stage_execute(ctx: StageContext) -> Transition:
             "summary": str(summary)[:1500],
             "detail": dumps(detail)[:6000],
         },
+        repaired=cv.source == "repair",
     )
+
+
+async def _restart_mcp(ctx: StageContext, conn: NodeConnection) -> None:
+    """A tool call timed out: catia-mcp is still blocked in CATIA. Restart it so later calls do not queue behind it
+    (this does not stop a macro still running inside CATIA)."""
+    try:
+        await conn.request("restart_mcp", {}, timeout=30)
+        await ctx.trace({"kind": "tool", "name": "restart_mcp", "ok": True})
+    except NodeError as exc:
+        await ctx.trace({"kind": "error", "name": "restart_mcp", "ok": False, "output": str(exc)})
 
 
 async def _call(ctx: StageContext, mcp, tool: str, args: dict[str, Any], timeout: float = 120) -> dict[str, Any]:

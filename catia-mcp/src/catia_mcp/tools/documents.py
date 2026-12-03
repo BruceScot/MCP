@@ -97,16 +97,30 @@ def catia_save_as(
     p = s.check_path(path, for_write=True, overwrite=overwrite)
     if expected and p.suffix.lower() != expected:
         raise SafetyError(f"{doc.Name} must be saved with extension {expected}, got {p.suffix!r}.")
-    if p.exists():
-        try:
-            p.unlink()  # CATIA's SaveAs refuses to replace an existing file
-        except OSError as exc:
-            raise DocumentError(
-                f"Cannot replace {p}: {exc}",
-                hint="The file may be open in another application; close it and retry.",
-            ) from exc
-    doc.SaveAs(str(p))
-    return {"ok": True, "path": str(p), "document": str(doc.Name)}
+    if not p.exists():
+        doc.SaveAs(str(p))
+        return {"ok": True, "path": str(p), "document": str(doc.Name)}
+    if str(safe_get(doc, "FullName", "")).lower() == str(p).lower():  # its own file: a plain save
+        doc.Save()
+        return {"ok": True, "path": str(p), "document": str(doc.Name)}
+    # CATIA's SaveAs refuses to replace an existing file. Move the old one aside instead of deleting it,
+    # so a failed save does not lose it.
+    backup = p.with_name(p.name + ".bak")
+    try:
+        p.replace(backup)
+    except OSError as exc:
+        raise DocumentError(
+            f"Cannot replace {p}: {exc}",
+            hint="The file may be open in another application; close it and retry.",
+        ) from exc
+    try:
+        doc.SaveAs(str(p))
+    except Exception:
+        if not p.exists():
+            backup.replace(p)
+        raise
+    backup.unlink(missing_ok=True)
+    return {"ok": True, "path": str(p), "document": str(doc.Name), "replaced": True}
 
 
 @tool("documents", tier="write", destructive=True)
