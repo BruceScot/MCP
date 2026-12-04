@@ -3,7 +3,9 @@
     python eval/rag_eval.py --server http://127.0.0.1:8080 --cases eval/rag_cases.json --k 5 --out eval/rag_report.json
     python eval/rag_eval.py ... --baseline eval/rag_report_before.json      # compare with an earlier run
 
-Case format: {"id", "query", "kinds": [...], "language"?: "csharp", "expect": ["text a correct hit contains", ...]}.
+Case format: {"id", "query", "kinds": [...], "language"?: "csharp", "stack"?: "teamcenter",
+"expect": ["text a correct hit contains", ...]}. Cases search their stack's knowledge like the workflow does
+(default stack: catia).
 A case is found at rank r when a hit's title or text contains any expected string. Metrics: Recall@1/3/k, MRR,
 overall and per group (the id prefix: api / lib / rule / lang / trace ...).
 Run it before/after changing chunking, enrichment, the embedding / rerank model or retrieval settings.
@@ -39,6 +41,7 @@ def evaluate(client: httpx.Client, cases: list[dict], k: int) -> dict:
             params["kinds"] = ",".join(c["kinds"])
         if c.get("language"):
             params["language"] = c["language"]
+        params["stack"] = c.get("stack", "catia")
         hits = client.get("/api/kb/search", params=params).json()
         r = rank_of(hits, c["expect"])
         results.append({"id": c["id"], "query": c["query"], "rank": r, "ms": int((time.monotonic() - t0) * 1000),

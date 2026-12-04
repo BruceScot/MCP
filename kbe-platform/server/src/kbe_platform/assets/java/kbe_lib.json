@@ -1,0 +1,23 @@
+{
+  "_comment": "Kbe static class (Kbe.java, Teamcenter SOA runtime): signatures for prompts and the pre-compile lint.",
+  "functions": {
+    "step": {"params": ["String stepName"], "returns": "void", "doc": "标记当前步骤（写日志；出错时报告此步骤名）。每个业务步骤开始时调用。"},
+    "log": {"params": ["Object message"], "returns": "void", "doc": "写一行日志。"},
+    "result": {"params": ["String key", "Object value"], "returns": "void", "doc": "输出结果键值（RESULT key=value），测试断言 result_value 用它校验。"},
+    "message": {"params": ["String message"], "returns": "void", "doc": "提示信息（写日志）。"},
+    "fail": {"params": ["String message"], "returns": "void", "doc": "主动报错并终止（抛出 KbeException）。"},
+    "arg": {"params": ["String name", "String defaultValue"], "returns": "String", "doc": "读取输入参数（字符串）；数值用 Kbe.toNumber 转换。"},
+    "toNumber": {"params": ["String text"], "returns": "double", "doc": "字符串转数值（兼容逗号小数点）。"},
+    "connection": {"params": [], "returns": "Connection", "doc": "已登录的 SOA 连接（com.teamcenter.soa.client.Connection），首次调用时用节点配置的账号登录。调用各 Service.getService(Kbe.connection())。"},
+    "user": {"params": [], "returns": "User", "doc": "当前登录用户（com.teamcenter.soa.client.model.strong.User）。"},
+    "check": {"params": ["ServiceData sd", "String what"], "returns": "void", "doc": "ServiceData 有部分错误（partial errors）时抛出异常，消息包含 Teamcenter 的错误文本。每次 SOA 调用后都要检查。"},
+    "load": {"params": ["String... uids"], "returns": "ModelObject[]", "doc": "按 UID 加载对象（DataManagementService.loadObjects）。"},
+    "getProperties": {"params": ["ModelObject[] objects", "String... names"], "returns": "void", "doc": "批量加载属性（DataManagementService.getProperties）。读属性前必须先加载，否则 NotLoadedException。"},
+    "prop": {"params": ["ModelObject obj", "String name"], "returns": "String", "doc": "读属性的显示值；没加载时先加载。"},
+    "query": {"params": ["String queryName", "String[] entries", "String[] values", "int max"], "returns": "ModelObject[]", "doc": "执行保存的查询（条目名与查询对话框中一致，值支持 * 通配符），返回对象（属性未加载）。"},
+    "findItem": {"params": ["String itemId"], "returns": "ModelObject", "doc": "按 Item ID 查找 Item（节点配置的查询，默认 “Item ID”），找不到返回 null。"},
+    "targetFolder": {"params": [], "returns": "ModelObject", "doc": "新建对象的存放文件夹：节点配置的测试文件夹，否则用户的 Home 文件夹。"},
+    "createItem": {"params": ["String itemId", "String name", "String type", "String description"], "returns": "DataManagement.CreateItemsOutput", "doc": "在 targetFolder() 中创建 Item 及首个版本（itemId 为空则由 Teamcenter 分配），返回值的 .item / .itemRev 是新对象，并自动报告为已创建。"},
+    "created": {"params": ["ModelObject obj"], "returns": "void", "doc": "报告本工具新建的对象（写 CREATED uid），测试后平台会清理。自己用 SOA 创建对象时必须调用。"}
+  }
+}

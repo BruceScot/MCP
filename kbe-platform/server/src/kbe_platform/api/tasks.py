@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..codecheck import check_code, dotnet
+from ..codecheck import check_code
 from ..codecheck.languages import get_language
 from ..codecheck.runtime import assemble
 from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
@@ -89,8 +89,8 @@ async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_sessio
         raise HTTPException(404)
     req = await s.get(Requirement, t.requirement_id)
     lang = get_language(req.language)
-    if lang.is_dotnet:
-        files = dotnet.build_files(cv.code, lang.key)
+    if lang.is_compiled:
+        files = lang.toolkit.build_files(cv.code, lang.key)
         return {
             "version": version,
             "language": lang.key,
@@ -243,4 +243,4 @@ async def check_only(body: CodeIn, s: AsyncSession = Depends(get_session), svc: 
     """Run the static checker (script) or the pre-compile lint (C#/VB.NET) on arbitrary code."""
     api = await svc.kb.api_model(s)
     lang = get_language(body.language)
-    return (dotnet.lint(body.code, lang.key, api) if lang.is_dotnet else check_code(body.code, api)).to_dict()
+    return (lang.toolkit.lint(body.code, lang.key, api) if lang.is_compiled else check_code(body.code, api)).to_dict()

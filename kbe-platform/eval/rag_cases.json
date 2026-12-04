@@ -1359,5 +1359,58 @@
   "expect": [
    "[VBA-measure]"
   ]
+ },
+ {
+  "id": "tc-find-item",
+  "query": "按零件号 Item ID 查找 Teamcenter 中的零件",
+  "kinds": [
+   "funclib",
+   "rule",
+   "api"
+  ],
+  "stack": "teamcenter",
+  "expect": [
+   "Kbe.findItem"
+  ]
+ },
+ {
+  "id": "tc-props",
+  "query": "读取对象属性时报 NotLoadedException 怎么办",
+  "kinds": [
+   "funclib",
+   "rule",
+   "api"
+  ],
+  "stack": "teamcenter",
+  "expect": [
+   "Kbe.prop",
+   "Kbe.getProperties",
+   "读属性前必须先加载"
+  ]
+ },
+ {
+  "id": "tc-login",
+  "query": "Teamcenter 程序怎么登录，账号密码写在哪里",
+  "kinds": [
+   "funclib",
+   "rule"
+  ],
+  "stack": "teamcenter",
+  "expect": [
+   "Kbe.connection"
+  ]
+ },
+ {
+  "id": "tc-create",
+  "query": "新建 Item 和版本，测试后要清理",
+  "kinds": [
+   "funclib",
+   "rule"
+  ],
+  "stack": "teamcenter",
+  "expect": [
+   "Kbe.createItem",
+   "Kbe.created"
+  ]
  }
 ]

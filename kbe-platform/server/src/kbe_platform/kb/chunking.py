@@ -69,7 +69,7 @@ def split_code(code: str, max_chars: int = MAX_CHARS * 2, language: str | None =
     """Split code by procedure (VBA / CATScript / VB.NET Sub|Function, C# methods). Each piece carries its
     context: the file, the module-level declarations (Option / Dim / Const / using / class ...) and which
     procedures of the same file it calls and is called by, so a single procedure still makes sense."""
-    cs = language == "csharp"
+    cs = language in ("csharp", "tcjava")  # brace languages
     pattern = _PROC_CS if cs else _PROC_VB
     parts = pattern.split(code)
     preamble = ""

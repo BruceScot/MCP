@@ -14,7 +14,9 @@ from .config import TEMPLATE, BridgeConfig, default_config_path
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    ap = argparse.ArgumentParser(prog="kbe-bridge", description="Connect local CATIA (catia-mcp) to the KBE platform")
+    ap = argparse.ArgumentParser(
+        prog="kbe-bridge", description="Connect local CATIA (catia-mcp) or Teamcenter (teamcenter-mcp) to the KBE platform"
+    )
     sub = ap.add_subparsers(dest="cmd")
     run = sub.add_parser("run", help="connect to the platform (default)")
     run.add_argument("--config", type=Path)
@@ -56,6 +58,7 @@ def main(argv: list[str] | None = None) -> None:
         import json
 
         from .builder import discover
+        from .javabuild import discover_java
 
         cfg = BridgeConfig.load(None)
         tc = discover(cfg.dotnet_compiler, cfg.dotnet_interop_dir, fake=cfg.fake_catia)
@@ -74,6 +77,9 @@ def main(argv: list[str] | None = None) -> None:
                     "dotnet": tc.capabilities(),
                     "csc": tc.csc,
                     "vbc": tc.vbc,
+                    "stack": cfg.stack,
+                    "java": discover_java(cfg.javac, cfg.soa_libs_dir(), cfg.java_release).capabilities(),
+                    "mcp_command": cfg.mcp_cmd(),
                 },
                 ensure_ascii=False,
                 indent=1,

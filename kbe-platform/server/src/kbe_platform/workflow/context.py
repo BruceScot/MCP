@@ -36,7 +36,7 @@ KIND_LABELS = {
     "errorfix": "修复经验｜参考",
     "doc": "文档｜参考",
 }
-LANG_LABELS = {"catscript": "CATScript", "vba": "VBA", "csharp": "C#", "vbnet": "VB.NET"}
+LANG_LABELS = {"catscript": "CATScript", "vba": "VBA", "csharp": "C#", "vbnet": "VB.NET", "tcjava": "Java"}
 
 
 def hit_label(h: Hit) -> str:
@@ -71,8 +71,10 @@ async def api_context(
     names: list[str] | None = None,
     query: str = "",
     tracer=None,
+    stack: str = "catia",
 ) -> str:
-    """Exact members for the names the plan/checker mentions + semantic search over the API docs."""
+    """Exact members for the names the plan/checker mentions + semantic search over the API docs.
+    The API tables (exact member lookup) hold the CATIA type library; other stacks use the API documents only."""
     lines: list[str] = []
     seen: set[str] = set()
     model = await kb.api_model(s)
@@ -81,13 +83,13 @@ async def api_context(
         name = (model.interfaces.get(model.canonical(iface) or "", {}) or {}).get("library") or ""
         return f"[{name}] " if name else ""
 
-    for m in await kb.lookup_api(s, names or []):
+    for m in await kb.lookup_api(s, names or []) if stack == "catia" else []:
         sig = m.signature
         if sig not in seen:
             seen.add(sig)
             lines.append(f"- {lib(m.interface)}`{sig}`" + (f"：{m.doc}" if m.doc else ""))
     if query:
-        hits = await kb.search(s, query, kinds=["api"], k=profile.rag_api_k)
+        hits = await kb.search(s, query, kinds=["api"], k=profile.rag_api_k, stack=stack)
         for h in hits:
             body = h.text.split("\n")[1:] if "\n" in h.text else [h.text]
             first = body[0] if body else h.text
@@ -110,15 +112,16 @@ async def doc_context(
     tracer=None,
     k: int | None = None,
     language: str | None = None,
+    stack: str | None = None,
 ) -> str:
     """Retrieved material as labelled sections, rules first: 【规范｜必须遵守】 / 【案例｜C#｜已审核】 ..."""
-    hits = await kb.search(s, query, kinds=kinds, k=k or profile.rag_doc_k, tracer=tracer, language=language)
+    hits = await kb.search(s, query, kinds=kinds, k=k or profile.rag_doc_k, tracer=tracer, language=language, stack=stack)
     if tracer:
         await tracer(
             {
                 "kind": "rag",
                 "name": ",".join(kinds),
-                "input": {"query": query, "language": language},
+                "input": {"query": query, "language": language, "stack": stack},
                 "output": trace_hits(hits),
             }
         )

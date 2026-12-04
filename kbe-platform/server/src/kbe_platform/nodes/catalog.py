@@ -20,6 +20,7 @@ from typing import Any
 
 from ..kb.textindex import query_terms, reverse_glossary, tokenize
 from ..models import SystemMeta, utcnow
+from ..stacks import stack_of_tools
 
 CATALOG_KEY = "mcp_tool_catalog"
 GROUP_LABELS = {
@@ -37,18 +38,26 @@ GROUP_LABELS = {
     "drawing": "工程图",
     "batch": "批处理",
     "script": "宏",
+    "query": "查询",
+    "data": "数据",
+    "program": "程序",
 }
 
 
+def _meta(tool: dict[str, Any], name: str) -> str | None:
+    """catia-mcp/tier, teamcenter-mcp/tier ...: every KBE MCP server uses <server>/<name>."""
+    return next((v for k, v in (tool.get("_meta") or {}).items() if k.endswith("/" + name)), None)
+
+
 def tier_of(tool: dict[str, Any]) -> str:
-    tier = (tool.get("_meta") or {}).get("catia-mcp/tier")
+    tier = _meta(tool, "tier")
     if tier:
         return tier
     return "read" if (tool.get("annotations") or {}).get("readOnlyHint") else "write"
 
 
 def group_of(tool: dict[str, Any]) -> str:
-    return (tool.get("_meta") or {}).get("catia-mcp/group") or "other"
+    return _meta(tool, "group") or "other"
 
 
 def params_of(tool: dict[str, Any]) -> list[tuple[str, str, bool]]:
@@ -125,7 +134,7 @@ class ToolCatalog:
     def prompt(self, query: str, tier: str | None = None, k: int = 8) -> str:
         """Prompt section: full text of the most relevant tools, then every other tool in one line."""
         if not self.tools:
-            return "（没有可用的 catia-mcp 工具清单）"
+            return "（没有可用的 MCP 工具清单）"
         top = self.search(query, k, tier)
         rest = [t for t in self.tools if t not in top and (not tier or tier_of(t) == tier)]
         out = ["与本任务最相关的工具（完整说明）："] + [describe(t) for t in top] if top else []
@@ -134,21 +143,26 @@ class ToolCatalog:
         return "\n".join(out)
 
 
+def catalog_key(stack: str) -> str:
+    return CATALOG_KEY if stack == "catia" else f"{CATALOG_KEY}:{stack}"
+
+
 async def remember(sm, tools: list[dict[str, Any]]) -> None:
-    """Keep the latest tool list a node reported (for stages that run while no node is connected)."""
+    """Keep the latest tool list a node reported, per stack (for stages that run while no node is connected)."""
+    key = catalog_key(stack_of_tools(tools))
     async with sm() as s:
-        row = await s.get(SystemMeta, CATALOG_KEY)
+        row = await s.get(SystemMeta, key)
         if row is None:
-            row = SystemMeta(key=CATALOG_KEY, value={})
+            row = SystemMeta(key=key, value={})
             s.add(row)
         row.value = {"tools": tools, "at": utcnow().isoformat()}
         await s.commit()
 
 
-async def load(svc: Any, conn: Any = None) -> ToolCatalog:
-    """Tools of the given node if it is ready, else the last list any node reported."""
+async def load(svc: Any, conn: Any = None, stack: str = "catia") -> ToolCatalog:
+    """Tools of the given node if it is ready, else the last list any node of the stack reported."""
     if conn is not None and conn.mcp.ready.is_set() and conn.mcp.tools:
         return ToolCatalog(list(conn.mcp.tools))
     async with svc.sm() as s:
-        row = await s.get(SystemMeta, CATALOG_KEY)
+        row = await s.get(SystemMeta, catalog_key(stack))
         return ToolCatalog(list((row.value or {}).get("tools", [])) if row else [])

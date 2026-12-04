@@ -157,7 +157,7 @@ class DraftIn(BaseModel):
 class RequirementDraft(BaseModel):
     title: str = Field(description="工具做什么，一句话")
     description: str = Field(description="需求描述：前提、输入（含默认值）、步骤、输出与完成标准")
-    language: Literal["catscript", "vba", "csharp", "vbnet"] = "catscript"
+    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava"] = "catscript"
     notes: str = Field("", description="需要设计师确认的推断")
 
 

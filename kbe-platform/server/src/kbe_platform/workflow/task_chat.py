@@ -98,6 +98,7 @@ async def chat(svc: Services, s: AsyncSession, task: Task, req: Requirement, mes
         ["rule", "case", "errorfix", "doc"],
         tracer,
         language=get_language(req.language).key,
+        stack=get_language(req.language).stack,
     )
     system = prompts.render(
         "task_chat",

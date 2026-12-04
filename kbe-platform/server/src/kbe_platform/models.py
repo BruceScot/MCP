@@ -146,6 +146,8 @@ class KnowledgeDoc(TimestampMixin, Base):
     status: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     # Target language of code-like knowledge (catscript | vba | csharp | vbnet); NULL = language neutral.
     language: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Technology stack (catia | teamcenter | common, see stacks.py); NULL = catia (everything from before stacks).
+    stack: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     # Authority 0..3 (auto learned < imported < reviewed / released < official rule); NULL = default by kind/origin.
     authority: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Review record: {decision, by, at, comment}

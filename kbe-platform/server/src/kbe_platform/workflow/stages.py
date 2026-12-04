@@ -7,6 +7,11 @@ spec -> [spec_review] -> plan -> generate -> check -> testspec -> execute -> [re
 Target languages (codecheck/languages.py):
   script (CATScript / VBA)  check = platform static checker;            run = catia_run_macro
   dotnet (C# / VB.NET)      check = lint + compiler on the user's node;  run = catia_run_program
+  java   (Teamcenter SOA)   check = lint + javac on a Teamcenter node;   run = tc_run_program
+
+The technology stack (stacks.py) follows from the language: it picks the node, the prompt overlay, the knowledge
+slice and the MCP tools. CATIA tests build a fresh test model first; Teamcenter tests run against the test server
+and delete the objects the program reports as created afterwards.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import capabilities, prompts
-from ..codecheck import check_code, dotnet
+from ..codecheck import check_code
 from ..codecheck.checker import CheckResult
 from ..codecheck.languages import Language, get_language
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
@@ -31,6 +36,7 @@ from ..nodes.catalog import load as load_catalog
 from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpError
 from ..services import Services
+from ..stacks import get_stack
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
 from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
@@ -96,7 +102,7 @@ MAX_EXECUTE_INTERRUPTIONS = 3
 FAILURE_NAMES = {
     "static": "静态检查",
     "compile": "编译",
-    "runtime": "CATIA 运行测试",
+    "runtime": "运行测试",
     "assertion": "自动验证",
     "review": "人工评审",
 }
@@ -118,6 +124,7 @@ class StageContext:
         self.stage = task.stage
         self.profile = svc.llm.profile
         self.lang: Language = get_language(req.language)
+        self.stack = get_stack(self.lang.stack)
         self.events: list[dict[str, Any]] = []  # flushed by the engine in the stage's own transaction
 
     async def trace(self, ev: dict[str, Any]) -> None:
@@ -149,11 +156,12 @@ class StageContext:
         return self.get("spec") or {}
 
     def node(self) -> NodeConnection | None:
-        return self.svc.hub.for_user(self.task.owner_id)
+        return self.svc.hub.for_user(self.task.owner_id, self.stack.key)
 
-    def dotnet_caps(self) -> dict[str, Any]:
+    def build_caps(self) -> dict[str, Any]:
+        """What the node's compiler for this language family can do (hello info 'dotnet' / 'java')."""
         conn = self.node()
-        return ((conn.hello.get("info") or {}).get("dotnet") or {}) if conn else {}
+        return ((conn.hello.get("info") or {}).get(self.lang.family) or {}) if conn else {}
 
     async def latest_code(self) -> CodeVersion | None:
         return (
@@ -171,7 +179,7 @@ class StageContext:
 
     def system(self) -> dict[str, str]:
         # the designer's instructions from discussions of earlier stops reach every later stage
-        return {"role": "system", "content": prompts.load("system") + guidance_prompt(self.task.context or {})}
+        return {"role": "system", "content": prompts.load("system", self.stack.key) + guidance_prompt(self.task.context or {})}
 
     def lang_values(self) -> dict[str, Any]:
         return {
@@ -179,7 +187,7 @@ class StageContext:
             "fence": self.lang.fence,
             "contract": self.lang.contract,
             "funclib": self.lang.funclib(),
-            "rules": self.lang.rules(self.dotnet_caps()),
+            "rules": self.lang.rules(self.build_caps()),
         }
 
     async def rag_terms(self) -> dict[str, list[str]]:
@@ -232,7 +240,7 @@ async def stop_for_capability(
     blocker = Blocker(
         "capability",
         reason,
-        f"已向管理员提交 CATIA 能力需求 {refs}；管理员发布新功能后会在平台内通知你，届时在任务页点“重试”继续",
+        f"已向管理员提交 {ctx.stack.app} 能力需求 {refs}；管理员发布新功能后会在平台内通知你，届时在任务页点“重试”继续",
     )
     tr = await stop_with(ctx, stage, blocker)
     ctx.update(blocker=ctx.get("blocker") | {"requests": ids})
@@ -257,23 +265,20 @@ async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: 
 
 
 # =================================================================== spec / plan / generate
-# Used until a node has reported its catia-mcp tool list (what the standard read-only tools can read back).
-VERIFIABLE_DEFAULT = (
-    "（尚未连接过执行节点，以下为 catia-mcp 常用只读能力）结构树与对象名称、几何集中的元素及数量、参数名与值、"
-    "零件更新状态与错误、点坐标、长度 / 面积 / 体积 / 半径、重心、两元素间距离与角度、装配组件位置、干涉与间隙、"
-    "产品属性（零件号、材料等）、宏运行日志中输出的结果值。"
-)
-
-
 async def stage_spec(ctx: StageContext) -> Transition:
     feedback = ctx.pop("spec_feedback")
     q, _ = await ctx.query(f"{ctx.req.title}\n{ctx.req.description}")
-    knowledge = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["rule", "case", "doc"], ctx.trace, language=ctx.lang.key)
-    # acceptance criteria are only useful if the test can read the quantity back: show what catia-mcp can read
-    catalog = await load_catalog(ctx.svc, ctx.node())
-    verifiable = catalog.prompt(f"{ctx.req.title}\n{ctx.req.description}", tier="read", k=6) if catalog else VERIFIABLE_DEFAULT
+    knowledge = await doc_context(
+        ctx.svc.kb, ctx.s, ctx.profile, q, ["rule", "case", "doc"], ctx.trace, language=ctx.lang.key, stack=ctx.stack.key
+    )
+    # acceptance criteria are only useful if the test can read the quantity back: show what the MCP server can read
+    # (until a node of the stack has reported its tool list: the stack's default description)
+    catalog = await load_catalog(ctx.svc, ctx.node(), ctx.stack.key)
+    query = f"{ctx.req.title}\n{ctx.req.description}"
+    verifiable = catalog.prompt(query, tier="read", k=6) if catalog else ctx.stack.verifiable_default
     user = prompts.render(
         "spec",
+        stack=ctx.stack.key,
         title=ctx.req.title,
         description=ctx.req.description,
         knowledge=knowledge,
@@ -292,9 +297,11 @@ async def stage_spec(ctx: StageContext) -> Transition:
 
 async def stage_plan(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
-    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=apis, query=q, tracer=ctx.trace)
-    cases = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=3, language=ctx.lang.key)
-    user = prompts.render("plan", spec=dumps(ctx.spec), api=api, cases=cases, **ctx.lang_values())
+    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=apis, query=q, tracer=ctx.trace, stack=ctx.stack.key)
+    cases = await doc_context(
+        ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=3, language=ctx.lang.key, stack=ctx.stack.key
+    )
+    user = prompts.render("plan", stack=ctx.stack.key, spec=dumps(ctx.spec), api=api, cases=cases, **ctx.lang_values())
     plan = await ctx.svc.llm.structured([ctx.system(), {"role": "user", "content": user}], Plan, purpose="plan", tracer=ctx.trace)
     ctx.update(plan=plan.model_dump())
     return Transition("generate", "queued")
@@ -304,9 +311,13 @@ async def stage_generate(ctx: StageContext) -> Transition:
     plan = ctx.get("plan") or {}
     q, apis = await ctx.query(spec_query(ctx.spec))
     names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + apis
-    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=names, query=q, tracer=ctx.trace)
-    cases = await doc_context(ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=2, language=ctx.lang.key)
-    user = prompts.render("generate", spec=dumps(ctx.spec), plan=dumps(plan), api=api, cases=cases, **ctx.lang_values())
+    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=names, query=q, tracer=ctx.trace, stack=ctx.stack.key)
+    cases = await doc_context(
+        ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=2, language=ctx.lang.key, stack=ctx.stack.key
+    )
+    user = prompts.render(
+        "generate", stack=ctx.stack.key, spec=dumps(ctx.spec), plan=dumps(plan), api=api, cases=cases, **ctx.lang_values()
+    )
     code, _ = await ctx.svc.llm.code(
         [ctx.system(), {"role": "user", "content": user}], purpose="generate", tracer=ctx.trace, fences=ctx.lang.fences
     )
@@ -320,8 +331,8 @@ async def stage_check(ctx: StageContext) -> Transition:
     if cv is None:
         return Transition("generate", "queued")
     api = await ctx.svc.kb.api_model(ctx.s)
-    if ctx.lang.is_dotnet:
-        result, waiting = await _dotnet_check(ctx, cv, api)
+    if ctx.lang.is_compiled:
+        result, waiting = await _compiled_check(ctx, cv, api)
         if waiting:
             return waiting
     else:
@@ -330,14 +341,14 @@ async def stage_check(ctx: StageContext) -> Transition:
     await ctx.trace(
         {
             "kind": "check",
-            "name": f"{'compile' if ctx.lang.is_dotnet else 'static'} v{cv.version}",
+            "name": f"{'compile' if ctx.lang.is_compiled else 'static'} v{cv.version}",
             "ok": result.ok,
             "input": {"version": cv.version},
             "output": result.stats | {"summary": result.summary(15)},
         }
     )
     if not result.ok:
-        kind = "compile" if ctx.lang.is_dotnet and result.stats.get("stage") == "compile" else "static"
+        kind = "compile" if ctx.lang.is_compiled and result.stats.get("stage") == "compile" else "static"
         return await failure_or_stop(
             ctx,
             {"kind": kind, "version": cv.version, "summary": result.summary(30), "members": _members_in_issues(result.to_dict())},
@@ -353,8 +364,8 @@ async def _build(ctx: StageContext, conn: NodeConnection, code: str, out_dir: st
     args = {
         "language": ctx.lang.key,
         "out_dir": out_dir,
-        "assembly": dotnet.ASSEMBLY,
-        "files": dotnet.build_files(code, ctx.lang.key),
+        "assembly": ctx.lang.toolkit.ASSEMBLY,
+        "files": ctx.lang.toolkit.build_files(code, ctx.lang.key),
     }
     ok, res = True, None
     try:
@@ -377,28 +388,30 @@ async def _build(ctx: StageContext, conn: NodeConnection, code: str, out_dir: st
 
 
 def compile_issues(build: dict[str, Any], lang: Language, api) -> list:
-    issues = dotnet.parse_compiler_output(build.get("output", ""), lang.source_name)
+    kit = lang.toolkit
+    issues = kit.parse_compiler_output(build.get("output", ""), lang.source_name)
     if not build.get("runtime_ok", True):
-        issues += dotnet.parse_compiler_output(build.get("runtime_output", ""), lang.source_name)
+        issues += kit.parse_compiler_output(build.get("runtime_output", ""), lang.source_name)
     if not build.get("ok") and not any(i.severity == "error" for i in issues):
         from ..codecheck.checker import Issue
 
         issues.append(Issue("error", "build", 1, (build.get("error") or build.get("output") or "编译失败")[:1500]))
-    dotnet.add_api_hints(issues, api)
+    kit.add_api_hints(issues, api)
     return issues
 
 
-async def _dotnet_check(ctx: StageContext, cv: CodeVersion, api) -> tuple[CheckResult, Transition | None]:
-    lint = dotnet.lint(cv.code, ctx.lang.key, api)
+async def _compiled_check(ctx: StageContext, cv: CodeVersion, api) -> tuple[CheckResult, Transition | None]:
+    lint = ctx.lang.toolkit.lint(cv.code, ctx.lang.key, api)
     if not lint.ok:
         cv.check = lint.to_dict()
         return lint, None
     conn = ctx.node()
-    caps = ctx.dotnet_caps()
+    caps = ctx.build_caps()
     if conn is None:
         cv.check = lint.to_dict() | {"compiled": False}
+        need = "需要 JDK 和 teamcenter-mcp" if ctx.lang.family == "java" else "需要 .NET Framework 编译器"
         return lint, Transition(
-            "check", "waiting_node", f"需要执行节点编译 {ctx.lang.label}：请在本机启动 KBE Bridge（需要 .NET Framework 编译器）"
+            "check", "waiting_node", f"需要{ctx.stack.label}执行节点编译 {ctx.lang.label}：请启动 KBE Bridge（{need}）"
         )
     if not caps.get(ctx.lang.key):  # connected, but it cannot compile this language: waiting will not help
         cv.check = lint.to_dict() | {"compiled": False}
@@ -422,11 +435,14 @@ async def _dotnet_check(ctx: StageContext, cv: CodeVersion, api) -> tuple[CheckR
 
 
 def _no_compiler(ctx: StageContext) -> Blocker:
-    return Blocker(
-        "capability",
-        f"已连接的执行节点没有 {ctx.lang.label} 编译器",
-        "请在设计师电脑上安装 .NET Framework 4.x（或在 Bridge 配置中指定编译器路径），重启 KBE Bridge 后点“重试”",
-    )
+    if ctx.lang.family == "java":
+        how = (
+            "请在 Teamcenter 执行节点上安装 JDK 11 以上（或在 Bridge 配置 javac 路径）并配置 SOA 库目录，"
+            "重启 KBE Bridge 后点“重试”"
+        )
+    else:
+        how = "请在设计师电脑上安装 .NET Framework 4.x（或在 Bridge 配置中指定编译器路径），重启 KBE Bridge 后点“重试”"
+    return Blocker("capability", f"已连接的执行节点没有 {ctx.lang.label} 编译器", how)
 
 
 def _members_in_issues(check: dict[str, Any]) -> list[str]:
@@ -454,18 +470,22 @@ async def stage_repair(ctx: StageContext) -> Transition:
     q = failure.get("summary", "")
     base, apis = await ctx.query(spec_query(ctx.spec))
     rq = repair_queries(failure, base)  # what to look up depends on what failed
-    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=rq["names"] + apis, query=rq["api_query"], tracer=ctx.trace)
+    sk = ctx.stack.key
+    api = await api_context(
+        ctx.svc.kb, ctx.s, ctx.profile, names=rq["names"] + apis, query=rq["api_query"], tracer=ctx.trace, stack=sk
+    )
     errorfix = await doc_context(
-        ctx.svc.kb, ctx.s, ctx.profile, rq["fix_query"], ["errorfix"], ctx.trace, k=3, language=ctx.lang.key
+        ctx.svc.kb, ctx.s, ctx.profile, rq["fix_query"], ["errorfix"], ctx.trace, k=3, language=ctx.lang.key, stack=sk
     )
     if rq["case_query"]:
         cases = await doc_context(
-            ctx.svc.kb, ctx.s, ctx.profile, rq["case_query"], ["case", "code"], ctx.trace, k=2, language=ctx.lang.key
+            ctx.svc.kb, ctx.s, ctx.profile, rq["case_query"], ["case", "code"], ctx.trace, k=2, language=ctx.lang.key, stack=sk
         )
         if cases != "（无）":
             errorfix += "\n\n" + cases
     user = prompts.render(
         "repair",
+        stack=ctx.stack.key,
         failure_kind=FAILURE_NAMES.get(failure.get("kind", ""), "检查"),
         spec=dumps(ctx.spec),
         version=cv.version,
@@ -502,6 +522,8 @@ async def stage_repair(ctx: StageContext) -> Transition:
 
 # =================================================================== test spec
 async def _tool_help(ctx: StageContext) -> str:
+    if ctx.stack.key != "catia":
+        return "（不需要准备测试模型：程序直接在测试服务器上运行，setup 保持为空列表）"
     conn = ctx.node()
     schemas = {t["name"]: t for t in (conn.mcp.tools if conn and conn.mcp.ready.is_set() else [])}
     rows = []
@@ -520,7 +542,7 @@ async def _tool_help(ctx: StageContext) -> str:
 
 async def stage_testspec(ctx: StageContext) -> Transition:
     cv = await ctx.latest_code()
-    catalog = await load_catalog(ctx.svc, ctx.node())
+    catalog = await load_catalog(ctx.svc, ctx.node(), ctx.stack.key)
     acceptance = [str(a) for a in ctx.spec.get("acceptance") or []]
     feedback = []
     failed_setup = ctx.pop("testspec_feedback")
@@ -532,6 +554,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     query = "\n".join([ctx.spec.get("summary", ""), *acceptance])
     user = prompts.render(
         "testspec",
+        stack=ctx.stack.key,
         spec=dumps(ctx.spec),
         acceptance="\n".join(f"{i}. {a}" for i, a in enumerate(acceptance, 1)) or "（规格中没有验收标准）",
         code=cv.code if cv else "",
@@ -545,7 +568,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     )
     if ts.missing_capabilities:
         if not catalog:  # nothing to check the claim against: wait for a node to report its tools
-            return Transition("testspec", "waiting_node", "需要执行节点上报 catia-mcp 工具清单后才能确认测试所需的功能")
+            return Transition("testspec", "waiting_node", f"需要执行节点上报 {ctx.stack.mcp} 工具清单后才能确认测试所需的功能")
         if not ctx.get("capability_rechecked"):
             covered = []
             for n in ts.missing_capabilities:
@@ -562,7 +585,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
                 await ctx.trace({"kind": "info", "name": "capability_check", "ok": True, "output": covered})
                 return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")
         needs = [(n.title, n.description) for n in ts.missing_capabilities]
-        reason = "部分验收标准无法用现有的 catia-mcp 功能自动验证：" + "；".join(t for t, _ in needs)
+        reason = f"部分验收标准无法用现有的 {ctx.stack.mcp} 功能自动验证：" + "；".join(t for t, _ in needs)
         return await stop_for_capability(ctx, "testspec", needs, reason)
     done = {c for a in ts.assertions for c in a.criteria}
     uncovered = [i for i in range(1, len(acceptance) + 1) if i not in done]
@@ -574,8 +597,12 @@ async def stage_testspec(ctx: StageContext) -> Transition:
             "请为每一条补充断言；确实无法验证的，写进 missing_capabilities。",
         )
         return Transition("testspec", "queued", f"测试没有覆盖验收标准 {uncovered}，重新设计测试")
-    ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS]
-    if ctx.spec.get("target_document", "part") in ("part", "any") and (not ts.setup or ts.setup[0].tool != "catia_new_part"):
+    ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []
+    if (
+        ctx.stack.key == "catia"
+        and ctx.spec.get("target_document", "part") in ("part", "any")
+        and (not ts.setup or ts.setup[0].tool != "catia_new_part")
+    ):
         ts.setup.insert(0, SetupStep(tool="catia_new_part"))
     if not any(a.type == "macro_ok" for a in ts.assertions):
         ts.assertions.insert(0, Assertion(type="macro_ok"))
@@ -590,9 +617,11 @@ async def stage_testspec(ctx: StageContext) -> Transition:
 async def stage_execute(ctx: StageContext) -> Transition:
     st = ctx.svc.settings
     conn = ctx.node()
+    tc = ctx.stack.key == "teamcenter"
     if conn is None or not conn.mcp.ready.is_set():
-        return Transition("execute", "waiting_node", "等待执行节点：请在本机启动 CATIA 和 KBE Bridge")
-    if ctx.lang.is_dotnet and not ctx.dotnet_caps().get(ctx.lang.key):
+        where = "请启动 Teamcenter 执行节点（KBE Bridge + teamcenter-mcp）" if tc else "请在本机启动 CATIA 和 KBE Bridge"
+        return Transition("execute", "waiting_node", f"等待执行节点：{where}")
+    if ctx.lang.is_compiled and not ctx.build_caps().get(ctx.lang.key):
         return await stop_with(ctx, "execute", _no_compiler(ctx))
     cv = await ctx.latest_code()
     ts = TestSpec.model_validate(ctx.get("test_spec"))
@@ -601,7 +630,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
         return await stop_with(ctx, "review", blocker, status="waiting_human")
     available = {t["name"] for t in conn.mcp.tools}
     needed = [s.tool for s in ts.setup] + (["catia_batch"] if ts.setup else [])
-    needed += ["catia_run_program" if ctx.lang.is_dotnet else "catia_run_macro", "catia_status"]
+    run_tool = ctx.stack.run_program_tool if ctx.lang.is_compiled else ctx.stack.run_macro_tool
+    needed += [run_tool, ctx.stack.status_tool]
     missing = sorted({n for n in needed if n not in available})
     if missing:
         names = "、".join(missing)
@@ -610,18 +640,28 @@ async def stage_execute(ctx: StageContext) -> Transition:
             "execute",
             [
                 (
-                    f"执行节点缺少 catia-mcp 工具：{names}",
-                    f"节点 {conn.hostname} 的 catia-mcp 没有 {names}，CATIA 验证需要它们。"
-                    "可能是 catia-mcp 版本较旧，或 CATIA_MCP_TOOLSETS / CATIA_MCP_SAFETY 限制了工具（运行宏需要 macro 级别）。",
+                    f"执行节点缺少 {ctx.stack.mcp} 工具：{names}",
+                    f"节点 {conn.hostname} 的 {ctx.stack.mcp} 没有 {names}，{ctx.stack.app} 验证需要它们。"
+                    + (
+                        "可能是 teamcenter-mcp 版本较旧。"
+                        if tc
+                        else "可能是 catia-mcp 版本较旧，或 CATIA_MCP_TOOLSETS / CATIA_MCP_SAFETY 限制了工具"
+                        "（运行宏需要 macro 级别）。"
+                    ),
                 )
             ],
-            f"执行节点的 catia-mcp 没有测试需要的工具：{names}",
+            f"执行节点的 {ctx.stack.mcp} 没有测试需要的工具：{names}",
             {"missing_tools": missing, "node": conn.hostname},
         )
     title = ctx.spec.get("title") or ctx.req.title
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     run_dir = f"{st.run_dir}/task{ctx.task.id}_v{cv.version}_{stamp}"
-    target = f"{run_dir}/bin/{dotnet.ASSEMBLY}.exe" if ctx.lang.is_dotnet else f"{run_dir}/kbe_test.CATScript"
+    if ctx.lang.family == "java":
+        target = f"{run_dir}/classes"
+    elif ctx.lang.is_dotnet:
+        target = f"{run_dir}/bin/{ctx.lang.toolkit.ASSEMBLY}.exe"
+    else:
+        target = f"{run_dir}/kbe_test.CATScript"
     started = datetime.now(UTC)
     if conn.lock.locked():
         return Transition("execute", "waiting_node", f"执行节点{conn.busy_text()}，稍后自动重试")
@@ -630,17 +670,24 @@ async def stage_execute(ctx: StageContext) -> Transition:
         conn.busy_task = ctx.task.id
         try:
             mcp = await conn.wait_mcp()
-            what = f"编译并运行程序 {target}" if ctx.lang.is_dotnet else f"运行宏 {target}"
-            summary = (
-                f"任务 #{ctx.task.id}「{title}」第 {cv.version} 版将在您的 CATIA 中运行自动测试：\n"
-                f"- 新建测试零件（{len(ts.setup)} 步准备）\n- {what}\n- 读取结果后保存并关闭测试零件\n"
-                "不会修改您已打开的文档。是否允许？"
-            )
+            what = f"编译并运行程序 {target}" if ctx.lang.is_compiled else f"运行宏 {target}"
+            if tc:
+                summary = (
+                    f"任务 #{ctx.task.id}「{title}」第 {cv.version} 版将在 Teamcenter 测试环境中运行自动测试：\n"
+                    f"- {what}（使用本节点配置的测试账号）\n- 用只读工具检查结果\n"
+                    "- 删除程序报告为新建的测试对象\n是否允许？"
+                )
+            else:
+                summary = (
+                    f"任务 #{ctx.task.id}「{title}」第 {cv.version} 版将在您的 CATIA 中运行自动测试：\n"
+                    f"- 新建测试零件（{len(ts.setup)} 步准备）\n- {what}\n- 读取结果后保存并关闭测试零件\n"
+                    "不会修改您已打开的文档。是否允许？"
+                )
             if not await conn.consent("KBE 自动测试", summary):
                 return Transition("execute", "needs_human", "用户拒绝了本次测试运行；可在任务页面点击重试")
             run = TestRun(task_id=ctx.task.id, code_version_id=cv.id, node_id=conn.node_id, run_dir=run_dir)
             ctx.s.add(run)
-            if ctx.lang.is_dotnet:
+            if ctx.lang.is_compiled:
                 build = await _build(ctx, conn, cv.code, run_dir)
                 if not build.get("ok"):
                     api = await ctx.svc.kb.api_model(ctx.s)
@@ -662,7 +709,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 await conn.request("file_put", {"path": target, "text": full, "text_encoding": st.macro_encoding})
                 await ctx.trace({"kind": "tool", "name": "file_put", "input": {"path": target, "chars": len(full)}})
 
-            status = await _call(ctx, mcp, "catia_status", {})
+            status = await _call(ctx, mcp, ctx.stack.status_tool, {})
             if ts.setup:
                 setup = await _call(ctx, mcp, "catia_batch", {"steps": [s.model_dump() for s in ts.setup]}, timeout=300)
                 if not setup.get("ok"):
@@ -672,19 +719,16 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     if attempts >= 3:
                         return Transition("testspec", "needs_human", "测试模型准备连续失败，请检查测试规格")
                     return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
-            if ctx.lang.is_dotnet:
-                macro = await _call(
-                    ctx,
-                    mcp,
-                    "catia_run_program",
-                    {
-                        "path": target,
-                        "args": ["{log}", arg_text(ts.inputs)],
-                        "log_path": f"{run_dir}/run.log",
-                        "timeout_s": st.macro_timeout_s,
-                    },
-                    timeout=st.macro_timeout_s + 30,
-                )
+            if ctx.lang.is_compiled:
+                run_args = {
+                    "path": target,
+                    "args": ["{log}", arg_text(ts.inputs)],
+                    "log_path": f"{run_dir}/run.log",
+                    "timeout_s": st.macro_timeout_s,
+                }
+                if ctx.lang.family == "java":
+                    run_args["main_class"] = ctx.lang.toolkit.MAIN_CLASS
+                macro = await _call(ctx, mcp, run_tool, run_args, timeout=st.macro_timeout_s + 30)
             else:
                 macro = await _call(
                     ctx,
@@ -701,6 +745,11 @@ async def stage_execute(ctx: StageContext) -> Transition:
             log = MacroLog.parse(macro.get("log"))
             verifier = Verifier(mcp, macro, log)
             results = [await verifier.check(a) for a in ts.assertions]
+            if tc and macro.get("created"):  # test data stays out of the test server once verified
+                try:
+                    await _call(ctx, mcp, "tc_delete_objects", {"uids": list(macro["created"])})
+                except McpError as exc:
+                    await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
             if ts.setup and ts.setup[0].tool in ("catia_new_part", "catia_new_product"):
                 ext = "CATPart" if ts.setup[0].tool == "catia_new_part" else "CATProduct"
                 try:
@@ -723,12 +772,23 @@ async def stage_execute(ctx: StageContext) -> Transition:
                         "execute",
                         Blocker(
                             "interrupted",
-                            f"测试过程中执行节点或 catia-mcp 连续中断 {n} 次（最近一次：{err[:200]}）",
-                            "如果每次都在运行宏时中断，可能是代码让 CATIA 崩溃，请人工检查代码；"
-                            "否则请检查设计师电脑、CATIA 和网络，然后点“重试”",
+                            f"测试过程中执行节点或 {ctx.stack.mcp} 连续中断 {n} 次（最近一次：{err[:200]}）",
+                            f"如果每次都在运行程序时中断，可能是代码让 {ctx.stack.app} 崩溃，请人工检查代码；"
+                            f"否则请检查执行节点、{ctx.stack.app} 和网络，然后点“重试”",
                         ),
                     )
                 return Transition("execute", "waiting_node", f"执行中断（第 {n} 次），执行节点恢复后自动重试：{err}")
+            if "no answer within" in err and tc:
+                await _restart_mcp(ctx, conn)
+                return await stop_with(
+                    ctx,
+                    "execute",
+                    Blocker(
+                        "environment",
+                        f"Teamcenter 程序没有在规定时间内完成：{err}",
+                        "可能是 Teamcenter 服务器响应慢、程序死循环或查询结果过多。请检查程序和测试服务器，然后点“重试”",
+                    ),
+                )
             if "no answer within" in err:
                 await _restart_mcp(ctx, conn)
                 return await stop_with(
@@ -762,8 +822,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
         return await stop_for_capability(
             ctx,
             "testspec",
-            [(f"验证需要 catia-mcp 工具：{names}", f"测试规格用 tool_value 断言调用了 {names}，但执行节点上没有。")],
-            f"代码运行完成，但验证需要的 catia-mcp 工具 {names} 在执行节点上不存在",
+            [(f"验证需要 {ctx.stack.mcp} 工具：{names}", f"测试规格用 tool_value 断言调用了 {names}，但执行节点上没有。")],
+            f"代码运行完成，但验证需要的 {ctx.stack.mcp} 工具 {names} 在执行节点上不存在",
             {"missing_tools": absent},
         )
     if blocker:
@@ -777,7 +837,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
         "failed_assertions": failed,
         "results": log.results,
         "log_tail": log.text[-2000:],
-        **({"stderr": (macro.get("stderr") or "")[-1500:]} if ctx.lang.is_dotnet else {}),
+        **({"stderr": (macro.get("stderr") or "")[-1500:]} if ctx.lang.is_compiled else {}),
     }
     summary = (
         (log.errors[0] if log.errors else macro.get("error"))
@@ -848,18 +908,18 @@ async def stage_publish(ctx: StageContext) -> Transition:
     ).scalar_one()
     version = n + 1
     readme = _readme(ctx, title, version)
-    if ctx.lang.is_dotnet:
-        files = dotnet.deliverables(cv.code, ctx.lang.key, readme)
+    if ctx.lang.is_compiled:
+        files = ctx.lang.toolkit.deliverables(cv.code, ctx.lang.key, readme)
     else:
         files = deliverables(name, title, cv.code, readme, ctx.task.id, cv.version)
     rel_dir = Path(st.data_dir) / "releases" / f"req{ctx.req.id}" / f"v{version}"
     rel_dir.mkdir(parents=True, exist_ok=True)
     stored = {}
     for fname, content in files.items():
-        enc = "utf-8" if fname.endswith((".md", ".cmd")) else "utf-8-sig"
+        enc = "utf-8" if fname.endswith((".md", ".cmd", ".java")) else "utf-8-sig"
         (rel_dir / fname).write_text(content, encoding=enc)
         stored[fname] = str(rel_dir / fname)
-    if ctx.lang.is_dotnet:
+    if ctx.lang.is_dotnet:  # Java tools are released as sources + build.cmd (the SOA jars are not ours to ship)
         stored |= await _fetch_binaries(ctx, cv, rel_dir)
     if ctx.get("test_spec"):
         (rel_dir / "test_spec.json").write_text(dumps(ctx.get("test_spec")), encoding="utf-8")
@@ -890,7 +950,7 @@ async def _fetch_binaries(ctx: StageContext, cv: CodeVersion, rel_dir: Path) -> 
     out: dict[str, str] = {}
     if run is None or conn is None:
         return out
-    for fname in (f"{dotnet.ASSEMBLY}.exe", "Kbe.Runtime.dll"):
+    for fname in (f"{ctx.lang.toolkit.ASSEMBLY}.exe", "Kbe.Runtime.dll"):
         try:
             data = await conn.get_file(f"{run.run_dir}/bin/{fname}")
         except NodeError as exc:
@@ -911,7 +971,14 @@ def _readme(ctx: StageContext, title: str, version: int) -> str:
     lines += ["", "## 前提条件", ""] + [f"- {x}" for x in spec.get("preconditions", [])]
     lines += ["", "## 功能", ""] + [f"{i}. {x}" for i, x in enumerate(spec.get("behaviour", []), 1)]
     lines += ["", "## 使用方法", ""]
-    if ctx.lang.is_dotnet:
+    if ctx.lang.family == "java":
+        lines += [
+            "- 需要 JDK 11 以上和 Teamcenter SOA 客户端库：设置环境变量 `SOA_LIBS` 为 SOA jar 所在目录，运行 `build.cmd` 编译。",
+            "- 运行前设置 `KBE_TC_HOST`、`KBE_TC_USER`、`KBE_TC_PASSWORD`（以及需要时的 `KBE_TC_GROUP`、`KBE_TC_ROLE`），"
+            '然后 `run.cmd run.log "参数名=值;参数名=值"`。账号不写在代码里。',
+            "- 也可以通过 KBE 平台的 Teamcenter 执行节点（teamcenter-mcp 的 tc_run_program）运行。",
+        ]
+    elif ctx.lang.is_dotnet:
         lines += [
             "- 先启动 CATIA 并打开模型，然后双击 `KbeTool.exe`（与 `Kbe.Runtime.dll` 放在同一目录）。",
             "- 需要重新编译时运行 `build.cmd`（使用 Windows 自带的 .NET Framework 编译器）。",
@@ -947,6 +1014,7 @@ async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
         chunks=[case[:6000]],
         status=status,
         language=ctx.lang.key,
+        stack=ctx.stack.key,
     )
     learned.append(doc.title)
     versions = (
@@ -983,6 +1051,7 @@ async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
             chunks=[text],
             status=status,
             language=ctx.lang.key,
+            stack=ctx.stack.key,
         )
         learned.append(doc.title)
     await ctx.trace(

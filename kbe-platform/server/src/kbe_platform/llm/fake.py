@@ -90,6 +90,71 @@ TESTSPEC = {
 }
 
 
+# Teamcenter (stack teamcenter, language tcjava): copy an Item under a new name.
+TC_SPEC = {
+    "title": "复制零件",
+    "summary": "按 Item ID 找到源零件，新建一个名称为“源名称 + 后缀”的 Item，并输出新 Item ID。",
+    "target_document": "any",
+    "inputs": [
+        {"name": "source", "type": "string", "description": "源 Item ID", "default": "000002"},
+        {"name": "suffix", "type": "string", "description": "新名称后缀", "default": " KBE_TEST copy"},
+    ],
+    "preconditions": ["源 Item 存在"],
+    "behaviour": [
+        "读取输入 source、suffix",
+        "用 Item ID 查询找到源 Item，读取 object_name",
+        "在测试文件夹中新建 Item，名称为 object_name + suffix",
+        "输出 source_name 和 new_item_id",
+    ],
+    "outputs": ["新 Item", "结果 source_name、new_item_id"],
+    "rules": [],
+    "acceptance": ["程序运行无错误", "结果 source_name 等于源 Item 的名称", "存在名称为“源名称 + 后缀”的新 Item"],
+    "open_questions": [],
+}
+TC_PLAN = {
+    "approach": "用 Kbe.findItem 查源 Item，Kbe.prop 读名称，Kbe.createItem 新建。",
+    "steps": [
+        {"id": 1, "description": "查找源 Item", "apis": ["SavedQueryService.executeSavedQueries"], "helpers": ["Kbe.findItem"]},
+        {"id": 2, "description": "新建 Item", "apis": ["DataManagementService.createItems"], "helpers": ["Kbe.createItem"]},
+    ],
+    "risks": [],
+}
+JAVA = """{IMPORT}import com.teamcenter.soa.client.model.ModelObject;
+
+public class KbeTool {
+    public static void run() throws Exception {
+        Kbe.step("find source item");
+        String source = Kbe.arg("source", "000002");
+        ModelObject src = Kbe.findItem(source);
+        if (src == null) Kbe.fail("source item not found: " + source);
+        String name = Kbe.prop(src, "object_name");
+        Kbe.result("source_name", name);
+
+        Kbe.step("create item");
+        DataManagement.CreateItemsOutput out = Kbe.createItem("", name + Kbe.arg("suffix", " KBE_TEST copy"), "Item", "");
+        Kbe.result("new_item_id", Kbe.prop(out.item, "item_id"));
+    }
+}
+"""
+TC_TESTSPEC = {
+    "description": "复制 000002（Housing），检查结果与新 Item",
+    "setup": [],
+    "inputs": {"source": "000002", "suffix": " KBE_TEST copy"},
+    "assertions": [
+        {"type": "macro_ok", "criteria": [1]},
+        {"type": "result_value", "name": "source_name", "expected": "Housing", "criteria": [2]},
+        {
+            "type": "tool_value",
+            "tool": "tc_query",
+            "args": {"query": "Item Name", "entries": {"Name": "Housing KBE_TEST copy"}},
+            "path": "count",
+            "expected": "1",
+            "criteria": [3],
+        },
+    ],
+}
+
+
 FAKE_TOOL = '''"""Generated on the KBE platform: elements of a geometrical set."""
 
 from __future__ import annotations
@@ -163,6 +228,11 @@ End Module
 
 
 def _code_answer(user: str, repair: bool) -> str:
+    if "```java" in user:
+        # first version: a missing import, found only by javac
+        imp = "import com.teamcenter.services.strong.core._2006_03.DataManagement;\n" if repair else ""
+        note = "缺少 DataManagement 的 import，已补上。\n" if repair else ""
+        return note + "```java\n" + JAVA.replace("{IMPORT}", imp) + "```"
     if "```csharp" in user:
         # first version: implicit double -> int (CS0266), found only by the compiler
         code = CSHARP.replace("{INT}", "int ").replace("{CAST}", "(int)" if repair else "")
@@ -242,9 +312,11 @@ def _spec_chat(body: dict[str, Any]) -> dict[str, Any]:
 def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
     msgs = body.get("messages", [])
     user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+    tc = "teamcenter-mcp" in user or "Teamcenter" in str(msgs[0].get("content") if msgs else "")
     if purpose == "spec":
         m = re.search(r"## 需求标题\n(.+)", user)
-        spec = dict(SPEC, title=m.group(1).strip() if m else SPEC["title"])
+        base = TC_SPEC if tc else SPEC
+        spec = dict(base, title=m.group(1).strip() if m else base["title"])
         return {"content": json.dumps(spec, ensure_ascii=False)}
     if purpose == "spec_revise":
         spec = json.loads(re.search(r"## 当前规格（JSON）\n(.*?)\n## 讨论记录", user, re.S).group(1))
@@ -254,7 +326,7 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
     if purpose == "spec_chat":
         return _spec_chat(body)
     if purpose == "plan":
-        return {"content": "```json\n" + json.dumps(PLAN, ensure_ascii=False) + "\n```"}
+        return {"content": "```json\n" + json.dumps(TC_PLAN if tc else PLAN, ensure_ascii=False) + "\n```"}
     if purpose in ("generate", "repair"):
         return {"content": _code_answer(user, purpose == "repair")}
     if purpose == "capability_check":  # existing tools cover coordinates (catia_measure returns point xyz)
@@ -264,7 +336,7 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         tools = ["catia_measure"] if covered else []
         return {"content": json.dumps({"covered": covered, "tools": tools, "how": how}, ensure_ascii=False)}
     if purpose == "testspec":
-        return {"content": json.dumps(TESTSPEC, ensure_ascii=False)}
+        return {"content": json.dumps(TC_TESTSPEC if tc else TESTSPEC, ensure_ascii=False)}
     if purpose == "expand":
         return {
             "content": json.dumps(

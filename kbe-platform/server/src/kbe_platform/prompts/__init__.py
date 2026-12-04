@@ -2,6 +2,7 @@
 
 Templates can be overridden without a release: put a file with the same name into
 KBE_PROMPT_DIR. That is the main knob for continuous optimisation (A/B against eval/).
+Stacks other than CATIA can replace a template with <stack>/<name>.md (in KBE_PROMPT_DIR or here).
 """
 
 from __future__ import annotations
@@ -17,12 +18,15 @@ class _SafeDict(dict):
         return "{" + key + "}"
 
 
-def load(name: str) -> str:
+def load(name: str, stack: str | None = None) -> str:
     override = os.environ.get("KBE_PROMPT_DIR")
-    if override and (Path(override) / f"{name}.md").exists():
-        return (Path(override) / f"{name}.md").read_text(encoding="utf-8")
-    return (_DIR / f"{name}.md").read_text(encoding="utf-8")
+    names = ([f"{stack}/{name}.md"] if stack and stack != "catia" else []) + [f"{name}.md"]
+    for rel in names:
+        for base in ([Path(override)] if override else []) + [_DIR]:
+            if (base / rel).exists():
+                return (base / rel).read_text(encoding="utf-8")
+    raise FileNotFoundError(f"prompt template {name}.md")
 
 
-def render(name: str, **values: object) -> str:
-    return load(name).format_map(_SafeDict({k: str(v) for k, v in values.items()}))
+def render(name: str, *, stack: str | None = None, **values: object) -> str:
+    return load(name, stack).format_map(_SafeDict({k: str(v) for k, v in values.items()}))

@@ -48,6 +48,7 @@ class NodeConnection:
         self.hostname = hostname
         self.hello = hello
         self.workdir: str = hello.get("workdir", "")
+        self.stack: str = (hello.get("info") or {}).get("stack") or "catia"
         self.lock = asyncio.Lock()
         self.busy_task: int | None = None
         self.updating = False  # installing a catia-mcp package (holds the lock)
@@ -144,6 +145,7 @@ class NodeConnection:
             "node_id": self.node_id,
             "user": self.username,
             "hostname": self.hostname,
+            "stack": self.stack,
             "workdir": self.workdir,
             "mcp_ready": self.mcp.ready.is_set(),
             "mcp_server": self.mcp.server_info.get("name"),
@@ -163,10 +165,14 @@ class NodeHub:
         self.tools_listeners: list[Callable[[list[dict[str, Any]]], Awaitable[Any]]] = []  # tools after each MCP start
         self.ready_listeners: list[Callable[[NodeConnection], Awaitable[Any]]] = []  # once per connection
 
-    def for_user(self, user_id: int) -> NodeConnection | None:
-        ready = [c for c in self.conns.values() if c.user_id == user_id]
-        ready.sort(key=lambda c: (not c.mcp.ready.is_set(), c.busy_task is not None))
-        return ready[0] if ready else None
+    def for_user(self, user_id: int, stack: str = "catia") -> NodeConnection | None:
+        """The node that runs a user's tasks of a stack: their own PC (CATIA runs there), or for server-side stacks
+        such as Teamcenter also a shared node of another user (e.g. one bridge next to the test server)."""
+        mine = [c for c in self.conns.values() if c.stack == stack and c.user_id == user_id]
+        if not mine and stack != "catia":
+            mine = [c for c in self.conns.values() if c.stack == stack]
+        mine.sort(key=lambda c: (not c.mcp.ready.is_set(), c.busy_task is not None))
+        return mine[0] if mine else None
 
     async def _authenticate(self, hello: dict[str, Any]) -> tuple[int, str, int] | None:
         token = hello.get("token") or ""

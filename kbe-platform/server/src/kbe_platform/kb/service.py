@@ -5,6 +5,7 @@ Retrieval (``search``):
            weights (BGE-M3) when configured; company RAG over MCP when configured
   fuse     reciprocal-rank fusion x chunk prior (authority of the document x usage feedback of finished tasks)
            x language weight (cases / code / fixes of another language rank lower or are filtered out);
+           only the task's technology stack and 'common' knowledge take part (stacks.py);
            a chunk containing an API name the query spells out gets a fixed bonus
   merge    API hits of the same Interface.Member (type library signature, CHM text, ...) become one API card
   rerank   rerank model or the chat model (optional); exact API hits stay first
@@ -29,15 +30,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..codecheck.apimodel import ApiModel, Member, load_helpers
 from ..config import ASSETS_DIR, Settings
 from ..models import ApiInterface, ApiMember, KnowledgeChunk, KnowledgeDoc, SystemMeta, TraceEvent
+from ..stacks import COMMON, STACKS
 from .chunking import split_code, split_text
 from .embed import Embedder, Reranker, SparseEncoder, cosine
 from .textindex import SparseIndex, TextIndex, index_terms
 from .textindex import engine as textindex_engine
 
 KINDS = ("api", "doc", "funclib", "case", "errorfix", "rule", "code")
-LANGUAGES = ("catscript", "vba", "csharp", "vbnet")
+LANGUAGES = ("catscript", "vba", "csharp", "vbnet", "tcjava")
 AUTHORITY_FACTOR = {0: 0.9, 1: 1.0, 2: 1.1, 3: 1.2}
-_FAMILY = {"catscript": "vbs", "vba": "vbs", "csharp": "cs", "vbnet": "vbnet"}
+_FAMILY = {"catscript": "vbs", "vba": "vbs", "csharp": "cs", "vbnet": "vbnet", "tcjava": "java"}
 # Without a rerank model the company RAG's scores and ours are not comparable: it gets this share of the slots.
 REMOTE_SHARE = 0.4
 
@@ -53,6 +55,13 @@ def default_authority(kind: str, origin: str, status: str | None) -> int:
     if origin == "auto":
         return 2 if status == "approved" else 0
     return 1
+
+
+def stack_clause(stack: str):
+    """SQL filter: documents of this stack or common ones (NULL = catia, from before stacks)."""
+    if stack == "catia":
+        return or_(KnowledgeDoc.stack.is_(None), KnowledgeDoc.stack.in_(["catia", COMMON]))
+    return KnowledgeDoc.stack.in_([stack, COMMON])
 
 
 def doc_authority(d: KnowledgeDoc) -> int:
@@ -191,11 +200,14 @@ class KnowledgeService:
         status: str | None = None,
         language: str | None = None,
         authority: int | None = None,
+        stack: str | None = None,
     ) -> KnowledgeDoc:
         if kind not in KINDS:
             raise ValueError(f"kind must be one of {KINDS}")
         if language is not None and language not in LANGUAGES:
             language = None
+        if stack is not None and stack not in (*STACKS, COMMON):
+            raise ValueError(f"stack must be one of {(*STACKS, COMMON)}")
         pieces = (
             chunks
             if chunks is not None
@@ -212,6 +224,7 @@ class KnowledgeService:
             status=status,
             language=language,
             authority=authority,
+            stack=stack,
         )
         s.add(doc)
         await s.flush()
@@ -259,14 +272,15 @@ class KnowledgeService:
         KnowledgeDoc.authority,
         KnowledgeDoc.origin,
         KnowledgeDoc.status,
+        KnowledgeDoc.stack,
     )
 
     def _index_row(self, r) -> None:
-        cid, kind, terms, text_, stats, sparse, lang, auth, origin, status = r
+        cid, kind, terms, text_, stats, sparse, lang, auth, origin, status, stack = r
         authority = auth if auth is not None else default_authority(kind, origin, status)
         prior = AUTHORITY_FACTOR.get(authority, 1.0) * feedback_factor(stats)
         # chunks from before the BM25 upgrade have no stored terms: tokenise on the fly (backfill persists them)
-        self.index.add(cid, kind, terms if terms is not None else index_terms(kind, text_), lang, prior)
+        self.index.add(cid, kind, terms if terms is not None else index_terms(kind, text_), lang, prior, stack)
         if sparse:
             self.sparse_index.add(cid, sparse)
 
@@ -296,9 +310,9 @@ class KnowledgeService:
             )
         ).all()
         for r in rows:
-            cid, status, enabled = r[0], r[9], r[10]
+            cid, status, enabled = r[0], r[9], r[11]
             if enabled and status in (None, "approved"):
-                self._index_row(r[:10])
+                self._index_row(r[:11])
             else:
                 self.index.remove(cid)
                 self.sparse_index.remove(cid)
@@ -354,15 +368,25 @@ class KnowledgeService:
         k: int = 8,
         tracer=None,
         language: str | None = None,
+        stack: str | None = None,
     ) -> list[Hit]:
         """Hybrid search over the built-in knowledge base, merged with the company RAG (MCP) when configured.
-        language = the task's target language (cases / code / fixes in other languages rank lower)."""
+        language = the task's target language (cases / code / fixes in other languages rank lower);
+        stack = the task's technology stack (only its knowledge and 'common' knowledge; None = no filter)."""
         if not query.strip():
             return []
         pool = max(k * 4, 20)
         kw, exact = await self._keyword(s, query, kinds, pool)
         vec = await self._vector(s, query, kinds, pool)
         sp = await self._sparse(query, kinds, pool)
+        if stack:  # recall over everything, then keep the stack's slice (the pools are wide enough)
+            allowed = {stack, COMMON}
+
+            def keep(cid: int) -> bool:
+                info = self.index.chunks.get(cid)
+                return info is None or info.stack in allowed  # unknown to the index: decided by the SQL below
+
+            kw, vec, sp = ([x for x in r if keep(x[0])] for r in (kw, vec, sp))
         fused: dict[int, float] = {}
         for ranking in (kw, vec, sp):
             for rank, (cid, _) in enumerate(ranking):
@@ -389,7 +413,7 @@ class KnowledgeService:
                     KnowledgeDoc.language,
                 )
                 .join(KnowledgeDoc)
-                .where(KnowledgeChunk.id.in_(ids), RETRIEVABLE)  # index may lag behind
+                .where(KnowledgeChunk.id.in_(ids), RETRIEVABLE, *([stack_clause(stack)] if stack else []))  # index may lag
             )
         ).all()
         by_id = {r[0]: r for r in rows}
@@ -840,7 +864,9 @@ class KnowledgeService:
             await self.import_api(s, data)
             done.append(f"api:{path}")
         has_lib = (
-            await s.execute(select(func.count()).select_from(KnowledgeDoc).where(KnowledgeDoc.kind == "funclib"))
+            await s.execute(
+                select(func.count()).select_from(KnowledgeDoc).where(KnowledgeDoc.kind == "funclib", stack_clause("catia"))
+            )
         ).scalar_one()
         if not has_lib:
             helpers = load_helpers()
@@ -860,6 +886,39 @@ class KnowledgeService:
                 content=(ASSETS_DIR / "coding_rules.md").read_text(encoding="utf-8"),
             )
             done.append("funclib")
+        has_tc = (
+            await s.execute(
+                select(func.count())
+                .select_from(KnowledgeDoc)
+                .where(KnowledgeDoc.kind == "funclib", KnowledgeDoc.stack == "teamcenter")
+            )
+        ).scalar_one()
+        if not has_tc:
+            from ..codecheck import java
+
+            pieces = [f"Kbe.{name}({', '.join(h['params'])}) -> {h['returns']}\n{h['doc']}" for name, h in java.helpers().items()]
+            await self.add_document(
+                s,
+                kind="funclib",
+                title="KBE Teamcenter 运行时（Kbe 类）",
+                content="",
+                source="java/kbe_lib.json",
+                origin="import",
+                chunks=pieces,
+                stack="teamcenter",
+                language="tcjava",
+            )
+            await self.add_document(
+                s,
+                kind="rule",
+                title="KBE Teamcenter Java 代码约定",
+                source="builtin",
+                origin="import",
+                content=java.asset("rules_java.md"),
+                stack="teamcenter",
+                language="tcjava",
+            )
+            done.append("funclib:teamcenter")
         return done
 
 

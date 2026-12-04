@@ -16,6 +16,7 @@ from .builder import build, discover
 from .config import BridgeConfig
 from .consent import ask
 from .files import FileOpError, file_get, file_put
+from .javabuild import build_java, discover_java
 from .packages import PackageStore, download, ext_suffix, http_base
 
 log = logging.getLogger("kbe.bridge")
@@ -35,6 +36,7 @@ class Bridge:
         self._tasks: set[asyncio.Task] = set()
         self.node_id: int | None = None
         self.toolchain = discover(cfg.dotnet_compiler, cfg.dotnet_interop_dir, fake=cfg.fake_catia)
+        self.java = discover_java(cfg.javac, cfg.soa_libs_dir(), cfg.java_release)
         self.packages = PackageStore(cfg.packages_dir)
         self.stderr_tail: deque[str] = deque(maxlen=8)  # reported when catia-mcp exits
 
@@ -147,6 +149,8 @@ class Bridge:
                         self.cfg.consent, args.get("title", "KBE"), args.get("summary", ""), float(args.get("timeout", 120))
                     )
                 }
+            elif op == "build" and args.get("language") == "tcjava":
+                result = await build_java(self.cfg.workdir, self.java, args, float(args.get("timeout", 180)))
             elif op == "build":
                 result = await build(self.cfg.workdir, self.toolchain, args, float(args.get("timeout", 180)))
             elif op == "restart_mcp":
@@ -200,8 +204,11 @@ class Bridge:
                     "mcp_package": self._package_info(),
                     "info": {
                         "consent": self.cfg.consent,
+                        "stack": self.cfg.stack,
                         "fake_catia": self.cfg.fake_catia,
+                        "fake_teamcenter": self.cfg.fake_teamcenter,
                         "dotnet": self.toolchain.capabilities(),
+                        "java": self.java.capabilities(),
                         "packages": self.cfg.uses_packages,
                         "ext_suffix": ext_suffix(),
                     },

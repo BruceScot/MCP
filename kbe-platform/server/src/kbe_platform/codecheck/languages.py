@@ -2,6 +2,9 @@
 
 script : CATScript / VBA   -> platform static checker, run as macro (catia_run_macro)
 dotnet : C# / VB.NET        -> lint + compiler on a node (KBE Bridge), run as program (catia_run_program)
+java   : Teamcenter Java    -> lint + javac on a node (KBE Bridge),    run as program (tc_run_program)
+
+Each language belongs to one technology stack (stacks.py); a requirement's stack follows from its language.
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..config import ASSETS_DIR
-from . import dotnet
+from . import dotnet, java
 from .apimodel import load_helpers
 
 
@@ -18,20 +21,31 @@ from .apimodel import load_helpers
 class Language:
     key: str
     label: str
-    family: str  # script | dotnet
+    family: str  # script | dotnet | java
     fence: str  # code fence the model must use
     fences: tuple[str, ...]  # fences accepted when extracting code
-    source_name: str  # user code file name (dotnet) / module name suffix
+    source_name: str  # user code file name (compiled languages) / module name suffix
     contract: str
+    stack: str = "catia"
 
     @property
     def is_dotnet(self) -> bool:
         return self.family == "dotnet"
 
+    @property
+    def is_compiled(self) -> bool:
+        """Compiled on a node and run as a program (C#, VB.NET, Java) rather than run as a macro."""
+        return self.family in ("dotnet", "java")
+
+    @property
+    def toolkit(self) -> Any:
+        """Module with lint / parse_compiler_output / add_api_hints / build_files / deliverables for the family."""
+        return java if self.family == "java" else dotnet
+
     def funclib(self) -> str:
-        if self.is_dotnet:
+        if self.is_compiled:
             rows = []
-            for name, h in dotnet.helpers().items():
+            for name, h in self.toolkit.helpers().items():
                 if h["params"] is None:
                     rows.append(f"- `Kbe.{name}`（属性，{h['returns']}）：{h['doc']}")
                 else:
@@ -44,6 +58,11 @@ class Language:
         return "\n".join(rows)
 
     def rules(self, caps: dict[str, Any] | None = None) -> str:
+        if self.family == "java":
+            version = (caps or {}).get("java_version") or "11"
+            return java.asset("rules_java.md").replace(
+                "{java_version}", f"编译目标 Java {version}（javac --release {version}）：不要使用更新版本的语法和 API。"
+            )
         if not self.is_dotnet:
             return (ASSETS_DIR / "coding_rules.md").read_text(encoding="utf-8")
         caps = caps or {}
@@ -101,7 +120,21 @@ LANGUAGES: dict[str, Language] = {
         "KbeTool.vb",
         "Public Module KbeTool ... Public Sub Run() ... End Module",
     ),
+    "tcjava": Language(
+        "tcjava",
+        "Teamcenter Java 程序（SOA）",
+        "java",
+        "java",
+        ("java",),
+        "KbeTool.java",
+        "public class KbeTool { public static void run() throws Exception { ... } }",
+        "teamcenter",
+    ),
 }
+
+
+def languages_of(stack: str) -> list[Language]:
+    return [lang for lang in LANGUAGES.values() if lang.stack == stack]
 
 
 def get_language(key: str | None) -> Language:

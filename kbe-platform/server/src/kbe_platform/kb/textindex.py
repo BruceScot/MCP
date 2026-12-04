@@ -251,6 +251,7 @@ class ChunkInfo:
     prior: float = 1.0  # authority x usage feedback, applied to the fused score
     length: int = 0
     terms: tuple[str, ...] = ()
+    stack: str = "catia"
 
 
 @dataclass
@@ -271,12 +272,14 @@ class TextIndex:
             self.add(*row)
         self.built_version = version
 
-    def add(self, cid: int, kind: str, terms: str | None, lang: str | None = None, prior: float = 1.0) -> None:
+    def add(
+        self, cid: int, kind: str, terms: str | None, lang: str | None = None, prior: float = 1.0, stack: str | None = None
+    ) -> None:
         if cid in self.chunks:
             self.remove(cid)
         toks = (terms or "").split()
         counts = Counter(toks)
-        self.chunks[cid] = ChunkInfo(kind, lang, prior, len(toks), tuple(counts))
+        self.chunks[cid] = ChunkInfo(kind, lang, prior, len(toks), tuple(counts), stack or "catia")
         self.total_len += len(toks)
         for t, tf in counts.items():
             self.postings.setdefault(t, {})[cid] = tf

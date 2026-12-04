@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..codecheck.languages import get_language
 from ..kb.service import doc_authority
 from ..models import CodeVersion, KnowledgeDoc, Node, Requirement, Task, TestRun, ToolRelease, TraceEvent
 
@@ -31,6 +32,7 @@ def requirement(r: Requirement, tasks: list[Task] | None = None) -> dict[str, An
         "title": r.title,
         "description": r.description,
         "language": r.language,
+        "stack": get_language(r.language).stack,
         "created_by": r.created_by,
         "created_at": dt(r.created_at),
     }
@@ -88,6 +90,7 @@ def node(n: Node, live: dict[str, Any] | None) -> dict[str, Any]:
         "id": n.id,
         "user_id": n.user_id,
         "hostname": n.hostname,
+        "stack": ((n.info or {}).get("info") or {}).get("stack") or "catia",
         "online": bool(live),
         "info": n.info,
         "last_seen_at": dt(n.last_seen_at),
@@ -106,6 +109,7 @@ def kdoc(d: KnowledgeDoc, chunks: int | None = None) -> dict[str, Any]:
         "enabled": d.enabled,
         "status": d.status or "approved",
         "language": d.language,
+        "stack": d.stack or "catia",
         "authority": doc_authority(d),
         "authority_set": d.authority is not None,
         "review": d.review,

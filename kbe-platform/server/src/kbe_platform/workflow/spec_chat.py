@@ -48,6 +48,7 @@ async def chat(
         ["rule", "case", "doc"],
         tracer,
         language=get_language(req.language).key,
+        stack=get_language(req.language).stack,
     )
     system = prompts.render("spec_chat", title=req.title, description=req.description, spec=dumps(current), knowledge=knowledge)
     messages = [{"role": "system", "content": system}]

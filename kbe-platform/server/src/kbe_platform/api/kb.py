@@ -26,10 +26,12 @@ async def search(
     kinds: str | None = None,
     k: int = 8,
     language: str | None = None,
+    stack: str | None = None,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
 ):
-    hits = await svc.kb.search(s, q, kinds.split(",") if kinds else None, k, language=language or None)
+    """stack: only that stack's and common knowledge (as the workflow searches); empty = everything."""
+    hits = await svc.kb.search(s, q, kinds.split(",") if kinds else None, k, language=language or None, stack=stack or None)
     return [h.to_dict() for h in hits]
 
 
@@ -99,8 +101,9 @@ class DocIn(BaseModel):
     content: str = Field(min_length=1)
     source: str = ""
     is_code: bool = False
-    language: Literal["catscript", "vba", "csharp", "vbnet"] | None = None
+    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava"] | None = None
     authority: int | None = Field(None, ge=0, le=3)
+    stack: Literal["catia", "teamcenter", "common"] | None = None
 
 
 @router.post("/docs")
@@ -116,13 +119,20 @@ async def add_doc(body: DocIn, s: AsyncSession = Depends(get_session), svc: Serv
         is_code=body.is_code,
         language=body.language,
         authority=body.authority,
+        stack=body.stack,
     )
     await s.commit()
     return ser.kdoc(d)
 
 
 @router.post("/upload")
-async def upload(file: UploadFile, kind: str = "doc", s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+async def upload(
+    file: UploadFile,
+    kind: str = "doc",
+    stack: Literal["catia", "teamcenter", "common"] | None = None,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+):
     """Upload md / txt / html / docx / pdf / bas / CATScript / cs / vb (code -> kind 'code'); re-uploading
     a file with the same name replaces it."""
     name = Path(file.filename or "upload").name
@@ -134,7 +144,7 @@ async def upload(file: UploadFile, kind: str = "doc", s: AsyncSession = Depends(
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(await file.read())
     try:
-        result = await ingest_paths(svc, s, [dest], kind)
+        result = await ingest_paths(svc, s, [dest], kind, stack=stack)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, str(exc)) from exc
     if result["errors"]:
@@ -146,7 +156,8 @@ async def upload(file: UploadFile, kind: str = "doc", s: AsyncSession = Depends(
 class DocPatch(BaseModel):
     enabled: bool | None = None
     title: str | None = None
-    language: Literal["catscript", "vba", "csharp", "vbnet", ""] | None = None  # "" = language neutral
+    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", ""] | None = None  # "" = language neutral
+    stack: Literal["catia", "teamcenter", "common"] | None = None
     authority: int | None = Field(None, ge=-1, le=3)  # -1 = back to the default for the kind / origin
 
 
@@ -161,6 +172,8 @@ async def patch_doc(did: int, body: DocPatch, s: AsyncSession = Depends(get_sess
         d.title = body.title
     if body.language is not None:
         d.language = body.language or None
+    if body.stack is not None:
+        d.stack = body.stack
     if body.authority is not None:
         d.authority = None if body.authority < 0 else body.authority
     await s.flush()

@@ -17,7 +17,7 @@ from sqlalchemy import select
 from ..models import KnowledgeDoc
 from .chunking import html_to_text
 
-CODE_EXT = {".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb"}
+CODE_EXT = {".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb", ".java"}
 _LANG_BY_EXT = {
     ".bas": "vba",
     ".cls": "vba",
@@ -26,6 +26,7 @@ _LANG_BY_EXT = {
     ".vbs": "catscript",
     ".cs": "csharp",
     ".vb": "vbnet",
+    ".java": "tcjava",
 }
 
 
@@ -102,7 +103,10 @@ def read_file(path: Path) -> tuple[str, bool]:
     return text_, ext in CODE_EXT
 
 
-async def ingest_paths(svc, s, paths: list[str | Path], kind: str = "doc", progress=None) -> dict[str, Any]:
+async def ingest_paths(
+    svc, s, paths: list[str | Path], kind: str = "doc", progress=None, stack: str | None = None
+) -> dict[str, Any]:
+    """stack: catia | teamcenter | common (None: Java code -> teamcenter, everything else -> catia)."""
     files: list[Path] = []
     for p in map(Path, paths):
         files += sorted(f for f in p.rglob("*") if f.suffix.lower() in SUPPORTED) if p.is_dir() else [p]
@@ -133,6 +137,7 @@ async def ingest_paths(svc, s, paths: list[str | Path], kind: str = "doc", progr
             meta={"sha256": sha},
             is_code=is_code,
             language=code_language(f.name) if is_code else None,
+            stack=stack or ("teamcenter" if is_code and code_language(f.name) == "tcjava" else None),
         )
         updated += bool(old)
         added += not old
