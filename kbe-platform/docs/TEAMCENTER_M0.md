@@ -1,6 +1,6 @@
 # Teamcenter 2412 M0 验证清单（SOA 开发）
 
-平台要从“只支持 CATIA”扩展到多个技术栈，第二个技术栈是 Teamcenter 2412。在改平台代码之前，先在测试环境中确认下面这些事实。结论决定 teamcenter-mcp 用什么技术实现、生成的程序在哪里运行、怎样自动验证，然后再做平台的“技术栈插件化”重构（P0）。
+平台要从“只支持 CATIA”扩展到多个技术栈，第二个技术栈是 Teamcenter 2412。在改平台代码之前，先在测试环境中确认下面这些事实。结论决定 teamcenter-mcp 用什么技术实现、生成的程序在哪里运行、怎样自动验证，平台的“技术栈”调整和 Java 方案已在模拟器上完成，见第 8 节；现场验证步骤见第 9 节。
 
 请依次验证，把结果写在每一项后面（版本号、截图、报错原文都有用）。
 
@@ -17,7 +17,7 @@
 ## 1. 环境与资料
 
 - [ ] Teamcenter 版本和补丁（2412 + ？）。测试环境与生产环境的版本是否一致。
-- [ ] SOA 客户端套件：在安装介质或服务器上的位置，其中 .NET 客户端 DLL 所在目录（下文称“bin 目录”）。
+- [ ] SOA 客户端套件：在安装介质或服务器上的位置，其中 **Java 客户端 jar 所在目录**（下文称“SOA libs 目录”，例如 `soa_client\java\libs`）。
 - [ ] 测试环境的连接地址和方式：直接连 Web 层（HTTP / HTTPS 地址），还是通过 TCCS。平台服务器和执行节点的电脑能否访问这个地址（代理、防火墙）。
 - [ ] 测试账号、组、角色。一次登录是否占用许可证；同时登录的数量是否受限（自动测试会频繁登录）。
 - [ ] 公司内部已有的 SOA 程序和开发规范（例如登录方式、日志、错误处理的约定）。
@@ -74,10 +74,35 @@ teamcenter-mcp 的 Teamcenter 访问代码集中在 `teamcenter-mcp/src/main/jav
 - [ ] BMIDE 数据模型能否导出（业务对象、属性、LOV），导出格式是什么。
 - [ ] 内部的示例代码、编码规范、常见错误处理。
 
-## 8. 验证之后
+## 8. 平台已完成的部分（只在模拟器上验证过）
 
-根据以上结果确定：teamcenter-mcp 的实现方式、生成程序的语言和编译方式、执行位置、测试数据规则。然后按下面的顺序推进：
+平台代码已按 Java 方案调整，**全部只用本仓库的 SOA 模拟器（fake-soa）和替身大模型验证过，没有连过真实 Teamcenter**：
 
-1. **P0**：平台“技术栈插件化”重构，CATIA 是唯一的插件，行为不变（现有测试、端到端测试、检索评测数字都不变）。
-2. **P1**：teamcenter-mcp 的只读工具（查询、读属性、展开 BOM）和 Teamcenter 助手（只读）。
-3. **P2**：生成 Teamcenter SOA 程序，在测试环境中执行、断言、清理；导入 Teamcenter 知识资料，建立 Teamcenter 检索评测集。
+| 部分 | 内容 |
+|---|---|
+| 技术栈层（P0） | `server/src/kbe_platform/stacks.py`：技术栈由交付语言决定（`tcjava` → teamcenter）。工作流、Prompt（`prompts/teamcenter/*.md` 覆盖通用 Prompt）、知识库分片、工具目录、执行节点都按技术栈区分；CATIA 的行为、测试和检索评测数字不变 |
+| teamcenter-mcp（P1） | `teamcenter-mcp/`，Java 11，无第三方依赖。只读工具：`tc_status`、`tc_list_queries`、`tc_query`、`tc_find_item`、`tc_get_properties`；写入：`tc_create_item`、`tc_delete_objects`（**只能删除经它创建的对象**）、`tc_list_tracked`；运行程序：`tc_run_program` |
+| 生成 SOA 程序（P2） | 语言“Java 程序（SOA 客户端）”。生成 → 平台预检查 → 节点上 `javac` 编译（编译错误交给修复阶段）→ `tc_run_program` 运行 → 断言 → 删除本次创建的对象 → 评审发布。运行库 `assets/java/Kbe.java`（登录、查询、属性、建 Item、日志），登录信息只在节点运行时提供 |
+| 网页 | 提交需求时先选技术栈；需求工作台、知识库按技术栈筛选；执行节点页显示技术栈、MCP 服务和 Java 编译器 |
+
+## 9. 现场验证步骤（按顺序）
+
+1. **导出 API 清单**：第 2 节的 `TcSoaInventory`，确认 jar 需要的 Java 版本和关键类的包名。
+2. **编译 teamcenter-mcp**：`teamcenter-mcp\build.cmd <SOA libs 目录>`。编译不过时把错误原文发回——`SoaBackend.java` 和 `Kbe.java` 是按文档写的，类名、包名、方法签名很可能要修正。
+3. **自检**：配置 `TC_MCP_HOST`、`TC_MCP_USER`、`TC_MCP_PASSWORD_FILE`、`TC_MCP_SOA_LIBS`，运行 `java -cp "dist\teamcenter-mcp.jar;<SOA libs>\*" kbe.tcmcp.Main --check`，应输出 `OK` 和当前用户。
+4. **配置执行节点**：见 `DEPLOY_WINDOWS.md` 的“Teamcenter 执行节点”，运行 `kbe-bridge doctor`，平台“执行节点”页应显示技术栈 Teamcenter、`teamcenter-mcp · 9 个工具`、`javac · Java 11`。
+5. **提交一个需求**：选 Teamcenter，点“填入示例”（复制零件），确认规格后看任务能否走完：编译 → 运行 → 断言 → 清理。在 Teamcenter 中确认测试对象已被删除。
+6. 换成第 6 节的真实需求再试，把失败的任务链接或日志发回。
+
+## 10. 待验证（模拟器无法回答的问题）
+
+- [ ] 真实 SOA Java API 的类名、方法签名（`Connection`、`CredentialManager`、`SessionService.login`、`SavedQueryService.executeSavedQueries`、`DataManagementService.createItems` / `deleteObjects` / `getProperties`）。
+- [ ] 2412 SOA jar 要求的 Java 版本（决定 `java_release`）。
+- [ ] 中文环境下已保存查询和条目的名称（`TC_MCP_ITEM_QUERY` / `TC_MCP_ITEM_QUERY_ENTRY`）。
+- [ ] 属性是否需要先 `getProperties` 才能读（模拟器不检查）；权限、工作流、类型约束（模拟器都没有）。
+- [ ] 一次登录的用时和许可证占用；多个任务同时运行时的影响。
+- [ ] 创建对象之后删除失败的情况（已发放、被引用），清理策略。
+
+## 11. 之后
+
+导入 Teamcenter 知识资料（API 清单、BMIDE 数据模型、内部示例），建立 Teamcenter 检索评测集；按需要增加 BOM 展开、数据集、属性修改等工具；Teamcenter 助手（只读）。

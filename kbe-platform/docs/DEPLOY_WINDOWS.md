@@ -74,3 +74,26 @@ exe 中**不包含 catia-mcp 的代码**（`--exclude-module catia_mcp`），只
 配置文件位于 `%APPDATA%\KBE\bridge.toml`（用 `kbe-bridge init-config` 生成），令牌在平台“执行节点”页面创建。开机自启可以放入“启动”文件夹，或者由 IT 通过计划任务配置“用户登录时运行”。
 
 **试点方式**：运行 `deploy\windows\install-bridge.ps1`。
+
+## Teamcenter 执行节点
+
+Teamcenter 程序不在设计师电脑上运行，而是在一台能访问 Teamcenter **测试环境**的电脑上（可以是平台服务器本身）运行一个 Bridge，`stack = "teamcenter"`。所有用户的 Teamcenter 任务都由它执行（如果用户自己有 Teamcenter 节点，优先用自己的）。
+
+1. 安装 **JDK**（版本按 SOA jar 的要求，至少 11），确认 `java -version`、`javac -version`。
+2. 编译 teamcenter-mcp：`teamcenter-mcp\build.cmd <SOA libs 目录>`，得到 `dist\teamcenter-mcp.jar`（详见 `teamcenter-mcp/README.md`）。
+3. 登录信息只放在这台电脑上（平台和生成的代码里都没有密码）。以节点用户身份设置环境变量：
+   - `TC_MCP_HOST`（如 `http://tcserver:7001/tc`）、`TC_MCP_USER`；
+   - `TC_MCP_PASSWORD_FILE`：存密码的文本文件，只让节点用户可读；
+   - `TC_MCP_TEST_FOLDER_UID`：测试环境中专用文件夹的 UID，生成程序新建的对象放在这里；
+   - 可选：`TC_MCP_GROUP` / `TC_MCP_ROLE`、`TC_MCP_ITEM_QUERY` / `TC_MCP_ITEM_QUERY_ENTRY`（中文环境下查询名可能不同）。
+4. `bridge.toml`（`kbe-bridge init-config` 生成的模板里有注释）：
+   ```toml
+   stack = "teamcenter"
+   tc_mcp_jar = "D:/KBE/teamcenter-mcp/dist/teamcenter-mcp.jar"
+   soa_libs = "D:/Siemens/Teamcenter/soa_client/java/libs"
+   java_release = "11"      # 按 SOA jar 要求的 Java 版本
+   ```
+   没有 Teamcenter 时可以用模拟器演示：`fake_teamcenter = true`（`fake-soa.jar` 与 `teamcenter-mcp.jar` 放在同一目录，`build.cmd` 不带参数即生成）。
+5. `kbe-bridge doctor` 检查 java / javac 和 teamcenter-mcp；然后启动 Bridge。平台“执行节点”页应显示技术栈 Teamcenter、`teamcenter-mcp · 9 个工具` 和 `javac · Java 版本`。
+
+说明：teamcenter-mcp 的 `tc_delete_objects` 只能删除经它创建（或由它运行的程序报告 `CREATED`）的对象，测试结束后平台用它清理测试数据。

@@ -75,13 +75,24 @@ export const STATUS: Record<string, { type: TagType; text: string }> = {
   cancelled: { type: "info", text: "已取消" },
 };
 
-export const LANGUAGES = [
-  { value: "catscript", label: "CATScript 宏（同时提供 .bas）" },
-  { value: "vba", label: "VBA 模块" },
-  { value: "csharp", label: "C# 程序（Automation，编译检查）" },
-  { value: "vbnet", label: "VB.NET 程序（Automation，编译检查）" },
+// Technology stacks: a requirement's stack follows from its language (server: stacks.py).
+export const STACKS = [
+  { value: "catia", label: "CATIA V5", hint: "在设计师电脑的 CATIA 中运行和验证" },
+  { value: "teamcenter", label: "Teamcenter", hint: "SOA Java 程序，在 Teamcenter 测试环境中运行和验证" },
 ];
-export const langLabel = (v: string) => ({ catscript: "CATScript", vba: "VBA", csharp: "C#", vbnet: "VB.NET" } as Record<string, string>)[v] ?? v;
-export const editorLanguage = (v: string) => (v === "csharp" ? "csharp" : "vb");
+export const stackLabel = (v?: string | null) => STACKS.find((s) => s.value === (v || "catia"))?.label ?? v ?? "";
+export const stackTag = (v?: string | null) => ((v || "catia") === "teamcenter" ? "warning" : "primary");
+
+export const LANGUAGES = [
+  { value: "catscript", stack: "catia", label: "CATScript 宏（同时提供 .bas）" },
+  { value: "vba", stack: "catia", label: "VBA 模块" },
+  { value: "csharp", stack: "catia", label: "C# 程序（Automation，编译检查）" },
+  { value: "vbnet", stack: "catia", label: "VB.NET 程序（Automation，编译检查）" },
+  { value: "tcjava", stack: "teamcenter", label: "Java 程序（SOA 客户端，javac 编译检查）" },
+];
+export const langLabel = (v: string) =>
+  ({ catscript: "CATScript", vba: "VBA", csharp: "C#", vbnet: "VB.NET", tcjava: "Java" } as Record<string, string>)[v] ?? v;
+export const languageStack = (v: string) => LANGUAGES.find((l) => l.value === v)?.stack ?? "catia";
+export const editorLanguage = (v: string) => (v === "csharp" ? "csharp" : v === "tcjava" ? "java" : "vb");
 
 export const fmtTime = (s?: string | null) => (s ? new Date(s).toLocaleString("zh-CN", { hour12: false }) : "-");

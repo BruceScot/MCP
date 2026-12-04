@@ -34,6 +34,8 @@ async def list_packages(user: User = Depends(current_user), svc: Services = Depe
             users[u.id] = u.display_name or u.username
     nodes = []
     for conn in svc.hub.conns.values():
+        if conn.stack != "catia":  # catia-mcp packages only go to CATIA nodes
+            continue
         info = conn.hello.get("info") or {}
         nodes.append(
             {

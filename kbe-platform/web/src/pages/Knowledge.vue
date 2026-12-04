@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Upload } from "@element-plus/icons-vue";
 import PageHeader from "../components/PageHeader.vue";
-import { api, authHeaders, fmtTime, post } from "../api";
+import { api, authHeaders, fmtTime, post, STACKS } from "../api";
 
 const KINDS = [
   { value: "api", label: "CATIA API" },
@@ -23,7 +23,10 @@ const LANGS = [
   { value: "vba", label: "VBA" },
   { value: "csharp", label: "C#" },
   { value: "vbnet", label: "VB.NET" },
+  { value: "tcjava", label: "Java（TC）" },
 ];
+// knowledge of every stack, or shared by all ("common"); NULL in the database = CATIA
+const KB_STACKS = [...STACKS.map((s) => ({ value: s.value, label: s.label })), { value: "common", label: "通用" }];
 const langLabel = (l: string | null) => LANGS.find((x) => x.value === l)?.label ?? "";
 const AUTHORITY = ["自动沉淀（未审核）", "一般资料", "已审核 / 已发布", "官方规范"];
 const STATUS: Record<string, { label: string; type: string }> = {
@@ -42,6 +45,9 @@ const pagedDocs = computed(() => docs.value.slice((page.value - 1) * PAGE_SIZE, 
 const kindFilter = ref("");
 const statusFilter = ref("");
 const searchLang = ref("");
+const searchStack = ref("catia");
+const stackFilter = ref("");
+const uploadStack = ref("catia");
 const glossary = ref<any>(null);
 const term = reactive({ zh: "", en: "" });
 const glossaryOpen = ref(false);
@@ -54,7 +60,7 @@ const apiResult = ref<any>(null);
 const adding = ref(false);
 const enrichOpen = ref(false);
 const enrich = reactive({ kinds: ["code", "doc", "rule", "case"] as string[], limit: undefined as number | undefined });
-const form = reactive({ kind: "rule", title: "", content: "" });
+const form = reactive({ kind: "rule", title: "", content: "", stack: "catia" });
 const uploadKind = ref("doc");
 const headers = authHeaders();
 
@@ -71,6 +77,7 @@ function load() {
   const params = new URLSearchParams({ limit: "2000" });
   if (kindFilter.value) params.set("kind", kindFilter.value);
   if (statusFilter.value) params.set("status", statusFilter.value);
+  if (stackFilter.value) params.set("stack", stackFilter.value);
   api<any[]>(`/api/kb/docs?${params}`).then((r) => (docs.value = r));
   loadRag().catch(() => undefined);
   api("/api/kb/glossary").then((r) => (glossary.value = r)).catch(() => undefined);
@@ -81,7 +88,7 @@ onMounted(() => {
   timer = window.setInterval(() => { if (running.value) { loadRag(); } }, 2000);
 });
 onBeforeUnmount(() => clearInterval(timer));
-watch([kindFilter, statusFilter], () => { page.value = 1; load(); });
+watch([kindFilter, statusFilter, stackFilter], () => { page.value = 1; load(); });
 watch(running, (now, before) => { if (before && !now) load(); });
 
 async function search() {
@@ -91,6 +98,7 @@ async function search() {
     const params = new URLSearchParams({ q: q.value, k: "10" });
     if (kinds.value.length) params.set("kinds", kinds.value.join(","));
     if (searchLang.value) params.set("language", searchLang.value);
+    if (searchStack.value) params.set("stack", searchStack.value);
     hits.value = await api(`/api/kb/search?${params}`);
   } finally {
     searching.value = false;
@@ -245,6 +253,9 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             <el-checkbox-group v-model="kinds">
               <el-checkbox v-for="k in KINDS" :key="k.value" :value="k.value">{{ k.label }}</el-checkbox>
             </el-checkbox-group>
+            <el-select v-model="searchStack" clearable placeholder="全部技术栈" style="width: 130px">
+              <el-option v-for="s in STACKS" :key="s.value" :value="s.value" :label="s.label" />
+            </el-select>
             <el-select v-model="searchLang" clearable placeholder="任务语言（可选）" style="width: 150px">
               <el-option v-for="l in LANGS" :key="l.value" :value="l.value" :label="l.label" />
             </el-select>
@@ -291,11 +302,13 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           <span>文档 <span class="muted" style="font-weight: 400">{{ docCount }}</span></span>
           <span style="display: flex; gap: 8px; flex-wrap: wrap">
             <el-select v-model="kindFilter" clearable placeholder="全部类型" style="width: 120px"><el-option v-for="k in KINDS" :key="k.value" :value="k.value" :label="k.label" /></el-select>
+            <el-select v-model="stackFilter" clearable placeholder="全部技术栈" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
             <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 110px"><el-option v-for="(v, k) in STATUS" :key="k" :value="k" :label="v.label" /></el-select>
             <el-button @click="adding = true">新增文本</el-button>
+            <el-select v-model="uploadStack" style="width: 120px" title="上传到哪个技术栈"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
             <el-select v-model="uploadKind" style="width: 100px"><el-option v-for="k in KINDS.filter((x) => x.value !== 'api')" :key="k.value" :value="k.value" :label="k.label" /></el-select>
-            <el-upload :action="`/api/kb/upload?kind=${uploadKind}`" name="file" :headers="headers" :show-file-list="false" multiple
-              accept=".md,.txt,.html,.htm,.docx,.pdf,.bas,.catscript,.catvbs,.cs,.vb" :on-success="uploaded('已入库')" :on-error="failed">
+            <el-upload :action="`/api/kb/upload?kind=${uploadKind}&stack=${uploadStack}`" name="file" :headers="headers" :show-file-list="false" multiple
+              accept=".md,.txt,.html,.htm,.docx,.pdf,.bas,.catscript,.catvbs,.cs,.vb,.java" :on-success="uploaded('已入库')" :on-error="failed">
               <el-button :icon="Upload">上传文件</el-button>
             </el-upload>
             <el-upload action="/api/kb/import-api" name="file" :headers="headers" :show-file-list="false" accept=".json"
@@ -310,6 +323,13 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
         <el-table-column prop="title" label="标题" min-width="200" />
         <el-table-column label="来源" width="90"><template #default="{ row }">{{ ({ auto: "自动沉淀", import: "导入", manual: "手工" } as any)[row.origin] ?? row.origin }}</template></el-table-column>
         <el-table-column label="状态" width="86"><template #default="{ row }"><el-tag size="small" :type="STATUS[row.status]?.type">{{ STATUS[row.status]?.label ?? row.status }}</el-tag></template></el-table-column>
+        <el-table-column label="技术栈" width="120">
+          <template #default="{ row }">
+            <el-select :model-value="row.stack" size="small" @change="(v: string) => patchDoc(row, { stack: v })">
+              <el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" />
+            </el-select>
+          </template>
+        </el-table-column>
         <el-table-column label="语言" width="120">
           <template #default="{ row }">
             <el-select :model-value="row.language ?? '-'" size="small" @change="(v: string) => patchDoc(row, { language: v === '-' ? '' : v })">
@@ -387,6 +407,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
     </el-dialog>
     <el-dialog v-model="adding" title="新增知识" width="min(760px, 94vw)">
       <el-form label-position="top">
+        <el-form-item label="技术栈"><el-select v-model="form.stack"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select></el-form-item>
         <el-form-item label="类型"><el-select v-model="form.kind"><el-option v-for="k in KINDS.filter((x) => x.value !== 'api')" :key="k.value" :value="k.value" :label="k.label" /></el-select></el-form-item>
         <el-form-item label="标题" required><el-input v-model="form.title" /></el-form-item>
         <el-form-item label="内容（Markdown；代码请选择“代码”类型）" required><el-input v-model="form.content" type="textarea" :rows="10" /></el-form-item>

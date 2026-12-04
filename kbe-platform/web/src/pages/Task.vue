@@ -6,7 +6,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import CodeEditor from "../components/CodeEditor.vue";
 import SpecChat from "../components/SpecChat.vue";
 import TaskChat from "../components/TaskChat.vue";
-import { api, editorLanguage, fmtTime, langLabel, post, STAGES, STATUS } from "../api";
+import { api, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES, STATUS } from "../api";
 
 const TERMINAL = new Set(["done", "cancelled", "failed", "needs_human", "waiting_human"]);
 const route = useRoute();
@@ -71,7 +71,8 @@ async function act(path: string, body: any = {}) {
   }
 }
 async function stop() {
-  const note = task.value.stage === "execute" ? "CATIA 中已经开始运行的宏不会被中断。" : "";
+  const running = languageStack(lang.value) === "teamcenter" ? "Teamcenter 中已经开始运行的程序" : "CATIA 中已经开始运行的宏";
+  const note = task.value.stage === "execute" ? `${running}不会被中断。` : "";
   try {
     await ElMessageBox.confirm(`停止正在运行的 ${task.value.stage} 阶段？${note}停止后可以点“重试”从这个阶段重新开始。`, "停止任务", { type: "warning" });
   } catch {
@@ -111,7 +112,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 
 <template>
   <div v-if="task" class="page">
-    <PageHeader :title="task.requirement.title" :subtitle="`任务 #${task.id} · ${langLabel(lang)} · 更新于 ${fmtTime(task.updated_at)}`">
+    <PageHeader :title="task.requirement.title" :subtitle="`任务 #${task.id} · ${stackLabel(languageStack(lang))} · ${langLabel(lang)} · 更新于 ${fmtTime(task.updated_at)}`">
       <el-tag :type="STATUS[task.status]?.type" size="large">{{ STATUS[task.status]?.text ?? task.status }}</el-tag>
     </PageHeader>
     <el-card>

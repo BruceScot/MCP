@@ -61,10 +61,20 @@ async def stats(s: AsyncSession = Depends(get_session)):
 
 
 @router.get("/docs")
-async def list_docs(kind: str | None = None, status: str | None = None, limit: int = 200, s: AsyncSession = Depends(get_session)):
+async def list_docs(
+    kind: str | None = None,
+    status: str | None = None,
+    stack: str | None = None,
+    limit: int = 200,
+    s: AsyncSession = Depends(get_session),
+):
     q = select(KnowledgeDoc).order_by(KnowledgeDoc.id.desc()).limit(limit)
     if kind:
         q = q.where(KnowledgeDoc.kind == kind)
+    if stack == "catia":  # NULL = from before stacks = CATIA
+        q = q.where(or_(KnowledgeDoc.stack.is_(None), KnowledgeDoc.stack == "catia"))
+    elif stack:
+        q = q.where(KnowledgeDoc.stack == stack)
     if status == "approved":
         q = q.where(or_(KnowledgeDoc.status.is_(None), KnowledgeDoc.status == "approved"))
     elif status:

@@ -116,10 +116,25 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 |---|---|---|---|
 | CATScript / VBA | 平台静态检查器（块结构、安全、API 校验） | `catia_run_macro` | `.CATScript`、`.bas` |
 | C# / VB.NET | 预检查（约定、安全、`Kbe.*` 函数、API 名称）+ **在用户电脑上编译**（Bridge 的 `build` 操作） | `catia_run_program` 运行 `KbeTool.exe` | 源码、`build.cmd`、`KbeTool.exe`、`Kbe.Runtime.dll` |
+| Java（Teamcenter SOA，`tcjava`） | 预检查（约定、安全、禁止自行登录和写密码）+ 在 Teamcenter 节点上用 `javac` 编译 | `tc_run_program` 运行 `KbeMain`，结束后 `tc_delete_objects` 删除本次创建的对象 | `KbeTool.java`、`Kbe.java`、`KbeMain.java`、`build.cmd`、`run.cmd` |
 
 .NET 程序由三部分组成：运行时 `Kbe.Runtime.dll`（静态类 `Kbe`，提供日志、参数、结果、CATIA 连接和函数库，按 C# 5 编写，Windows 自带的编译器就能编译）、平台生成的入口 `KbeEntry`，以及模型编写的 `KbeTool.Run()`。
 
 编译器的错误会精确到行，并附上 API 库给出的“相近成员”提示，再交给修复阶段。生成互操作程序集（`kbe-bridge gen-interop`）之后，CATIA 对象可以使用强类型，编译器会检查接口和成员是否存在。
+
+## 4.1.1 技术栈
+
+平台支持多个技术栈（`server/src/kbe_platform/stacks.py`）：**CATIA V5**（设计师电脑上的 CATIA，经 catia-mcp）和 **Teamcenter**（测试环境，经 teamcenter-mcp）。技术栈由交付语言决定，不单独存储：
+
+| 方面 | 做法 |
+|---|---|
+| 执行节点 | Bridge 在握手时报告 `stack`；`hub.for_user(user, stack)` 选节点。CATIA 只用用户自己的电脑；Teamcenter 优先用户自己的节点，否则用共享节点 |
+| Prompt | `prompts/<stack>/<name>.md` 存在时覆盖通用 Prompt（如 `prompts/teamcenter/generate.md`） |
+| 知识库 | `knowledge_docs.stack`：空 = catia，`common` = 所有技术栈通用；检索只查当前技术栈和 common；自动沉淀的知识带上技术栈 |
+| 工具目录 | 按技术栈分别缓存 MCP 工具清单；工具分组、权限层级来自工具的 `_meta` |
+| 执行与验证 | CATIA：准备模型 → 运行宏 / 程序 → 断言；Teamcenter：运行程序 → 断言（结果值、日志、只读工具查询）→ 清理测试数据 |
+
+增加技术栈：在 `stacks.py` 中登记，在 `codecheck/languages.py` 中增加语言，补充 `prompts/<stack>/`、运行库和对应的 MCP 服务。
 
 ## 4.2 只有大模型对话接口时的设计
 
@@ -175,7 +190,7 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 | 扩展 | 做法 |
 |---|---|
 | 新的 MCP 能力（如 PLM） | 在用户电脑或服务器端增加 MCP Server；在 `nodes/` 中增加连接方式，或由服务器直接以 stdio / HTTP 连接 |
-| **Teamcenter 2412** | 用 C# / .NET 8 结合 TC SOA .NET 客户端和 MCP C# SDK 开发 `teamcenter-mcp`，部署在 TC 所在的 Windows 服务器上。平台通过 MCP 客户端调用它：查询零件、获取数据集、回写发布物。工作流中增加的阶段（如“从 TC 获取测试模型”“把工具发布到 TC”）只是新的阶段函数 |
+| **Teamcenter 2412** | 已作为第二个技术栈接入（见 4.1.1）：`teamcenter-mcp` 用 Java 编写（只依赖 JDK 和 SOA Java 客户端），由 Teamcenter 执行节点的 Bridge 启动。以后的“从 TC 获取测试模型”“把工具发布到 TC”只是新的工具和阶段函数 |
 | CAA | 增加 `language=caa`：生成器使用 CAA 工程模板，在编译机上部署 `caa-build-mcp`（mkmk），执行阶段改为“编译 → 部署到用户电脑 → 运行” |
 | .NET / Python Automation | 在服务器上编译 .NET 程序，通过 Bridge 下发 exe 并运行；Python 版可以基于 pycatia |
 | 新的断言类型 | 在 `workflow/schemas.py` 中扩展 `AssertionType`，在 `workflow/verify.py` 中实现判断逻辑 |
@@ -192,4 +207,5 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 - 设计助手在模型不支持 function calling 时，使用平台模拟的工具调用（一次调用一个工具），效果取决于模型遵守 JSON 协议的能力，可以用 `kbe-local check` 检查。
 - C# 路线已用 Mono 在 Linux 上验证过运行时和示例代码的编译；VB.NET 只经过模拟编译器的测试，需要在 Windows 上用 vbc 验证（见 M0 清单）。
 - 本地版没有向量检索，关键词检索的效果依赖大模型查询扩展的质量。
+- **Teamcenter**：teamcenter-mcp、Java 运行库和整条工作流只在 SOA 模拟器（`teamcenter-mcp/fake-soa`）上验证过，真实 SOA API 的签名待现场确认，见 [TEAMCENTER_M0.md](TEAMCENTER_M0.md) 第 9、10 节。
 - **catia-mcp 编译包**：已在 Linux 上验证 Nuitka 编译、加载、热替换和回滚。Windows（MSVC 编译、PyInstaller exe 加载 `.pyd`、杀毒软件）待现场验证，见 M0 清单 4.1 节。
