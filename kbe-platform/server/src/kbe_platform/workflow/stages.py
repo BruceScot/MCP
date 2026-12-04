@@ -211,6 +211,18 @@ class StageContext:
         """The catia-mcp module a catia-mcp tool task writes (fixed per requirement)."""
         return f"gen_req{self.req.id}"
 
+    async def docs(self, query: str, kinds: list[str], k: int | None = None) -> str:
+        """Retrieved documents of this task's language and stack."""
+        return await doc_context(
+            self.svc.kb, self.s, self.profile, query, kinds, self.trace, k=k, language=self.lang.key, stack=self.stack.key
+        )
+
+    async def apis(self, names: list[str], query: str) -> str:
+        """API members by name plus semantic API search, for this task's stack."""
+        return await api_context(
+            self.svc.kb, self.s, self.profile, names=names, query=query, tracer=self.trace, stack=self.stack.key
+        )
+
     async def rag_terms(self) -> dict[str, list[str]]:
         """Search terms from the chat model (once per task) when there is no embedding model to bridge
         Chinese requirements and English API documentation."""
@@ -290,9 +302,7 @@ async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: 
 async def stage_spec(ctx: StageContext) -> Transition:
     feedback = ctx.pop("spec_feedback")
     q, _ = await ctx.query(f"{ctx.req.title}\n{ctx.req.description}")
-    knowledge = await doc_context(
-        ctx.svc.kb, ctx.s, ctx.profile, q, ["rule", "case", "doc"], ctx.trace, language=ctx.lang.key, stack=ctx.stack.key
-    )
+    knowledge = await ctx.docs(q, ["rule", "case", "doc"])
     # acceptance criteria are only useful if the test can read the quantity back: show what the MCP server can read
     # (until a node of the stack has reported its tool list: the stack's default description)
     catalog = await load_catalog(ctx.svc, ctx.node(), ctx.stack.key)
@@ -320,10 +330,8 @@ async def stage_spec(ctx: StageContext) -> Transition:
 
 async def stage_plan(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
-    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=apis, query=q, tracer=ctx.trace, stack=ctx.stack.key)
-    cases = await doc_context(
-        ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=3, language=ctx.lang.key, stack=ctx.stack.key
-    )
+    api = await ctx.apis(apis, q)
+    cases = await ctx.docs(q, ["case", "code"], k=3)
     user = prompts.render(
         "plan", stack=ctx.stack.key, lang=ctx.lang.key, spec=dumps(ctx.spec), api=api, cases=cases, **ctx.lang_values()
     )
@@ -336,10 +344,8 @@ async def stage_generate(ctx: StageContext) -> Transition:
     plan = ctx.get("plan") or {}
     q, apis = await ctx.query(spec_query(ctx.spec))
     names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + apis
-    api = await api_context(ctx.svc.kb, ctx.s, ctx.profile, names=names, query=q, tracer=ctx.trace, stack=ctx.stack.key)
-    cases = await doc_context(
-        ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=2, language=ctx.lang.key, stack=ctx.stack.key
-    )
+    api = await ctx.apis(names, q)
+    cases = await ctx.docs(q, ["case", "code"], k=2)
     user = prompts.render(
         "generate",
         stack=ctx.stack.key,
@@ -458,8 +464,6 @@ def compile_issues(build: dict[str, Any], lang: Language, api) -> list:
     if not build.get("runtime_ok", True):
         issues += kit.parse_compiler_output(build.get("runtime_output", ""), lang.source_name)
     if not build.get("ok") and not any(i.severity == "error" for i in issues):
-        from ..codecheck.checker import Issue
-
         issues.append(Issue("error", "build", 1, (build.get("error") or build.get("output") or "编译失败")[:1500]))
     kit.add_api_hints(issues, api)
     return issues
@@ -535,17 +539,10 @@ async def stage_repair(ctx: StageContext) -> Transition:
     q = failure.get("summary", "")
     base, apis = await ctx.query(spec_query(ctx.spec))
     rq = repair_queries(failure, base)  # what to look up depends on what failed
-    sk = ctx.stack.key
-    api = await api_context(
-        ctx.svc.kb, ctx.s, ctx.profile, names=rq["names"] + apis, query=rq["api_query"], tracer=ctx.trace, stack=sk
-    )
-    errorfix = await doc_context(
-        ctx.svc.kb, ctx.s, ctx.profile, rq["fix_query"], ["errorfix"], ctx.trace, k=3, language=ctx.lang.key, stack=sk
-    )
+    api = await ctx.apis(rq["names"] + apis, rq["api_query"])
+    errorfix = await ctx.docs(rq["fix_query"], ["errorfix"], k=3)
     if rq["case_query"]:
-        cases = await doc_context(
-            ctx.svc.kb, ctx.s, ctx.profile, rq["case_query"], ["case", "code"], ctx.trace, k=2, language=ctx.lang.key, stack=sk
-        )
+        cases = await ctx.docs(rq["case_query"], ["case", "code"], k=2)
         if cases != "（无）":
             errorfix += "\n\n" + cases
     user = prompts.render(

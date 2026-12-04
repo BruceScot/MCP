@@ -24,24 +24,12 @@ from ..codecheck.languages import get_language
 from ..llm.tools import run_agent
 from ..models import CodeVersion, Requirement, Task, TestRun
 from ..services import Services
-from .actions import ActionError
+from .actions import STAGE_NAMES, ActionError
 from .context import doc_context, dumps, kb_tools, spec_query
 from .schemas import RequirementSpec
 
 HISTORY_SENT = 20
 CHAT_STATUSES = ("needs_human", "failed", "cancelled", "waiting_node")
-STAGE_NAMES = {
-    "spec": "整理规格",
-    "spec_review": "规格确认",
-    "plan": "实现方案",
-    "generate": "生成代码",
-    "check": "代码检查",
-    "testspec": "测试设计",
-    "execute": "CATIA 测试",
-    "repair": "自动修复",
-    "review": "代码评审",
-    "publish": "发布",
-}
 
 
 def can_chat(task: Task) -> bool:

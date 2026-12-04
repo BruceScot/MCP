@@ -46,17 +46,21 @@ async def get_task(tid: int, s: AsyncSession = Depends(get_session)):
     codes = (await s.execute(select(CodeVersion).where(CodeVersion.task_id == tid).order_by(CodeVersion.version))).scalars().all()
     runs = (await s.execute(select(TestRun).where(TestRun.task_id == tid).order_by(TestRun.id))).scalars().all()
     approvals = (await s.execute(select(Approval).where(Approval.task_id == tid).order_by(Approval.id))).scalars().all()
+    names = await ser.user_names(s, [t.owner_id, req.created_by, *(a.user_id for a in approvals)])
+    nodes = await ser.node_names(s, [r.node_id for r in runs])
     return ser.task_brief(t) | {
-        "requirement": ser.requirement(req),
+        "owner_name": names.get(t.owner_id, ""),
+        "requirement": ser.requirement(req, names=names),
         "context": t.context,
         "code_versions": [ser.code_version(c) for c in codes],
-        "test_runs": [ser.test_run(r) for r in runs],
+        "test_runs": [ser.test_run(r) | {"node_name": nodes.get(r.node_id, "")} for r in runs],
         "approvals": [
             {
                 "stage": a.stage,
                 "decision": a.decision,
                 "comment": a.comment,
                 "user_id": a.user_id,
+                "user_name": names.get(a.user_id, ""),
                 "created_at": ser.dt(a.created_at),
             }
             for a in approvals

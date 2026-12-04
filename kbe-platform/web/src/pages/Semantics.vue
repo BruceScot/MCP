@@ -91,7 +91,7 @@ const total = (d: any) => d.rechecked.length + d.searched.length + d.uncovered.l
       </el-card>
 
       <el-card v-if="data.uncovered.length">
-        <template #header><b>未覆盖的验收标准</b><span class="muted sub">测试设计两次都没能为这些标准写出断言</span></template>
+        <template #header><b>没有自动验证的验收标准</b><span class="muted sub">测试设计没能写出断言、留给评审人人工核对的标准；常见原因是规格写法不可验证或缺少只读工具</span></template>
         <el-table :data="data.uncovered" size="small">
           <el-table-column label="任务" width="200"><template #default="{ row }"><router-link :to="`/tasks/${row.task_id}`">#{{ row.task_id }} {{ row.title }}</router-link></template></el-table-column>
           <el-table-column label="验收标准"><template #default="{ row }"><div v-for="c in row.criteria" :key="c">· {{ c }}</div></template></el-table-column>

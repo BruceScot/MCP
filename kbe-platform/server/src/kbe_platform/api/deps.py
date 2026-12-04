@@ -56,4 +56,4 @@ def is_admin(user: User, svc: Services) -> bool:
 async def require_admin(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:
     if is_admin(user, svc):
         return user
-    raise HTTPException(403, "只有管理员可以修改系统设置")
+    raise HTTPException(403, "需要管理员权限")

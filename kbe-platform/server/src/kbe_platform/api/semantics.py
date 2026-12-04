@@ -66,7 +66,15 @@ async def review(days: int = 7, s: AsyncSession = Depends(get_session), _: User 
     uncovered = []
     rows = await s.execute(select(Task, Requirement).join(Requirement).where(Task.updated_at >= since).order_by(Task.id.desc()))
     for task, req in rows.all():
-        missing = ((task.context or {}).get("test_spec") or {}).get("uncovered_criteria") or []
+        ts = (task.context or {}).get("test_spec") or {}
+        acceptance = ((task.context or {}).get("spec") or {}).get("acceptance") or []
+        # criteria left to the reviewer: no assertion, or no way to check them automatically
+        manual = [
+            acceptance[n - 1] if 0 < n <= len(acceptance) else m.get("how", "")
+            for m in ts.get("manual_checks") or []
+            for n in m.get("criteria") or [0]
+        ]
+        missing = list(dict.fromkeys([*(ts.get("uncovered_criteria") or []), *manual]))
         if missing:
             uncovered.append({"task_id": task.id, "title": req.title, "criteria": missing})
 

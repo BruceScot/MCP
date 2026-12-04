@@ -265,7 +265,7 @@ async def _local_token(svc, user: str, data: Path) -> str:
             s.add(u)
             await s.flush()
         if token_file.exists():
-            token = token_file.read_text().strip()
+            token = token_file.read_text(encoding="utf-8").strip()
             row = (await s.execute(select(BridgeToken).where(BridgeToken.token_hash == hash_token(token)))).scalar_one_or_none()
             if row is not None and not row.revoked:
                 await s.commit()
@@ -273,7 +273,7 @@ async def _local_token(svc, user: str, data: Path) -> str:
         token = new_token()
         s.add(BridgeToken(user_id=u.id, name="local", token_hash=hash_token(token), prefix=token[:10]))
         await s.commit()
-    token_file.write_text(token)
+    token_file.write_text(token, encoding="utf-8")
     return token
 
 

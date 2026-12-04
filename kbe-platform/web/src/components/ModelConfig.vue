@@ -12,7 +12,6 @@ const saving = ref(false);
 const testing = ref(false);
 const testResult = ref<any>(null);
 const ROLE_ORDER = ["reasoning", "general", "vision", "premium"];
-const narrow = window.innerWidth < 768;
 
 function fill(v: any) {
   view.value = v;
@@ -168,16 +167,14 @@ const roleLabel = (r: string) => view.value?.roles[r]?.label ?? r;
     </div>
 
     <h4>4. 分工 <span class="muted hint">每个用途用哪个角色的模型；选了未启用的角色时由推理模型承担</span></h4>
-    <el-table :data="Object.keys(view.purposes)" size="small" class="routes">
-      <el-table-column label="用途" :min-width="narrow ? 160 : 320"><template #default="{ row }">{{ view.purposes[row].label }}</template></el-table-column>
-      <el-table-column label="使用" width="150">
-        <template #default="{ row }">
-          <el-select v-model="cfg.routes[row]" size="small">
-            <el-option v-for="r in ROLE_ORDER" :key="r" :label="roleLabel(r) + (cfg.enabled[r] ? '' : '（未启用）')" :value="r" />
-          </el-select>
-        </template>
-      </el-table-column>
-    </el-table>
+    <div class="routes">
+      <div v-for="p in Object.keys(view.purposes)" :key="p" class="route">
+        <span class="route-label">{{ view.purposes[p].label }}</span>
+        <el-select v-model="cfg.routes[p]" size="small" class="route-select">
+          <el-option v-for="r in ROLE_ORDER" :key="r" :label="roleLabel(r) + (cfg.enabled[r] ? '' : '（未启用）')" :value="r" />
+        </el-select>
+      </div>
+    </div>
 
     <h4>5. 修复升级</h4>
     <div class="row">
@@ -220,7 +217,9 @@ const roleLabel = (r: string) => view.value?.roles[r]?.label ?? r;
 .w-tok { width: 170px; }
 .role { padding: 8px 0; border-bottom: 1px solid var(--kbe-sep); }
 .role-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin-bottom: 6px; }
-.routes { max-width: 640px; }
+.routes { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 0 24px; }
+.route { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--kbe-sep); font-size: 13px; }
+.route-select { width: 150px; flex: none; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .tests { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 </style>

@@ -3,7 +3,7 @@ import PageHeader from "../components/PageHeader.vue";
 import ModelConfig from "../components/ModelConfig.vue";
 import { onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { api } from "../api";
+import { api, STATUS } from "../api";
 
 const info = ref<any>(null);
 const ext = ref<any[] | null>(null);
@@ -72,7 +72,7 @@ const ROLE_NAMES: Record<string, string> = { reasoning: "推理模型", general:
       <b>运行设置</b>
       <span class="muted" style="margin-left: 8px">保存后立即生效，并覆盖配置文件中的对应项（存于平台数据库）</span>
     </template>
-    <el-form label-width="150px" style="max-width: 760px">
+    <el-form label-width="150px">
       <el-divider content-position="left">工作流</el-divider>
       <el-form-item label="最多自动修复轮数">
         <el-input-number v-model="form.max_repair_rounds" :min="0" :max="20" />
@@ -112,7 +112,7 @@ const ROLE_NAMES: Record<string, string> = { reasoning: "推理模型", general:
         <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
         <el-button @click="reset">恢复配置文件默认值</el-button>
       </el-form-item>
-      <div class="muted">
+      <div class="note">
         端口、数据目录、数据库、Bridge（workdir / consent / start_catia）等启动参数与客户端配置仍在 kbe-local.toml 中设置。
       </div>
     </el-form>
@@ -149,10 +149,21 @@ const ROLE_NAMES: Record<string, string> = { reasoning: "推理模型", general:
         最多自动修复 {{ info.workflow.max_repair_rounds }} 轮；规格确认 {{ info.workflow.require_spec_approval ? "开启" : "关闭" }}；
         代码评审 {{ info.workflow.require_review ? "开启" : "关闭" }}；宏文件编码 {{ info.workflow.macro_encoding }}
       </el-descriptions-item>
-      <el-descriptions-item label="任务统计">{{ JSON.stringify(info.tasks) }}</el-descriptions-item>
+      <el-descriptions-item label="任务统计">
+        <span v-if="!Object.keys(info.tasks).length" class="muted">暂无任务</span>
+        <span class="stats">
+          <el-tag v-for="(n, k) in info.tasks" :key="k" size="small" :type="STATUS[k]?.type" effect="plain">{{ STATUS[k]?.text ?? k }} {{ n }}</el-tag>
+        </span>
+      </el-descriptions-item>
       <el-descriptions-item label="已发布工具">{{ info.releases }}</el-descriptions-item>
       <el-descriptions-item label="在线执行节点">{{ info.nodes_online }}</el-descriptions-item>
     </el-descriptions>
   </el-card>
   </div>
 </template>
+
+<style scoped>
+.stats { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.note { font-size: 12px; color: var(--kbe-text-3); padding-left: 150px; }
+@media (max-width: 768px) { .note { padding-left: 0; } }
+</style>

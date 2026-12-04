@@ -14,41 +14,129 @@ const load = () =>
 let timer = 0;
 onMounted(() => { load(); timer = window.setInterval(load, 5000); });
 onBeforeUnmount(() => clearInterval(timer));
+
 const last = (r: any) => r.tasks?.[r.tasks.length - 1];
+// what the latest task needs: someone to act, the platform to work, or nothing
+const GROUPS: Record<string, string[]> = {
+  todo: ["waiting_human", "needs_human", "failed"],
+  active: ["queued", "running", "waiting_node"],
+  done: ["done"],
+};
+const groupOf = (r: any) => Object.keys(GROUPS).find((g) => GROUPS[g].includes(last(r)?.status)) ?? "other";
+const TILES = [
+  { key: "todo", title: "需要处理", hint: "待确认、待评审、已停下" },
+  { key: "active", title: "进行中", hint: "排队、运行、等待执行节点" },
+  { key: "done", title: "已完成", hint: "已发布" },
+  { key: "", title: "全部需求", hint: "" },
+];
+const group = ref("");
 const stack = ref("");
-const shown = computed(() => (stack.value ? rows.value.filter((r) => (r.stack || "catia") === stack.value) : rows.value));
+const keyword = ref("");
+const count = (g: string) => (g ? rows.value.filter((r) => groupOf(r) === g).length : rows.value.length);
+const shown = computed(() =>
+  rows.value.filter(
+    (r) =>
+      (!stack.value || (r.stack || "catia") === stack.value) &&
+      (!group.value || groupOf(r) === group.value) &&
+      (!keyword.value || `${r.title} ${r.description}`.toLowerCase().includes(keyword.value.toLowerCase())),
+  ),
+);
+const steps = STAGES.length - 1; // "done" is the end, not a step
+const stageIndex = (k: string) => Math.max(0, STAGES.findIndex((s) => s.key === k));
 const stageTitle = (k: string) => STAGES.find((s) => s.key === k)?.title ?? k;
+const progress = (t: any) => (t.status === "done" ? 100 : Math.round((stageIndex(t.stage) / steps) * 100));
+const barColor = (t: any) => (GROUPS.todo.includes(t.status) ? "var(--kbe-orange)" : t.status === "done" ? "var(--kbe-green)" : "var(--kbe-accent)");
 </script>
 
 <template>
   <div class="page">
-  <PageHeader title="需求工作台" subtitle="提交的 KBE 工具需求，以及每个需求最新一次开发任务的进度">
-    <el-button type="primary" @click="$router.push('/new')">提交需求</el-button>
-  </PageHeader>
-  <el-card>
-    <el-radio-group v-model="stack" size="small" style="margin-bottom: 12px">
-      <el-radio-button value="">全部</el-radio-button>
-      <el-radio-button v-for="s in STACKS" :key="s.value" :value="s.value">{{ s.label }}</el-radio-button>
-    </el-radio-group>
-    <el-table v-loading="loading" :data="shown" style="width: 100%">
-      <el-table-column prop="id" label="#" width="60" />
-      <el-table-column label="需求" min-width="220">
-        <template #default="{ row }"><b :title="row.description">{{ row.title }}</b></template>
-      </el-table-column>
-      <el-table-column label="技术栈 / 语言" width="170">
-        <template #default="{ row }"><el-tag size="small" :type="stackTag(row.stack)" effect="plain">{{ stackLabel(row.stack) }}</el-tag> {{ langLabel(row.language) }}</template>
-      </el-table-column>
-      <el-table-column label="最新任务" min-width="300">
-        <template #default="{ row }">
-          <template v-if="last(row)">
-            <router-link :to="`/tasks/${last(row).id}`">任务 #{{ last(row).id }}</router-link>
-            <el-tag size="small" style="margin-left: 8px">{{ stageTitle(last(row).stage) }}</el-tag>
-            <el-tag size="small" :type="STATUS[last(row).status]?.type" style="margin-left: 4px">{{ STATUS[last(row).status]?.text ?? last(row).status }}</el-tag>
+    <PageHeader title="需求工作台" subtitle="提交的 KBE 工具需求，以及每个需求最新一次开发任务的进度">
+      <el-button type="primary" @click="$router.push('/new')">提交需求</el-button>
+    </PageHeader>
+
+    <div class="tiles">
+      <button v-for="t in TILES" :key="t.key" class="tile" :class="[t.key, { on: group === t.key }]" @click="group = t.key">
+        <span class="tile-title">{{ t.title }}</span>
+        <b>{{ count(t.key) }}</b>
+        <small v-if="t.hint">{{ t.hint }}</small>
+      </button>
+    </div>
+
+    <el-card>
+      <div class="toolbar">
+        <el-radio-group v-model="stack" size="small">
+          <el-radio-button value="">全部技术栈</el-radio-button>
+          <el-radio-button v-for="s in STACKS" :key="s.value" :value="s.value">{{ s.label }}</el-radio-button>
+        </el-radio-group>
+        <el-input v-model="keyword" size="small" clearable placeholder="搜索标题或描述" class="search" />
+      </div>
+      <el-table v-loading="loading" :data="shown" style="width: 100%" empty-text="没有符合条件的需求">
+        <el-table-column prop="id" label="#" width="56" />
+        <el-table-column label="需求" min-width="240">
+          <template #default="{ row }">
+            <router-link v-if="last(row)" :to="`/tasks/${last(row).id}`" class="title">{{ row.title }}</router-link>
+            <b v-else>{{ row.title }}</b>
+            <div class="desc" :title="row.description">{{ row.description }}</div>
           </template>
-        </template>
-      </el-table-column>
-      <el-table-column label="提交时间" width="180"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
-    </el-table>
-  </el-card>
+        </el-table-column>
+        <el-table-column label="技术栈 / 语言" width="160">
+          <template #default="{ row }">
+            <el-tag size="small" :type="stackTag(row.stack)" effect="plain">{{ stackLabel(row.stack) }}</el-tag>
+            <div class="sub">{{ langLabel(row.language) }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="提交人" width="110"><template #default="{ row }">{{ row.created_by_name || "-" }}</template></el-table-column>
+        <el-table-column label="进度" min-width="200">
+          <template #default="{ row }">
+            <template v-if="last(row)">
+              <div class="stage">
+                <span>{{ last(row).status === "done" ? "已发布" : stageTitle(last(row).stage) }}</span>
+                <span class="sub">任务 #{{ last(row).id }}{{ row.tasks.length > 1 ? ` · 第 ${row.tasks.length} 次` : "" }}</span>
+              </div>
+              <el-progress :percentage="progress(last(row))" :show-text="false" :stroke-width="5" :color="barColor(last(row))" />
+            </template>
+            <span v-else class="sub">没有任务</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="112">
+          <template #default="{ row }">
+            <el-tag v-if="last(row)" size="small" :type="STATUS[last(row).status]?.type">{{ STATUS[last(row).status]?.text ?? last(row).status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="更新时间" width="168">
+          <template #default="{ row }">
+            {{ fmtTime(last(row)?.updated_at ?? row.created_at) }}
+            <div class="sub">提交于 {{ fmtTime(row.created_at) }}</div>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
   </div>
 </template>
+
+<style scoped>
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.tile {
+  text-align: left; border: 1px solid var(--kbe-sep); background: var(--kbe-surface); border-radius: 14px; padding: 12px 16px;
+  cursor: pointer; display: flex; flex-direction: column; gap: 2px; color: var(--kbe-text); font: inherit; transition: border-color 0.15s;
+}
+.tile:hover { border-color: var(--kbe-accent); }
+.tile.on { border-color: var(--kbe-accent); box-shadow: 0 0 0 1px var(--kbe-accent) inset; }
+.tile-title { font-size: 13px; color: var(--kbe-text-2); }
+.tile b { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+.tile.todo b { color: var(--kbe-orange); }
+.tile.active b { color: var(--kbe-accent); }
+.tile.done b { color: var(--kbe-green); }
+.tile small { font-size: 12px; color: var(--kbe-text-3); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.search { width: 220px; }
+.title { font-weight: 600; color: var(--kbe-text); }
+.title:hover { color: var(--kbe-accent); }
+.desc { font-size: 12.5px; color: var(--kbe-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { font-size: 12px; color: var(--kbe-text-3); }
+.stage { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; margin-bottom: 4px; }
+@media (max-width: 768px) {
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .search { width: 100%; }
+}
+</style>

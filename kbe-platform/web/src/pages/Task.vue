@@ -5,7 +5,9 @@ import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import CodeEditor from "../components/CodeEditor.vue";
 import TaskChat from "../components/TaskChat.vue";
-import { api, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES, STATUS } from "../api";
+import SpecView from "../components/SpecView.vue";
+import TestSpecView from "../components/TestSpecView.vue";
+import { api, assertionText, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES, STATUS } from "../api";
 
 const TERMINAL = new Set(["done", "cancelled", "failed", "needs_human", "waiting_human"]);
 const route = useRoute();
@@ -22,7 +24,8 @@ const rejecting = ref(false);
 const comment = ref("");
 const traceDetail = ref<any>(null);
 const fullSource = ref<string | null>(null);
-const narrow = window.innerWidth < 768;
+const specMode = ref<"read" | "json">("read");
+const testMode = ref<"read" | "json">("read");
 
 async function load() {
   try {
@@ -52,6 +55,14 @@ const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waitin
 const redoTest = computed(() => task.value?.status === "waiting_human" && ctx.value.blocker?.category === "verification");
 const acceptanceText = (n: number) => ctx.value.spec?.acceptance?.[n - 1] ?? `验收标准 ${n}`;
 const canEditSpec = computed(() => task.value?.stage === "spec_review" && task.value?.status === "waiting_human");
+const manualCriteria = computed<number[]>(() => (ctx.value.test_spec?.manual_checks ?? []).flatMap((m: any) => m.criteria ?? []));
+// the reading view follows unconfirmed JSON edits while they parse
+const specShown = computed(() => {
+  if (specText.value === null) return ctx.value.spec;
+  try { return JSON.parse(specText.value); } catch { return ctx.value.spec; }
+});
+const lastRun = computed(() => task.value?.test_runs?.[task.value.test_runs.length - 1]);
+const alertType = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "success" : task.value?.status === "waiting_human" ? "warning" : "info"));
 const repairNote = computed(() => {
   if (!cv.value?.notes || cv.value.source !== "repair") return null;
   try { return JSON.parse(cv.value.notes); } catch { return null; }
@@ -94,6 +105,7 @@ function onRevised(spec: any) {
   specBefore.value = specText.value ?? json(ctx.value.spec);
   specText.value = json(spec);
   tab.value = "spec";
+  specMode.value = "json";
 }
 // spec discussions of older tasks were kept apart (spec_chat)
 const chatHistory = computed(() => [...(ctx.value.spec_chat ?? []).map((m: any) => ({ ...m, stage: "spec_review" })), ...(ctx.value.task_chat ?? [])]);
@@ -153,12 +165,17 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 
 <template>
   <div v-if="task" class="page">
-    <PageHeader :title="task.requirement.title" :subtitle="`任务 #${task.id} · ${stackLabel(languageStack(lang))} · ${langLabel(lang)} · 更新于 ${fmtTime(task.updated_at)}`">
+    <PageHeader :title="task.requirement.title" :subtitle="`需求 #${task.requirement.id} · 任务 #${task.id} · ${stackLabel(languageStack(lang))} · ${langLabel(lang)}`">
       <el-tag :type="STATUS[task.status]?.type" size="large">{{ STATUS[task.status]?.text ?? task.status }}</el-tag>
     </PageHeader>
+
     <el-card>
-      <div class="toolbar" style="margin-bottom: 16px; justify-content: flex-end">
-        <div>
+      <div class="bar">
+        <div class="now">
+          <span class="muted">当前阶段</span>
+          <b>{{ task.status === "done" ? "已完成" : stageTitle(task.stage) }}</b>
+        </div>
+        <div class="actions">
           <template v-if="task.status === 'waiting_human' && ['spec_review', 'review'].includes(task.stage)">
             <el-button type="primary" @click="approve">{{ task.stage === "spec_review" ? "确认规格" : "评审通过并发布" }}</el-button>
             <el-button type="danger" plain @click="rejecting = true">驳回</el-button>
@@ -170,49 +187,62 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-button v-if="task.status === 'running'" type="danger" plain @click="stop">停止</el-button>
         </div>
       </div>
-      <div style="overflow-x: auto">
+      <div class="steps">
         <el-steps :active="current" :process-status="stepStatus" finish-status="success" align-center style="min-width: 900px">
           <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
         </el-steps>
       </div>
-      <el-alert v-if="task.message" :title="task.message" :type="['failed', 'needs_human'].includes(task.status) ? 'error' : 'info'" show-icon :closable="false" style="margin-top: 12px">
+      <el-alert v-if="task.message" :title="task.message" :type="alertType" show-icon :closable="false" class="gap">
         <template v-if="ctx.blocker?.requests?.length">
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
         </template>
       </el-alert>
-      <el-alert v-if="ctx.test_spec?.manual_checks?.length" type="warning" :closable="false" style="margin-top: 12px" title="以下验收标准没有自动验证，评审时请人工核对">
+      <el-alert v-if="ctx.test_spec?.manual_checks?.length" type="warning" :closable="false" class="gap" title="以下验收标准没有自动验证，评审时请人工核对">
         <ul style="margin: 4px 0 0; padding-left: 18px">
           <li v-for="(m, i) in ctx.test_spec.manual_checks" :key="i">
             <span v-for="n in m.criteria" :key="n">{{ acceptanceText(n) }}；</span>{{ m.how }}<span v-if="m.reason" class="muted">（{{ m.reason }}）</span>
           </li>
         </ul>
       </el-alert>
-      <TaskChat v-if="canDiscuss" :task-id="id" :history="chatHistory" :stage="task.stage" :guidance="ctx.user_guidance ?? []" :current-spec="editorSpec" :retest="redoTest" @revised="onRevised" @changed="load" />
-      <el-descriptions :column="narrow ? 2 : 4" size="small" style="margin-top: 12px">
-        <el-descriptions-item label="自动修复轮数">{{ task.repair_round }}</el-descriptions-item>
-        <el-descriptions-item label="代码版本">{{ versions.length }}</el-descriptions-item>
-        <el-descriptions-item label="测试运行">{{ task.test_runs.length }}</el-descriptions-item>
-        <el-descriptions-item label="更新时间">{{ fmtTime(task.updated_at) }}</el-descriptions-item>
-      </el-descriptions>
+      <div class="facts">
+        <div><span>提交人</span><b>{{ task.requirement.created_by_name || "-" }}</b></div>
+        <div><span>负责人</span><b>{{ task.owner_name || "-" }}</b></div>
+        <div><span>代码版本</span><b>{{ versions.length ? `v${versions[versions.length - 1].version}` : "-" }}</b></div>
+        <div><span>自动修复</span><b>{{ task.repair_round }} 轮</b></div>
+        <div>
+          <span>最近测试</span>
+          <b v-if="lastRun" :class="lastRun.ok ? 'ok' : 'bad'">{{ lastRun.ok ? "通过" : "未通过" }}<small>{{ lastRun.node_name ? ` · ${lastRun.node_name}` : "" }}</small></b>
+          <b v-else>未运行</b>
+        </div>
+        <div><span>创建</span><b>{{ fmtTime(task.created_at) }}</b></div>
+        <div><span>更新</span><b>{{ fmtTime(task.updated_at) }}</b></div>
+      </div>
+    </el-card>
+
+    <el-card v-if="canDiscuss" class="chat-card">
+      <TaskChat :task-id="id" :history="chatHistory" :stage="task.stage" :guidance="ctx.user_guidance ?? []" :current-spec="editorSpec" :retest="redoTest" @revised="onRevised" @changed="load" />
     </el-card>
 
     <el-card>
       <el-tabs v-model="tab">
         <el-tab-pane label="需求规格" name="spec">
-          <el-row :gutter="16">
-            <el-col :xs="24" :lg="10">
+          <el-row :gutter="24">
+            <el-col :xs="24" :lg="8">
               <h4>原始需求</h4>
-              <p style="white-space: pre-wrap">{{ task.requirement.description }}</p>
-              <el-alert v-if="ctx.spec?.open_questions?.length" type="warning" title="待确认问题" :closable="false">
-                <ul style="margin: 0; padding-left: 18px"><li v-for="q in ctx.spec.open_questions" :key="q">{{ q }}</li></ul>
-              </el-alert>
+              <p class="original">{{ task.requirement.description }}</p>
               <template v-if="ctx.rag_terms?.keywords?.length">
-                <h4>检索关键词（大模型生成）</h4>
+                <h4>检索关键词 <span class="muted note">大模型生成</span></h4>
                 <el-tag v-for="k in ctx.rag_terms.keywords" :key="k" size="small" style="margin: 0 4px 4px 0">{{ k }}</el-tag>
               </template>
             </el-col>
-            <el-col :xs="24" :lg="14">
-              <h4>结构化规格 <el-tag v-if="canEditSpec" type="warning" size="small">可直接编辑后确认</el-tag></h4>
+            <el-col :xs="24" :lg="16">
+              <div class="pane-head">
+                <h4>结构化规格 <el-tag v-if="canEditSpec" type="warning" size="small">可编辑 JSON 后确认</el-tag></h4>
+                <el-radio-group v-if="ctx.spec" v-model="specMode" size="small">
+                  <el-radio-button value="read">阅读</el-radio-button>
+                  <el-radio-button value="json">{{ canEditSpec ? "编辑 JSON" : "JSON" }}</el-radio-button>
+                </el-radio-group>
+              </div>
               <el-alert v-if="specBefore !== null" type="success" :closable="false" style="margin-bottom: 8px" title="根据对话生成的修订版（左：修订前，右：修订后）">
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px">
                   <el-button size="small" type="primary" @click="specBefore = null">采用并继续编辑</el-button>
@@ -220,16 +250,34 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                   <span class="muted" style="font-size: 12px; align-self: center">点“确认规格”即按修订版继续</span>
                 </div>
               </el-alert>
-              <CodeEditor v-if="ctx.spec && specBefore !== null" :model-value="specText ?? ''" :original="specBefore" language="json" :height="460" />
-              <CodeEditor v-else-if="ctx.spec" :model-value="specText ?? json(ctx.spec)" language="json" :read-only="!canEditSpec" :height="460" @update:model-value="specText = $event" />
-              <el-empty v-else description="规格生成中" />
+              <el-empty v-if="!ctx.spec" description="规格生成中" />
+              <template v-else-if="specMode === 'read' && specBefore === null">
+                <el-alert v-if="specText !== null" type="info" :closable="false" style="margin-bottom: 8px" title="JSON 中有未确认的修改，阅读视图显示的是修改后的内容" />
+                <SpecView :spec="specShown" :manual="manualCriteria" />
+              </template>
+              <CodeEditor v-else-if="specBefore !== null" :model-value="specText ?? ''" :original="specBefore" language="json" :height="460" />
+              <CodeEditor v-else :model-value="specText ?? json(ctx.spec)" language="json" :read-only="!canEditSpec" :height="460" @update:model-value="specText = $event" />
             </el-col>
           </el-row>
         </el-tab-pane>
 
         <el-tab-pane label="实现方案" name="plan">
-          <CodeEditor v-if="ctx.plan" :model-value="json(ctx.plan)" language="json" :height="420" />
-          <el-empty v-else />
+          <div v-if="ctx.plan" class="plan">
+            <p>{{ ctx.plan.approach }}</p>
+            <ol>
+              <li v-for="st in ctx.plan.steps" :key="st.id">
+                {{ st.description }}
+                <div v-if="st.apis?.length || st.helpers?.length" class="chips">
+                  <code v-for="a in st.apis" :key="a">{{ a }}</code><code v-for="h in st.helpers" :key="h" class="helper">{{ h }}</code>
+                </div>
+              </li>
+            </ol>
+            <template v-if="ctx.plan.risks?.length">
+              <h5>风险</h5>
+              <ul><li v-for="(r, i) in ctx.plan.risks" :key="i">{{ r }}</li></ul>
+            </template>
+          </div>
+          <el-empty v-else description="还没有实现方案" />
         </el-tab-pane>
 
         <el-tab-pane :label="`代码（${versions.length}）`" name="code">
@@ -269,22 +317,30 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 
         <el-tab-pane :label="`测试（${task.test_runs.length}）`" name="test">
           <el-row :gutter="16">
-            <el-col :xs="24" :lg="9">
-              <h4>测试规格</h4>
-              <CodeEditor v-if="ctx.test_spec" :model-value="json(ctx.test_spec)" language="json" :height="420" />
-              <el-empty v-else />
+            <el-col :xs="24" :lg="10">
+              <div class="pane-head">
+                <h4>测试设计</h4>
+                <el-radio-group v-if="ctx.test_spec" v-model="testMode" size="small">
+                  <el-radio-button value="read">阅读</el-radio-button>
+                  <el-radio-button value="json">JSON</el-radio-button>
+                </el-radio-group>
+              </div>
+              <el-empty v-if="!ctx.test_spec" description="还没有测试设计" />
+              <TestSpecView v-else-if="testMode === 'read'" :ts="ctx.test_spec" :acceptance="ctx.spec?.acceptance" />
+              <CodeEditor v-else :model-value="json(ctx.test_spec)" language="json" :height="420" />
             </el-col>
-            <el-col :xs="24" :lg="15">
+            <el-col :xs="24" :lg="14">
+              <h4>运行记录</h4>
               <el-empty v-if="!task.test_runs.length" description="还没有运行测试" />
               <el-card v-for="r in [...task.test_runs].reverse()" :key="r.id" shadow="never" style="margin-bottom: 12px">
                 <template #header>
                   运行 #{{ r.id }} <el-tag :type="r.ok ? 'success' : 'danger'" size="small">{{ r.ok ? "通过" : "未通过" }}</el-tag>
-                  <span class="muted" style="margin-left: 8px">{{ fmtTime(r.created_at) }} · {{ r.duration_s.toFixed(1) }}s</span>
+                  <span class="muted" style="margin-left: 8px">{{ fmtTime(r.created_at) }} · {{ r.duration_s.toFixed(1) }}s{{ r.node_name ? ` · ${r.node_name}` : "" }}</span>
                 </template>
-                <div class="muted">目录：{{ r.run_dir }}</div>
+                <div class="muted run-dir">目录：{{ r.run_dir }}</div>
                 <el-table :data="r.assertions" size="small" table-layout="fixed">
-                  <el-table-column label="断言"><template #default="{ row }"><el-tag v-if="row.scenario" size="small" type="info" style="margin-right: 6px">{{ row.scenario }}</el-tag><code>{{ JSON.stringify(row.assertion) }}</code></template></el-table-column>
-                  <el-table-column label="结果" width="70"><template #default="{ row }"><el-tag :type="row.ok ? 'success' : 'danger'" size="small">{{ row.ok ? "通过" : "失败" }}</el-tag></template></el-table-column>
+                  <el-table-column label="检查"><template #default="{ row }"><el-tag v-if="row.scenario" size="small" type="info" style="margin-right: 6px">{{ row.scenario }}</el-tag>{{ assertionText(row.assertion) }}</template></el-table-column>
+                  <el-table-column label="结果" width="84"><template #default="{ row }"><el-tag :type="row.ok ? 'success' : row.error ? 'warning' : 'danger'" size="small">{{ row.ok ? "通过" : row.error ? "无法验证" : "失败" }}</el-tag></template></el-table-column>
                   <el-table-column prop="detail" label="说明" />
                 </el-table>
                 <pre v-if="r.log" class="log">{{ r.log }}</pre>
@@ -307,11 +363,12 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         </el-tab-pane>
 
         <el-tab-pane label="审批记录" name="history">
-          <el-table :data="task.approvals" size="small">
-            <el-table-column label="时间"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
+          <el-table :data="task.approvals" size="small" empty-text="还没有审批记录">
+            <el-table-column label="时间" width="170"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
             <el-table-column label="环节"><template #default="{ row }">{{ stageTitle(row.stage) }}</template></el-table-column>
             <el-table-column label="决定"><template #default="{ row }">{{ DECISION[row.decision] ?? row.decision }}</template></el-table-column>
-            <el-table-column prop="comment" label="意见" />
+            <el-table-column label="操作人"><template #default="{ row }">{{ row.user_name || "-" }}</template></el-table-column>
+            <el-table-column prop="comment" label="意见" min-width="200" />
           </el-table>
         </el-tab-pane>
       </el-tabs>
@@ -333,3 +390,41 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
   </div>
   <el-card v-else v-loading="true" style="min-height: 200px" />
 </template>
+
+<style scoped>
+.bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.now { display: flex; align-items: baseline; gap: 8px; }
+.now .muted { font-size: 13px; }
+.now b { font-size: 17px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions .el-button + .el-button { margin-left: 0; }
+.steps { overflow-x: auto; padding-bottom: 4px; }
+.gap { margin-top: 12px; }
+.facts {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 12px; margin-top: 16px; padding-top: 14px;
+  border-top: 1px solid var(--kbe-sep);
+}
+.facts div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.facts span { font-size: 12px; color: var(--kbe-text-3); }
+.facts b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.facts small { font-weight: 400; color: var(--kbe-text-2); }
+.facts .ok { color: var(--kbe-green); }
+.facts .bad { color: var(--kbe-red); }
+.chat-card :deep(.task-chat) { margin: 0; border: none; padding: 0; background: none; }
+.pane-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 10px; }
+.pane-head h4 { margin: 0; }
+h4 { margin: 0 0 10px; font-size: 14px; }
+.note { font-size: 12px; font-weight: 400; }
+.original { white-space: pre-wrap; margin: 0 0 18px; line-height: 1.6; }
+.plan { font-size: 13.5px; line-height: 1.6; }
+.plan p { margin: 0 0 10px; }
+.plan ol, .plan ul { margin: 0; padding-left: 20px; }
+.plan li + li { margin-top: 6px; }
+.plan h5 { margin: 14px 0 6px; font-size: 13px; color: var(--kbe-text-2); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.chips code { font-size: 12px; background: var(--kbe-accent-soft); color: var(--kbe-accent); border-radius: 6px; padding: 0 6px; }
+.chips code.helper { background: var(--kbe-fill-2); color: var(--kbe-text-2); }
+.run-dir { font-size: 12px; margin-bottom: 6px; word-break: break-all; }
+@media (max-width: 1100px) { .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 768px) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .original { margin-bottom: 12px; } }
+</style>

@@ -42,7 +42,8 @@ async def list_requirements(s: AsyncSession = Depends(get_session), limit: int =
     by_req: dict[int, list[Task]] = {}
     for t in tasks:
         by_req.setdefault(t.requirement_id, []).append(t)
-    return [ser.requirement(r, sorted(by_req.get(r.id, []), key=lambda t: t.id)) for r in reqs]
+    names = await ser.user_names(s, [r.created_by for r in reqs])
+    return [ser.requirement(r, sorted(by_req.get(r.id, []), key=lambda t: t.id), names) for r in reqs]
 
 
 @router.get("/{rid}")

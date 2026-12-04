@@ -60,16 +60,14 @@ async function decide(d: any, decision: "approve" | "reject") {
       <el-empty v-if="!loading && !items.length" :description="tab === 'pending' ? '没有待审核的知识' : '没有驳回的知识'" />
       <el-card v-for="d in items" :key="d.id" v-loading="loading">
         <template #header>
-          <div class="toolbar">
-            <span>
+          <div class="doc-head">
+            <b class="doc-title" :title="d.title">{{ d.title }}</b>
+            <div class="doc-meta">
               <el-tag size="small">{{ KIND[d.kind] ?? d.kind }}</el-tag>
-              <el-tag v-if="d.language" size="small" type="info" style="margin-left: 6px">{{ LANG[d.language] }}</el-tag>
-              <b style="margin-left: 8px">{{ d.title }}</b>
-            </span>
-            <span class="muted">
+              <el-tag v-if="d.language" size="small" type="info">{{ LANG[d.language] }}</el-tag>
               <router-link v-if="d.task_id" :to="`/tasks/${d.task_id}`">来自任务 #{{ d.task_id }}</router-link>
-              · {{ fmtTime(d.created_at) }}
-            </span>
+              <span class="muted">{{ fmtTime(d.created_at) }}</span>
+            </div>
           </div>
         </template>
         <template v-if="editing[d.id]?.open">
@@ -94,7 +92,7 @@ async function decide(d: any, decision: "approve" | "reject") {
     </template>
 
     <el-card v-else v-loading="loading">
-      <template #header>多次被失败任务引用的知识 <span class="muted">被引用 4 次以上、任务成功率不超过 35%；建议复核内容，必要时在知识库中停用</span></template>
+      <template #header><b>多次被失败任务引用的知识</b><div class="muted doc-meta">被引用 4 次以上、任务成功率不超过 35%；建议复核内容，必要时在知识库中停用</div></template>
       <el-empty v-if="!flagged.length" description="暂无" />
       <el-table v-else :data="flagged" size="small">
         <el-table-column prop="title" label="文档" min-width="180" />
@@ -106,6 +104,9 @@ async function decide(d: any, decision: "approve" | "reject") {
 </template>
 
 <style scoped>
+.doc-head { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.doc-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; font-weight: 400; }
 .similar { margin-top: 10px; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .sim { background: var(--kbe-fill-2); border-radius: 980px; padding: 2px 10px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }

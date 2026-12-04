@@ -44,28 +44,38 @@ const compiler = (n: any) => {
   <div class="page">
     <PageHeader title="执行节点" subtitle="运行 KBE Bridge 的电脑：CATIA 节点是设计师电脑，Teamcenter 节点连接测试服务器。本地版（kbe-local）会自动连接本机" />
     <el-card>
-      <el-table :data="nodes">
-        <el-table-column prop="hostname" label="节点" min-width="120" />
+      <template #header><b>节点</b><span class="muted sub">{{ nodes.filter((n) => n.online).length }} 个在线 / 共 {{ nodes.length }} 个</span></template>
+      <el-table :data="nodes" empty-text="还没有节点连接过：在下方创建令牌，配置并启动 KBE Bridge">
+        <el-table-column label="节点" min-width="150">
+          <template #default="{ row }"><b>{{ row.hostname }}</b><div class="cell-sub">{{ row.user }}</div></template>
+        </el-table-column>
         <el-table-column label="技术栈" width="110"><template #default="{ row }"><el-tag size="small" effect="plain" :type="stackTag(row.stack)">{{ stackLabel(row.stack) }}</el-tag></template></el-table-column>
-        <el-table-column prop="user" label="用户" width="110" />
-        <el-table-column label="状态" width="80"><template #default="{ row }"><el-tag :type="row.online ? 'success' : 'info'" size="small">{{ row.online ? "在线" : "离线" }}</el-tag></template></el-table-column>
-        <el-table-column label="MCP 服务" min-width="190">
+        <el-table-column label="状态" width="130">
           <template #default="{ row }">
-            <template v-if="row.live"><el-tag v-if="row.live.updating" type="warning" size="small">正在更新</el-tag><el-tag v-else-if="row.live.mcp_ready" size="small">{{ row.live.mcp_package?.version ?? row.live.mcp_server }} · {{ row.live.tools }} 个工具</el-tag><el-tag v-else type="warning" size="small">启动中</el-tag></template>
+            <el-tag :type="row.online ? 'success' : 'info'" size="small">{{ row.online ? "在线" : "离线" }}</el-tag>
+            <div v-if="row.online" class="cell-sub">{{ row.live?.updating ? "正在更新 catia-mcp" : row.live?.busy_task ? `执行任务 #${row.live.busy_task}` : "空闲" }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="MCP 服务" min-width="180">
+          <template #default="{ row }">
+            <template v-if="row.live">
+              <span v-if="row.live.updating">正在更新</span>
+              <template v-else-if="row.live.mcp_ready">{{ row.live.mcp_package?.version ?? row.live.mcp_server }}<div class="cell-sub">{{ row.live.tools }} 个工具</div></template>
+              <span v-else class="warn">启动中</span>
+            </template>
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="编译" min-width="170"><template #default="{ row }">{{ compiler(row) }}</template></el-table-column>
-        <el-table-column label="正在执行" width="110"><template #default="{ row }">{{ row.live?.updating ? "更新 catia-mcp" : row.live?.busy_task ? `任务 #${row.live.busy_task}` : "-" }}</template></el-table-column>
-        <el-table-column label="最后在线" width="170"><template #default="{ row }">{{ fmtTime(row.last_seen_at) }}</template></el-table-column>
+        <el-table-column label="编译" min-width="150"><template #default="{ row }">{{ compiler(row) }}</template></el-table-column>
+        <el-table-column label="最后在线" width="168"><template #default="{ row }">{{ fmtTime(row.last_seen_at) }}</template></el-table-column>
       </el-table>
     </el-card>
     <McpPackages />
     <el-card>
       <template #header>
-        <div class="toolbar"><b>我的 Bridge 令牌</b><span><el-input v-model="name" style="width: 160px; margin-right: 8px" /><el-button type="primary" @click="create">创建令牌</el-button></span></div>
+        <div class="toolbar"><span><b>我的 Bridge 令牌</b><span class="muted sub">Bridge 用它连接平台；每台电脑一个</span></span><span class="token-new"><el-input v-model="name" placeholder="电脑名称" /><el-button type="primary" @click="create">创建令牌</el-button></span></div>
       </template>
-      <el-table :data="tokens">
+      <el-table :data="tokens" empty-text="还没有令牌">
         <el-table-column prop="name" label="名称" />
         <el-table-column label="前缀"><template #default="{ row }"><code>{{ row.prefix }}…</code></template></el-table-column>
         <el-table-column label="状态"><template #default="{ row }"><el-tag :type="row.revoked ? 'info' : 'success'" size="small">{{ row.revoked ? "已吊销" : "有效" }}</el-tag></template></el-table-column>
@@ -81,3 +91,11 @@ const compiler = (n: any) => {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.cell-sub { font-size: 12px; color: var(--kbe-text-3); }
+.warn { color: var(--kbe-orange); }
+.sub { margin-left: 10px; font-size: 12.5px; font-weight: 400; }
+.token-new { display: flex; gap: 8px; }
+.token-new .el-input { width: 160px; }
+</style>

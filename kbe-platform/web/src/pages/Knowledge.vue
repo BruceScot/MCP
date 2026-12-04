@@ -197,7 +197,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           </span>
         </div>
       </template>
-      <div class="grid-tiles">
+      <div class="grid-tiles rag-tiles">
         <div class="tile">
           <div class="label">关键词检索</div>
           <div class="value">BM25</div>
@@ -300,24 +300,29 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
       <template #header>
         <div class="toolbar">
           <span>文档 <span class="muted" style="font-weight: 400">{{ docCount }}</span></span>
-          <span style="display: flex; gap: 8px; flex-wrap: wrap">
+          <span class="group">
             <el-select v-model="kindFilter" clearable placeholder="全部类型" style="width: 120px"><el-option v-for="k in KINDS" :key="k.value" :value="k.value" :label="k.label" /></el-select>
             <el-select v-model="stackFilter" clearable placeholder="全部技术栈" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
             <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 110px"><el-option v-for="(v, k) in STATUS" :key="k" :value="k" :label="v.label" /></el-select>
-            <el-button @click="adding = true">新增文本</el-button>
-            <el-select v-model="uploadStack" style="width: 120px" title="上传到哪个技术栈"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
-            <el-select v-model="uploadKind" style="width: 100px"><el-option v-for="k in KINDS.filter((x) => x.value !== 'api')" :key="k.value" :value="k.value" :label="k.label" /></el-select>
-            <el-upload :action="`/api/kb/upload?kind=${uploadKind}&stack=${uploadStack}`" name="file" :headers="headers" :show-file-list="false" multiple
-              accept=".md,.txt,.html,.htm,.docx,.pdf,.bas,.catscript,.catvbs,.cs,.vb,.java" :on-success="uploaded('已入库')" :on-error="failed">
-              <el-button :icon="Upload">上传文件</el-button>
-            </el-upload>
-            <el-upload action="/api/kb/import-api" name="file" :headers="headers" :show-file-list="false" accept=".json"
-              :on-success="uploaded('API 已导入')" :on-error="failed">
-              <el-button>导入 API 库</el-button>
-            </el-upload>
           </span>
         </div>
       </template>
+      <div class="add-bar">
+        <span class="add-label">添加到知识库</span>
+        <el-button @click="adding = true">新增文本</el-button>
+        <span class="upload-group" title="上传的文件归入这里选择的技术栈和类型">
+          <el-select v-model="uploadStack" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
+          <el-select v-model="uploadKind" style="width: 100px"><el-option v-for="k in KINDS.filter((x) => x.value !== 'api')" :key="k.value" :value="k.value" :label="k.label" /></el-select>
+          <el-upload :action="`/api/kb/upload?kind=${uploadKind}&stack=${uploadStack}`" name="file" :headers="headers" :show-file-list="false" multiple
+            accept=".md,.txt,.html,.htm,.docx,.pdf,.bas,.catscript,.catvbs,.cs,.vb,.java" :on-success="uploaded('已入库')" :on-error="failed">
+            <el-button :icon="Upload">上传文件</el-button>
+          </el-upload>
+        </span>
+        <el-upload action="/api/kb/import-api" name="file" :headers="headers" :show-file-list="false" accept=".json"
+          :on-success="uploaded('API 已导入')" :on-error="failed">
+          <el-button>导入 API 库</el-button>
+        </el-upload>
+      </div>
       <el-table :data="pagedDocs" size="small">
         <el-table-column label="类型" width="100"><template #default="{ row }"><el-tag size="small">{{ kindLabel(row.kind) }}</el-tag></template></el-table-column>
         <el-table-column prop="title" label="标题" min-width="200" />
@@ -424,5 +429,10 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
 .hit { border-top: 1px solid var(--kbe-sep); padding: 10px 0; }
 .terms { display: flex; flex-wrap: wrap; gap: 6px; max-height: 200px; overflow: auto; }
 .term { background: var(--kbe-fill-2); border-radius: 980px; padding: 2px 4px 2px 10px; font-size: 12.5px; }
-@media (max-width: 768px) { .job { flex-wrap: wrap; } .job-info { width: 100%; } }
+.rag-tiles { grid-template-columns: repeat(3, 1fr); }
+.group { display: flex; gap: 8px; flex-wrap: wrap; }
+.add-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; background: var(--kbe-fill-2); }
+.add-label { font-size: 13px; color: var(--kbe-text-2); margin-right: 4px; }
+.upload-group { display: inline-flex; gap: 6px; align-items: center; padding-left: 8px; border-left: 1px solid var(--kbe-sep); }
+@media (max-width: 768px) { .job { flex-wrap: wrap; } .job-info { width: 100%; } .rag-tiles { grid-template-columns: repeat(2, 1fr); } .upload-group { flex-wrap: wrap; border-left: 0; padding-left: 0; } }
 </style>

@@ -62,7 +62,7 @@ async function submit() {
           </button>
         </div>
       </el-form-item>
-      <p class="muted">{{ example.hint }}平台会先整理成需求规格请您确认。</p>
+      <p class="muted" style="font-size: 13px; line-height: 1.6; margin: 0 0 12px">{{ example.hint }}平台会先整理成需求规格请您确认。</p>
       <el-form-item label="需求标题" required><el-input v-model="form.title" maxlength="300" :placeholder="`例如：${example.title}`" /></el-form-item>
       <el-form-item label="需求描述" required><el-input v-model="form.description" type="textarea" :rows="10" :placeholder="example.text" /></el-form-item>
       <el-form-item label="交付形式">

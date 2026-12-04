@@ -153,9 +153,5 @@ LANGUAGES: dict[str, Language] = {
 }
 
 
-def languages_of(stack: str) -> list[Language]:
-    return [lang for lang in LANGUAGES.values() if lang.stack == stack]
-
-
 def get_language(key: str | None) -> Language:
     return LANGUAGES.get((key or "catscript").lower(), LANGUAGES["catscript"])

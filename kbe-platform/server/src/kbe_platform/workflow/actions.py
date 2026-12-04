@@ -119,7 +119,7 @@ _STALE = (
     "coverage_retried",
 )
 SKIPPABLE_STATUS = ("waiting_human", "waiting_node", "needs_human", "failed", "cancelled")
-STAGE_NAMES = {
+STAGE_NAMES = {  # the same titles as STAGES in web/src/api.ts
     "spec": "需求规格",
     "spec_review": "规格确认",
     "plan": "方案",
@@ -127,7 +127,7 @@ STAGE_NAMES = {
     "check": "检查/编译",
     "repair": "自动修复",
     "testspec": "测试设计",
-    "execute": "验证",
+    "execute": "运行验证",
     "review": "人工评审",
     "publish": "发布",
 }

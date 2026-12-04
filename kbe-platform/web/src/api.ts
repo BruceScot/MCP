@@ -49,6 +49,7 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
 export const post = <T = any>(path: string, body?: unknown) =>
   api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
+// the same titles as STAGE_NAMES in server workflow/actions.py
 export const STAGES: { key: string; title: string }[] = [
   { key: "spec", title: "需求规格" },
   { key: "spec_review", title: "规格确认" },
@@ -57,7 +58,7 @@ export const STAGES: { key: string; title: string }[] = [
   { key: "check", title: "检查/编译" },
   { key: "repair", title: "自动修复" },
   { key: "testspec", title: "测试设计" },
-  { key: "execute", title: "CATIA 验证" },
+  { key: "execute", title: "运行验证" },
   { key: "review", title: "人工评审" },
   { key: "publish", title: "发布" },
   { key: "done", title: "完成" },
@@ -98,3 +99,33 @@ export const editorLanguage = (v: string) =>
   ({ csharp: "csharp", tcjava: "java", mcppy: "python" } as Record<string, string>)[v] ?? "vb";
 
 export const fmtTime = (s?: string | null) => (s ? new Date(s).toLocaleString("zh-CN", { hour12: false }) : "-");
+
+const range = (min?: number | null, max?: number | null, unit = "") =>
+  min != null && max != null ? `${min}～${max}${unit}` : min != null ? `≥ ${min}${unit}` : max != null ? `≤ ${max}${unit}` : "";
+const ORDER: Record<string, string> = { increasing: "严格递增", decreasing: "严格递减", non_decreasing: "不减", non_increasing: "不增" };
+// One test assertion in words, for the test design and the test results.
+export function assertionText(a: any): string {
+  const tol = a.tolerance != null ? `（±${a.tolerance}）` : "";
+  switch (a.type) {
+    case "macro_ok": return "运行完成，没有错误";
+    case "macro_error": return `按预期报错${a.text ? `，报错包含“${a.text}”` : ""}`;
+    case "update_ok": return "零件更新无错误";
+    case "object_exists": return `存在对象 ${a.name}`;
+    case "object_absent": return `不存在对象 ${a.name}`;
+    case "object_count": {
+      const what = [a.name_prefix && `名称以 ${a.name_prefix} 开头`, a.type_contains && `类型含 ${a.type_contains}`].filter(Boolean).join("、");
+      return `${what || "对象"}的数量为 ${range(a.min, a.max) || "任意"}`;
+    }
+    case "parameter_value": return `参数 ${a.name} = ${a.expected}${tol}`;
+    case "result_value": return `输出结果 ${a.name} = ${a.expected}${tol}`;
+    case "volume_between": return `${a.body ? `实体 ${a.body} 的` : ""}体积在 ${range(a.min, a.max, " mm³")}`;
+    case "log_contains": return `日志包含“${a.text}”`;
+    case "tool_value": {
+      const args = a.args && Object.keys(a.args).length ? `(${Object.entries(a.args).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ")})` : "";
+      const target = `${a.tool}${args}${a.path ? ` → ${a.path}` : ""}`;
+      const want = a.order ? ORDER[a.order] ?? a.order : a.min != null || a.max != null ? `在 ${range(a.min, a.max)}` : `= ${a.expected}${tol}`;
+      return `${target} ${want}`;
+    }
+    default: return JSON.stringify(a);
+  }
+}
