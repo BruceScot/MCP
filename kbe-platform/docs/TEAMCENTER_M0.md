@@ -8,9 +8,10 @@
 
 | 事项 | 决定 |
 |---|---|
-| Teamcenter 先做哪类开发 | **SOA 客户端程序**（批量处理、导入导出、报表之类）。ITK、BMIDE、Active Workspace 以后再说 |
+| Teamcenter 先做哪类开发 | **SOA 客户端程序，Java 技术栈**（批量处理、导入导出、报表之类）。不用 C#、Python。ITK、BMIDE、Active Workspace 以后再说 |
+| teamcenter-mcp | **Java** 编写，只用 JDK（不依赖第三方库），通过 SOA Java 客户端访问 Teamcenter |
 | 测试环境 | 有，可以用来自动测试 |
-| 顺序 | 先完成本清单，再做平台重构（技术栈插件化，CATIA 行为不变） |
+| 顺序 | 平台按“技术栈”调整（CATIA 行为不变），Teamcenter 部分先在模拟器上跑通；现场按本清单验证后再调整 |
 | 本体论（Ontology） | **暂不引入**。术语表按技术栈分开即可；跨系统的“概念模型”留作以后的选项（跨系统需求变多、语义复盘中映射错误增多时再考虑） |
 
 ## 1. 环境与资料
@@ -23,41 +24,31 @@
 
 ## 2. API 清单（不需要连接服务器）
 
-用 `kbe-platform/poc/teamcenter/TcSoaInventory.cs` 导出 SOA .NET 客户端的全部公开接口。它通过反射读取 DLL，编译时不需要引用 Teamcenter 的 DLL：
+用 `kbe-platform/poc/teamcenter/TcSoaInventory.java` 导出 SOA Java 客户端的全部公开接口。它通过反射读取 jar，编译时不需要 Teamcenter 的 jar：
 
 ```bat
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /out:TcSoaInventory.exe TcSoaInventory.cs
-TcSoaInventory.exe "<bin 目录>" tc_soa_api.json
+javac TcSoaInventory.java
+java TcSoaInventory "<SOA 客户端 java libs 目录>" tc_soa_api.json
 ```
 
-- [ ] 控制台输出：成功加载和无法加载的 DLL 数量；各命名空间的类型数量；`Connection`、`ICredentialManager`、`SessionService`、`DataManagementService`、`SavedQueryService` 在哪个命名空间。
-- [ ] `tc_soa_api.json` 中各 DLL 的 `framework`（目标框架），例如 `.NETFramework,Version=v4.8`。**如果目标是 .NET（Core）或 .NET Standard 2.x，平台现有的 C# 5 / csc.exe 编译路线不能直接用**，需要换编译器，请记下来。
+- [ ] 控制台输出：jar 数量、公开类型数量、无法加载的类；**jar 需要的 Java 版本**（“newest class file version”）；`Connection`、`CredentialManager`、`SessionService`、`DataManagementService`、`SavedQueryService`、`StructureManagementService`、`ModelObject` 所在的包。
+- [ ] 现场的 JDK 版本（`java -version`、`javac -version`）。teamcenter-mcp 按 Java 11 编写；如果 SOA jar 需要更高版本，以 jar 的要求为准。
 - [ ] 把 `tc_soa_api.json` 发回或放到平台服务器上。它是将来 Teamcenter 知识库“API”类资料的来源，作用和 CATIA 的类型库导出一样。
 
-## 3. 跑通一个 C# SOA 程序
+## 3. 跑通 teamcenter-mcp 和一个 Java SOA 程序
 
-用 SOA 客户端套件自带的 .NET 示例（如果有），或者公司已有的一个简单程序，在测试环境中跑通：
+teamcenter-mcp 的 Teamcenter 访问代码集中在 `teamcenter-mcp/src/main/java/kbe/tcmcp/SoaBackend.java`，生成程序使用的运行库在 `kbe-platform/server/src/kbe_platform/assets/java/`。这两处是按 SOA Java API 写的，**只在本仓库的 SOA 模拟器上编译和运行过**，需要在现场用真实 jar 编译并修正（构建方法见 `teamcenter-mcp/README.md`）：
 
-- [ ] 用 csc.exe（C# 5）能否编译。不能的话，记录需要的编译器或 .NET 版本。
-- [ ] 登录、登出；读取用户主文件夹；执行一个已保存的查询；读取对象属性。
-- [ ] 在测试文件夹中创建一个 Item，读回它的属性，然后删除。
-- [ ] 记录耗时：登录用时、单次调用的大致延迟。这决定自动测试一轮要多久。
-- [ ] 程序需要哪些运行条件：DLL 放在哪里、配置文件、环境变量、证书（HTTPS）。
+- [ ] `build.cmd <SOA libs 目录>` 编译通过；编译错误原文发回（多半是类名、包名或方法签名与真实 API 不同）。
+- [ ] `teamcenter-mcp --check`：登录、读取当前用户、登出。记录登录用时。
+- [ ] 平台“Teamcenter 助手”中：列出已保存的查询、按 Item ID 查询、读取对象属性。
+- [ ] 在测试文件夹中创建一个 Item，读回属性，然后删除（`tc_create_item` / `tc_get_properties` / `tc_delete_objects`）。
+- [ ] 运行条件：连接地址格式（http://…/tc）、证书（HTTPS）、代理；一次调用的大致延迟。
 
-## 4. teamcenter-mcp 的实现方式
+## 4. 生成程序的运行方式
 
-teamcenter-mcp 准备像 catia-mcp 一样用 Python 写，通过 pythonnet 调用 SOA .NET 客户端。先用 `kbe-platform/poc/teamcenter/tc_pythonnet_check.py` 检查风险最大的部分（不需要连接服务器）：
-
-```bat
-pip install pythonnet
-python tc_pythonnet_check.py "<bin 目录>"
-```
-
-- [ ] 输出 `RESULT: OK`：DLL 能加载，命名空间能在 Python 中导入，Python 类能实现 `ICredentialManager` 接口。（本仓库只在 Linux + Mono 上用模拟 DLL 验证过这个脚本。）
-- [ ] 在第 2 节的 API 清单基础上，用 Python 实现登录并读取一个对象的属性（可以由我写好脚本，现场运行）。
-- [ ] 如果 pythonnet 路线不顺，备选方案按顺序为：
-  1. 用 C# 写一个很薄的外观 DLL（登录、查询、读写属性），Python 只调用它的几个简单方法；
-  2. teamcenter-mcp 整体用 C# 或 Java 编写（需要另外评估 MCP SDK 对 .NET / Java 版本的要求）。
+- [ ] 生成的程序在执行节点上用 `javac` 编译（类路径 = SOA jar），用 `java` 运行；登录信息由节点上的 teamcenter-mcp 配置在运行时提供，平台和程序代码里都没有密码。确认这种方式在现场可行（服务账号、密码存放位置）。
+- [ ] 发布给使用者的程序如何运行：使用者自己的账号登录（运行时提示输入），还是固定服务账号。
 
 ## 5. 自动验证的前提：测试数据隔离和清理
 
