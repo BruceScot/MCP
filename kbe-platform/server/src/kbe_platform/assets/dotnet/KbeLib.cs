@@ -6,8 +6,9 @@ public static partial class Kbe
 {
     public static dynamic ActivePart()
     {
+        dynamic catia = Catia;  // 连接失败时抛出真实错误，不当作“没有打开的文档”
         dynamic doc;
-        try { doc = Catia.ActiveDocument; }
+        try { doc = catia.ActiveDocument; }
         catch (Exception) { throw new KbeException("CATIA 中没有打开的文档"); }
         try { return doc.Part; }
         catch (Exception) { throw new KbeException("当前文档不是 CATPart"); }

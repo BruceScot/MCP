@@ -35,12 +35,13 @@
    - result_value：name = KBE_Result 的键，expected = 期望值
    - volume_between：min / max（mm³），可选 body
    - log_contains：text
-   - tool_value：调用上面的只读工具，tool = 工具名，args = 参数，path = 结果中的字段（点分隔，如 volume_mm3、conflicts.0.value_mm），再用 expected（+ tolerance）或 min / max 判断
+   - tool_value：调用上面的只读工具，tool = 工具名，args = 参数，path = 结果中的字段（点分隔，如 volume_mm3、conflicts.0.value_mm），再用 expected（+ tolerance）或 min / max 判断。path 必须落到标量字段（数字、字符串或布尔），不能指向整棵树或整个对象（如 catia_get_tree 的 tree），否则是拿对象和值比较，断言永远不成立；需要树里的信息时用 object_exists / object_count 等专用断言，或从工具的返回中取具体标量字段
 4. reopen：验收标准要求“保存后重新打开仍然正确”时设为 true：主运行后平台会把测试模型保存、关闭、重新打开，再检查 assertions。否则为 false。
 5. scenarios：主运行之后，在**同一个测试模型**上依次再运行工具，每个场景有自己的 inputs（只写与主运行不同的参数）和 assertions。用于：
    - 重复运行（如“重复运行不产生重复元素”“再次运行结果不变”）：inputs 为空，断言检查数量或坐标与第一次相同（期望值按输入算出，写成具体数值）；
    - 多组输入（如“数量为 1 和 20 都正确”）：每组一个场景；注意场景之间模型是累积的，计数时考虑前面运行已创建的元素，或用不同的名称前缀 / 几何集区分；
    - 错误输入（如“数量为 0 时报错且不创建任何点”）：断言用 macro_error，再用 object_count 等检查没有多余的结果。
+   - 注意：重复运行时新创建的对象若与已有对象重名，CATIA 不会覆盖同名对象，而是自动改名（追加 .1 等后缀）。所以不能假设"再次运行后同名对象的坐标/参数变成新值"；断言应按追加后的实际名称和数量编写（如测量原有同名对象时用第一次运行的值），或用不同的名称前缀 / 几何集避免重名。
    不需要时为空列表。
 6. 重复运行、多组输入、错误输入、保存后重新打开都用 reopen / scenarios 表达，**不要**列入 missing_capabilities。
 7. missing_capabilities：如果某条验收标准用上面的断言类型、只读工具、reopen 和 scenarios（包括组合使用、从结果中取某个字段）都无法验证（例如需要的测量或检查没有对应工具），不要勉强编写、也不要省略，在这里写明需要的新功能（title：一句话；description：需要的输入和输出、现有工具为什么做不到；criteria：对应的验收标准编号）。能验证时保持为空列表。

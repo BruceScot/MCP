@@ -2,11 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Stamp, Bell, DataAnalysis, Menu as MenuIcon } from "@element-plus/icons-vue";
-import { currentUser, setCurrentUser } from "./api";
+import { api, currentUser, setCurrentUser } from "./api";
 import { pendingReviews, refreshReviewCount, unreadNotes } from "./review";
 
 const route = useRoute();
 const user = ref(currentUser());
+const local = ref(false);
 const drawer = ref(false);
 const groups = [
   { title: "开发", items: [
@@ -29,9 +30,20 @@ const groups = [
 const active = computed(() => (route.path.startsWith("/tasks") ? "/" : "/" + (route.path.split("/")[1] ?? "")));
 const saveUser = () => setCurrentUser(user.value.trim());
 let timer = 0;
-onMounted(() => {
+onMounted(async () => {
   refreshReviewCount();
   timer = window.setInterval(refreshReviewCount, 30000);
+  try {
+    const me = await api("/api/me");
+    if (me.local) {
+      // local edition: the identity is the OS user (the bridge's user); a stored name would own no node
+      local.value = true;
+      user.value = me.username;
+      setCurrentUser("");
+    }
+  } catch {
+    /* server unreachable: keep what we have */
+  }
 });
 onBeforeUnmount(() => clearInterval(timer));
 watch(() => route.path, refreshReviewCount);
@@ -53,7 +65,8 @@ watch(() => route.path, refreshReviewCount);
       </nav>
       <div class="user">
         <span class="avatar">{{ (user || "我").slice(0, 1).toUpperCase() }}</span>
-        <el-input v-model="user" size="small" placeholder="默认用户" @change="saveUser" />
+        <el-input v-if="!local" v-model="user" size="small" placeholder="默认用户" @change="saveUser" />
+        <span v-else class="user-name">{{ user }}</span>
       </div>
     </aside>
     <el-drawer v-model="drawer" direction="ltr" size="240px" :with-header="false" class="sidebar-drawer">
@@ -74,7 +87,8 @@ watch(() => route.path, refreshReviewCount);
         <b>KBE</b>
         <span style="flex: 1" />
         <router-link to="/capabilities" class="bell"><el-badge :value="unreadNotes" :hidden="!unreadNotes"><el-icon><Bell /></el-icon></el-badge></router-link>
-        <el-input v-model="user" size="small" style="width: 120px" placeholder="默认用户" @change="saveUser" />
+        <el-input v-if="!local" v-model="user" size="small" style="width: 120px" placeholder="默认用户" @change="saveUser" />
+        <span v-else class="user-name">{{ user }}</span>
       </header>
       <main class="main"><router-view :key="route.fullPath" /></main>
     </div>
@@ -113,6 +127,7 @@ nav { flex: 1; overflow-y: auto; }
   width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 600;
   background: var(--kbe-fill); color: var(--kbe-text);
 }
+.user-name { font-size: 13px; color: var(--kbe-text-2); }
 .content { flex: 1; min-width: 0; }
 .bell { color: var(--kbe-text); font-size: 18px; display: flex; padding: 4px; }
 .topbar {

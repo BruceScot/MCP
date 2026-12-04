@@ -135,7 +135,7 @@ class PackageRollout:
         deadline = loop.time() + READY_TIMEOUT
         while not conn.mcp.ready.is_set():
             if len(conn.mcp_exits) - exits >= 2:
-                raise RuntimeError(f"新的 catia-mcp 启动后退出（{conn.mcp_exits[-1][:500]}）")
+                raise RuntimeError(f"新的 catia-mcp 启动后退出（{conn.mcp_exits[-1][-500:]}）")
             if loop.time() > deadline:
                 raise RuntimeError(f"新的 catia-mcp {READY_TIMEOUT:.0f} 秒内没有就绪")
             await asyncio.sleep(0.2)

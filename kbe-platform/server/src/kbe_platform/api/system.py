@@ -32,6 +32,7 @@ async def me(user: User = Depends(current_user), svc: Services = Depends(get_svc
         "display_name": user.display_name,
         "roles": user.roles,
         "is_admin": is_admin(user, svc),
+        "local": svc.settings.local_mode,
     }
 
 

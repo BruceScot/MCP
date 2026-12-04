@@ -29,7 +29,7 @@
    - macro_ok：工具调用成功；macro_error：工具按预期报错，text = 报错中应包含的文字（可选）
    - result_value：name = 新工具返回结果中的字段路径（点分隔，如 count、points.0.x），expected = 期望值（+ tolerance）
    - update_ok、object_exists / object_absent、object_count（name_prefix 必须同时给出 type_contains）、parameter_value、volume_between：检查模型状态
-   - tool_value：调用上面的只读工具读回模型状态（tool、args、path、expected 或 min / max）
+   - tool_value：调用上面的只读工具读回模型状态（tool、args、path、expected 或 min / max）。path 必须落到标量字段（数字、字符串或布尔），不能指向整棵树或整个对象，否则断言永远不成立
 5. reopen：一般为 false。
-6. scenarios：在同一个测试模型上依次再调用工具，每个场景有自己的 inputs（只写与主运行不同的参数）和 assertions，可指定 tool 调用模块中的另一个工具。用于多组输入、错误输入（macro_error）、重复调用。不需要时为空列表。
+6. scenarios：在同一个测试模型上依次再调用工具，每个场景有自己的 inputs（只写与主运行不同的参数）和 assertions，可指定 tool 调用模块中的另一个工具。用于多组输入、错误输入（macro_error）、重复调用。重复调用时新对象与已有对象重名会被 CATIA 自动改名（追加 .1 等后缀），不会覆盖同名对象，断言按追加后的实际名称和数量编写。不需要时为空列表。
 7. missing_capabilities：保持为空列表（新工具本身就是要开发的功能；需要的准备步骤用 setup 完成）。

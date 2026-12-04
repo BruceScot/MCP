@@ -48,7 +48,7 @@ public final class Runner {
             Files.createDirectories(log.getParent());
         }
         if (cfg.soaLibs.isEmpty()) throw new ToolError("TC_MCP_SOA_LIBS is not set (folder with the Teamcenter SOA client jars)");
-        String cp = prog + File.pathSeparator + Path.of(cfg.soaLibs, "*");
+        String cp = prog + File.pathSeparator + cfg.soaLibs + File.separator + "*";
         List<String> cmd = new ArrayList<>(List.of(cfg.java, "-Dfile.encoding=UTF-8", "-cp", cp, mainClass));
         for (String a : args) cmd.add(LOG_PLACEHOLDER.equals(a) && log != null ? log.toString() : a);
 

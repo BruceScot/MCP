@@ -51,6 +51,12 @@ def cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
+def _checked(r: httpx.Response) -> None:
+    """Keep the service's error body: a bare HTTP status hides which parameter or model is wrong."""
+    if r.is_error:
+        raise RuntimeError(f"向量服务 HTTP {r.status_code}: {r.text[:300]}")
+
+
 class Embedder:
     def __init__(self, settings: Settings):
         self.s = settings
@@ -80,7 +86,7 @@ class Embedder:
         out: list[list[float]] = []
         for i in range(0, len(texts), 32):
             r = await self._client.post("/embeddings", json={"model": self.s.embed_model, "input": texts[i : i + 32]})
-            r.raise_for_status()
+            _checked(r)
             data = sorted(r.json()["data"], key=lambda d: d["index"])
             for d in data:
                 v = d["embedding"]
@@ -131,7 +137,7 @@ class SparseEncoder:
         res: list[dict[str, float]] = []
         for i in range(0, len(texts), 32):
             r = await self._client.post("/sparse", json={"model": self.s.embed_model, "input": texts[i : i + 32]})
-            r.raise_for_status()
+            _checked(r)
             res += [d["weights"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
         return res
 
@@ -179,7 +185,7 @@ class Reranker:
         if self._client is None:
             return await self._llm_rerank(query, docs, k, tracer)
         r = await self._client.post("/rerank", json={"model": self.s.rerank_model, "query": query, "documents": docs})
-        r.raise_for_status()
+        _checked(r)
         scores = [0.0] * len(docs)
         for item in r.json().get("results", []):
             scores[item["index"]] = float(item.get("relevance_score", item.get("score", 0.0)))

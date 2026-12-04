@@ -8,7 +8,7 @@ from kbe_platform.config import Settings
 from kbe_platform.main import create_app
 
 
-def make_app(tmp_path):
+def make_app(tmp_path, **overrides):
     settings = Settings(
         database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db",
         data_dir=tmp_path / "data",
@@ -16,8 +16,21 @@ def make_app(tmp_path):
         llm_model="kbe-llm",
         poll_interval_s=0.05,
         requeue_interval_s=0.5,
+        **overrides,
     )
     return create_app(settings, start_engine=False)
+
+
+def test_local_mode_makes_every_user_admin(tmp_path):
+    with TestClient(make_app(tmp_path)) as c:
+        assert c.get("/api/me", headers={"X-KBE-User": "someone"}).json()["is_admin"] is False
+    with TestClient(make_app(tmp_path, local_mode=True)) as c:
+        me = c.get("/api/me", headers={"X-KBE-User": "someone"}).json()
+        assert me["is_admin"] is True
+        assert me["local"] is True
+        assert me["username"] == "dev"  # the header is ignored: the local edition runs as the OS user
+        r = c.put("/api/system/settings", json={"max_repair_rounds": 2}, headers={"X-KBE-User": "someone"})
+        assert r.status_code == 200, r.text
 
 
 def test_view_masks_api_key(tmp_path):

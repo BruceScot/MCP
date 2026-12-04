@@ -32,7 +32,12 @@ public static partial class Kbe
             if (_catia == null)
             {
                 try { _catia = Marshal.GetActiveObject("CATIA.Application"); }
-                catch (COMException) { throw new KbeException("没有找到正在运行的 CATIA，请先启动 CATIA"); }
+                catch (COMException e)
+                {
+                    throw new KbeException(
+                        "无法连接正在运行的 CATIA（COM 0x" + e.ErrorCode.ToString("X8") + "：" + e.Message + "）。"
+                        + "请先启动 CATIA；若已启动，检查程序与 CATIA 的权限级别是否一致（程序文件所在目录不能带 Medium/Low 完整性标签）");
+                }
             }
             return _catia;
         }

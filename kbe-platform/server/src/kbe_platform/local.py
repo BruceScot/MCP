@@ -143,6 +143,7 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_MAX_REPAIR_ROUNDS": str(plat.get("max_repair_rounds", 4)),
         "KBE_DEV_DEFAULT_USER": user,
         "KBE_ADMIN_USERS": json.dumps([user]),
+        "KBE_LOCAL_MODE": "1",
         "KBE_POLL_INTERVAL_S": "0.5",
         "KBE_REQUEUE_INTERVAL_S": "5",
     }

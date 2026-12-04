@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     # Who may change runtime settings on the System page (plus users with the 'admin' role).
     # kbe-local sets it to the OS user; on a server set e.g. KBE_ADMIN_USERS='["zhangsan"]'.
     admin_users: list[str] = ["dev"]
+    # Local edition (kbe-local, one person on one PC): every user counts as admin.
+    local_mode: bool = False
     web_dist: Path | None = None  # built web app (web/dist) to serve at '/'
     cors_origins: list[str] = ["http://localhost:5173"]
 

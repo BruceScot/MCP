@@ -1,8 +1,10 @@
 """FastAPI dependencies: services, DB session, current user.
 
 Authentication (phase 1, development mode): the user name comes from the ``X-KBE-User``
-header (default ``KBE_DEV_DEFAULT_USER``) and users are created on first use. SSO is planned as
-an OIDC mode behind the same ``current_user`` dependency, so routes do not change.
+header (default ``KBE_DEV_DEFAULT_USER``) and users are created on first use. The local
+edition (KBE_LOCAL_MODE) always uses ``KBE_DEV_DEFAULT_USER``: its bridge token belongs to
+the OS user, and a name typed in the browser must not become a task owner without a node.
+SSO is planned as an OIDC mode behind the same ``current_user`` dependency, so routes do not change.
 """
 
 from __future__ import annotations
@@ -35,7 +37,8 @@ async def current_user(
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
 ) -> User:
-    username = (x_kbe_user or svc.settings.dev_default_user).strip()
+    username = svc.settings.dev_default_user if svc.settings.local_mode else x_kbe_user or svc.settings.dev_default_user
+    username = username.strip()
     if not _USER.match(username):
         raise HTTPException(400, "invalid user name")
     user = (await s.execute(select(User).where(User.username == username))).scalar_one_or_none()
@@ -47,7 +50,7 @@ async def current_user(
 
 
 def is_admin(user: User, svc: Services) -> bool:
-    return user.username in svc.settings.admin_users or "admin" in (user.roles or [])
+    return svc.settings.local_mode or user.username in svc.settings.admin_users or "admin" in (user.roles or [])
 
 
 async def require_admin(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:
