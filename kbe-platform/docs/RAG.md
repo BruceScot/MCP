@@ -206,6 +206,8 @@ sparse = false                                   # true：同时启用 BGE-M3 �
 
 ### 4.5 导入资料
 
+完整步骤和官方资料下载地址见 [CATIA_KB_BUILD.md](CATIA_KB_BUILD.md)。
+
 ```powershell
 set CFG=--local-config %USERPROFILE%\KBE\kbe-local.toml
 kbe-admin %CFG% import-api D:\KBE\api_v5r34.json            # R34 类型库（kbe-admin export-typelib 导出）
