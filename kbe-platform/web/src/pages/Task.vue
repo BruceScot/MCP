@@ -4,7 +4,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import CodeEditor from "../components/CodeEditor.vue";
-import SpecChat from "../components/SpecChat.vue";
 import TaskChat from "../components/TaskChat.vue";
 import { api, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES, STATUS } from "../api";
 
@@ -47,8 +46,11 @@ const cv = computed(() => versions.value.find((v) => v.version === version.value
 const prev = computed(() => (cv.value ? versions.value.find((v) => v.version === cv.value.version - 1) : undefined));
 const current = computed(() => Math.max(0, STAGES.findIndex((s) => s.key === task.value?.stage)));
 const stepStatus = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "finish" : "process"));
-// stopped, or waiting for code review: the designer can discuss it with the model (spec review has SpecChat)
-const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node"].includes(task.value?.status) || (task.value?.status === "waiting_human" && task.value?.stage === "review"));
+// stopped, or waiting for spec confirmation / code review: the designer can discuss it with the model
+const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node"].includes(task.value?.status) || (task.value?.status === "waiting_human" && ["spec_review", "review"].includes(task.value?.stage)));
+// at review after a verification problem, retry designs the test again
+const redoTest = computed(() => task.value?.status === "waiting_human" && ctx.value.blocker?.category === "verification");
+const acceptanceText = (n: number) => ctx.value.spec?.acceptance?.[n - 1] ?? `验收标准 ${n}`;
 const canEditSpec = computed(() => task.value?.stage === "spec_review" && task.value?.status === "waiting_human");
 const repairNote = computed(() => {
   if (!cv.value?.notes || cv.value.source !== "repair") return null;
@@ -91,7 +93,10 @@ const editorSpec = () => (specText.value !== null ? JSON.parse(specText.value) :
 function onRevised(spec: any) {
   specBefore.value = specText.value ?? json(ctx.value.spec);
   specText.value = json(spec);
+  tab.value = "spec";
 }
+// spec discussions of older tasks were kept apart (spec_chat)
+const chatHistory = computed(() => [...(ctx.value.spec_chat ?? []).map((m: any) => ({ ...m, stage: "spec_review" })), ...(ctx.value.task_chat ?? [])]);
 function discardRevision() {
   specText.value = specBefore.value === json(ctx.value.spec) ? null : specBefore.value;
   specBefore.value = null;
@@ -158,7 +163,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
             <el-button type="primary" @click="approve">{{ task.stage === "spec_review" ? "确认规格" : "评审通过并发布" }}</el-button>
             <el-button type="danger" plain @click="rejecting = true">驳回</el-button>
           </template>
-          <el-button v-if="['failed', 'needs_human', 'cancelled', 'waiting_node'].includes(task.status)" @click="act('retry')">重试</el-button>
+          <el-button v-if="['failed', 'needs_human', 'cancelled', 'waiting_node'].includes(task.status) || redoTest" @click="act('retry')">{{ redoTest ? "重新设计测试" : "重试" }}</el-button>
           <el-button v-if="canSkip" @click="skip">跳过此阶段</el-button>
           <el-button v-if="!['running', 'queued'].includes(task.status)" @click="restart">重新开始</el-button>
           <el-button v-if="!['done', 'cancelled', 'running'].includes(task.status)" @click="act('cancel')">取消</el-button>
@@ -175,7 +180,14 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
         </template>
       </el-alert>
-      <TaskChat v-if="canDiscuss" :task-id="id" :history="ctx.task_chat ?? []" :stage="task.stage" :guidance="ctx.user_guidance ?? []" @changed="load" />
+      <el-alert v-if="ctx.test_spec?.manual_checks?.length" type="warning" :closable="false" style="margin-top: 12px" title="以下验收标准没有自动验证，评审时请人工核对">
+        <ul style="margin: 4px 0 0; padding-left: 18px">
+          <li v-for="(m, i) in ctx.test_spec.manual_checks" :key="i">
+            <span v-for="n in m.criteria" :key="n">{{ acceptanceText(n) }}；</span>{{ m.how }}<span v-if="m.reason" class="muted">（{{ m.reason }}）</span>
+          </li>
+        </ul>
+      </el-alert>
+      <TaskChat v-if="canDiscuss" :task-id="id" :history="chatHistory" :stage="task.stage" :guidance="ctx.user_guidance ?? []" :current-spec="editorSpec" :retest="redoTest" @revised="onRevised" @changed="load" />
       <el-descriptions :column="narrow ? 2 : 4" size="small" style="margin-top: 12px">
         <el-descriptions-item label="自动修复轮数">{{ task.repair_round }}</el-descriptions-item>
         <el-descriptions-item label="代码版本">{{ versions.length }}</el-descriptions-item>
@@ -198,7 +210,6 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 <h4>检索关键词（大模型生成）</h4>
                 <el-tag v-for="k in ctx.rag_terms.keywords" :key="k" size="small" style="margin: 0 4px 4px 0">{{ k }}</el-tag>
               </template>
-              <SpecChat v-if="canEditSpec || ctx.spec_chat?.length" :task-id="id" :history="ctx.spec_chat ?? []" :active="canEditSpec" :current-spec="editorSpec" @revised="onRevised" @changed="load" />
             </el-col>
             <el-col :xs="24" :lg="14">
               <h4>结构化规格 <el-tag v-if="canEditSpec" type="warning" size="small">可直接编辑后确认</el-tag></h4>

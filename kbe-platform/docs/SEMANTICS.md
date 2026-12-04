@@ -50,14 +50,14 @@
 |---|---|---|
 | S1 | **工具目录**：完整说明 + 参数说明，英文词经术语表映射到中文，按与当前文本的相关度排序；最相关的给全文，其余给一行；最后一次上报的清单保存在数据库，节点不在线也能用 | `nodes/catalog.py` |
 | S2 | **能力复核**：任何“缺少 MCP 功能”的结论先经检索 + 模型判断（中英文按含义对照、允许组合）；能做到则把用法反馈给测试设计 / 设计助手，不提交需求 | `capabilities.py: check_existing`、`prompts/capability_check.md` |
-| S3 | **验收标准可追溯**：标准编号进入测试设计 Prompt，每条断言标注 `criteria`；未覆盖的标准要求补充一次，仍未覆盖记录在 `test_spec.uncovered_criteria` | `workflow/stages.py: stage_testspec`、`schemas.py` |
+| S3 | **验收标准可追溯**：标准编号进入测试设计 Prompt，每条断言标注 `criteria`；未覆盖的标准要求补充一次，仍未覆盖记录在 `test_spec.uncovered_criteria`；无法自动验证的标准进入 `test_spec.manual_checks`，评审时人工核对，不让任务停下 | `workflow/stages.py: stage_testspec`、`schemas.py` |
 | S4 | 术语表补充：半径、干涉、间隙、重心（检索评测前后数字见 RAG.md 第 7 节）；`catia_measure` 说明写明点坐标；模拟器补充 `catia_measure` | `assets/glossary.json`、`catia-mcp/tools/measure.py` |
 | S5 | **失败原因带上验收标准原文**，修复时知道用户意图 | `workflow/stages.py: _failed_text` |
 | S6 | **按角色使用多个模型**：推理模型负责理解与代码，普通模型负责简单高频调用，视觉模型把截图转成文字，高端模型接手难修复 | `llm/models_file.py`、[MODELS.md](MODELS.md) |
 | S7 | **规格阶段知道“能验证什么”**（原 P1-1）：只读工具目录中与需求相关的能力放进规格 Prompt；每条验收标准要写“对象名 + 读哪个量 + 期望值（单位 / 公差）”，读不回来的放进待确认问题 | `prompts/spec.md`、`stages.py: stage_spec` |
 | S8 | **设计助手按需选工具**（原 P1-2）：每轮只列核心工具 + 与最近对话最相关的 14 个；其余工具可以用 `catia_find_tools` 按中文查到后直接调用（不在列表中也能调用）。用真实 catia-mcp 工具清单测了典型问题 → 应选工具（测量点坐标、移动、干涉、材料、部件距离） | `api/assistant.py`、`tests/test_assistant_tools.py` |
 | S9 | **语义复盘页**（原 P1-3）：管理员按时间范围查看被复核的“缺少能力”、助手查过的工具、未覆盖的验收标准、升级到高端模型的修复和提交的能力需求，可直接“加术语” | `api/semantics.py`、页面“语义复盘” |
-| S10 | **中断时与 AI 讨论**：任务停下（失败、需人工、取消、等节点）或等待代码评审时，设计师可与模型讨论原因和办法；确认后的结论随“重试”保存，之后每个阶段的系统 Prompt 都带上，设计师的意图传到计划、代码、测试和修复 | `workflow/task_chat.py`、组件 `TaskChat.vue` |
+| S10 | **中断时与 AI 讨论**：任务停下（失败、需人工、取消、等节点）或等待规格确认、代码评审时，设计师可与模型讨论原因和办法；确认后的结论随“重试”保存，之后每个阶段的系统 Prompt 都带上，设计师的意图传到计划、代码、测试和修复 | `workflow/task_chat.py`、组件 `TaskChat.vue` |
 | S11 | **设计助手 → KBE 工具**：把在助手中手工完成的操作（对话 + 调用过的工具和参数）整理成需求草稿，带到“提交需求”页由设计师核对 | `api/assistant.py: to_requirement`、`prompts/requirement_draft.md` |
 
 ## 5. 建议（未实施，按优先级）

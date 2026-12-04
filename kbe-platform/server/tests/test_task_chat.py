@@ -78,9 +78,12 @@ async def test_only_stopped_tasks_or_code_review_can_be_discussed(svc):
             ("queued", "testspec", False),
             ("running", "execute", False),
             ("waiting_human", "review", True),
+            ("waiting_human", "spec_review", True),
+            ("waiting_human", "publish", False),
         ]:
             t.status, t.stage = status, stage
             assert task_chat.can_chat(t) is ok
-        t.status, t.stage = "waiting_human", "spec_review"  # has its own discussion (spec_chat)
         with pytest.raises(actions.ActionError):
             await task_chat.chat(svc, s, t, req, "x")
+        with pytest.raises(actions.ActionError, match="规格确认"):
+            await task_chat.revise_spec(svc, s, t, req, None, "x")

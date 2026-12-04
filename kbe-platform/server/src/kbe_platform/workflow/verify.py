@@ -111,6 +111,19 @@ class MissingTool(Exception):
     pass
 
 
+class Unverifiable(Exception):
+    """The assertion is malformed for what the tool returns: no verdict on the code."""
+
+
+_ORDER = {
+    "increasing": lambda x, y: x < y,
+    "decreasing": lambda x, y: x > y,
+    "non_decreasing": lambda x, y: x <= y,
+    "non_increasing": lambda x, y: x >= y,
+}
+_ORDER_TEXT = {"increasing": "严格递增", "decreasing": "严格递减", "non_decreasing": "不减", "non_increasing": "不增"}
+
+
 class Verifier:
     def __init__(self, mcp: McpClient, macro: dict[str, Any], log: MacroLog):
         self.mcp = mcp
@@ -129,6 +142,8 @@ class Verifier:
             ok, detail = await self._check(a)
         except McpError as exc:
             ok, detail, error = False, f"工具调用失败：{exc}", True
+        except Unverifiable as exc:
+            ok, detail, error = False, f"断言无法判断：{exc}", True
         except MissingTool as exc:
             out = {"assertion": a.model_dump(exclude_none=True), "ok": False, "error": True, "missing_tool": str(exc)}
             return out | {"detail": f"执行节点的 catia-mcp 没有工具 {exc}"}
@@ -210,6 +225,15 @@ class Verifier:
                 return False, f"tool_value 只能使用只读工具，{a.tool} 会修改模型"
             value = dig(await self.mcp.call_tool(a.tool or "", a.args or {}), a.path)
             label = f"{a.tool}{'.' + a.path if a.path else ''} = {value}"
+            if a.order:
+                nums = [_num(v) for v in value] if isinstance(value, list) else []
+                if not nums or None in nums:
+                    raise Unverifiable(f"{label} 不是数值列表，无法检查顺序")
+                pairs = list(zip(nums, nums[1:], strict=False))
+                ok = all(_ORDER[a.order](x, y) for x, y in pairs)
+                return ok, f"{label[:300]}（要求 {_ORDER_TEXT[a.order]}）"
+            if isinstance(value, (dict, list)):  # comparing a whole object with a value can never pass
+                raise Unverifiable(f"{label[:200]}：path 指向的是对象或列表，不是单个值")
             if a.min is not None or a.max is not None:
                 v = _num(value)
                 lo = a.min if a.min is not None else float("-inf")

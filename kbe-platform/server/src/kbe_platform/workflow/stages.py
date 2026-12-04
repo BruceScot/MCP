@@ -39,7 +39,7 @@ from ..services import Services
 from ..stacks import get_stack
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
-from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
+from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier
 
@@ -633,37 +633,34 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     ts = await ctx.svc.llm.structured(
         [ctx.system(), {"role": "user", "content": user}], TestSpec, purpose="testspec", tracer=ctx.trace
     )
-    if ts.missing_capabilities:
-        if not catalog:  # nothing to check the claim against: wait for a node to report its tools
-            return Transition("testspec", "waiting_node", f"需要执行节点上报 {ctx.stack.mcp} 工具清单后才能确认测试所需的功能")
-        if not ctx.get("capability_rechecked"):
-            covered = []
-            for n in ts.missing_capabilities:
-                m = await capabilities.check_existing(ctx.svc.llm, catalog, n.title, n.description, tier="read", tracer=ctx.trace)
-                if m:
-                    covered.append({"need": n.title, "tools": m.tools, "how": m.how})
-            if covered:  # the model overlooked existing tools: design again with the hint
-                ctx.update(
-                    capability_rechecked=True,
-                    testspec_hint="以下功能现有工具已经能做到，请用 tool_value 断言验证，"
-                    "不要列入 missing_capabilities：\n"
-                    + "\n".join(f"- “{c['need']}”：可以用 {'、'.join(c['tools'])}。{c['how']}" for c in covered),
-                )
-                await ctx.trace({"kind": "info", "name": "capability_check", "ok": True, "output": covered})
-                return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")
-        needs = [(n.title, n.description) for n in ts.missing_capabilities]
-        reason = f"部分验收标准无法用现有的 {ctx.stack.mcp} 功能自动验证：" + "；".join(t for t, _ in needs)
-        return await stop_for_capability(ctx, "testspec", needs, reason)
-    done = {c for a in ts.assertions for c in a.criteria}
+    # Criteria the model could not turn into assertions never stop the task: they go to the reviewer as manual checks.
+    if ts.manual_checks and catalog and not ctx.get("capability_rechecked"):
+        covered = []
+        for n in ts.manual_checks:
+            text = "；".join(acceptance[i - 1] for i in n.criteria if 0 < i <= len(acceptance)) or n.how
+            m = await capabilities.check_existing(ctx.svc.llm, catalog, text, n.reason or n.how, tier="read", tracer=ctx.trace)
+            if m:
+                covered.append({"need": text, "tools": m.tools, "how": m.how})
+        if covered:  # the model overlooked existing tools: design again once with the hint
+            ctx.update(
+                capability_rechecked=True,
+                testspec_hint="以下验收标准现有工具能读回需要的量，请用 tool_value 断言验证，不要列入 manual_checks：\n"
+                + "\n".join(f"- “{c['need']}”：可以用 {'、'.join(c['tools'])}。{c['how']}" for c in covered),
+            )
+            await ctx.trace({"kind": "info", "name": "capability_check", "ok": True, "output": covered})
+            return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")
+    done = {c for a in ts.assertions for c in a.criteria} | {c for m in ts.manual_checks for c in m.criteria}
     uncovered = [i for i in range(1, len(acceptance) + 1) if i not in done]
     if uncovered and not ctx.get("coverage_retried"):  # every acceptance criterion must reach a check
         missing = "\n".join(f"{i}. {acceptance[i - 1]}" for i in uncovered)
         ctx.update(
             coverage_retried=True,
             testspec_hint=f"以下验收标准没有对应的断言（criteria 中没有它们的编号）：\n{missing}\n"
-            "请为每一条补充断言；确实无法验证的，写进 missing_capabilities。",
+            "请为每一条补充断言；确实无法自动验证的，写进 manual_checks。",
         )
         return Transition("testspec", "queued", f"测试没有覆盖验收标准 {uncovered}，重新设计测试")
+    if uncovered:  # still no check after the retry: the reviewer looks at them
+        ts.manual_checks.append(ManualCheck(criteria=uncovered, how="对照验收标准在 CATIA 中检查", reason="测试设计没有给出断言"))
     ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []
     ts.reopen = ts.reopen and ctx.stack.key == "catia"
     if (
@@ -685,6 +682,8 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     spec = ts.model_dump(exclude_none=True)
     if uncovered:  # shown to the reviewer
         spec["uncovered_criteria"] = [acceptance[i - 1] for i in uncovered]
+    if ts.manual_checks:
+        await ctx.trace({"kind": "info", "name": "manual_checks", "ok": True, "output": spec["manual_checks"]})
     ctx.update(test_spec=spec)
     return Transition("execute", "queued")
 
@@ -833,8 +832,18 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     attempts = ctx.get("testspec_attempts", 0) + 1
                     ctx.update(testspec_attempts=attempts, testspec_feedback=dumps(setup)[:3000])
                     run.macro = {"setup": setup}
-                    if attempts >= 3:
-                        return Transition("testspec", "needs_human", "测试模型准备连续失败，请检查测试规格")
+                    if attempts >= 2:  # the test design keeps failing: hand the code to the reviewer, not back again
+                        return await stop_with(
+                            ctx,
+                            "review",
+                            Blocker(
+                                "verification",
+                                f"测试模型准备连续 {attempts} 次失败，自动测试没有运行：{str(setup.get('error') or '')[:200]}",
+                                "这是测试设计的问题，不是代码问题。请在 CATIA 中手动运行代码核对后评审；"
+                                "也可以在对话中说明测试模型应该怎样准备，再点“重试”",
+                            ),
+                            status="waiting_human",
+                        )
                     return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
             macro = await _run_once(ctx, mcp, run_tool, target, ts.inputs, f"{run_dir}/run.log")
             created = list(macro.get("created") or [])
@@ -933,19 +942,21 @@ async def stage_execute(ctx: StageContext) -> Transition:
             return Transition("review", "waiting_human", "自动测试通过，请评审代码")
         return Transition("publish", "queued")
     blocker = run_blocker(macro, log.started or dev, results)
-    absent = sorted({r["missing_tool"] for r in results if r.get("missing_tool")})
-    if blocker and blocker.category == "verification" and absent:
-        names = "、".join(absent)
-        return await stop_for_capability(
+    if blocker and blocker.category == "verification":  # only the checks failed to run: no verdict on the code
+        return await stop_with(
             ctx,
-            "testspec",
-            [(f"验证需要 {ctx.stack.mcp} 工具：{names}", f"测试规格用 tool_value 断言调用了 {names}，但执行节点上没有。")],
-            f"代码运行完成，但验证需要的 {ctx.stack.mcp} 工具 {names} 在执行节点上不存在",
-            {"missing_tools": absent},
+            "review",
+            Blocker(
+                "verification",
+                blocker.reason,
+                "这是测试设计或验证工具的问题，不是代码问题，已转人工评审：请在 CATIA 中核对这些验收标准后评审；"
+                "需要自动验证时，可在对话中说明怎样验证再点“重试”，或在能力需求页提交缺少的只读工具",
+            ),
+            status="waiting_human",
         )
     if blocker:
-        return await stop_with(ctx, "testspec" if blocker.category == "verification" else "execute", blocker)
-    failed = [r for r in results if not r["ok"]]
+        return await stop_with(ctx, "execute", blocker)
+    failed = [r for r in results if not r["ok"] and not r.get("error")]  # checks that could not run are not code failures
     runtime_error = not macro.get("ok") or log.errors
     detail = {
         "error": macro.get("error"),

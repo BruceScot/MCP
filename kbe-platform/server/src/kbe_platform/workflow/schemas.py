@@ -75,6 +75,9 @@ class Assertion(BaseModel):
     tool: str | None = Field(None, description="tool_value：只读 catia-mcp 工具名")
     args: dict[str, Any] | None = Field(None, description="tool_value：工具参数")
     path: str | None = Field(None, description="tool_value：结果中的字段路径，用点分隔，如 conflicts.0.value_mm")
+    order: Literal["increasing", "decreasing", "non_decreasing", "non_increasing"] | None = Field(
+        None, description="tool_value：path 指向数值列表时，检查列表的顺序（如 catia_list_points 的 x 严格递增）"
+    )
     criteria: list[int] = Field(default_factory=list, description="这条断言验证的验收标准编号（acceptance 中从 1 开始）")
 
 
@@ -94,10 +97,10 @@ class Scenario(BaseModel):
     )
 
 
-class CapabilityNeed(BaseModel):
-    title: str = Field(description="需要的 CATIA 功能，一句话，如“测量两个零件之间的最小距离”")
-    description: str = Field(description="用于验证哪条验收标准、需要的输入和输出，以及现有工具为什么做不到")
-    criteria: list[int] = Field(default_factory=list, description="无法验证的验收标准编号（从 1 开始）")
+class ManualCheck(BaseModel):
+    criteria: list[int] = Field(default_factory=list, description="人工核对的验收标准编号（从 1 开始）")
+    how: str = Field(description="评审人在 CATIA 中如何核对，一两句话")
+    reason: str = Field("", description="为什么不能自动验证")
 
 
 class TestSpec(BaseModel):
@@ -115,8 +118,8 @@ class TestSpec(BaseModel):
     scenarios: list[Scenario] = Field(
         default_factory=list, description="主运行之后依次进行的其他运行（同一个测试模型）；不需要时为空"
     )
-    missing_capabilities: list[CapabilityNeed] = Field(
-        default_factory=list, description="现有断言和 catia-mcp 工具无法验证的验收标准所需要的新功能；没有则为空"
+    manual_checks: list[ManualCheck] = Field(
+        default_factory=list, description="无法自动验证、留给评审人人工核对的验收标准；没有则为空"
     )
 
 

@@ -8,7 +8,7 @@
 |---|---|---|
 | 平台服务 | `kbe-local` 在一个进程里同时运行后台、工作流引擎和 Bridge，只监听 127.0.0.1 | Python |
 | 数据库 | SQLite（`data_dir/kbe.db`）；也可以改用 PostgreSQL + pgvector（2.6 节） | 无 |
-| 用户 | 自动使用本机登录名，不需要登录 | 无 |
+| 用户 | 自动使用本机登录名，不需要登录；本机用户拥有管理员权限（`KBE_LOCAL_MODE=1`，由 kbe-local 设置：忽略请求头 `X-KBE-User`，页面上不能切换用户） | 无 |
 | 执行节点 | 内置的 Bridge 自动连接，自动创建令牌，连接用户已打开的 CATIA | catia-mcp |
 | 结构化输出 | Prompt 约束 + Pydantic 校验 + 把错误反馈给模型重试（`maas` 档案） | **不需要** guided decoding |
 | 工具调用 | 平台模拟：把工具清单和 JSON 回复协议写进 Prompt，由平台解析、校验参数、执行、回传结果（`llm/tools.py`） | **不需要**模型支持 function calling |

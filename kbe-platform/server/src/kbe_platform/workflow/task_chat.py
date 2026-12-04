@@ -3,7 +3,8 @@
 When a task stops (a blocker, failed repairs, a missing capability, an interruption) or waits for code review, the
 designer can ask the model why, what to do and what the options are. The model sees the requirement, the spec, the
 stage, the reason it stopped, the last failure, the test design and results and the latest code, and can search the
-knowledge base. (The spec review has its own discussion: spec_chat.py.)
+knowledge base. While the spec waits for confirmation the same discussion is about the spec (the model sees the spec
+as it is in the editor), and its conclusion becomes a revised spec shown as a diff in the editor.
 
 The discussion ends in a short instruction that the designer edits and confirms: on retry it is stored in the task
 (``user_guidance``) and every later stage sees it in its system prompt, so the designer's intent reaches plan, code,
@@ -25,6 +26,7 @@ from ..models import CodeVersion, Requirement, Task, TestRun
 from ..services import Services
 from .actions import ActionError
 from .context import doc_context, dumps, kb_tools, spec_query
+from .schemas import RequirementSpec
 
 HISTORY_SENT = 20
 CHAT_STATUSES = ("needs_human", "failed", "cancelled", "waiting_node")
@@ -43,7 +45,21 @@ STAGE_NAMES = {
 
 
 def can_chat(task: Task) -> bool:
-    return task.status in CHAT_STATUSES or (task.status == "waiting_human" and task.stage == "review")
+    return task.status in CHAT_STATUSES or (task.status == "waiting_human" and task.stage in ("review", "spec_review"))
+
+
+def _spec_review(task: Task) -> bool:
+    return task.stage == "spec_review" and task.status == "waiting_human"
+
+
+def _history(ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """The discussion; spec discussions of older tasks were kept apart (spec_chat)."""
+    return [m | {"stage": "spec_review"} for m in ctx.get("spec_chat") or []] + list(ctx.get("task_chat") or [])
+
+
+def _editor_spec(task: Task, spec: dict[str, Any] | None) -> dict[str, Any]:
+    """The spec as it is in the editor (possibly edited), else the stored one."""
+    return RequirementSpec.model_validate(spec).model_dump() if spec else dict((task.context or {}).get("spec") or {})
 
 
 def _now() -> str:
@@ -83,57 +99,65 @@ async def _situation(s: AsyncSession, task: Task) -> str:
     return "\n\n".join(parts)
 
 
-async def chat(svc: Services, s: AsyncSession, task: Task, req: Requirement, message: str) -> dict[str, Any]:
+async def chat(
+    svc: Services, s: AsyncSession, task: Task, req: Requirement, message: str, spec: dict[str, Any] | None = None
+) -> dict[str, Any]:
     if not can_chat(task):
-        raise ActionError("任务停下（失败、需要人工处理、已取消、等待节点）或等待代码评审时才能在这里讨论")
+        raise ActionError("任务停下（失败、需要人工处理、已取消、等待节点）、等待确认规格或等待代码评审时才能在这里讨论")
     ctx = task.context or {}
-    history = list(ctx.get("task_chat") or [])
-    tracer = svc.tracer(task.id, "discussion")
-    spec = ctx.get("spec") or {}
+    history = _history(ctx)
+    on_spec = _spec_review(task)
+    tracer = svc.tracer(task.id, "spec_review" if on_spec else "discussion")
+    spec = _editor_spec(task, spec) if on_spec else ctx.get("spec") or {}
     knowledge = await doc_context(
         svc.kb,
         s,
         svc.llm.profile,
         f"{spec_query(spec) if spec else req.title}\n{message}",
-        ["rule", "case", "errorfix", "doc"],
+        ["rule", "case", "doc"] if on_spec else ["rule", "case", "errorfix", "doc"],
         tracer,
         language=get_language(req.language).key,
         stack=get_language(req.language).stack,
     )
-    system = prompts.render(
-        "task_chat",
-        title=req.title,
-        description=req.description,
-        spec=dumps(spec) if spec else "（尚未生成）",
-        situation=await _situation(s, task),
-        knowledge=knowledge,
-    )
+    if on_spec:
+        system = prompts.render("spec_chat", title=req.title, description=req.description, spec=dumps(spec), knowledge=knowledge)
+    else:
+        system = prompts.render(
+            "task_chat",
+            title=req.title,
+            description=req.description,
+            spec=dumps(spec) if spec else "（尚未生成）",
+            situation=await _situation(s, task),
+            knowledge=knowledge,
+        )
     messages = [{"role": "system", "content": system}]
     messages += [{"role": m["role"], "content": m["content"]} for m in history[-HISTORY_SENT:]]
     messages.append({"role": "user", "content": message})
     tools = kb_tools(svc.kb, s, svc.llm.profile.rag_doc_k)
-    result = await run_agent(svc.llm, messages, tools, purpose="task_chat", tracer=tracer)
+    result = await run_agent(svc.llm, messages, tools, purpose="spec_chat" if on_spec else "task_chat", tracer=tracer)
     steps = [{"tool": st["tool"], "args": st.get("args"), "ok": st.get("ok")} for st in result.steps]
     history += [
         {"role": "user", "content": message, "at": _now(), "stage": task.stage},
         {"role": "assistant", "content": result.answer, "at": _now(), "stage": task.stage, "steps": steps},
     ]
-    task.context = {**ctx, "task_chat": history}
-    return {"answer": result.answer, "history": history}
+    task.context = {k: v for k, v in ctx.items() if k != "spec_chat"} | {"task_chat": history}
+    return {"answer": result.answer, "steps": result.steps, "history": history}
 
 
 async def conclude(svc: Services, s: AsyncSession, task: Task, req: Requirement) -> str:
     """A short instruction from the discussion, for the designer to edit before it is used."""
     if not can_chat(task):
         raise ActionError("任务当前状态不能使用讨论结论")
-    history = [m for m in (task.context or {}).get("task_chat") or [] if m.get("stage") == task.stage]
-    if not history:
+    conversation = _conversation(task)
+    if not conversation:
         raise ActionError("还没有讨论这一步")
-    conversation = "\n\n".join(f"【{'设计师' if m['role'] == 'user' else '助手'}】{m['content']}" for m in history)
+    kind = {"review": "代码评审意见（发给修复阶段）", "spec_review": "规格修改意见（平台据此修订规格）"}
     user = prompts.render(
         "task_conclude",
         stage=STAGE_NAMES.get(task.stage, task.stage),
-        review="代码评审意见（发给修复阶段）" if task.stage == "review" else "重试时给平台的补充说明",
+        review="重新设计测试时给平台的说明"
+        if ((task.context or {}).get("blocker") or {}).get("category") == "verification"
+        else kind.get(task.stage, "重试时给平台的补充说明"),
         title=req.title,
         conversation=conversation,
     )
@@ -142,6 +166,38 @@ async def conclude(svc: Services, s: AsyncSession, task: Task, req: Requirement)
     if not text:
         raise ActionError("模型没有给出结论，请再试一次或直接手写")
     return text
+
+
+def _conversation(task: Task) -> str:
+    history = [m for m in _history(task.context or {}) if m.get("stage") == task.stage]
+    return "\n\n".join(f"【{'设计师' if m['role'] == 'user' else '助手'}】{m['content']}" for m in history)
+
+
+async def revise_spec(
+    svc: Services, s: AsyncSession, task: Task, req: Requirement, spec: dict[str, Any] | None, instruction: str = ""
+) -> dict[str, Any]:
+    """A revised spec from the discussion and its confirmed conclusion. Not stored: it is shown as a diff in the
+    editor and takes effect when the designer confirms the spec (actions.approve)."""
+    if not _spec_review(task):
+        raise ActionError("只有在“规格确认”阶段等待确认时才能修订规格")
+    conversation, instruction = _conversation(task), instruction.strip()
+    if not conversation and not instruction:
+        raise ActionError("还没有讨论内容")
+    user = prompts.render(
+        "spec_revise",
+        title=req.title,
+        description=req.description,
+        spec=dumps(_editor_spec(task, spec)),
+        conversation=conversation or "（无）",
+        instruction=instruction or "（没有单独整理，按讨论记录）",
+    )
+    new = await svc.llm.structured(
+        [{"role": "system", "content": prompts.load("system")}, {"role": "user", "content": user}],
+        RequirementSpec,
+        purpose="spec_revise",
+        tracer=svc.tracer(task.id, "spec_review"),
+    )
+    return new.model_dump()
 
 
 def add_guidance(task: Task, text: str) -> None:

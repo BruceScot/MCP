@@ -228,7 +228,7 @@ MCP_TESTSPEC = {
             "assertions": [{"type": "macro_error", "text": "not found", "criteria": [3]}],
         }
     ],
-    "missing_capabilities": [],
+    "manual_checks": [],
 }
 
 CSHARP = """using System;

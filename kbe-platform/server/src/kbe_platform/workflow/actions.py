@@ -85,7 +85,9 @@ async def reject(s: AsyncSession, task: Task, user: User, comment: str) -> None:
 
 
 async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
-    if task.status not in ("failed", "needs_human", "cancelled", "waiting_node"):
+    # at review after a verification problem, retry means "design the test again"
+    redo_test = task.status == "waiting_human" and ((task.context or {}).get("blocker") or {}).get("category") == "verification"
+    if task.status not in ("failed", "needs_human", "cancelled", "waiting_node") and not redo_test:
         raise ActionError(f"任务当前状态为 {task.status}，不能重试")
     if guidance.strip():  # conclusion of the discussion, confirmed by the designer: seen by every later stage
         from .task_chat import add_guidance
@@ -95,7 +97,7 @@ async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
         task.repair_round = 0
     # a retry starts a fresh attempt: forget why it stopped and the interruption counters
     task.context = {k: v for k, v in (task.context or {}).items() if k not in _STALE}
-    _requeue(task, task.stage, "重试")
+    _requeue(task, "testspec" if redo_test else task.stage, "重试")
 
 
 async def cancel(s: AsyncSession, task: Task) -> None:

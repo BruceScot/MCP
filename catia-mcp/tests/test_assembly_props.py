@@ -120,3 +120,15 @@ def test_apply_material(tools, s, app, tmp_path):
     with pytest.raises(ValidationError_) as e:
         call(tools, s, "catia_apply_material", material="Gold")
     assert "Steel" in e.value.hint
+
+
+def test_list_points(tools, s):
+    call(tools, s, "catia_new_part")
+    for i, x in enumerate((5, 1, 9), 1):
+        call(tools, s, "catia_gsd_point", x=x, y=i, z=0, name=f"A{i}", geo_set="GroupA")
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=7, name="B1", geo_set="GroupB")
+    r = call(tools, s, "catia_list_points", geo_set="GroupA")
+    assert r["count"] == 3 and [p["name"] for p in r["points"]] == ["A1", "A2", "A3"]
+    assert r["x"] == [5, 1, 9] and r["y"] == [1, 2, 3]
+    assert call(tools, s, "catia_list_points", name_prefix="B")["z"] == [7]
+    assert call(tools, s, "catia_list_points")["count"] == 4

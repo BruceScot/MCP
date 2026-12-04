@@ -89,24 +89,26 @@ async def test_full_pipeline_with_bridge(server):
 
         t = await wait_status(c, tid, {"waiting_human"})
         assert t["stage"] == "spec_review" and t["context"]["spec"]["title"] == "批量创建坐标点"
-        # discuss the spec with the model (it searches the knowledge base), then turn the discussion into a revision
+        # discuss the spec with the model like any other stage (it searches the knowledge base), conclude, revise
         assert (await c.post(f"/api/tasks/{tid}/spec-revise", json={})).status_code == 409  # nothing discussed yet
-        r = (await c.post(f"/api/tasks/{tid}/spec-chat", json={"message": "验收标准够不够？"})).json()
-        assert "KBE_Points" in r["answer"] and r["steps"][0]["tool"] == "kb_search"
-        assert [m["role"] for m in r["history"]] == ["user", "assistant"]
         edited = dict(t["context"]["spec"], summary="设计师在编辑器里改过的概述")
-        revised = (await c.post(f"/api/tasks/{tid}/spec-revise", json={"spec": edited})).json()["spec"]
+        r = (await c.post(f"/api/tasks/{tid}/chat", json={"message": "验收标准够不够？", "spec": edited})).json()
+        assert "KBE_Points" in r["answer"] and r["steps"][0]["tool"] == "kb_search"
+        assert [(m["role"], m["stage"]) for m in r["history"]] == [("user", "spec_review"), ("assistant", "spec_review")]
+        conclusion = (await c.post(f"/api/tasks/{tid}/chat-conclude")).json()["text"]
+        body = {"spec": edited, "instruction": conclusion}
+        revised = (await c.post(f"/api/tasks/{tid}/spec-revise", json=body)).json()["spec"]
         assert revised["summary"] == edited["summary"]  # the revision starts from the editor content
         assert revised["acceptance"][-1] == "几何集 KBE_Points 中的点数等于参数 Count"
         t = (await c.get(f"/api/tasks/{tid}")).json()
         assert t["context"]["spec"]["acceptance"] != revised["acceptance"]  # a proposal only, until confirmed
-        assert len(t["context"]["spec_chat"]) == 2
+        assert len(t["context"]["task_chat"]) == 2
         trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
         assert {"spec_chat", "spec_revise"} <= {e["name"] for e in trace if e["stage"] == "spec_review"}
         assert (await c.post(f"/api/tasks/{tid}/approve", json={"comment": "ok", "spec": revised})).status_code == 200
         t = (await c.get(f"/api/tasks/{tid}")).json()
         assert t["context"]["spec"]["acceptance"] == revised["acceptance"]
-        assert (await c.post(f"/api/tasks/{tid}/spec-chat", json={"message": "还有问题吗"})).status_code == 409
+        assert (await c.post(f"/api/tasks/{tid}/spec-revise", json={})).status_code == 409  # spec confirmed
 
         # no node yet -> the task waits for one after passing the static checks
         t = await wait_status(c, tid, {"waiting_node"})
@@ -446,6 +448,53 @@ async def test_skip_stages_and_restart(server):
             assert any(r["task_id"] == tid for r in (await c.get("/api/releases")).json())
             r = await c.post(f"/api/tasks/{tid}/skip", json={})
             assert r.status_code == 409  # nothing left to skip
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
+def _add_broken_assertion(db_path, tid: int) -> None:
+    """A test design whose check cannot run (a read tool the node does not have)."""
+    db = sqlite3.connect(db_path)
+    ctx = json.loads(db.execute("select context from tasks where id=?", (tid,)).fetchone()[0])
+    ctx["test_spec"]["assertions"].append({"type": "tool_value", "tool": "catia_no_such_tool", "path": "x", "criteria": [1]})
+    db.execute("update tasks set context=? where id=?", (json.dumps(ctx), tid))
+    db.commit()
+    db.close()
+
+
+async def test_a_broken_check_goes_to_review_not_back(server):
+    """Verification problems are no verdict on the code: no capability request, no repair, no jump back."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "erin"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        r = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()
+        tid = r["task"]["id"]
+        await wait_status(c, tid, {"waiting_human"})
+        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await wait_status(c, tid, {"waiting_node"})
+        _add_broken_assertion(tmp / "kbe.db", tid)
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work_broken",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-broken",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review" and t["status"] == "waiting_human", t["message"]
+            assert t["context"]["blocker"]["category"] == "verification"
+            assert len(t["code_versions"]) == 2  # generate + the earlier static repair: nothing new
+            assert (await c.get("/api/capabilities")).json()["requests"] == []
+            # "design the test again" from the review
+            assert (await c.post(f"/api/tasks/{tid}/retry", json={})).status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review" and "blocker" not in t["context"] and t["test_runs"][-1]["ok"], t["message"]
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)

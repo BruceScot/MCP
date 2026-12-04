@@ -33,5 +33,5 @@
    - tool_value：调用上面的只读工具，tool = 工具名，args = 参数，path = 结果中的字段（点分隔，如 count、objects.0.props.object_name），再用 expected（+ tolerance）或 min / max 判断。path 必须落到标量字段（数字、字符串或布尔），不能指向整个对象或整棵结果树，否则断言永远不成立
    不要使用 update_ok、object_exists、parameter_value、volume_between 等 CATIA 断言。程序新建的对象会在验证之后删除，验证时它们仍然存在。
 4. reopen：保持为 false。
-5. scenarios：主运行之后依次再运行程序，每个场景有自己的 inputs（只写与主运行不同的参数）和 assertions。用于重复运行、多组输入、错误输入（断言用 macro_error）。所有运行新建的对象都会在验证之后删除。不需要时为空列表。这些情况**不要**列入 missing_capabilities。
-6. missing_capabilities：如果某条验收标准用上面的断言类型、只读工具和 scenarios 都无法验证，不要勉强编写、也不要省略，在这里写明需要的新功能（title：一句话；description：需要的输入和输出、现有工具为什么做不到；criteria：对应的验收标准编号）。能验证时保持为空列表。
+5. scenarios：主运行之后依次再运行程序，每个场景有自己的 inputs（只写与主运行不同的参数）和 assertions。用于重复运行、多组输入、错误输入（断言用 macro_error）。所有运行新建的对象都会在验证之后删除。不需要时为空列表。这些情况不要列入 manual_checks。
+6. manual_checks：某条验收标准用上面的断言类型、只读工具和 scenarios 都无法自动验证时，不要勉强编写、也不要省略，写在这里留给评审人人工核对（criteria：验收标准编号；how：在 Teamcenter 中怎样核对；reason：为什么自动验证不了）。任务不会因此停下。能自动验证时保持为空列表。

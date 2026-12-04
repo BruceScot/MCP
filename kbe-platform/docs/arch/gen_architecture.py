@@ -145,7 +145,7 @@ tooltbl = table(["分组", "工具（去掉 catia_ 前缀）"], toolrows)
 
 modules = table(["目录", "职责", "关键文件"], [
     [code("server/…/api"), "HTTP 接口、用户与权限（current_user / require_admin）", "requirements, tasks, kb, releases, nodes, system, assistant, serializers, deps"],
-    [code("server/…/workflow"), "状态机、各阶段、检索上下文组装、运行验证", "engine.py, stages.py, context.py, actions.py, spec_chat.py, verify.py, schemas.py"],
+    [code("server/…/workflow"), "状态机、各阶段、检索上下文组装、运行验证", "engine.py, stages.py, context.py, actions.py, task_chat.py, verify.py, schemas.py"],
     [code("server/…/kb"), "知识库：入库、切分、BM25、向量、稀疏、术语表、CHM、增强、后台任务", "service.py, textindex.py, chunking.py, ingest.py, chm.py, embed.py, enrich.py, glossary.py, jobs.py, typelib_export.py"],
     [code("server/…/llm"), "模型网关、档案、工具调用模拟、Fake 模型", "gateway.py, profiles.py, tools.py, fake.py"],
     [code("server/…/codecheck"), "VBA 静态检查、.NET 预检查与交付物、API 模型、语言注册表", "vba.py, checker.py, dotnet.py, apimodel.py, runtime.py, languages.py"],
@@ -174,7 +174,7 @@ tables_html = table(["表", "内容"], [[code(k), E(v)] for k, v in TABLEDOC.ite
 
 API = [
     ("需求", "/api/requirements", "POST 新建 · GET 列表 · GET /{id} · POST /{id}/tasks 重新运行"),
-    ("任务", "/api/tasks", "GET 列表 / 详情 · /{id}/trace · /{id}/trace/{eid} · /{id}/code/{v}/full · POST approve / reject / retry / cancel · POST /{id}/spec-chat 讨论规格 · POST /{id}/spec-revise 生成修订版 · POST /{id}/code 人工修改 · POST /check"),
+    ("任务", "/api/tasks", "GET 列表 / 详情 · /{id}/trace · /{id}/trace/{eid} · /{id}/code/{v}/full · POST approve / reject / retry / cancel · POST /{id}/chat 讨论（含规格确认） · /{id}/chat-conclude 生成结论 · POST /{id}/spec-revise 生成修订版规格 · POST /{id}/skip · /{id}/restart · POST /{id}/code 人工修改 · POST /check"),
     ("知识库", "/api/kb", "search · api/{name} · stats · docs（GET / POST / PATCH / DELETE）· upload · import-api · import-chm · rag · jobs"),
     ("知识审核", "/api/kb/review", "GET 列表 · GET /count · POST /{id}（approve / reject，管理员）· GET /api/kb/feedback/flagged"),
     ("术语表", "/api/kb/glossary", "GET · PUT /terms · DELETE /terms/{zh} · POST /mine · POST /candidates/{zh}/dismiss"),

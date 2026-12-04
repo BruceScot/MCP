@@ -1,22 +1,41 @@
 <script setup lang="ts">
-// Discussion of a stopped task (or the code under review) with the model. The conclusion is edited by the
-// designer and sent with "retry" (every later stage sees it) or, in code review, as the review comment.
+// Discussion of a stopped task, the spec awaiting confirmation or the code under review with the model. The conclusion
+// is edited by the designer and sent with "retry" (every later stage sees it); in code review it is the review
+// comment; in spec review it becomes a revised spec, shown as a diff in the spec editor until the spec is confirmed.
 import { computed, nextTick, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { fmtTime, post, STAGES } from "../api";
 
 type Msg = { role: "user" | "assistant"; content: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[] };
 
-const props = defineProps<{ taskId: string | number; history: Msg[]; stage: string; guidance: { stage: string; text: string; at: string }[] }>();
+const props = defineProps<{
+  taskId: string | number;
+  history: Msg[];
+  stage: string;
+  guidance: { stage: string; text: string; at: string }[];
+  currentSpec?: () => any; // spec review: the spec as it is in the editor
+  retest?: boolean; // code review after a verification problem: the conclusion goes to a new test design
+}>();
 const stageName = (key: string) => STAGES.find((s) => s.key === key)?.title ?? key;
-const emit = defineEmits<{ (e: "changed"): void }>();
+const emit = defineEmits<{ (e: "changed"): void; (e: "revised", spec: any): void }>();
 
 const msgs = ref<Msg[]>([...props.history]);
 const input = ref("");
 const busy = ref<"" | "chat" | "conclude" | "send">("");
 const conclusion = ref<string | null>(null);
 const list = ref<HTMLDivElement>();
-const review = computed(() => props.stage === "review");
+const review = computed(() => props.stage === "review" && !props.retest);
+const onSpec = computed(() => props.stage === "spec_review");
+
+function editorSpec(): { spec?: any } | undefined {
+  if (!onSpec.value || !props.currentSpec) return {};
+  try {
+    return { spec: props.currentSpec() };
+  } catch {
+    ElMessage.error("编辑器中的规格 JSON 格式错误，请先修正");
+    return undefined;
+  }
+}
 const hasStageMsgs = computed(() => msgs.value.some((m) => m.stage === props.stage));
 
 watch(() => props.history, (h) => { if (!busy.value && h.length >= msgs.value.length) msgs.value = [...h]; });
@@ -25,11 +44,13 @@ watch(() => msgs.value.length, async () => { await nextTick(); list.value?.scrol
 async function send() {
   const text = input.value.trim();
   if (!text || busy.value) return;
+  const spec = editorSpec();
+  if (!spec) return;
   msgs.value = [...msgs.value, { role: "user", content: text, stage: props.stage }];
   input.value = "";
   busy.value = "chat";
   try {
-    msgs.value = (await post(`/api/tasks/${props.taskId}/chat`, { message: text })).history;
+    msgs.value = (await post(`/api/tasks/${props.taskId}/chat`, { message: text, ...spec })).history;
     emit("changed");
   } catch (e: any) {
     msgs.value = msgs.value.slice(0, -1);
@@ -54,11 +75,19 @@ async function conclude() {
 async function apply() {
   const text = (conclusion.value ?? "").trim();
   if (!text) return ElMessage.error("请填写说明");
+  const spec = editorSpec();
+  if (!spec) return;
   busy.value = "send";
   try {
+    if (onSpec.value) {
+      emit("revised", (await post(`/api/tasks/${props.taskId}/spec-revise`, { instruction: text, ...spec })).spec);
+      ElMessage.success("已生成修订版规格：请在“需求规格”中核对改动，确认无误后点“确认规格”");
+      conclusion.value = null;
+      return;
+    }
     if (review.value) await post(`/api/tasks/${props.taskId}/reject`, { comment: text });
     else await post(`/api/tasks/${props.taskId}/retry`, { guidance: text });
-    ElMessage.success(review.value ? "已按意见驳回，平台会修改代码并重新测试" : "已按说明重试；后面每个阶段都会看到这段说明");
+    ElMessage.success(review.value ? "已按意见驳回，平台会修改代码并重新测试" : props.retest ? "已按说明重新设计测试" : "已按说明重试；后面每个阶段都会看到这段说明");
     conclusion.value = null;
     emit("changed");
   } catch (e: any) {
@@ -74,9 +103,24 @@ function onKey(e: KeyboardEvent) {
 const TOOL: Record<string, string> = { kb_search: "检索知识库", kb_api: "查询 API" };
 const toolText = (st: any) => `${TOOL[st.tool] ?? st.tool}${st.args?.query || st.args?.name ? `：${st.args.query ?? st.args.name}` : ""}`;
 const EXAMPLES = computed(() =>
-  review.value
-    ? "例如：这段代码有没有没处理的情况？ / 和规格相比少了什么？ / 帮我写评审意见"
-    : "例如：为什么停了？ / 是代码的问题还是测试的问题？ / 我该怎么做才能继续？",
+  onSpec.value
+    ? "例如：验收标准能自动验证吗？ / 参数 Count 的默认值合理吗？ / 哪些规则是需求里没有、自动补充的？"
+    : props.retest
+      ? "例如：这条验收标准能用哪个只读工具自动验证？ / 断言哪里写错了？ / 哪些只能人工核对？"
+      : review.value
+        ? "例如：这段代码有没有没处理的情况？ / 和规格相比少了什么？ / 帮我写评审意见"
+        : "例如：为什么停了？ / 是代码的问题还是测试的问题？ / 我该怎么做才能继续？",
+);
+const HINT = computed(() =>
+  onSpec.value
+    ? "AI 能看到原始需求和编辑器中的规格，可检索设计规范、案例和 API；讨论后生成结论，平台据此修订规格"
+    : "AI 能看到停下的原因、失败详情、测试结果和最新代码，可检索知识库；讨论后生成结论交给平台继续",
+);
+const CONCLUSION = computed(() =>
+  onSpec.value ? "规格修改意见（平台据此生成修订版规格）" : review.value ? "评审意见（发给自动修复）" : "交给平台的说明（重试后每个阶段都会遵守）",
+);
+const APPLY = computed(() =>
+  onSpec.value ? "按此意见修订规格" : review.value ? "按此意见驳回修改" : props.retest ? "按此说明重新设计测试" : "按此说明重试",
 );
 </script>
 
@@ -84,7 +128,7 @@ const EXAMPLES = computed(() =>
   <div class="task-chat">
     <div class="head">
       <b>与 AI 讨论这一步</b>
-      <span class="muted">AI 能看到停下的原因、失败详情、测试结果和最新代码，可检索知识库；讨论后生成结论交给平台继续</span>
+      <span class="muted">{{ HINT }}</span>
     </div>
     <div v-if="guidance.length" class="guidance">
       <div class="muted">已交给平台的说明（之后每个阶段都会看到）：</div>
@@ -111,11 +155,11 @@ const EXAMPLES = computed(() =>
       <el-button type="primary" :loading="busy === 'chat'" :disabled="busy === 'conclude'" @click="send">发送</el-button>
     </div>
     <div v-if="conclusion !== null" class="conclusion">
-      <div class="muted">{{ review ? "评审意见（发给自动修复）" : "交给平台的说明（重试后每个阶段都会遵守）" }}，可修改：</div>
+      <div class="muted">{{ CONCLUSION }}，可修改：</div>
       <el-input v-model="conclusion" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }" />
       <div class="actions">
         <el-button @click="conclusion = null">取消</el-button>
-        <el-button :type="review ? 'danger' : 'primary'" :loading="busy === 'send'" @click="apply">{{ review ? "按此意见驳回修改" : "按此说明重试" }}</el-button>
+        <el-button :type="review ? 'danger' : 'primary'" :loading="busy === 'send'" @click="apply">{{ APPLY }}</el-button>
       </div>
     </div>
   </div>

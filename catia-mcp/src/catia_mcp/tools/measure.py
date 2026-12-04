@@ -13,7 +13,7 @@ from pydantic import Field
 
 from ..core import refs
 from ..core.com import describe_exception
-from ..core.session import Session, safe_get
+from ..core.session import Session, safe_get, type_name
 from ..registry import tool
 from ._types import Ref
 
@@ -113,6 +113,50 @@ def catia_measure_angle(s: Session, a: Ref, b: Ref) -> dict:
     ra, rb = refs.resolve(s, doc, part, a), refs.resolve(s, doc, part, b)
     ang = float(s.spa(doc).GetMeasurable(ra).GetAngleBetween(rb))
     return {"a": a, "b": b, "angle_deg": round(ang, 6)}
+
+
+@tool("measure", tier="read")
+def catia_list_points(
+    s: Session,
+    geo_set: Annotated[
+        Optional[str], Field(description="Geometrical set name (its sub-sets included). Default: whole part.")
+    ] = None,
+    name_prefix: Annotated[Optional[str], Field(description="Only points whose name starts with this.")] = None,
+    limit: Annotated[int, Field(ge=1, le=2000, description="Maximum number of points.")] = 500,
+) -> dict:
+    """Points of the part in tree order with their coordinates, to check many points in one call.
+
+    Returns 'points' [{name, set, xyz}] plus the coordinate lists 'x', 'y', 'z' in the same order
+    (e.g. path 'x' to check that X increases, 'count' for the number of points). Units: mm.
+    """
+    doc, part = s.part_doc()
+    spa = s.spa(doc)
+    found = []
+    for path, obj, kind in s.iter_part_objects(part):
+        if kind != "hybrid_shape" or "Point" not in type_name(obj):
+            continue
+        name = str(obj.Name)
+        if name_prefix and not name.startswith(name_prefix):
+            continue
+        if geo_set and geo_set not in path.split("/"):
+            continue
+        found.append((path, obj, name))
+    points = []
+    for path, obj, name in found[:limit]:
+        item: dict[str, Any] = {"name": name, "set": path}
+        try:
+            item["xyz"] = _round(list(s.vbs_array(spa.GetMeasurable(s.ref(part, obj)), "GetPoint", 3)))
+        except Exception as exc:  # noqa: BLE001 - e.g. a point that failed to update
+            item["error"] = describe_exception(exc)
+        points.append(item)
+    xyz = [p["xyz"] for p in points if "xyz" in p]
+    return {
+        "count": len(found),
+        "points": points,
+        "x": [p[0] for p in xyz],
+        "y": [p[1] for p in xyz],
+        "z": [p[2] for p in xyz],
+    }
 
 
 Scope = Annotated[Optional[str], Field(description="Body or feature name. Default: the in-work body.")]
