@@ -106,6 +106,42 @@ async function submitCode() {
     ElMessage.error(e.message);
   }
 }
+const SKIPPABLE = ["waiting_human", "waiting_node", "needs_human", "failed", "cancelled"];
+const canSkip = computed(() => SKIPPABLE.includes(task.value?.status) && task.value?.stage !== "done");
+const SKIP_NOTE: Record<string, string> = {
+  spec: "用需求原文作为规格（没有验收标准）。",
+  plan: "不做实现方案，直接生成代码。",
+  generate: "使用已有的最新代码。",
+  check: "不管检查结果，直接设计测试。",
+  repair: "不再修复，用当前代码继续。",
+  testspec: "改用最简测试：在新建的测试模型上运行一次，只检查能正常运行。",
+  execute: "不在目标系统中验证，直接进入评审。",
+  review: "不评审，直接发布。",
+  publish: "不发布，直接结束任务。",
+};
+const stageTitle = (k: string) => STAGES.find((s) => s.key === k)?.title ?? k;
+async function skip() {
+  const stage = task.value.stage;
+  let reason = "";
+  try {
+    const r = await ElMessageBox.prompt(`跳过“${stageTitle(stage)}”：${SKIP_NOTE[stage] ?? ""}可以填写原因（记入审批记录）。`, "跳过此阶段", {
+      type: "warning", inputPlaceholder: "原因（可选）", confirmButtonText: "跳过", cancelButtonText: "取消",
+    });
+    reason = r.value ?? "";
+  } catch {
+    return;
+  }
+  act("skip", { reason });
+}
+async function restart() {
+  try {
+    await ElMessageBox.confirm("从“需求规格”开始重新运行整个流水线？当前的规格、方案、测试设计会清空；已有的代码版本和测试记录保留为历史。", "重新开始", { type: "warning", confirmButtonText: "重新开始" });
+  } catch {
+    return;
+  }
+  act("restart");
+}
+const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始" };
 async function showFull() { fullSource.value = (await api(`/api/tasks/${id}/code/${cv.value.version}/full`)).source; }
 async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/${id}/trace/${row.id}`); }
 </script>
@@ -123,6 +159,8 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
             <el-button type="danger" plain @click="rejecting = true">驳回</el-button>
           </template>
           <el-button v-if="['failed', 'needs_human', 'cancelled', 'waiting_node'].includes(task.status)" @click="act('retry')">重试</el-button>
+          <el-button v-if="canSkip" @click="skip">跳过此阶段</el-button>
+          <el-button v-if="!['running', 'queued'].includes(task.status)" @click="restart">重新开始</el-button>
           <el-button v-if="!['done', 'cancelled', 'running'].includes(task.status)" @click="act('cancel')">取消</el-button>
           <el-button v-if="task.status === 'running'" type="danger" plain @click="stop">停止</el-button>
         </div>
@@ -260,8 +298,8 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         <el-tab-pane label="审批记录" name="history">
           <el-table :data="task.approvals" size="small">
             <el-table-column label="时间"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
-            <el-table-column prop="stage" label="环节" />
-            <el-table-column prop="decision" label="决定" />
+            <el-table-column label="环节"><template #default="{ row }">{{ stageTitle(row.stage) }}</template></el-table-column>
+            <el-table-column label="决定"><template #default="{ row }">{{ DECISION[row.decision] ?? row.decision }}</template></el-table-column>
             <el-table-column prop="comment" label="意见" />
           </el-table>
         </el-tab-pane>

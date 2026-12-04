@@ -6,8 +6,9 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..codecheck.languages import get_language
 from ..models import Approval, CodeVersion, Requirement, Task, User, utcnow
-from .schemas import RequirementSpec, TestSpec
+from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
 
 
 class ActionError(ValueError):
@@ -93,15 +94,7 @@ async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
     if task.status == "needs_human" and task.stage == "repair":
         task.repair_round = 0
     # a retry starts a fresh attempt: forget why it stopped and the interruption counters
-    stale = (
-        "blocker",
-        "interrupted",
-        "execute_interruptions",
-        "testspec_attempts",
-        "capability_rechecked",
-        "coverage_retried",
-    )
-    task.context = {k: v for k, v in (task.context or {}).items() if k not in stale}
+    task.context = {k: v for k, v in (task.context or {}).items() if k not in _STALE}
     _requeue(task, task.stage, "重试")
 
 
@@ -112,6 +105,112 @@ async def cancel(s: AsyncSession, task: Task) -> None:
         raise ActionError("任务正在运行，但不在本服务进程中，无法停止；请稍后再试")
     task.status = "cancelled"
     task.message = "已取消"
+
+
+# why it stopped and the interruption counters: forgotten when a stage starts afresh
+_STALE = (
+    "blocker",
+    "interrupted",
+    "execute_interruptions",
+    "testspec_attempts",
+    "capability_rechecked",
+    "coverage_retried",
+)
+SKIPPABLE_STATUS = ("waiting_human", "waiting_node", "needs_human", "failed", "cancelled")
+STAGE_NAMES = {
+    "spec": "需求规格",
+    "spec_review": "规格确认",
+    "plan": "方案",
+    "generate": "生成代码",
+    "check": "检查/编译",
+    "repair": "自动修复",
+    "testspec": "测试设计",
+    "execute": "验证",
+    "review": "人工评审",
+    "publish": "发布",
+}
+
+
+async def _latest_code(s: AsyncSession, task: Task) -> CodeVersion | None:
+    from sqlalchemy import select
+
+    q = select(CodeVersion).where(CodeVersion.task_id == task.id).order_by(CodeVersion.version.desc()).limit(1)
+    return (await s.execute(q)).scalar_one_or_none()
+
+
+def minimal_test_spec(req: Requirement, ctx: dict[str, Any], tools: list[str]) -> TestSpec:
+    """Used when test design is skipped: run the code once on a fresh model and only check that it runs."""
+    lang = get_language(req.language)
+    setup: list[SetupStep] = []
+    if lang.stack == "catia" and (ctx.get("spec") or {}).get("target_document", "part") in ("part", "any"):
+        setup = [SetupStep(tool="catia_new_part")]
+    params = (ctx.get("spec") or {}).get("inputs", [])
+    defaults = {p["name"]: str(p["default"]) for p in params if p.get("default") not in (None, "")}
+    tool = tools[0] if lang.is_mcp and tools else None
+    return TestSpec(setup=setup, inputs=defaults, tool=tool, assertions=[Assertion(type="macro_ok")])
+
+
+async def skip(
+    s: AsyncSession, task: Task, user: User, *, require_spec_approval: bool = True, require_review: bool = True, reason: str = ""
+) -> str:
+    """Go past the current stage without its result (the designer's decision, recorded as an approval)."""
+    if task.status not in SKIPPABLE_STATUS:
+        hint = "，请先点“停止”" if task.status == "running" else ""
+        raise ActionError(f"任务当前状态为 {task.status}，不能跳过{hint}")
+    req = await s.get(Requirement, task.requirement_id)
+    ctx = {k: v for k, v in (task.context or {}).items() if k not in _STALE}
+    stage = task.stage
+    if stage == "spec":
+        ctx["spec"] = RequirementSpec(title=req.title, summary=req.description[:500]).model_dump()
+        nxt = ("spec_review", "waiting_human") if require_spec_approval else ("plan", "queued")
+    elif stage == "spec_review":
+        nxt = ("plan", "queued")
+    elif stage == "plan":
+        ctx["plan"] = Plan(approach="（方案阶段已跳过：按需求规格直接生成代码）", steps=[]).model_dump()
+        nxt = ("generate", "queued")
+    elif stage == "generate":
+        if await _latest_code(s, task) is None:
+            raise ActionError("还没有代码，不能跳过生成：请在“代码”页提交代码")
+        nxt = ("check", "queued")
+    elif stage in ("check", "repair"):
+        if await _latest_code(s, task) is None:
+            raise ActionError("还没有代码，不能跳过")
+        nxt = ("execute", "queued") if stage == "repair" and ctx.get("test_spec") else ("testspec", "queued")
+    elif stage == "testspec":
+        cv = await _latest_code(s, task)
+        tools = list((((cv.check if cv else None) or {}).get("stats") or {}).get("tools") or [])
+        if get_language(req.language).is_mcp and not tools:
+            raise ActionError("检查阶段没有找到模块中的工具，不能跳过测试设计")
+        ctx["test_spec"] = minimal_test_spec(req, ctx, tools).model_dump(exclude_none=True) | {"skipped": True}
+        nxt = ("execute", "queued")
+    elif stage == "execute":
+        nxt = ("review", "waiting_human") if require_review else ("publish", "queued")
+    elif stage == "review":
+        nxt = ("publish", "queued")
+    elif stage == "publish":
+        nxt = ("done", "done")
+    else:
+        raise ActionError(f"阶段 {stage} 不能跳过")
+    ctx["skipped"] = [*ctx.get("skipped", []), stage]
+    task.context = ctx
+    note = f"已跳过{STAGE_NAMES.get(stage, stage)}" + (f"：{reason}" if reason.strip() else "")
+    if stage == "testspec":
+        note += "（测试只检查代码能运行）"
+    if stage == "publish":
+        note += "，没有发布工具"
+    s.add(Approval(task_id=task.id, stage=stage, decision="skip", comment=reason or note, user_id=user.id))
+    task.stage, task.status, task.message, task.updated_at = nxt[0], nxt[1], note, utcnow()
+    return note
+
+
+async def restart(s: AsyncSession, task: Task, user: User) -> None:
+    """Run the whole pipeline again from the spec. Earlier code versions and test runs stay as history."""
+    if task.status in ("running", "queued"):
+        raise ActionError("任务正在运行或排队，请先点“停止”再重新开始")
+    s.add(Approval(task_id=task.id, stage=task.stage, decision="restart", comment="从需求规格重新开始", user_id=user.id))
+    task.context = {}
+    task.repair_round = 0
+    _requeue(task, "spec", "重新开始：从需求规格开始重新运行流水线")
 
 
 async def edit_code(s: AsyncSession, task: Task, user: User, code: str, note: str = "") -> CodeVersion:

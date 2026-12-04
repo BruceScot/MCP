@@ -15,3 +15,9 @@ data/
 kbe-platform/web/dist/
 # model API keys (copy of models.example.toml)
 models.toml
+# local edition in the project folder (install-local.ps1, start-local.bat)
+/venv/
+/kbe-local.toml
+/work/
+/logs/
+/interop/

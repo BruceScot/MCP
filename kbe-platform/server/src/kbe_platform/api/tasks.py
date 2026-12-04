@@ -197,6 +197,46 @@ async def retry(tid: int, body: RetryIn | None = None, s: AsyncSession = Depends
     return await _act(s, svc, actions.retry, await _task(s, tid), body.guidance if body else "")
 
 
+class SkipIn(BaseModel):
+    reason: str = Field("", max_length=2000)
+
+
+@router.post("/{tid}/skip")
+async def skip(
+    tid: int,
+    body: SkipIn | None = None,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    """Go past the current stage (e.g. a test design that keeps failing): the next stage runs without its result."""
+    t = await _task(s, tid)
+    await _review_guard(s, svc, t, user)
+    st = svc.settings
+    try:
+        note = await actions.skip(
+            s,
+            t,
+            user,
+            require_spec_approval=st.require_spec_approval,
+            require_review=st.require_review,
+            reason=body.reason if body else "",
+        )
+    except actions.ActionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await s.commit()
+    svc.extras["engine"].wake()
+    return {"ok": True, "message": note}
+
+
+@router.post("/{tid}/restart")
+async def restart(
+    tid: int, s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
+):
+    """Run the whole pipeline again from the spec (code versions and test runs are kept as history)."""
+    return await _act(s, svc, actions.restart, await _task(s, tid), user)
+
+
 class TaskChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 

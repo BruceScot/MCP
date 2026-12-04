@@ -7,7 +7,9 @@ Covers: requirement -> spec approval -> plan -> generate (static error) -> repai
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
+import sqlite3
 import threading
 import time
 
@@ -376,6 +378,74 @@ async def test_catia_mcp_tool_pipeline(server):
             ]
             rel = next(r for r in (await c.get("/api/releases")).json() if r["task_id"] == tid)
             assert {f"gen_req{req_id}.py", "README.md"} <= set(rel["files"])
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
+def _stick_in_testspec(db_path, tid: int) -> None:
+    """Pretend test design stopped (e.g. for a missing capability)."""
+    db = sqlite3.connect(db_path)
+    ctx = json.loads(db.execute("select context from tasks where id=?", (tid,)).fetchone()[0])
+    ctx.pop("test_spec", None)
+    ctx["blocker"] = {"category": "capability", "stage": "testspec"}
+    db.execute("update tasks set stage='testspec', status='needs_human', context=? where id=?", (json.dumps(ctx), tid))
+    db.commit()
+    db.close()
+
+
+async def test_skip_stages_and_restart(server):
+    """A stage that keeps stopping (here: test design) is skipped; restart runs the pipeline again from the spec."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "dora"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        r = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()
+        tid = r["task"]["id"]
+        await wait_status(c, tid, {"waiting_human"})
+        r = (await c.post(f"/api/tasks/{tid}/skip", json={"reason": "规格没问题"})).json()
+        assert r["message"] == "已跳过规格确认：规格没问题"
+        t = await wait_status(c, tid, {"waiting_node"})  # plan, generate, check, testspec ran; no node yet
+        assert t["stage"] == "execute"
+
+        # restart: the whole pipeline again from the spec; code versions stay as history
+        assert (await c.post(f"/api/tasks/{tid}/restart")).status_code == 200
+        t = await wait_status(c, tid, {"waiting_human"})
+        assert t["stage"] == "spec_review" and "test_spec" not in t["context"] and len(t["code_versions"]) == 2
+        assert [(a["stage"], a["decision"]) for a in t["approvals"]] == [("spec_review", "skip"), ("execute", "restart")]
+
+        # test design is stuck: skip it -> a minimal test (fresh part, spec defaults, only checks the code runs)
+        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await wait_status(c, tid, {"waiting_node"})
+        _stick_in_testspec(tmp / "kbe.db", tid)
+        r = (await c.post(f"/api/tasks/{tid}/skip", json={})).json()
+        assert "已跳过测试设计" in r["message"]
+        t = (await c.get(f"/api/tasks/{tid}")).json()
+        ts = t["context"]["test_spec"]
+        assert t["stage"] == "execute" and ts["skipped"] and "blocker" not in t["context"]
+        assert ts["setup"] == [{"tool": "catia_new_part", "args": {}}] and ts["inputs"] == {"Count": "5", "Spacing": "10"}
+
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work_skip",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-skip",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review", t["message"]
+            run = t["test_runs"][-1]
+            assert run["ok"] and [a["assertion"]["type"] for a in run["assertions"]] == ["macro_ok"]
+            # skipping the review publishes, skipping publish would end without a release
+            assert (await c.post(f"/api/tasks/{tid}/skip", json={})).status_code == 200
+            t = await wait_status(c, tid, {"done"})
+            assert any(r["task_id"] == tid for r in (await c.get("/api/releases")).json())
+            r = await c.post(f"/api/tasks/{tid}/skip", json={})
+            assert r.status_code == 409  # nothing left to skip
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)

@@ -26,9 +26,10 @@
 ## 1. 准备环境
 
 1. 平台（本地版 `kbe-local` 或服务器版）已能启动，网页“知识库”页面可以打开。
-2. 设置命令行参数（本地版；服务器版去掉 `%CFG%`）：
+2. 在项目文件夹打开命令行，设置命令行参数（本地版；服务器版去掉 `%CFG%`）：
    ```bat
-   set CFG=--local-config %USERPROFILE%\KBE\kbe-local.toml
+   venv\Scripts\activate
+   set CFG=--local-config kbe-local.toml
    ```
 3. 建一个固定的资料目录，以后修改后重新运行同一条命令即可增量更新：
    ```text

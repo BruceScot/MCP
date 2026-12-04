@@ -22,7 +22,7 @@ class RuntimeSettings(BaseModel):
     llm_model: str | None = Field(None, min_length=1)
     llm_profile: str | None = Field(None, min_length=1)
     llm_timeout_s: float | None = Field(None, gt=0, le=3600)
-    llm_max_output_tokens: int | None = Field(None, ge=256, le=131072)
+    llm_max_output_tokens: int | None = Field(None, ge=256)
     max_repair_rounds: int | None = Field(None, ge=0, le=20)
     require_spec_approval: bool | None = None
     require_review: bool | None = None
@@ -52,7 +52,7 @@ def view(s: Settings) -> dict[str, Any]:
             "profile": s.llm_profile,
             "timeout_s": s.llm_timeout_s,
             "max_output_tokens": s.llm_max_output_tokens,
-            "effective_max_output_tokens": s.llm_max_output_tokens or profile.max_output_tokens,
+            "effective_max_output_tokens": s.llm_max_output_tokens or profile.max_output_tokens,  # None: no limit
             "api_key_set": bool(s.llm_api_key and s.llm_api_key != "EMPTY"),
         },
         "workflow": {

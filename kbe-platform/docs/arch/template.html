@@ -253,9 +253,9 @@ footer { color: var(--faint); font-size: 12px; text-align: center; }
       <div class="proc"><code>kbe-local</code> 一个进程：后台 + 工作流引擎 + 内置 Bridge，<code>127.0.0.1:8080</code></div>
       <div class="proc"><code>catia-mcp</code> 子进程（stdio），连接已启动的 CATIA；<code>--fake-catia</code> 时改用模拟器</div>
       <div class="proc"><code>kbe-embed</code> 可选，<code>[rag] embed_service = "start"</code> 时自动拉起，<code>127.0.0.1:8002</code></div>
-      <div class="proc">数据：<code>%USERPROFILE%\KBE\data</code>（SQLite、发布物）· <code>%USERPROFILE%\KBE\work</code>（宏、程序、日志）</div>
-      <div class="proc">配置：<code>%USERPROFILE%\KBE\kbe-local.toml</code>；网页“系统 → 设置”覆盖其中的运行参数</div>
-      <div class="proc">安装：<code>deploy/local/install-local.ps1</code> · 启动：<code>start-local.bat</code></div>
+      <div class="proc">都在项目文件夹：<code>data</code>（SQLite、发布物）· <code>work</code>（宏、程序、测试日志）· <code>logs</code>（运行日志）</div>
+      <div class="proc">配置：项目文件夹的 <code>kbe-local.toml</code>、<code>models.toml</code>；网页“系统 → 设置”覆盖其中的运行参数</div>
+      <div class="proc">安装：<code>install-local.bat</code> · 启动：<code>start-local.bat</code>（都在项目文件夹）</div>
     </div>
     <div class="node"><h4>正式方案：服务器 + 设计师电脑 <span>kbe-server · kbe-bridge</span></h4>
       <div class="proc">Windows Server：<code>kbe-server</code> 以服务运行（WinSW，<code>deploy/windows/kbe-server.xml</code>）</div>

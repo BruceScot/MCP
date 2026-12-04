@@ -153,8 +153,9 @@ class LLMGateway:
             "model": self.settings.llm_model,
             "messages": messages,
             "temperature": self.profile.temperature if temperature is None else temperature,
-            "max_tokens": self.profile.max_output_tokens,
         }
+        if self.profile.max_output_tokens:  # only when configured: no limit of our own otherwise
+            body["max_tokens"] = self.profile.max_output_tokens
         if tools:
             body["tools"] = tools
         if response_format:

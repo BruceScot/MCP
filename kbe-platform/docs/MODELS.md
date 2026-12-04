@@ -74,6 +74,6 @@ testspec = "premium"
 ## 4. 待验证（本环境无法验证）
 
 - 公司平台各模型的接口是否完全兼容 OpenAI 格式：`/chat/completions`、`/embeddings`、`/rerank`（Jina / Cohere 格式），以及图片输入格式（`image_url` + `data:image/png;base64,...`）。
-- 推理模型的 `max_output_tokens`：思考型模型的思考也计入上限，太小会被截断成空回复（平台会提示并重试一次）。
+- `max_output_tokens`：可选，不写时平台不设上限（请求中不带 `max_tokens`，由模型服务决定，网页上显示“不限”）。个别服务不带 `max_tokens` 时默认值很小；回复被截断时再写一个足够大的数。思考型模型的思考也计入上限。
 - Embedding 模型的维度和中英文混合检索效果：接入后用 `eval/rag_eval.py` 跑一次检索评测，记录到 [RAG.md](RAG.md) 第 7 节。
 - 本次实现只用替身模型（fake）验证了路由、升级、截图描述和页面；真实公司模型未验证。

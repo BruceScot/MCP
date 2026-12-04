@@ -164,11 +164,11 @@
 
 ```powershell
 # 1. 安装带 CUDA 的 PyTorch（按显卡驱动选择 CUDA 版本，见 pytorch.org；以 CUDA 12.1 为例）
-%USERPROFILE%\KBE\venv\Scripts\pip install torch --index-url https://download.pytorch.org/whl/cu121
+venv\Scripts\pip install torch --index-url https://download.pytorch.org/whl/cu121
 # 2. 安装向量服务和模型依赖
-%USERPROFILE%\KBE\venv\Scripts\pip install -e "kbe-platform\embed[models]"
+venv\Scripts\pip install -e "kbe-platform\embed[models]"
 # 3. 检查 CUDA
-%USERPROFILE%\KBE\venv\Scripts\kbe-embed check
+venv\Scripts\kbe-embed check
 ```
 
 ### 4.2 准备模型（内网环境）
@@ -209,7 +209,8 @@ sparse = false                                   # true：同时启用 BGE-M3 �
 完整步骤和官方资料下载地址见 [CATIA_KB_BUILD.md](CATIA_KB_BUILD.md)。
 
 ```powershell
-set CFG=--local-config %USERPROFILE%\KBE\kbe-local.toml
+# 在项目文件夹中运行（venv\Scripts\activate 之后）
+set CFG=--local-config kbe-local.toml
 kbe-admin %CFG% import-api D:\KBE\api_v5r34.json            # R34 类型库（kbe-admin export-typelib 导出）
 kbe-admin %CFG% ingest-chm "C:\Program Files\Dassault Systemes\B34\win_b64\code\bin\V5Automation.chm"
 kbe-admin %CFG% ingest D:\KBE\corpus\code --kind code       # 历史代码（.bas .CATScript .cs .vb），增量导入

@@ -17,28 +17,25 @@ timeout_s = 180
 
 # ---------------------------------------------------------------- 模型（按角色）
 # profile：maas = 只用 /chat/completions，不依赖 function calling / guided decoding（推荐）
-# max_output_tokens：推理型模型的思考也计入，太小会被截断成空回复
+# max_output_tokens：可选。不写 = 平台不设上限（请求中不带 max_tokens，由模型服务决定）。
+#   个别服务不带时默认值很小，回复被截断时再写一个足够大的数；推理型模型的思考也计入
 
 [models.reasoning]          # 必填。逻辑推理强的文本模型：需求理解、计划、代码生成、修复、测试设计、能力判断、设计助手
 provider = "company"
 model = "逻辑推理模型名"
 profile = "maas"
-max_output_tokens = 16384
 
 [models.general]            # 可选。性价比高的普通模型：检索词扩展、知识库离线增强、检索结果重排（调用量大，任务简单）
 provider = "company"        # 不配置时由 reasoning 承担
 model = "普通模型名"
-max_output_tokens = 4096
 
 # [models.vision]           # 可选。图片理解模型：把设计助手中的 CATIA 截图转成文字，交给 reasoning 模型判断
 # provider = "company"      # 不配置时截图只给用户看
 # model = "视觉模型名"
-# max_output_tokens = 2048
 
 # [models.premium]          # 可选。推理和图片都擅长、成本更高的模型：reasoning 修复多轮仍失败后接手修复
 # provider = "company"      # 不配置时不升级
 # model = "高端模型名"
-# max_output_tokens = 16384
 
 # [escalation]
 # repair_after_rounds = 2   # 第几轮之后的修复改用 premium（max_repair_rounds 默认 4）

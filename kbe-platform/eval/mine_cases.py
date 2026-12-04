@@ -1,7 +1,7 @@
 """Mine retrieval evaluation cases from finished tasks: real requirements and the CATIA APIs the released
 code actually uses.
 
-    python eval/mine_cases.py --local-config %USERPROFILE%\\KBE\\kbe-local.toml --out eval/rag_cases_trace.json
+    python eval/mine_cases.py --local-config kbe-local.toml --out eval/rag_cases_trace.json
     python eval/mine_cases.py --database-url postgresql+asyncpg://... --out eval/rag_cases_trace.json
     python eval/rag_eval.py --server http://127.0.0.1:8080 --cases eval/rag_cases_trace.json
 

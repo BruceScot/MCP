@@ -1,6 +1,7 @@
 """kbe-local: the whole platform on one PC, needing nothing but an OpenAI-compatible chat API.
 
     kbe-local init               write kbe-local.toml next to you (edit the [llm] section)
+    (relative paths in kbe-local.toml are relative to its folder: the project folder holds venv, config, data, work, logs)
     kbe-local check              test the LLM endpoint (chat + JSON + tool-call protocol)
     kbe-local run                start server + bridge + browser (Ctrl+C to stop)
     kbe-local run --fake-catia   ... with the CATIA simulator (no CATIA needed)
@@ -32,6 +33,7 @@ except ImportError:  # pragma: no cover
 
 TEMPLATE = """\
 # KBE 本地版配置（kbe-local run 读取）。只需要一个 OpenAI 兼容的大模型接口。
+# 相对路径都相对于本文件所在的文件夹（项目文件夹）：数据 data、工作目录 work、日志 logs 默认都在这里。
 # 大模型连接、工作流与检索参数也可在网页「系统 → 设置」中修改（网页保存的设置优先，存于平台数据库）。
 # 公司平台提供多种模型（推理 / 普通 / 视觉 / Embedding）时，改用仓库根目录的 models.toml（复制 models.example.toml），
 # 它代替下面的 [llm]，并且按用途分配模型。
@@ -42,12 +44,14 @@ api_key  = "EMPTY"
 model    = "your-model-name"
 profile  = "maas"                        # maas：不依赖 function calling / guided decoding（推荐）
 timeout_s = 180
-max_output_tokens = 16384                  # 输出上限（含推理模型的思考）；推理型模型太小会被截断成空回复
+# max_output_tokens = 32768               # 可选：输出上限（含推理模型的思考）。不填 = 平台不设上限，由模型服务决定；
+                                         #   个别服务不填时默认值很小，回复被截断时再填一个足够大的数
 
 [platform]
 port = 8080
-# web_dist = "D:/src/MCP/kbe-platform/web/dist"   # 前端构建产物（pip 非开发安装时需要）
-data_dir = "~/KBE/data"                  # 数据库、发布的工具
+# web_dist = "kbe-platform/web/dist"     # 前端构建产物（pip 非开发安装时需要）
+data_dir = "data"                        # 数据库、发布的工具、catia-mcp 包
+log_dir = "logs"                         # 日志：kbe-local.log（平台、Bridge、catia-mcp）、kbe-embed.log
 # 数据库：留空 = SQLite（data_dir/kbe.db）。PostgreSQL + pgvector：
 #   database_url = "postgresql+asyncpg://kbe:密码@127.0.0.1:5432/kbe"   （密码含 @ : / 等字符时需 URL 编码）
 #   切换前运行 kbe-local copy-db，把 SQLite 中已有的数据复制过去
@@ -57,8 +61,8 @@ require_review = true                    # 发布前人工评审
 max_repair_rounds = 4
 rag_query_expansion = "auto"             # 让大模型把需求转成中英文检索词（没有向量模型时自动开启）
 rerank = "none"                          # none / llm（让大模型对检索结果重排，多一次调用）
-# api_db_path = "~/KBE/data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
-# catia_mcp_src = "D:/src/MCP/catia-mcp"     # catia-mcp 源码（AI 生成 catia-mcp 工具时构建新包；默认：仓库中的 catia-mcp）
+# api_db_path = "data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
+# catia_mcp_src = "catia-mcp"            # catia-mcp 源码（开发 catia-mcp 工具、构建新包；默认：仓库中的 catia-mcp）
 # macro_encoding = "ansi"
 
 [rag]
@@ -75,12 +79,12 @@ embed_port = 8002                                  # start 模式下服务监听
 sparse = false                                     # true：BGE-M3 稀疏向量作为第三路召回（需要 FlagEmbedding）
 
 [bridge]
-workdir = "~/KBE/work"                   # 宏、程序、测试日志和测试模型
+workdir = "work"                         # 宏、程序、测试日志和测试模型
 consent = "ask"                          # 每次在 CATIA 中运行测试前弹窗确认（ask / auto）
 fake_catia = false                       # true：使用 CATIA 模拟器
 start_catia = false                      # false：只连接你已经启动的 CATIA
 dotnet_compiler = "auto"                 # C#/VB.NET 编译器：auto / csc.exe 路径
-# dotnet_interop_dir = "~/KBE/interop"   # kbe-bridge gen-interop 生成的 CATIA 互操作程序集
+# dotnet_interop_dir = "interop"         # kbe-bridge gen-interop 生成的 CATIA 互操作程序集
 """
 
 DEFAULT_CONFIG = "kbe-local.toml"
@@ -93,7 +97,23 @@ def _expand(p: str | os.PathLike) -> Path:
 def load_config(path: Path) -> dict[str, Any]:
     if not path.exists():
         raise SystemExit(f"{path} not found: run `kbe-local init` first")
-    return tomllib.loads(path.read_text(encoding="utf-8-sig"))  # Notepad / PowerShell 5 may add a BOM
+    cfg = tomllib.loads(path.read_text(encoding="utf-8-sig"))  # Notepad / PowerShell 5 may add a BOM
+    cfg["_base"] = str(path.resolve().parent)  # relative paths in the file are relative to its folder
+    return cfg
+
+
+def cfg_path(cfg: dict[str, Any], value: str | os.PathLike) -> Path:
+    """A path from kbe-local.toml: ~ and %VARS% expanded, relative to the config file's folder."""
+    p = Path(os.path.expandvars(str(value))).expanduser()
+    if not p.is_absolute():
+        p = Path(cfg.get("_base") or ".") / p
+    return p.resolve()
+
+
+def log_dir(cfg: dict[str, Any]) -> Path:
+    d = cfg_path(cfg, cfg.get("platform", {}).get("log_dir", "logs"))
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def sqlite_url(data_dir: Path) -> str:
@@ -103,7 +123,7 @@ def sqlite_url(data_dir: Path) -> str:
 def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
     """Translate kbe-local.toml into KBE_* settings (must run before kbe_platform settings are first read)."""
     llm, plat = cfg.get("llm", {}), cfg.get("platform", {})
-    data = _expand(plat.get("data_dir", "~/KBE/data"))
+    data = cfg_path(cfg, plat.get("data_dir", "data"))
     data.mkdir(parents=True, exist_ok=True)
     user = re.sub(r"[^A-Za-z0-9_.@-]", "_", getpass.getuser() or "local")[:100] or "local"
     env = {
@@ -127,7 +147,10 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_REQUEUE_INTERVAL_S": "5",
     }
     if plat.get("catia_mcp_src"):
-        env["KBE_CATIA_MCP_SRC"] = str(_expand(plat["catia_mcp_src"]))
+        env["KBE_CATIA_MCP_SRC"] = str(cfg_path(cfg, plat["catia_mcp_src"]))
+    models = cfg_path(cfg, "models.toml")  # models.toml next to kbe-local.toml (the project folder)
+    if models.exists() and not os.environ.get("KBE_MODELS_FILE"):
+        env["KBE_MODELS_FILE"] = str(models)
     if llm.get("max_output_tokens"):
         env["KBE_LLM_MAX_OUTPUT_TOKENS"] = str(llm["max_output_tokens"])
     if fake_catia or cfg.get("bridge", {}).get("fake_catia"):
@@ -158,8 +181,8 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
                 }
             )
     if plat.get("api_db_path"):
-        env["KBE_API_DB_PATH"] = str(_expand(plat["api_db_path"]))
-    web = find_web_dist(plat.get("web_dist"))
+        env["KBE_API_DB_PATH"] = str(cfg_path(cfg, plat["api_db_path"]))
+    web = find_web_dist(str(cfg_path(cfg, plat["web_dist"])) if plat.get("web_dist") else None)
     if web:
         env["KBE_WEB_DIST"] = str(web)
     # httpx reads the Windows system proxy; browsers always bypass loopback, so do the same here.
@@ -253,7 +276,7 @@ async def _local_token(svc, user: str, data: Path) -> str:
     return token
 
 
-async def start_embed_service(rag: dict[str, Any]):
+async def start_embed_service(rag: dict[str, Any], logs: Path | None = None):
     """[rag] embed_service = "start": launch kbe-embed next to the platform and wait until the models are loaded."""
     if rag.get("embed_service") != "start":
         return None
@@ -275,7 +298,8 @@ async def start_embed_service(rag: dict[str, Any]):
         str(rag.get("rerank_model", "")),
     ] + (["--sparse"] if rag.get("sparse") else [])
     print(f"启动向量服务：{' '.join(cmd[2:])}（首次加载模型需要一些时间）")
-    proc = await asyncio.create_subprocess_exec(*cmd)
+    out = open(logs / "kbe-embed.log", "ab") if logs else None  # noqa: SIM115 - the service outlives this function
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=out, stderr=asyncio.subprocess.STDOUT if out else None)
     url = f"http://127.0.0.1:{port}/health"
     async with httpx.AsyncClient(trust_env=False) as c:
         for _ in range(600):
@@ -303,7 +327,7 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     except ImportError as exc:
         raise SystemExit("kbe-bridge is not installed: pip install -e kbe-platform/bridge") from exc
     meta = apply_env(cfg, fake_catia)  # before anything reads (and caches) the settings
-    embed_proc = await start_embed_service(cfg.get("rag", {}))
+    embed_proc = await start_embed_service(cfg.get("rag", {}), log_dir(cfg))
     from .config import get_settings
 
     get_settings.cache_clear()
@@ -330,17 +354,18 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     bcfg = BridgeConfig(
         server_url=f"ws://127.0.0.1:{port}/ws/bridge",
         token=token,
-        workdir=_expand(b.get("workdir", "~/KBE/work")),
+        workdir=cfg_path(cfg, b.get("workdir", "work")),
         consent=b.get("consent", "ask"),
         start_catia=bool(b.get("start_catia", False)),
         fake_catia=fake_catia or bool(b.get("fake_catia", False)),
         dotnet_compiler=b.get("dotnet_compiler", "auto"),
-        dotnet_interop_dir=str(_expand(b["dotnet_interop_dir"])) if b.get("dotnet_interop_dir") else None,
+        dotnet_interop_dir=str(cfg_path(cfg, b["dotnet_interop_dir"])) if b.get("dotnet_interop_dir") else None,
+        packages_dir=meta["data"] / "mcp_packages",
         hostname=f"{os.environ.get('COMPUTERNAME') or 'local'}",
     )
     bridge_task = asyncio.create_task(Bridge(bcfg).run_forever())
     url = f"http://127.0.0.1:{port}"
-    print(f"KBE 本地版已启动：{url}  （用户 {meta['user']}，数据 {meta['data']}，工作目录 {bcfg.workdir}）")
+    print(f"KBE 本地版已启动：{url}  （用户 {meta['user']}，数据 {meta['data']}，工作目录 {bcfg.workdir}，日志 {log_dir(cfg)}）")
     print(
         f"大模型：{settings.llm_model} @ {settings.llm_base_url}  档案 {settings.llm_profile}"
         + (f"  （{mf.path}：{'、'.join(f'{r}={m.model}' for r, m in mf.models.items())}）" if mf else "")
@@ -425,7 +450,7 @@ async def copy_db(cfg: dict[str, Any]) -> None:
     from .db import copy_database, make_engine
 
     plat = cfg.get("platform", {})
-    data = _expand(plat.get("data_dir", "~/KBE/data"))
+    data = cfg_path(cfg, plat.get("data_dir", "data"))
     if not plat.get("database_url"):
         raise SystemExit("请先在 kbe-local.toml 的 [platform] 中填写 database_url（目标数据库）")
     if not (data / "kbe.db").exists():
@@ -441,6 +466,21 @@ async def copy_db(cfg: dict[str, Any]) -> None:
     for name, n in counts.items():
         print(f"{name:20s} {n}")
     print("复制完成。原 SQLite 文件保留未动；向量列已一并复制（维度须与 embed_dim 一致）。")
+
+
+def setup_logging(folder: Path) -> None:
+    """Console and logs/kbe-local.log (platform, bridge, catia-mcp's stderr relayed by the bridge)."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file = RotatingFileHandler(folder / "kbe-local.log", maxBytes=10_000_000, backupCount=5, encoding="utf-8")
+    console = logging.StreamHandler()
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    for h in (file, console):
+        h.setFormatter(fmt)
+        root.addHandler(h)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -464,9 +504,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.config.exists():
             raise SystemExit(f"{args.config} already exists")
         text = TEMPLATE
-        if args.web_dist:
-            web = Path(args.web_dist).resolve().as_posix()
-            text = text.replace('# web_dist = "D:/src/MCP/kbe-platform/web/dist"', f'web_dist = "{web}"')
+        if args.web_dist:  # kept as given: a relative path is relative to the config's folder
+            web = Path(args.web_dist).as_posix()
+            text = text.replace('# web_dist = "kbe-platform/web/dist"  ', f'web_dist = "{web}"')
         args.config.write_text(text, encoding="utf-8")
         print(f"已生成 {args.config}，请填写 [llm] 后运行：kbe-local check，然后 kbe-local run")
         return
@@ -476,9 +516,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "copy-db":
         asyncio.run(copy_db(cfg))
         return
-    import logging
-
-    logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    setup_logging(log_dir(cfg))
     port = args.port or int(cfg.get("platform", {}).get("port", 8080))
     try:
         asyncio.run(run(cfg, port, args.fake_catia, not args.no_browser))

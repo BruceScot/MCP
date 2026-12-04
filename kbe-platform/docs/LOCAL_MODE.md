@@ -35,17 +35,28 @@
 
 ### 2.2 步骤
 
-```powershell
-# 在仓库根目录（包含 catia-mcp 和 kbe-platform 的目录）
-powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local.ps1
-```
+**所有操作都在项目文件夹（包含 catia-mcp 和 kbe-platform 的目录）里完成**，安装后它的内容是：
 
-1. （公司平台提供多种模型时，改为复制仓库根目录的 `models.example.toml` 为 `models.toml` 并填写，它代替 `[llm]`，见 [MODELS.md](MODELS.md)。）编辑 `%USERPROFILE%\KBE\kbe-local.toml` 的 `[llm]` 部分：`base_url`（以 `/v1` 结尾）、`api_key`、`model`。也可启动后在网页「系统 → 设置」中填写：大模型连接、超时/最大输出 Token、修复轮数、宏编码、检索参数保存后立即生效，且优先于配置文件；「恢复配置文件默认值」可清除网页设置。
-2. 检查大模型：`%USERPROFILE%\KBE\venv\Scripts\kbe-local check --config %USERPROFILE%\KBE\kbe-local.toml`。三项结果分别是对话、JSON 输出、工具调用：
+| 位置 | 内容 |
+|---|---|
+| `install-local.bat`（调用 `install-local.ps1`） | 安装：在项目文件夹中建 `venv`、安装平台、构建前端、生成 `kbe-local.toml` |
+| `check-local.bat` | 检查大模型接口 |
+| `start-local.bat` | 启动平台 + Bridge + 浏览器；额外参数会传下去，例如 `start-local.bat --fake-catia` |
+| `kbe-local.toml` | 本地版配置（安装时生成，不提交到 Git）。其中的相对路径都相对于项目文件夹 |
+| `models.toml` | 多模型配置（可选，复制 `models.example.toml`） |
+| `venv\` | Python 环境 |
+| `data\` | 数据库、发布的工具、catia-mcp 包 |
+| `work\` | 生成的宏和程序、测试日志、测试模型 |
+| `logs\` | 日志：`kbe-local.log`（平台、Bridge、catia-mcp，单个 10 MB，保留 5 个）、`kbe-embed.log`（向量服务） |
+
+双击 `install-local.bat`（或在项目文件夹中运行 `powershell -ExecutionPolicy Bypass -File install-local.ps1`）。
+
+1. （公司平台提供多种模型时，改为复制项目文件夹中的 `models.example.toml` 为 `models.toml` 并填写，它代替 `[llm]`，见 [MODELS.md](MODELS.md)。）编辑项目文件夹中 `kbe-local.toml` 的 `[llm]` 部分：`base_url`（以 `/v1` 结尾）、`api_key`、`model`。也可启动后在网页「系统 → 设置」中填写：大模型连接、超时/最大输出 Token、修复轮数、宏编码、检索参数保存后立即生效，且优先于配置文件；「恢复配置文件默认值」可清除网页设置。
+2. 检查大模型：双击 `check-local.bat`。三项结果分别是对话、JSON 输出、工具调用：
    - 前两项必须通过；
    - 第三项是“警告”时，只影响设计助手，不影响主流程。
-3. 先用模拟器走一遍，确认平台本身正常：`kbe-local run --fake-catia --config ...`。
-4. 启动 CATIA，然后双击 `%USERPROFILE%\KBE\start-local.bat`，浏览器会自动打开 `http://127.0.0.1:8080`。
+3. 先用模拟器走一遍，确认平台本身正常：在项目文件夹中运行 `start-local.bat --fake-catia`。
+4. 启动 CATIA，然后双击 `start-local.bat`，浏览器会自动打开 `http://127.0.0.1:8080`。
 5. 在“执行节点”页面确认本机节点显示“在线”，catia-mcp 显示工具数量。
 6. 在“提交需求”页面点“填入示例”，选择交付形式后提交。之后按页面提示确认规格；测试运行前，本机会弹窗请你确认（`consent = "ask"`）；最后评审并发布。
 
@@ -63,14 +74,16 @@ powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local
 | 改了模型 / Key 不想重启 | 在网页「系统 → 设置」里修改并保存，立即生效；设置存于平台数据库，重启后依然优先于 `kbe-local.toml`。端口、数据目录、数据库、Bridge 等启动参数仍需改 toml 并重启 |
 | `kbe-local check` 对话失败 | 检查 `base_url`（是否以 `/v1` 结尾）、`api_key` 和 `model`，以及本机能否访问该地址（代理设置） |
 | JSON 输出失败 | 模型不能稳定输出 JSON：换用更强的模型；或者使用自定义档案增加重试次数，例如 `profile = "C:/KBE/profile.json"`，文件内容为 `{"name": "maas5", "structured_output": "prompt", "native_tools": false, "json_retries": 5}` |
-| 节点一直显示“启动中” / 任务停在“等待执行节点” | catia-mcp 连不上 CATIA：确认 CATIA 已启动并完成 COM 注册；查看 `start-local.bat` 窗口中 `[catia-mcp]` 开头的日志 |
+| 节点一直显示“启动中” / 任务停在“等待执行节点” | catia-mcp 连不上 CATIA：确认 CATIA 已启动并完成 COM 注册；查看 `logs\kbe-local.log`（或 `start-local.bat` 窗口）中 `[catia-mcp]` 开头的日志 |
 | 测试一直不结束 | CATIA 中弹出了对话框（宏中有 MsgBox，或 CATIA 自身的提示）：在 CATIA 中关闭对话框。C#/VB.NET 程序运行超过 600 秒会被自动终止；宏在 600 秒后被判定失败，但需要手动关闭对话框，CATIA 才能恢复 |
 | 宏中的中文变成乱码 | 宏文件编码与 CATIA 不匹配：在 `[platform]` 中设置 `macro_encoding`（`ansi` / `utf-8-sig` / `utf-16`），见 M0 清单 |
 | 端口 8080 被占用 | 修改 `[platform] port` |
 | 页面空白 / 提示找不到前端 | 前端没有构建：在 `kbe-platform\web` 下运行 `npm install`、`npm run build`，或在 `[platform]` 中用 `web_dist` 指定构建产物所在目录 |
 | C# 任务停在“检查/编译” | 本机没有找到编译器：运行 `kbe-bridge doctor` 查看 |
 
-数据位置：数据库和发布的工具在 `%USERPROFILE%\KBE\data`；生成的宏和程序、测试日志、测试模型在 `%USERPROFILE%\KBE\work`。删除这两个目录即可从头开始。
+数据位置：数据库和发布的工具在项目文件夹的 `data`；生成的宏和程序、测试日志、测试模型在 `work`；日志在 `logs`。删除 `data` 和 `work` 即可从头开始。
+
+以前安装在 `%USERPROFILE%\KBE` 的环境：运行一次 `install-local.bat`，再把旧的 `kbe-local.toml` 中改过的设置抄到项目文件夹的 `kbe-local.toml`；要保留数据，把 `%USERPROFILE%\KBE\data` 复制到项目文件夹的 `data`（或在 `kbe-local.toml` 中把 `data_dir` 指向旧目录）。
 
 ### 2.4 启用向量检索与重排（可选）
 
@@ -96,12 +109,12 @@ powershell -ExecutionPolicy Bypass -File kbe-platform\deploy\local\install-local
    CREATE EXTENSION vector;
    ```
 2. **驱动**：`install-local.ps1` 已经安装 `asyncpg` 和 `pgvector`。如果是以前装的环境，补装：
-   `%USERPROFILE%\KBE\venv\Scripts\pip install "<仓库>\kbe-platform\server[postgres]"`
+   在项目文件夹中运行 `venv\Scripts\pip install "kbe-platform\server[postgres]"`
 3. **配置**：在 `kbe-local.toml` 的 `[platform]` 中填写
    `database_url = "postgresql+asyncpg://kbe:你的密码@127.0.0.1:5432/kbe"`。
    密码中的 `@ : / # %` 等字符要做 URL 编码（例如 `@` 写成 `%40`）。
-4. **复制已有数据**（可选）：停止平台后运行 `kbe-local copy-db`。它会把 `data_dir\kbe.db` 中的全部数据复制到新库（包括知识库、向量、已审核和待审核的知识、任务历史、发布记录、网页设置），保持原来的编号；目标库必须是空的。原 SQLite 文件不会改动，删掉 `database_url` 就能切回去。不复制的话，首次启动会自动建表并写入内置知识，之前导入的资料需要重新导入。
-5. 运行 `kbe-local run`。网页“系统”页的数据库一项显示 `postgresql` 即为成功。
+4. **复制已有数据**（可选）：停止平台后在项目文件夹中运行 `venv\Scripts\kbe-local copy-db`。它会把 `data_dir\kbe.db` 中的全部数据复制到新库（包括知识库、向量、已审核和待审核的知识、任务历史、发布记录、网页设置），保持原来的编号；目标库必须是空的。原 SQLite 文件不会改动，删掉 `database_url` 就能切回去。不复制的话，首次启动会自动建表并写入内置知识，之前导入的资料需要重新导入。
+5. 双击 `start-local.bat`。网页“系统”页的数据库一项显示 `postgresql` 即为成功。
 
 说明：
 - 向量列是 `vector(embed_dim)`，在首次建表时确定。以后更换维度不同的向量模型，需要清空这一列后重建（`kbe-admin reembed`），并修改列类型。

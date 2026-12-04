@@ -2,10 +2,11 @@
 
 本文说明怎样用当前项目给 RAG 补充资料，以及每一步要注意什么。检索原理见 [RAG.md](RAG.md)。从零开始建 CATIA 知识库（含官方资料下载地址）见 [CATIA_KB_BUILD.md](CATIA_KB_BUILD.md)。
 
-下面的命令都以本地版为例：
+下面的命令都以本地版为例，在项目文件夹的命令行中运行：
 
-```powershell
-set CFG=--local-config %USERPROFILE%\KBE\kbe-local.toml
+```bat
+venv\Scripts\activate
+set CFG=--local-config kbe-local.toml
 ```
 
 服务器版去掉 `%CFG%`，改用环境变量 `KBE_DATABASE_URL` 等。所有导入操作也可以在网页“知识库”页面完成（上传、导入 CHM、后台任务）。**命令行适合整批导入文件夹，网页适合零星补充。**

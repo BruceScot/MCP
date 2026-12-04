@@ -25,7 +25,7 @@ def test_view_masks_api_key(tmp_path):
         v = c.get("/api/system/settings").json()
         assert v["llm"]["api_key_set"] is False
         assert "llm_api_key" not in v["llm"]
-        assert v["llm"]["effective_max_output_tokens"] > 0
+        assert v["llm"]["effective_max_output_tokens"] is None  # nothing configured: no limit sent
         assert "maas" in v["profiles"]
 
 

@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 class ModelProfile(BaseModel):
     name: str
     context_tokens: int = Field(32000, description="Model context window.")
-    max_output_tokens: int = 4096
+    max_output_tokens: int | None = None  # None: no max_tokens in the request (the model service decides)
     temperature: float = 0.1
     # json_schema: OpenAI-style response_format; guided_json: vLLM extra body; json_object; prompt: schema in text only
     structured_output: Literal["json_schema", "guided_json", "json_object", "prompt"] = "json_schema"
@@ -33,7 +33,6 @@ BUILTIN: dict[str, ModelProfile] = {
     "small": ModelProfile(
         name="small",
         context_tokens=16000,
-        max_output_tokens=2048,
         structured_output="guided_json",
         native_tools=False,
         json_retries=3,
@@ -48,7 +47,6 @@ BUILTIN: dict[str, ModelProfile] = {
     "large": ModelProfile(
         name="large",
         context_tokens=128000,
-        max_output_tokens=8192,
         json_retries=1,
         rag_api_k=30,
         rag_doc_k=12,

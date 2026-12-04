@@ -18,14 +18,13 @@
 | `bridge/` | KBE Bridge：设计师电脑上的桥接程序（连接平台与 catia-mcp，并负责 C#/VB.NET 编译），内置 CATIA 模拟器 |
 | `web/` | 前端（Vue 3 + TypeScript + Element Plus + Monaco） |
 | `eval/` | 回归评测 |
-| `deploy/local/` | 本地版安装与启动脚本 |
 | `deploy/windows/` | Windows Server 和设计师电脑的部署脚本 |
 
 ## 本地版：只需要一个大模型 API
 
 平台对大模型的唯一要求是 **OpenAI 兼容的 `/chat/completions` 接口**，不需要 function calling、guided decoding、Embedding 或 Rerank。
 
-Windows 上的安装方法见 [docs/LOCAL_MODE.md](docs/LOCAL_MODE.md)。通用的安装步骤如下：
+Windows 上在项目文件夹（仓库根目录）中双击 `install-local.bat`，然后用 `check-local.bat`、`start-local.bat`；`venv`、配置、数据、日志（`logs\`）都在项目文件夹里，见 [docs/LOCAL_MODE.md](docs/LOCAL_MODE.md)。开发环境的通用步骤如下（在仓库根目录运行 `kbe-local`，相对路径都相对于 `kbe-local.toml` 所在的文件夹）：
 
 ```bash
 python -m venv .venv && . .venv/bin/activate        # Windows：.venv\Scripts\activate

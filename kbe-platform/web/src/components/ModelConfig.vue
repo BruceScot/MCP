@@ -144,7 +144,7 @@ const roleLabel = (r: string) => view.value?.roles[r]?.label ?? r;
         <el-select v-model="cfg.models[r].profile" filterable allow-create class="w-name" title="模型档案">
           <el-option v-for="p in view.profiles" :key="p" :label="`档案 ${p}`" :value="p" />
         </el-select>
-        <el-input-number v-model="cfg.models[r].max_output_tokens" :min="256" :max="131072" :step="1024" placeholder="最大输出 Token" controls-position="right" class="w-tok" />
+        <el-input-number v-model="cfg.models[r].max_output_tokens" :min="256" :step="1024" placeholder="不限" controls-position="right" class="w-tok" />
       </div>
     </div>
     <div class="muted hint">档案 maas：只用 /chat/completions，不依赖 function calling / guided decoding（推荐）。最大输出 Token 留空使用档案默认；推理型模型的思考也计入，太小会被截断成空回复。</div>

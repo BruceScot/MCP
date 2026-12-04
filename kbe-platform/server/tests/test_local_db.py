@@ -54,3 +54,33 @@ async def test_copy_database(tmp_path):
         assert any("8.5" in h["text"] for h in c.get("/api/kb/search", params={"q": "安装孔直径"}).json())
         new = c.post("/api/requirements", json={"title": "槽", "description": "开槽", "language": "vba"}).json()
         assert new["requirement"]["id"] == 2
+
+
+def test_project_folder_layout(tmp_path, clean_env):
+    """kbe-local.toml in the project folder: data, work, logs and models.toml are found next to it by default."""
+    from kbe_platform.local import TEMPLATE, cfg_path, load_config, log_dir, setup_logging
+
+    (tmp_path / "kbe-local.toml").write_text(TEMPLATE, encoding="utf-8")
+    (tmp_path / "models.toml").write_text("", encoding="utf-8")
+    cfg = load_config(tmp_path / "kbe-local.toml")
+    meta = apply_env(cfg, fake_catia=True)
+    assert meta["data"] == tmp_path / "data" and (tmp_path / "data").is_dir()
+    assert os.environ["KBE_MODELS_FILE"] == str(tmp_path / "models.toml")
+    assert cfg_path(cfg, cfg["bridge"]["workdir"]) == tmp_path / "work"
+    assert cfg_path(cfg, "~/x").is_absolute() and cfg_path(cfg, str(tmp_path / "abs")) == tmp_path / "abs"
+    logs = log_dir(cfg)
+    assert logs == tmp_path / "logs"
+    import logging
+
+    before = list(logging.getLogger().handlers)
+    try:
+        setup_logging(logs)
+        logging.getLogger("kbe.test").info("hello log file")
+        for h in logging.getLogger().handlers:
+            h.flush()
+        assert "hello log file" in (logs / "kbe-local.log").read_text(encoding="utf-8")
+    finally:
+        for h in logging.getLogger().handlers:
+            if h not in before:
+                logging.getLogger().removeHandler(h)
+                h.close()
