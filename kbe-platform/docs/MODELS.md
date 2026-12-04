@@ -27,9 +27,9 @@
 
 **推荐：在网页「系统 → 大模型」中配置**（仅管理员）。页面上每个角色、每个用途都有说明：
 
-- 接口：公司平台的地址和 API Key（Key 只写不显示，留空表示不变）；
-- 模型：四个角色各自用哪个接口、哪个模型、档案和最大输出 Token，可选角色用开关启用；
-- 知识库模型：向量 / 重排（修改后需要重启平台）；
+- 接口：地址、API Key 和**模型名称**，每个模型一行（Key 只写不显示，留空表示不变；同一地址下新加的模型，Key 留空即沿用该地址已保存的 Key）；
+- 模型：四个角色各自选用哪个接口（模型名称来自接口，只显示），以及档案和最大输出 Token，可选角色用开关启用；
+- 知识库模型：向量 / 重排各自选用哪个接口（模型名称同样来自接口；修改后需要重启平台）；
 - 分工：每个用途（需求理解、代码生成、测试设计、检索词扩展、截图理解……）交给哪个角色；
 - 修复升级：第几轮之后的修复改用高端模型。
 
@@ -40,8 +40,8 @@
 也可以手工编辑文件：
 
 1. 复制仓库根目录的 `models.example.toml` 为 `models.toml`（同一目录；已在 `.gitignore` 中，不会提交）。
-2. 在 `[providers.xxx]` 中填接口地址（以 `/v1` 结尾）和 API Key；不同平台或不同 Key 写成多个 provider。
-3. 在 `[models.reasoning]`（必填）、`[models.general]`、`[models.vision]`、`[models.premium]`、`[embedding]`、`[rerank]` 中填模型名；不用的角色删掉或注释掉即可。
+2. 在 `[providers.xxx]` 中填接口地址（以 `/v1` 结尾）、API Key 和 `model`（这个接口的模型名称）；不同模型写成多个 provider。
+3. 在 `[models.reasoning]`（必填）、`[models.general]`、`[models.vision]`、`[models.premium]`、`[embedding]`、`[rerank]` 中填 `provider`；没写 `model` 时用接口的模型名称（旧文件里各角色自己写的 `model` 仍然有效）。不用的角色删掉或注释掉即可。网页打开旧文件时，一个接口被几个模型共用的，会显示成每个模型一行（地址和 Key 相同），保存后写回文件。
 4. 启动平台（`kbe-local run` 或 `kbe-server`）。已在运行时：在「系统 → 设置」点 **重新加载模型配置**，对话类模型（四个角色）不用重启即生效；再点 **测试大模型连接**，每个角色各测一次。`[embedding]` / `[rerank]` 的修改需要重启平台。
 
 查找顺序：环境变量 `KBE_MODELS_FILE` → 工作目录下的 `models.toml` → 仓库根目录下的 `models.toml`。服务器部署可在 `.env` 中设置 `KBE_MODELS_FILE=D:/KBE/server/models.toml`。

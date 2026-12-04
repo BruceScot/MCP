@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -100,9 +101,13 @@ async def put_models(body: dict, svc: Services = Depends(get_svc), _admin: User 
     path = models_file.save_path(svc.settings)
     before, keys = _current(svc, path)
     cfg = {k: body.get(k) for k in ("providers", "models", "embedding", "rerank", "routes", "escalation") if body.get(k)}
+    by_url = {}  # a new interface on an address that already has a key (another model of the same platform)
+    for name, p in before.providers.items() if before else []:
+        by_url.setdefault(p.base_url.strip().rstrip("/"), keys.get(name, "EMPTY"))
     for name, p in (cfg.get("providers") or {}).items():
         if isinstance(p, dict) and not (p.get("api_key") or "").strip():
-            p["api_key"] = keys.get(name, "EMPTY")  # left empty: keep the key that is already set
+            # left empty: keep the key that is already set
+            p["api_key"] = keys.get(name) or by_url.get((p.get("base_url") or "").strip().rstrip("/"), "EMPTY")
     cfg["routes"] = {k: v for k, v in (cfg.get("routes") or {}).items() if v != models_file.PURPOSES.get(k, ("", "reasoning"))[1]}
     try:
         mf = models_file.ModelsFile.model_validate(cfg)
@@ -136,9 +141,9 @@ def _models_view(svc: Services) -> dict:
         except ValueError as exc:
             error = str(exc)
     if mf is not None:
-        cfg = mf.model_dump(exclude={"path"})
-        for name, p in cfg["providers"].items():
-            p["api_key_set"] = mf.providers[name].api_key not in ("", "EMPTY")
+        cfg = _one_model_per_interface(mf.model_dump(exclude={"path"}))
+        for p in cfg["providers"].values():
+            p["api_key_set"] = p["api_key"] not in ("", "EMPTY")
             p["api_key"] = ""
     else:  # no file yet: start from the single model configured so far (env / kbe-local.toml / System page)
         cfg = {
@@ -162,6 +167,7 @@ def _models_view(svc: Services) -> dict:
         if st.rerank_provider == "openai":
             cfg["providers"]["rerank"] = _provider(st.rerank_base_url, st.rerank_api_key)
             cfg["rerank"] = {"provider": "rerank", "model": st.rerank_model}
+        cfg = _one_model_per_interface(cfg)
     # every purpose with the role configured for it (its default when the file says nothing)
     cfg["routes"] = {p: (mf.routes.get(p) if mf else None) or d for p, (_, d) in models_file.PURPOSES.items()}
     return {
@@ -175,6 +181,28 @@ def _models_view(svc: Services) -> dict:
         "purposes": {p: {"label": label, "default": d} for p, (label, d) in models_file.PURPOSES.items()},
         "profiles": sorted(BUILTIN),
     }
+
+
+def _one_model_per_interface(cfg: dict) -> dict:
+    """The page sets the model name on the interface. A file where an interface has no model name takes it from what
+    uses it; one interface used with several models becomes one interface per model (same address and key)."""
+    providers = cfg["providers"]
+    users = [cfg["models"][r] for r in cfg["models"]] + [x for x in (cfg.get("embedding"), cfg.get("rerank")) if x]
+    for u in users:
+        p = providers[u["provider"]]
+        if not p.get("model"):
+            p["model"] = u["model"]
+        elif p["model"] != u["model"]:
+            same = [n for n, q in providers.items() if q["base_url"] == p["base_url"] and q.get("model") == u["model"]]
+            name = same[0] if same else None
+            if name is None:
+                base = re.sub(r"[^A-Za-z0-9_-]+", "_", u["model"])[:40] or "model"
+                name, i = f"{u['provider']}_{base}", 2
+                while name in providers:
+                    name, i = f"{u['provider']}_{base}_{i}", i + 1
+                providers[name] = p | {"model": u["model"]}
+            u["provider"] = name
+    return cfg
 
 
 def _set(key: str) -> bool:

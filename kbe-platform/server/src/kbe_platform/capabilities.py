@@ -17,7 +17,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from . import prompts
-from .models import CapabilityRequest, Notification, User, utcnow
+from .models import CapabilityRequest, Notification, Task, User, utcnow
 from .nodes.catalog import ToolCatalog, describe
 
 log = logging.getLogger("kbe.capabilities")
@@ -119,15 +119,31 @@ def _requesters(req: CapabilityRequest) -> list[tuple[int, int | None]]:
     return out
 
 
-def _notify_requesters(s: AsyncSession, req: CapabilityRequest, kind: str, title: str, body: str) -> None:
+async def _resume_tasks(s: AsyncSession, req: CapabilityRequest) -> set[int]:
+    """Tasks waiting in their mcp stage for this request run that stage again: it goes on or stops."""
+    resumed = set()
+    for _, task_id in _requesters(req):
+        task = await s.get(Task, task_id) if task_id else None
+        if task is not None and task.stage == "mcp" and task.status == "waiting_human":
+            if req.id in ((task.context or {}).get("mcp_dev") or {}).get("requests", []):
+                task.status, task.message, task.updated_at = "queued", f"能力需求 #{req.id} 已处理，继续", utcnow()
+                resumed.add(task_id)
+    return resumed
+
+
+async def _notify_requesters(s: AsyncSession, req: CapabilityRequest, kind: str, title: str, body: str) -> None:
+    resumed = await _resume_tasks(s, req)
     for user_id, task_id in _requesters(req):
-        how = "请打开任务点“重试”继续。" if task_id else "可以回到设计助手重新提问。"
+        if task_id in resumed:
+            how = "任务已自动继续。"
+        else:
+            how = "请打开任务点“重试”继续。" if task_id else "可以回到设计助手重新提问。"
         s.add(
             Notification(
                 user_id=user_id,
                 kind=kind,
                 title=title,
-                body=body + ("\n\n" + how if kind == "capability_published" else ""),
+                body=body + ("\n\n" + how if kind == "capability_published" or task_id in resumed else ""),
                 link=f"/tasks/{task_id}" if task_id else "/assistant",
             )
         )
@@ -140,7 +156,7 @@ async def publish(s: AsyncSession, req: CapabilityRequest, by: int | None, tool_
     req.resolved_by, req.resolved_at = by, utcnow()
     tools = "、".join(req.tool_names) or "（未注明）"
     body = f"管理员已发布 catia-mcp 新功能：{tools}。" + (f"\n说明：{req.admin_note}" if req.admin_note else "")
-    _notify_requesters(s, req, "capability_published", f"能力需求 #{req.id} 已发布：{req.title}", body)
+    await _notify_requesters(s, req, "capability_published", f"能力需求 #{req.id} 已发布：{req.title}", body)
     await s.flush()
 
 
@@ -149,7 +165,7 @@ async def reject(s: AsyncSession, req: CapabilityRequest, by: int, note: str) ->
     req.admin_note = note
     req.resolved_by, req.resolved_at = by, utcnow()
     body = f"管理员不提供这项功能。{('理由：' + note) if note else ''}请人工处理相关任务。"
-    _notify_requesters(s, req, "capability_rejected", f"能力需求 #{req.id} 未被采纳：{req.title}", body)
+    await _notify_requesters(s, req, "capability_rejected", f"能力需求 #{req.id} 未被采纳：{req.title}", body)
     await s.flush()
 
 

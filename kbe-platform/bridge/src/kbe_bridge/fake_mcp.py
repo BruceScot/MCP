@@ -37,6 +37,8 @@ TOOLS = {
     "catia_run_program": "Run a compiled KBE program (.exe).",
     "catia_save_as": "Save the active document.",
     "catia_close_document": "Close the active document.",
+    "catia_save": "Save the active document to its file.",
+    "catia_open_document": "Open a saved document.",
     "catia_list_components": "Components of the active product with positions.",
     "catia_check_interference": "Assembly clash analysis between components.",
     "catia_measure_components": "Minimum distance between two components.",
@@ -63,6 +65,8 @@ META = {
     "catia_run_program": ("script", "macro"),
     "catia_save_as": ("documents", "write"),
     "catia_close_document": ("documents", "write"),
+    "catia_save": ("documents", "write"),
+    "catia_open_document": ("documents", "write"),
     "catia_list_components": ("assembly", "read"),
     "catia_check_interference": ("assembly", "read"),
     "catia_measure_components": ("measure", "read"),
@@ -261,6 +265,9 @@ class Sim:
             part = self._part()
             if "AddPoint" in user:
                 count = int(float(inputs.get("Count", "5")))
+                m = re.search(r'n\s*<\s*1\)?\s*(?:Then\s+)?(?:KBE_|Kbe\.)Fail\s*\(?\s*"([^"]*)"', user)
+                if m and count < 1:
+                    raise RuntimeError(m.group(1))
                 m = re.search(r'GetOrCreateGeoSet\(\s*\w+\s*,\s*"([^"]+)"', user)
                 set_name = m.group(1) if m else "KBE_Points"
                 m = re.search(r'"(\w+)"\s*[&+]\s*i\b', user)
@@ -362,8 +369,24 @@ class Sim:
         p = self._path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({"simulated_part": d}, ensure_ascii=False), encoding="utf-8")
-        d["saved"] = True
+        d["saved"], d["path"] = True, str(p)
         return {"ok": True, "path": str(p), "document": d["name"]}
+
+    def catia_save(self, document: str | None = None) -> dict:
+        d = self._part()
+        if not d.get("path"):
+            raise RuntimeError(f"{d['name']} has never been saved. Use catia_save_as with a path.")
+        return self.catia_save_as(d["path"])
+
+    def catia_open_document(self, path: str) -> dict:
+        p = self._path(path)
+        if not p.is_file():
+            raise RuntimeError(f"{p} does not exist")
+        d = json.loads(p.read_text(encoding="utf-8"))["simulated_part"]
+        d["saved"], d["path"] = True, str(p)
+        self.docs.append(d)
+        self.active = d
+        return {"ok": True, "document": d["name"], "kind": "part"}
 
     def catia_close_document(self, document: str | None = None, discard_changes: bool = False) -> dict:
         d = self._part()

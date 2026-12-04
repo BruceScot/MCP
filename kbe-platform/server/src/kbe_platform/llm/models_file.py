@@ -73,12 +73,13 @@ REPO_ROOT = PACKAGE_DIR.parents[3]  # <repo>/kbe-platform/server/src/kbe_platfor
 class Provider(BaseModel):
     base_url: str = Field(min_length=1)
     api_key: str = "EMPTY"
+    model: str = ""  # the model this interface serves; roles / embedding / rerank without their own model use it
     timeout_s: float = Field(180.0, gt=0)
 
 
 class RoleModel(BaseModel):
     provider: str
-    model: str = Field(min_length=1)
+    model: str = ""
     profile: str = "maas"
     max_output_tokens: int | None = Field(None, ge=256)
     timeout_s: float | None = Field(None, gt=0)
@@ -86,13 +87,13 @@ class RoleModel(BaseModel):
 
 class Embedding(BaseModel):
     provider: str
-    model: str = Field(min_length=1)
+    model: str = ""
     dim: int = Field(1024, gt=0)
 
 
 class Rerank(BaseModel):
     provider: str
-    model: str = Field(min_length=1)
+    model: str = ""
 
 
 class Escalation(BaseModel):
@@ -120,6 +121,12 @@ class ModelsFile(BaseModel):
         for section, name in used:
             if name not in self.providers:
                 raise ValueError(f"[{section}] 的 provider = {name!r} 没有在 [providers.{name}] 中定义")
+        users = [(f"models.{r}", m) for r, m in self.models.items()]
+        users += [(s, x) for s, x in (("embedding", self.embedding), ("rerank", self.rerank)) if x]
+        for section, x in users:
+            x.model = x.model.strip() or self.providers[x.provider].model.strip()
+            if not x.model:
+                raise ValueError(f"[{section}] 没有模型名称：请在接口 {x.provider} 中填写模型名称")
         return self
 
     def role_of(self, purpose: str) -> str:
@@ -242,10 +249,10 @@ def dump(mf: ModelsFile) -> str:
         "# KBE 大模型配置。由「系统 → 设置 → 大模型」保存，也可以手工编辑（改完在网页点“重新读取”）。",
         "# 说明见 kbe-platform/docs/MODELS.md。API Key 是明文：注意文件权限，不要提交到 Git。",
         "",
-        "# ---- 接口：OpenAI 兼容地址（以 /v1 结尾）和 API Key",
+        "# ---- 接口：OpenAI 兼容地址（以 /v1 结尾）、API Key 和这个接口的模型名称",
     ]
     for name, p in mf.providers.items():
-        out += [_table(f"providers.{name}", p.model_dump()), ""]
+        out += [_table(f"providers.{name}", p.model_dump(exclude_defaults=False) | {"model": p.model or None}), ""]
     out.append("# ---- 模型（按角色）。profile = maas：只用 /chat/completions，不依赖 function calling / guided decoding")
     for role in ROLES:
         if role in mf.models:

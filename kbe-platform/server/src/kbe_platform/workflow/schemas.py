@@ -46,6 +46,7 @@ class Plan(BaseModel):
 
 AssertionType = Literal[
     "macro_ok",
+    "macro_error",
     "update_ok",
     "object_exists",
     "object_absent",
@@ -69,7 +70,7 @@ class Assertion(BaseModel):
     max: float | None = None
     expected: str | None = Field(None, description="期望值（字符串，数值可带单位）")
     tolerance: float | None = Field(None, description="数值比较容差")
-    text: str | None = Field(None, description="log_contains：日志应包含的文字")
+    text: str | None = Field(None, description="log_contains：日志应包含的文字；macro_error：报错中应包含的文字（可选）")
     body: str | None = Field(None, description="volume_between：实体名，默认工作实体")
     tool: str | None = Field(None, description="tool_value：只读 catia-mcp 工具名")
     args: dict[str, Any] | None = Field(None, description="tool_value：工具参数")
@@ -80,6 +81,16 @@ class Assertion(BaseModel):
 class SetupStep(BaseModel):
     tool: str = Field(description="catia-mcp 工具名，如 catia_new_part、catia_create_sketch、catia_pad")
     args: dict[str, Any] = Field(default_factory=dict)
+
+
+class Scenario(BaseModel):
+    """主运行之后，在同一个测试模型上再运行一次工具（重复运行、其他输入、错误输入）。"""
+
+    name: str = Field(description="场景说明，如“重复运行”“数量为 0 时应报错”")
+    inputs: dict[str, str] = Field(default_factory=dict, description="这次运行的输入（未给出的沿用主运行的输入）")
+    assertions: list[Assertion] = Field(
+        min_length=1, description="这次运行之后检查的断言；期望成功写 macro_ok，期望报错写 macro_error"
+    )
 
 
 class CapabilityNeed(BaseModel):
@@ -97,7 +108,11 @@ class TestSpec(BaseModel):
         default_factory=list, description="用 catia-mcp 工具准备测试模型（第一步通常是 catia_new_part）"
     )
     inputs: dict[str, str] = Field(default_factory=dict, description="传给工具的输入参数 名称->值")
+    reopen: bool = Field(False, description="主运行后保存测试模型、关闭并重新打开，再检查断言（验证保存后的结果）")
     assertions: list[Assertion] = Field(min_length=1)
+    scenarios: list[Scenario] = Field(
+        default_factory=list, description="主运行之后依次进行的其他运行（同一个测试模型）；不需要时为空"
+    )
     missing_capabilities: list[CapabilityNeed] = Field(
         default_factory=list, description="现有断言和 catia-mcp 工具无法验证的验收标准所需要的新功能；没有则为空"
     )

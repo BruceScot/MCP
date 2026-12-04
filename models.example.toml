@@ -8,6 +8,8 @@
 base_url = "https://maas.example.com/v1"   # OpenAI 兼容接口，以 /v1 结尾（平台会调用 /chat/completions、/embeddings、/rerank）
 api_key  = "在这里填 API Key"
 timeout_s = 180
+# model = "模型名"                          # 可选：这个接口的模型名称（网页上按“一个接口一个模型”保存）；
+                                           # 角色没写 model 时用它，角色自己写的 model 优先
 
 # [providers.other]                        # 另一个平台 / 另一组 Key
 # base_url = "https://..."

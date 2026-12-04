@@ -132,6 +132,11 @@ async def test_full_pipeline_with_bridge(server):
             assert "RESULT PointCount=3" in run["log"]
             assert (tmp / "work" / run["run_dir"] / "kbe_test.CATScript").exists()
             assert (tmp / "work" / run["run_dir"] / "test_model.CATPart").exists()
+            # the error-input scenario ran on the reopened model and the tool refused as expected
+            scen = [r for r in run["assertions"] if r.get("scenario") == "数量为 0 时报错"]
+            assert [r["assertion"]["type"] for r in scen] == ["macro_error", "object_count"], run["assertions"]
+            assert "Count" in scen[0]["detail"] and all(r["ok"] for r in scen)
+            assert (tmp / "work" / run["run_dir"] / "run_s1.log").exists()
 
             nodes = (await c.get("/api/nodes")).json()
             assert nodes[0]["online"] and nodes[0]["live"]["mcp_ready"]

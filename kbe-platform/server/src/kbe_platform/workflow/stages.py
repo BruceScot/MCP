@@ -26,15 +26,15 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import capabilities, prompts
+from .. import capabilities, prompts, toolgen
 from ..codecheck import check_code
 from ..codecheck.checker import CheckResult
 from ..codecheck.languages import Language, get_language
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
-from ..models import CodeVersion, Requirement, Task, TestRun, ToolRelease
+from ..models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, TestRun, ToolRelease
 from ..nodes.catalog import load as load_catalog
 from ..nodes.hub import NodeConnection, NodeError
-from ..nodes.mcp_client import McpError
+from ..nodes.mcp_client import McpClient, McpError
 from ..services import Services
 from ..stacks import get_stack
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
@@ -221,9 +221,16 @@ async def stop_with(ctx: StageContext, stage: str, blocker: Blocker, status: str
 
 
 async def stop_for_capability(
-    ctx: StageContext, stage: str, needs: list[tuple[str, str]], reason: str, details: dict[str, Any] | None = None
+    ctx: StageContext,
+    stage: str,
+    needs: list[tuple[str, str]],
+    reason: str,
+    details: dict[str, Any] | None = None,
+    develop: bool = False,
 ) -> Transition:
-    """catia-mcp lacks something the task needs: file request(s) to the administrators and stop until published."""
+    """catia-mcp lacks something the task needs: file request(s) to the administrators. A new capability (develop)
+    is written in the task's own mcp stage when the platform has the catia-mcp source; otherwise stop until it is
+    published."""
     ids = []
     for title, description in needs:
         req = await capabilities.file_request(
@@ -237,6 +244,11 @@ async def stop_for_capability(
         )
         ids.append(req.id)
     refs = "、".join(f"#{i}" for i in ids)
+    rounds = ctx.get("mcp_rounds", 0)
+    if develop and ctx.stack.key == "catia" and toolgen.source_dir(ctx.svc.settings) and rounds < MCP_ROUNDS:
+        ctx.update(mcp_dev={"requests": ids, "resume": stage, "reason": reason}, mcp_rounds=rounds + 1)
+        await ctx.trace({"kind": "info", "name": "mcp_dev", "ok": True, "output": {"requests": ids, "reason": reason}})
+        return Transition("mcp", "queued", f"{reason}。进入 MCP 开发（能力需求 {refs}）")
     blocker = Blocker(
         "capability",
         reason,
@@ -586,7 +598,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
                 return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")
         needs = [(n.title, n.description) for n in ts.missing_capabilities]
         reason = f"部分验收标准无法用现有的 {ctx.stack.mcp} 功能自动验证：" + "；".join(t for t, _ in needs)
-        return await stop_for_capability(ctx, "testspec", needs, reason)
+        return await stop_for_capability(ctx, "testspec", needs, reason, develop=True)
     done = {c for a in ts.assertions for c in a.criteria}
     uncovered = [i for i in range(1, len(acceptance) + 1) if i not in done]
     if uncovered and not ctx.get("coverage_retried"):  # every acceptance criterion must reach a check
@@ -598,6 +610,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         )
         return Transition("testspec", "queued", f"测试没有覆盖验收标准 {uncovered}，重新设计测试")
     ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []
+    ts.reopen = ts.reopen and ctx.stack.key == "catia"
     if (
         ctx.stack.key == "catia"
         and ctx.spec.get("target_document", "part") in ("part", "any")
@@ -611,6 +624,65 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         spec["uncovered_criteria"] = [acceptance[i - 1] for i in uncovered]
     ctx.update(test_spec=spec)
     return Transition("execute", "queued")
+
+
+# =================================================================== mcp
+MCP_ROUNDS = 2  # a task that keeps asking for new tools after they were published stops for a person
+
+
+async def stage_mcp(ctx: StageContext) -> Transition:
+    """Develop the catia-mcp tools the task needs: the model drafts each one (checked like on the admin page), an
+    administrator reviews, builds and publishes it, and the task goes on by itself once it is published."""
+    dev = ctx.get("mcp_dev") or {}
+    reqs = [r for r in [await ctx.s.get(CapabilityRequest, i) for i in dev.get("requests", [])] if r is not None]
+    if not reqs:
+        return Transition(dev.get("resume", "testspec"), "queued", "没有待开发的 catia-mcp 功能，继续")
+    rejected = [r for r in reqs if r.status == "rejected"]
+    if rejected:
+        notes = "；".join(f"#{r.id} {r.title}" + (f"（{r.admin_note}）" if r.admin_note else "") for r in rejected)
+        return await stop_with(
+            ctx,
+            "mcp",
+            Blocker(
+                "capability",
+                f"管理员不提供测试需要的 catia-mcp 功能：{notes}",
+                "请修改需求的验收标准（去掉无法自动验证的部分），或在评审时人工验证，然后点“重试”",
+            ),
+        )
+    if all(r.status == "published" for r in reqs):
+        names = "、".join(n for r in reqs for n in r.tool_names) or "（未注明）"
+        ctx.update(mcp_dev=None, capability_rechecked=False)
+        await ctx.trace({"kind": "info", "name": "mcp_dev", "ok": True, "output": {"published": names}})
+        return Transition(dev.get("resume", "testspec"), "queued", f"catia-mcp 新功能已发布：{names}，继续")
+    src = toolgen.source_dir(ctx.svc.settings)
+    drafted = []
+    for r in reqs:
+        has = (
+            (
+                await ctx.s.execute(
+                    select(GeneratedTool).where(GeneratedTool.request_id == r.id, GeneratedTool.status != "retired")
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if has is None and r.status in ("open", "accepted") and src is not None:
+            has = await toolgen.draft(ctx.svc, ctx.s, src, r, ctx.task.owner_id, tracer=ctx.trace)
+            ctx.s.add(
+                Notification(
+                    user_id=None,
+                    kind="capability_request",
+                    title=f"任务 #{ctx.task.id} 的 catia-mcp 工具待审核：{r.title}",
+                    body=f"已自动生成模块 {has.module}（{'检查通过' if has.check.get('ok') else '检查未通过，需要修改'}）。"
+                    "请在“能力需求与通知 → AI 生成工具”中审核、构建并发布；发布后任务自动继续。",
+                    link=f"/capabilities?id={r.id}",
+                )
+            )
+        if has is not None:
+            drafted.append(f"{has.module}（{'检查通过' if (has.check or {}).get('ok') else '检查未通过'}）")
+    ctx.update(mcp_dev=dev | {"modules": drafted})
+    what = f"已生成 {'、'.join(drafted)}，" if drafted else ""
+    return Transition("mcp", "waiting_human", f"{what}等待管理员审核、构建并发布 catia-mcp 新功能；发布后任务自动继续")
 
 
 # =================================================================== execute
@@ -632,6 +704,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
     needed = [s.tool for s in ts.setup] + (["catia_batch"] if ts.setup else [])
     run_tool = ctx.stack.run_program_tool if ctx.lang.is_compiled else ctx.stack.run_macro_tool
     needed += [run_tool, ctx.stack.status_tool]
+    if ts.reopen:
+        needed += ["catia_save_as", "catia_close_document", "catia_open_document", "catia_save"]
     missing = sorted({n for n in needed if n not in available})
     if missing:
         names = "、".join(missing)
@@ -719,41 +793,35 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     if attempts >= 3:
                         return Transition("testspec", "needs_human", "测试模型准备连续失败，请检查测试规格")
                     return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
-            if ctx.lang.is_compiled:
-                run_args = {
-                    "path": target,
-                    "args": ["{log}", arg_text(ts.inputs)],
-                    "log_path": f"{run_dir}/run.log",
-                    "timeout_s": st.macro_timeout_s,
-                }
-                if ctx.lang.family == "java":
-                    run_args["main_class"] = ctx.lang.toolkit.MAIN_CLASS
-                macro = await _call(ctx, mcp, run_tool, run_args, timeout=st.macro_timeout_s + 30)
-            else:
-                macro = await _call(
-                    ctx,
-                    mcp,
-                    "catia_run_macro",
-                    {
-                        "path": target,
-                        "function": TEST_ENTRY,
-                        "args": ["{log}", arg_text(ts.inputs)],
-                        "log_path": f"{run_dir}/run.log",
-                    },
-                    timeout=st.macro_timeout_s,
-                )
+            macro = await _run_once(ctx, mcp, run_tool, target, ts.inputs, f"{run_dir}/run.log")
+            created = list(macro.get("created") or [])
             log = MacroLog.parse(macro.get("log"))
-            verifier = Verifier(mcp, macro, log)
-            results = [await verifier.check(a) for a in ts.assertions]
-            if tc and macro.get("created"):  # test data stays out of the test server once verified
+            model = ""
+            if ts.setup and ts.setup[0].tool in ("catia_new_part", "catia_new_product"):
+                model = f"{run_dir}/test_model.{'CATPart' if ts.setup[0].tool == 'catia_new_part' else 'CATProduct'}"
+            saved = False
+            if ts.reopen and model and macro.get("ok"):  # check what was saved, not what is in memory
+                await _call(ctx, mcp, "catia_save_as", {"path": model})
+                await _call(ctx, mcp, "catia_close_document", {})
+                await _call(ctx, mcp, "catia_open_document", {"path": model})
+                saved = True
+            results = [await Verifier(mcp, macro, log).check(a) for a in ts.assertions]
+            for i, sc in enumerate(ts.scenarios, 1):  # further runs on the same model
+                m = await _run_once(ctx, mcp, run_tool, target, ts.inputs | sc.inputs, f"{run_dir}/run_s{i}.log")
+                created += list(m.get("created") or [])
+                checks = sc.assertions
+                if not any(a.type in ("macro_ok", "macro_error") for a in checks):
+                    checks = [Assertion(type="macro_ok"), *checks]
+                v = Verifier(mcp, m, MacroLog.parse(m.get("log")))
+                results += [await v.check(a) | {"scenario": sc.name} for a in checks]
+            if tc and created:  # test data stays out of the test server once verified
                 try:
-                    await _call(ctx, mcp, "tc_delete_objects", {"uids": list(macro["created"])})
+                    await _call(ctx, mcp, "tc_delete_objects", {"uids": created})
                 except McpError as exc:
                     await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
-            if ts.setup and ts.setup[0].tool in ("catia_new_part", "catia_new_product"):
-                ext = "CATPart" if ts.setup[0].tool == "catia_new_part" else "CATProduct"
+            if model:
                 try:
-                    await _call(ctx, mcp, "catia_save_as", {"path": f"{run_dir}/test_model.{ext}"})
+                    await _call(ctx, mcp, "catia_save" if saved else "catia_save_as", {} if saved else {"path": model})
                     await _call(ctx, mcp, "catia_close_document", {})
                 except McpError as exc:
                     await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
@@ -862,7 +930,27 @@ def _failed_text(result: dict, acceptance: list[str]) -> str:
     """A failed assertion with the acceptance criteria it checks, so repair knows what the user wanted."""
     a = result["assertion"]
     crit = "；".join(f"验收标准 {n}：{acceptance[n - 1]}" for n in a.get("criteria") or [] if 0 < n <= len(acceptance))
-    return f"{a['type']}: {result['detail']}" + (f"（{crit}）" if crit else "")
+    where = f"[场景：{result['scenario']}] " if result.get("scenario") else ""
+    return f"{where}{a['type']}: {result['detail']}" + (f"（{crit}）" if crit else "")
+
+
+async def _run_once(
+    ctx: StageContext, mcp: McpClient, run_tool: str, target: str, inputs: dict[str, str], log_path: str
+) -> dict[str, Any]:
+    """One run of the tool under test with these inputs (macro, or compiled program)."""
+    st = ctx.svc.settings
+    if ctx.lang.is_compiled:
+        run_args = {"path": target, "args": ["{log}", arg_text(inputs)], "log_path": log_path, "timeout_s": st.macro_timeout_s}
+        if ctx.lang.family == "java":
+            run_args["main_class"] = ctx.lang.toolkit.MAIN_CLASS
+        return await _call(ctx, mcp, run_tool, run_args, timeout=st.macro_timeout_s + 30)
+    return await _call(
+        ctx,
+        mcp,
+        "catia_run_macro",
+        {"path": target, "function": TEST_ENTRY, "args": ["{log}", arg_text(inputs)], "log_path": log_path},
+        timeout=st.macro_timeout_s,
+    )
 
 
 async def _restart_mcp(ctx: StageContext, conn: NodeConnection) -> None:
@@ -1070,6 +1158,7 @@ STAGES = {
     "check": stage_check,
     "repair": stage_repair,
     "testspec": stage_testspec,
+    "mcp": stage_mcp,
     "execute": stage_execute,
     "publish": stage_publish,
 }

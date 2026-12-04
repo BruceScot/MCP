@@ -60,11 +60,15 @@
 
 ```
 spec ──► spec_review(人工) ──► plan ──► generate ──► check ──► testspec ──► execute ──► review(人工) ──► publish ──► done
-  ▲            │驳回                                    │  ▲                     │                │驳回
-  └────────────┘                                        ▼  │                     ▼                ▼
-                                                      repair ◄───────────────────┴────────────────┘
+  ▲            │驳回                                    │  ▲          │  ▲         │                │驳回
+  └────────────┘                                        ▼  │          ▼  │         ▼                ▼
+                                                      repair ◄───────────┼─────────┴────────────────┘
                                                 (超过 KBE_MAX_REPAIR_ROUNDS → needs_human)
+                                                                   mcp（MCP 开发：生成 catia-mcp 工具 → 管理员审核、构建、发布 → 自动回到 testspec）
 ```
+
+- **MCP 开发是需求流水线的一个阶段**（`workflow/stages.py: stage_mcp`）：测试设计发现某条验收标准需要 catia-mcp 还没有的功能时，任务不再停下，而是：提交能力需求 → 进入 `mcp` 阶段，用“AI 生成工具”（`toolgen.draft`）写出模块并做静态检查和导入检查 → 状态 `waiting_human`，通知管理员 → 管理员在“能力需求与通知 → AI 生成工具”中审核、采用、构建并发布 → 节点装上新包（或管理员手动标记已发布）后，任务自动回到 `testspec` 继续；管理员“不采纳”时任务停下并显示理由。这一阶段**保留管理员审核**：新工具会下发到所有设计师电脑。每个任务最多走 2 轮 MCP 开发，之后转人工。条件：CATIA 技术栈且平台能找到 catia-mcp 源码（`KBE_CATIA_MCP_SRC`）；否则（包括 Teamcenter）按原来的方式停下等待能力需求发布。执行阶段发现的“节点缺少工具”（版本旧、工具集被限制）不走 MCP 开发。
+- **测试场景**（`workflow/schemas.py: TestSpec`）：除主运行外，测试规格可以写 `scenarios`（在同一个测试模型上依次再运行工具，每个场景有自己的输入和断言，例如重复运行、多组输入、错误输入）和 `reopen`（主运行后保存、关闭、重新打开测试模型再检查）。断言类型 `macro_error` 表示期望工具报错。这些情况以前被当作“缺少 catia-mcp 功能”，现在由平台直接验证。
 
 - **规格确认时与 AI 讨论**（`workflow/spec_chat.py`）：任务停在 `spec_review` 时，设计师可以在任务页和大模型讨论规格。大模型能看到需求、编辑器中当前的规格，以及检索到的规范、案例和文档，也能自己调用 `kb_search` / `kb_api` 查询知识库。讨论记录保存在任务上下文的 `spec_chat` 中，并写入追踪。点“根据对话更新规格”后，大模型输出一份完整的修订版规格（`spec_revise`，结构化输出 + Pydantic 校验）。修订版只以差异对比的形式载入编辑器，**不会直接生效**：设计师核对后点“确认规格”才会采用。
 - **设计助手（CATIA 操作台）**（`api/assistant.py`、`web/src/pages/Assistant.vue`）：在页面上和大模型对话，由大模型通过 Bridge → catia-mcp 操作设计师电脑上的 CATIA，也可以查询知识库。工具按 catia-mcp 在 `tools/list` 中给出的分组和级别（`_meta` 中的 `catia-mcp/group`、`catia-mcp/tier`）展示，页面只读清单即节点当前提供的全部工具。每轮对话的 Prompt 只列核心工具和与最近对话最相关的 14 个，其余工具模型可以用 `catia_find_tools` 按中文查到后直接调用（见 [SEMANTICS.md](SEMANTICS.md) S8）。页面上的“生成 KBE 工具”把这段对话中的操作整理成需求草稿，带到“提交需求”页由设计师核对后提交。**只读工具**（查询、测量、干涉检查、截图）直接执行；**修改模型的工具**不会执行，`run_agent` 停下并把这次调用作为“待确认”返回，页面展示工具和参数，设计师点“执行”后平台才运行它，并把结果以“【用户已确认执行】”交还给模型，让它复查后继续。截图（MCP 图片内容）只显示在页面上，不送进 Prompt。
@@ -107,8 +111,10 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 3. 下发组装好的宏到 `workdir/kbe_runs/task{N}_v{M}_{时间戳}/kbe_test.CATScript`。宏由用户代码、KBE 运行时和函数库组成，文件编码由 `KBE_MACRO_ENCODING` 决定。
 4. 调用 `catia_batch` 新建测试零件，并准备测试前提。
 5. 调用 `catia_run_macro`，入口为 `KBE_TestMain(logPath, "k=v;k=v")`。宏把 STEP、RESULT、ERROR、END OK 等记录写入日志。
-6. 根据日志和 `catia_get_tree`、`catia_list_parameters`、`catia_update`、`catia_measure_body` 的返回结果逐条判断断言。
-7. 把测试零件另存到运行目录，然后关闭。**不会动用户已经打开的文档。**
+6. 测试规格要求 `reopen` 时，先把测试零件另存到运行目录、关闭、重新打开。
+7. 根据日志和 `catia_get_tree`、`catia_list_parameters`、`catia_update`、`catia_measure_body` 的返回结果逐条判断断言。
+8. 依次运行 `scenarios` 中的场景（日志 `run_s1.log`、`run_s2.log`……），每个场景之后检查它自己的断言；结果中带场景名。
+9. 把测试零件保存到运行目录，然后关闭。**不会动用户已经打开的文档。**
 
 ## 4.1 目标语言
 

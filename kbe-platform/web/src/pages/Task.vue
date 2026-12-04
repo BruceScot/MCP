@@ -118,7 +118,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
     <el-card>
       <div class="toolbar" style="margin-bottom: 16px; justify-content: flex-end">
         <div>
-          <template v-if="task.status === 'waiting_human'">
+          <template v-if="task.status === 'waiting_human' && ['spec_review', 'review'].includes(task.stage)">
             <el-button type="primary" @click="approve">{{ task.stage === "spec_review" ? "确认规格" : "评审通过并发布" }}</el-button>
             <el-button type="danger" plain @click="rejecting = true">驳回</el-button>
           </template>
@@ -128,13 +128,13 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         </div>
       </div>
       <div style="overflow-x: auto">
-        <el-steps :active="current" :process-status="stepStatus" finish-status="success" align-center style="min-width: 900px">
+        <el-steps :active="current" :process-status="stepStatus" finish-status="success" align-center style="min-width: 980px">
           <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
         </el-steps>
       </div>
       <el-alert v-if="task.message" :title="task.message" :type="['failed', 'needs_human'].includes(task.status) ? 'error' : 'info'" show-icon :closable="false" style="margin-top: 12px">
-        <template v-if="ctx.blocker?.requests?.length">
-          查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
+        <template v-if="(ctx.mcp_dev?.requests ?? ctx.blocker?.requests)?.length">
+          查看能力需求<template v-if="ctx.mcp_dev">（管理员在“能力需求与通知 → AI 生成工具”中审核、构建并发布）</template>：<router-link v-for="rid in ctx.mcp_dev?.requests ?? ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
         </template>
       </el-alert>
       <TaskChat v-if="canDiscuss" :task-id="id" :history="ctx.task_chat ?? []" :stage="task.stage" :guidance="ctx.user_guidance ?? []" @changed="load" />
@@ -234,7 +234,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 </template>
                 <div class="muted">目录：{{ r.run_dir }}</div>
                 <el-table :data="r.assertions" size="small" table-layout="fixed">
-                  <el-table-column label="断言"><template #default="{ row }"><code>{{ JSON.stringify(row.assertion) }}</code></template></el-table-column>
+                  <el-table-column label="断言"><template #default="{ row }"><el-tag v-if="row.scenario" size="small" type="info" style="margin-right: 6px">{{ row.scenario }}</el-tag><code>{{ JSON.stringify(row.assertion) }}</code></template></el-table-column>
                   <el-table-column label="结果" width="70"><template #default="{ row }"><el-tag :type="row.ok ? 'success' : 'danger'" size="small">{{ row.ok ? "通过" : "失败" }}</el-tag></template></el-table-column>
                   <el-table-column prop="detail" label="说明" />
                 </el-table>

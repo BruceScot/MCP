@@ -87,6 +87,17 @@ TESTSPEC = {
         {"type": "result_value", "name": "PointCount", "expected": "3", "criteria": [3]},
         {"type": "update_ok", "criteria": [4]},
     ],
+    "reopen": True,
+    "scenarios": [
+        {
+            "name": "数量为 0 时报错",
+            "inputs": {"Count": "0"},
+            "assertions": [
+                {"type": "macro_error", "text": "Count", "criteria": [1]},
+                {"type": "object_count", "name_prefix": "KBE_P", "type_contains": "Point", "min": 3, "max": 3, "criteria": [5]},
+            ],
+        }
+    ],
 }
 
 

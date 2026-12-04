@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import prompts, toolgen
+from .. import toolgen
 from ..models import CapabilityRequest, GeneratedTool, User
 from ..nodes.packages import PackageInvalid, read_manifest
 from ..services import Services
@@ -23,7 +22,6 @@ from .mcp_packages import add_package, rollout
 
 router = APIRouter(prefix="/api/toolgen", tags=["toolgen"])
 log = logging.getLogger("kbe.toolgen")
-ATTEMPTS = 2  # one more try with the check errors when the first module fails them
 LOG_LINES = 300
 NO_SOURCE = "找不到 catia-mcp 源码：请设置 KBE_CATIA_MCP_SRC（含 src/catia_mcp 和 scripts/build_package.py 的目录）"
 NO_COMPILER = "本机没有 Nuitka，不能编译：pip install nuitka 并安装 Visual Studio Build Tools，或下载代码手工构建"
@@ -37,7 +35,7 @@ def _src(svc: Services) -> Path:
 
 
 def _work(svc: Services) -> Path:
-    return Path(svc.settings.data_dir) / "toolgen"
+    return toolgen.work_dir(svc.settings)
 
 
 def _build_state(svc: Services) -> dict[str, Any]:
@@ -80,60 +78,6 @@ class GenerateIn(BaseModel):
     description: str = ""
 
 
-def _request_text(req: CapabilityRequest | None, body: GenerateIn) -> str:
-    if req is None:
-        return f"{body.title}\n{body.description}".strip()
-    parts = [f"标题：{req.title}", f"说明：{req.description}"]
-    d = {k: v for k, v in (req.details or {}).items() if v}
-    if d:
-        parts.append("提出时的情况：" + json.dumps(d, ensure_ascii=False)[:3000])
-    if body.description:
-        parts.append(f"管理员补充：{body.description}")
-    return "\n".join(parts)
-
-
-async def _write(svc: Services, src: Path, request: str, module_hint: str | None) -> tuple[str, str, dict[str, Any], str]:
-    """Ask the model for a module; retry once with the check errors. Returns code, summary, check, module."""
-    conv = toolgen.conventions(src)
-    feedback, code, summary, result, module = "", "", "", {}, module_hint or "gen_tool"
-    for attempt in range(ATTEMPTS):
-        existing = toolgen.existing_tools(src, skip=[module_hint] if module_hint else [])
-        user = prompts.render(
-            "toolgen",
-            request=request,
-            existing="\n".join(f"- {n}（{d}）" for n, d in sorted(existing.items())),
-            feedback=feedback,
-            **conv,
-        )
-        msg = await svc.llm.chat([{"role": "user", "content": user}], purpose="toolgen", tracer=svc.tracer(None, "toolgen"))
-        text = msg.get("content") or ""
-        code = toolgen.extract_code(text)
-        summary = toolgen.CODE_BLOCK.sub("", text).strip()[:2000]
-        if not code:
-            result = {"ok": False, "errors": ["模型没有输出 python 代码块"], "warnings": [], "tools": [], "imported": []}
-            feedback = "\n## 上一次的问题\n上一次的回答里没有 ```python 代码块，请输出完整模块。\n"
-            continue
-        module = module_hint or toolgen.module_name(toolgen.static_check(code, {})["tools"])
-        result = await toolgen.check(src, module, code, _work(svc) / "check")
-        if result["ok"]:
-            break
-        log.info("generated tool failed its check (attempt %d): %s", attempt + 1, result["errors"])
-        feedback = (
-            "\n## 上一次生成的模块没有通过检查，请修正后重新输出完整模块\n"
-            + "\n".join(f"- {e}" for e in result["errors"])
-            + f"\n\n上一次的代码：\n```python\n{code}\n```\n"
-        )
-    return code, summary, result, module
-
-
-async def _unique_module(s: AsyncSession, module: str, own_id: int | None) -> str:
-    taken = {m for (m,) in (await s.execute(select(GeneratedTool.module).where(GeneratedTool.id != (own_id or 0)))).all()}
-    name, n = module, 2
-    while name in taken:
-        name, n = f"{module}_{n}", n + 1
-    return name
-
-
 @router.post("/generate")
 async def generate(
     body: GenerateIn,
@@ -147,16 +91,14 @@ async def generate(
         raise HTTPException(404, "没有这个能力需求")
     if req is None and not body.title.strip():
         raise HTTPException(422, "请描述要生成的能力")
-    row = None
-    if req is not None:  # regenerating for the same request replaces the draft
-        row = (
-            await s.execute(select(GeneratedTool).where(GeneratedTool.request_id == req.id, GeneratedTool.status == "draft"))
-        ).scalar_one_or_none()
-    code, summary, result, module = await _write(svc, src, _request_text(req, body), row.module if row else None)
-    if row is None:
-        row = GeneratedTool(request_id=req.id if req else None, created_by=admin.id, module=await _unique_module(s, module, None))
+    if req is not None:
+        row = await toolgen.draft(svc, s, src, req, admin.id, body.description)
+    else:
+        text = f"{body.title}\n{body.description}".strip()
+        code, summary, result, module = await toolgen.write(svc, src, text, None, svc.tracer(None, "toolgen"))
+        row = GeneratedTool(request_id=None, created_by=admin.id, module=await toolgen.unique_module(s, module, None))
+        row.code, row.summary, row.check, row.tool_names = code, summary, result, result.get("tools", [])
         s.add(row)
-    row.code, row.summary, row.check, row.tool_names = code, summary, result, result.get("tools", [])
     await s.commit()
     return _out(row)
 

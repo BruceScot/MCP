@@ -94,6 +94,7 @@ async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
         "testspec_attempts",
         "capability_rechecked",
         "coverage_retried",
+        "mcp_rounds",
     )
     task.context = {k: v for k, v in (task.context or {}).items() if k not in stale}
     _requeue(task, task.stage, "重试")

@@ -31,8 +31,13 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from . import prompts
 from .config import Settings
 from .llm.models_file import REPO_ROOT
+from .models import CapabilityRequest, GeneratedTool
 
 log = logging.getLogger("kbe.toolgen")
 
@@ -290,3 +295,81 @@ async def run_build(root: Path, version: str, compiled: bool, dist: Path, log_li
     if not zips:
         raise RuntimeError("构建没有生成包")
     return zips[-1]
+
+
+# ------------------------------------------------------------------ drafting (admin page and the workflow's mcp stage)
+ATTEMPTS = 2  # one more try with the check errors when the first module fails them
+
+
+def work_dir(settings: Settings) -> Path:
+    return Path(settings.data_dir) / "toolgen"
+
+
+def request_text(req: CapabilityRequest, extra: str = "") -> str:
+    parts = [f"标题：{req.title}", f"说明：{req.description}"]
+    d = {k: v for k, v in (req.details or {}).items() if v}
+    if d:
+        parts.append("提出时的情况：" + json.dumps(d, ensure_ascii=False)[:3000])
+    if extra:
+        parts.append(f"补充：{extra}")
+    return "\n".join(parts)
+
+
+async def write(svc: Any, src: Path, request: str, module_hint: str | None, tracer: Any) -> tuple[str, str, dict[str, Any], str]:
+    """Ask the model for a module; retry once with the check errors. Returns code, summary, check, module."""
+    conv = conventions(src)
+    feedback, code, summary, result, module = "", "", "", {}, module_hint or "gen_tool"
+    for attempt in range(ATTEMPTS):
+        existing = existing_tools(src, skip=[module_hint] if module_hint else [])
+        user = prompts.render(
+            "toolgen",
+            request=request,
+            existing="\n".join(f"- {n}（{d}）" for n, d in sorted(existing.items())),
+            feedback=feedback,
+            **conv,
+        )
+        msg = await svc.llm.chat([{"role": "user", "content": user}], purpose="toolgen", tracer=tracer)
+        text = msg.get("content") or ""
+        code = extract_code(text)
+        summary = CODE_BLOCK.sub("", text).strip()[:2000]
+        if not code:
+            result = {"ok": False, "errors": ["模型没有输出 python 代码块"], "warnings": [], "tools": [], "imported": []}
+            feedback = "\n## 上一次的问题\n上一次的回答里没有 ```python 代码块，请输出完整模块。\n"
+            continue
+        module = module_hint or module_name(static_check(code, {})["tools"])
+        result = await check(src, module, code, work_dir(svc.settings) / "check")
+        if result["ok"]:
+            break
+        log.info("generated tool failed its check (attempt %d): %s", attempt + 1, result["errors"])
+        feedback = (
+            "\n## 上一次生成的模块没有通过检查，请修正后重新输出完整模块\n"
+            + "\n".join(f"- {e}" for e in result["errors"])
+            + f"\n\n上一次的代码：\n```python\n{code}\n```\n"
+        )
+    return code, summary, result, module
+
+
+async def unique_module(s: AsyncSession, module: str, own_id: int | None) -> str:
+    taken = {m for (m,) in (await s.execute(select(GeneratedTool.module).where(GeneratedTool.id != (own_id or 0)))).all()}
+    name, n = module, 2
+    while name in taken:
+        name, n = f"{module}_{n}", n + 1
+    return name
+
+
+async def draft(
+    svc: Any, s: AsyncSession, src: Path, req: CapabilityRequest, user_id: int, extra: str = "", tracer: Any = None
+) -> GeneratedTool:
+    """Write (or rewrite) the draft module for a capability request; the administrator reviews it."""
+    row = (
+        await s.execute(select(GeneratedTool).where(GeneratedTool.request_id == req.id, GeneratedTool.status == "draft"))
+    ).scalar_one_or_none()
+    code, summary, result, module = await write(
+        svc, src, request_text(req, extra), row.module if row else None, tracer or svc.tracer(None, "toolgen")
+    )
+    if row is None:
+        row = GeneratedTool(request_id=req.id, created_by=user_id, module=await unique_module(s, module, None))
+        s.add(row)
+    row.code, row.summary, row.check, row.tool_names = code, summary, result, result.get("tools", [])
+    await s.flush()
+    return row

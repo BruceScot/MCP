@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
-from kbe_platform import capabilities
+from kbe_platform import capabilities, toolgen
 from kbe_platform.config import Settings
 from kbe_platform.db import init_db
-from kbe_platform.models import CapabilityRequest, CodeVersion, Notification, Requirement, Task, User
+from kbe_platform.models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, User
 from kbe_platform.nodes import catalog
 from kbe_platform.services import Services
 from kbe_platform.workflow import actions
@@ -54,7 +54,8 @@ async def test_requests_join_notify_and_publish_when_a_node_offers_the_tools(svc
         assert "catia_measure_distance" in mine[0].body and mine[0].link == "/assistant"
 
 
-async def test_testspec_stops_and_files_a_request_when_criteria_cannot_be_verified(svc):
+async def _gap_task(svc) -> tuple[int, int]:
+    """A task in testspec whose acceptance criteria need a measurement catia-mcp cannot do (fake model)."""
     async with svc.sm() as s:
         alice, _ = await _users(s)
         r = Requirement(title="干涉检查工具", description="d", language="catscript", created_by=alice.id)
@@ -65,7 +66,7 @@ async def test_testspec_stops_and_files_a_request_when_criteria_cannot_be_verifi
         await s.flush()
         s.add(CodeVersion(task_id=t.id, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
         await s.commit()
-        tid = t.id
+        tid, uid = t.id, alice.id
     await catalog.remember(svc.sm, MEASURE_TOOLS)
     real = svc.llm.structured
 
@@ -73,10 +74,56 @@ async def test_testspec_stops_and_files_a_request_when_criteria_cannot_be_verifi
         if kw["purpose"] == "capability_check":
             return await real(messages, model, **kw)  # fake model: distances are not covered
         assert "tool_value" in messages[-1]["content"] and "missing_capabilities" in messages[-1]["content"]
-        need = CapabilityNeed(title="测量两个零件之间的最小距离", description="验收标准要求间隙 ≥ 2 mm")
+        assert "scenarios" in messages[-1]["content"] and "reopen" in messages[-1]["content"]
+        need = CapabilityNeed(title="统计几何集中的元素", description="需要读回几何集里点的数量")
         return TestSpec(assertions=[Assertion(type="macro_ok")], missing_capabilities=[need])
 
     svc.llm.structured = structured
+    return tid, uid
+
+
+async def test_a_missing_capability_is_developed_in_the_task_and_the_task_resumes_when_published(svc):
+    tid, uid = await _gap_task(svc)
+    engine = WorkflowEngine(svc)
+    tr = await engine.run_stage(tid)
+    assert tr.stage == "mcp" and tr.status == "queued" and "进入 MCP 开发" in tr.message
+
+    tr = await engine.run_stage(tid)  # the model drafts the tool; an administrator reviews it
+    assert tr.stage == "mcp" and tr.status == "waiting_human", tr.message
+    assert "gen_count_geoset_elements（检查通过）" in tr.message and "发布后任务自动继续" in tr.message
+    async with svc.sm() as s:
+        req = await s.get(CapabilityRequest, 1)
+        tool = (await s.execute(select(GeneratedTool))).scalar_one()
+        assert tool.request_id == req.id and tool.check["ok"] and tool.created_by == uid
+        admin = (await s.execute(select(Notification).where(Notification.user_id.is_(None)))).scalars().all()
+        assert any("待审核" in n.title and n.link == f"/capabilities?id={req.id}" for n in admin)
+        await capabilities.publish(s, req, None, tool.tool_names)
+        await s.commit()
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        assert t.status == "queued" and t.stage == "mcp"  # resumed without anyone pressing retry
+        note = (await s.execute(select(Notification).where(Notification.user_id == uid))).scalar_one()
+        assert "自动继续" in note.body and note.link == f"/tasks/{tid}"
+
+    tr = await engine.run_stage(tid)
+    assert tr.stage == "testspec" and tr.status == "queued" and "catia_count_geoset_elements" in tr.message
+
+
+async def test_a_rejected_capability_stops_the_task(svc):
+    tid, _ = await _gap_task(svc)
+    engine = WorkflowEngine(svc)
+    await engine.run_stage(tid)
+    await engine.run_stage(tid)
+    async with svc.sm() as s:
+        await capabilities.reject(s, await s.get(CapabilityRequest, 1), 1, "改为人工检查")
+        await s.commit()
+    tr = await engine.run_stage(tid)
+    assert tr.stage == "mcp" and tr.status == "needs_human" and "改为人工检查" in tr.message
+
+
+async def test_without_the_catia_mcp_source_the_task_stops_for_the_administrators(svc, monkeypatch):
+    monkeypatch.setattr(toolgen, "source_dir", lambda settings: None)
+    tid, uid = await _gap_task(svc)
     tr = await WorkflowEngine(svc).run_stage(tid)
     assert tr.stage == "testspec" and tr.status == "needs_human" and "已向管理员提交 CATIA 能力需求 #1" in tr.message
     async with svc.sm() as s:
@@ -85,7 +132,7 @@ async def test_testspec_stops_and_files_a_request_when_criteria_cannot_be_verifi
         req = await s.get(CapabilityRequest, 1)
         assert req.task_id == tid and req.source == "workflow" and req.details["stage"] == "testspec"
         await capabilities.publish(s, req, None, ["catia_measure_distance"])
-        note = (await s.execute(select(Notification).where(Notification.user_id == alice.id))).scalar_one()
+        note = (await s.execute(select(Notification).where(Notification.user_id == uid))).scalar_one()
         assert note.link == f"/tasks/{tid}" and "重试" in note.body
         await actions.retry(s, t)
         assert t.status == "queued" and t.stage == "testspec" and "blocker" not in t.context

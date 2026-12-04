@@ -227,3 +227,34 @@ def test_system_page_creates_and_edits_the_file(tmp_path, models_toml):
         cfg["embedding"] = {"provider": "cheap", "model": "embed-2", "dim": 512}
         assert c.put("/api/system/models", json=cfg).json()["restart_needed"]
         assert c.put("/api/system/models", json=cfg, headers={"X-KBE-User": "designer1"}).status_code == 403
+
+
+def test_model_names_live_on_the_interfaces(tmp_path, models_toml):
+    """The page sets one model per interface; a file using one interface for several models is shown split, and saving
+    it back keeps every model and key (a new interface on a known address takes that address's key)."""
+    path, _ = models_toml  # without the embedding model (it would call the embedding service)
+    with TestClient(create_app(_settings(tmp_path, path), start_engine=False)) as c:
+        cfg = c.get("/api/system/models").json()["config"]
+        prov = cfg["providers"]
+        assert prov["company"]["model"] == "think-1" and prov["cheap"]["model"] == "general-1"
+        assert prov["company_premium-1"]["model"] == "premium-1" and prov["company_premium-1"]["api_key_set"]
+        assert cfg["models"]["premium"]["provider"] == "company_premium-1"
+        assert "sk-company" not in str(cfg)
+
+        cfg["models"]["general"] = {"provider": "cheap"}  # no model of its own: the interface's
+        r = c.put("/api/system/models", json=cfg)
+        assert r.status_code == 200, r.text
+        saved = models_file.parse(path)
+        assert {r: m.model for r, m in saved.models.items()} == {
+            "reasoning": "think-1",
+            "general": "general-1",
+            "premium": "premium-1",
+        }
+        assert saved.providers["company_premium-1"].api_key == "sk-company"  # same address: same key
+        assert 'model = "premium-1"' in path.read_text(encoding="utf-8")
+
+        cfg = r.json()["config"]
+        cfg["providers"]["cheap"]["model"] = ""
+        cfg["models"]["general"] = {"provider": "cheap"}
+        r = c.put("/api/system/models", json=cfg)
+        assert r.status_code == 422 and "接口 cheap 中填写模型名称" in r.json()["detail"]

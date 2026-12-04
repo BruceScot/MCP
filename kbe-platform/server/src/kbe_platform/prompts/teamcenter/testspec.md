@@ -27,8 +27,11 @@
 2. inputs：给程序输入参数赋值（名称与 Kbe.arg 中使用的名称一致）。测试环境中已有的数据只能读取：输入引用的已有对象（如源 Item ID）要用测试环境中真实存在的值；程序新建的对象使用带 KBE_TEST 字样的名称。
 3. assertions：根据验收标准编写断言，每条断言的 criteria 填它验证的验收标准编号；每条验收标准都要有断言覆盖。第一条必须是 {{"type": "macro_ok"}}。可用类型：
    - macro_ok：程序运行无错误（退出码 0，日志 END OK）
+   - macro_error：程序按预期报错并停止（错误输入的场景）；text = 报错中应包含的文字（可选）
    - result_value：name = Kbe.result 的键，expected = 期望值
    - log_contains：text
    - tool_value：调用上面的只读工具，tool = 工具名，args = 参数，path = 结果中的字段（点分隔，如 count、objects.0.props.object_name），再用 expected（+ tolerance）或 min / max 判断
    不要使用 update_ok、object_exists、parameter_value、volume_between 等 CATIA 断言。程序新建的对象会在验证之后删除，验证时它们仍然存在。
-4. missing_capabilities：如果某条验收标准用上面的断言类型和只读工具都无法验证，不要勉强编写、也不要省略，在这里写明需要的新功能（title：一句话；description：需要的输入和输出、现有工具为什么做不到；criteria：对应的验收标准编号）。能验证时保持为空列表。
+4. reopen：保持为 false。
+5. scenarios：主运行之后依次再运行程序，每个场景有自己的 inputs（只写与主运行不同的参数）和 assertions。用于重复运行、多组输入、错误输入（断言用 macro_error）。所有运行新建的对象都会在验证之后删除。不需要时为空列表。这些情况**不要**列入 missing_capabilities。
+6. missing_capabilities：如果某条验收标准用上面的断言类型、只读工具和 scenarios 都无法验证，不要勉强编写、也不要省略，在这里写明需要的新功能（title：一句话；description：需要的输入和输出、现有工具为什么做不到；criteria：对应的验收标准编号）。能验证时保持为空列表。

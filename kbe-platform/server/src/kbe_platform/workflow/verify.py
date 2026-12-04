@@ -147,6 +147,14 @@ class Verifier:
             if self.log.text and not self.log.ended_ok:
                 return False, "日志中没有 END OK（宏可能中途退出）"
             return True, "宏运行完成"
+        if t == "macro_error":  # the tool must refuse (bad input): it reports an error and stops
+            errors = [str(self.macro.get("error") or ""), *self.log.errors]
+            failed = not self.macro.get("ok") or bool(self.log.errors)
+            if not failed:
+                return False, "期望工具报错，但运行成功了"
+            if a.text and not any(a.text in e for e in errors):
+                return False, f"工具报错了，但报错中没有 {a.text!r}：{next(e for e in errors if e)[:200]}"
+            return True, f"工具按预期报错：{next(e for e in errors if e)[:200]}"
         if t == "log_contains":
             return (a.text or "") in self.log.text, f"日志{'包含' if (a.text or '') in self.log.text else '不包含'} {a.text!r}"
         if t == "result_value":

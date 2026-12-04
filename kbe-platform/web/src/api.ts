@@ -57,6 +57,7 @@ export const STAGES: { key: string; title: string }[] = [
   { key: "check", title: "检查/编译" },
   { key: "repair", title: "自动修复" },
   { key: "testspec", title: "测试设计" },
+  { key: "mcp", title: "MCP 开发" },
   { key: "execute", title: "CATIA 验证" },
   { key: "review", title: "人工评审" },
   { key: "publish", title: "发布" },
