@@ -13,6 +13,12 @@ const EXAMPLES: Record<string, { title: string; text: string; hint: string }> = 
 完成后更新零件。`,
     hint: "尽量写清楚：工具的输入、前提条件（需要打开什么模型、存在哪些元素）、要做什么、输出什么、命名和设计规则，以及怎样算完成。",
   },
+  mcppy: {
+    title: "统计几何集中的元素",
+    text: `新增 catia-mcp 只读工具：输入几何集名称 geoset，返回其中元素的数量 count 和名称列表 names。
+几何集不存在时报错。`,
+    hint: "开发一个 catia-mcp 新工具（Python）：写清楚工具做什么、参数（名称、类型、单位）、返回哪些字段、是否修改模型，以及出错时的行为。代码由管理员评审，随下一个 catia-mcp 版本发布到所有执行节点。",
+  },
   teamcenter: {
     title: "复制零件",
     text: `按输入的 Item ID 找到零件，新建一个 Item，名称为原名称加后缀，放在测试文件夹中，输出新 Item ID。
@@ -25,7 +31,7 @@ const draft = (history.state?.draft ?? null) as { title: string; description: st
 const form = reactive({ title: draft?.title ?? "", description: draft?.description ?? "", language: draft?.language ?? "catscript" });
 const stack = ref(languageStack(form.language));
 const languages = computed(() => LANGUAGES.filter((l) => l.stack === stack.value));
-const example = computed(() => EXAMPLES[stack.value]);
+const example = computed(() => EXAMPLES[form.language === "mcppy" ? "mcppy" : stack.value]);
 watch(stack, (v) => {
   if (languageStack(form.language) !== v) form.language = languages.value[0].value;
 });

@@ -110,6 +110,7 @@ class NodeConnection:
         elif t == "mcp_state":
             if msg.get("state") == "ready":
                 self.mcp.fail_all("catia-mcp restarted")
+                self.mcp.ready.clear()  # before any reply that follows: wait_mcp must see the new tool list
                 self._init_task = asyncio.create_task(self._init_mcp())
             else:
                 if msg.get("state") == "exited":

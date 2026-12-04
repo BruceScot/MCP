@@ -159,6 +159,8 @@ class Verifier:
             return (a.text or "") in self.log.text, f"日志{'包含' if (a.text or '') in self.log.text else '不包含'} {a.text!r}"
         if t == "result_value":
             actual = self.log.results.get(a.name or "")
+            if actual is None and isinstance(self.macro.get("result"), (dict, list)):  # a catia-mcp tool's result
+                actual = dig(self.macro["result"], a.name)
             if actual is None:
                 return False, f"没有输出结果 {a.name}（已有：{list(self.log.results)}）"
             return values_match(actual, a.expected, a.tolerance), f"{a.name} = {actual}，期望 {a.expected}"

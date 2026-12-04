@@ -33,6 +33,7 @@ def requirement(r: Requirement, tasks: list[Task] | None = None) -> dict[str, An
         "description": r.description,
         "language": r.language,
         "stack": get_language(r.language).stack,
+        "capability_request_id": r.capability_request_id,
         "created_by": r.created_by,
         "created_at": dt(r.created_at),
     }

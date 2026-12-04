@@ -1,4 +1,4 @@
-"""AI-generated catia-mcp tools: checks, review, approval accepts the capability request, build registers a package."""
+"""catia-mcp tool modules (language mcppy): checks, capability request -> requirement, admin review, package build."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from kbe_platform import toolgen
 from kbe_platform.config import Settings
 from kbe_platform.llm.fake import FAKE_TOOL
 from kbe_platform.main import create_app
-from kbe_platform.models import CapabilityRequest, McpPackage, User
+from kbe_platform.models import CapabilityRequest, GeneratedTool, McpPackage, Task, User
 
 pytest.importorskip("catia_mcp")
 SRC = Path(__file__).resolve().parents[3] / "catia-mcp"
@@ -35,7 +35,7 @@ def test_static_check_rejects_unsafe_or_conflicting_code():
     assert "语法错误" in toolgen.static_check("def (:", existing)["errors"][0]
 
 
-def test_generate_review_approve_and_build(tmp_path):
+def test_develop_requirement_review_guard_and_build(tmp_path):
     settings = Settings(
         database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db",
         data_dir=tmp_path / "data",
@@ -51,32 +51,51 @@ def test_generate_review_approve_and_build(tmp_path):
             async with svc.sm() as s:
                 u = (await s.execute(select(User).where(User.username == "dev"))).scalar_one()
                 r = CapabilityRequest(
-                    title="统计几何集中的元素", description="需要读回几何集里点的数量", source="workflow", requested_by=u.id
+                    title="统计几何集中的元素",
+                    description="需要读回几何集里点的数量",
+                    source="workflow",
+                    requested_by=u.id,
+                    details={"reason": "无法验证点数"},
                 )
                 s.add(r)
                 await s.commit()
                 return r.id
 
+        # a capability request becomes a "Python（catia-mcp 工具）" requirement (administrators only, once)
         rid = c.portal.call(file_request)
-        row = c.post("/api/toolgen/generate", json={"request_id": rid}).json()
-        assert row["check"]["ok"], row["check"]
-        assert row["tool_names"] == ["catia_count_geoset_elements"] and row["module"] == "gen_count_geoset_elements"
-        imported = row["check"]["imported"][0]
-        assert imported["group"] == "gsd" and imported["tier"] == "read" and "geoset" in imported["parameters"]
-        prompt = next(b for p, b in svc.llm._transport.calls if p == "toolgen")["messages"][0]["content"]
-        assert "def part_doc" in prompt and "catia_measure" in prompt and "统计几何集中的元素" in prompt
+        assert c.post(f"/api/capabilities/{rid}/develop", headers={"X-KBE-User": "bob"}).status_code == 403
+        out = c.post(f"/api/capabilities/{rid}/develop").json()
+        assert c.post(f"/api/capabilities/{rid}/develop").status_code == 409
+        req = c.get(f"/api/requirements/{out['requirement_id']}").json()
+        assert req["language"] == "mcppy" and req["capability_request_id"] == rid
+        assert "统计几何集中的元素" in req["title"] and "无法验证点数" in req["description"]
+        cap = next(x for x in c.get("/api/capabilities").json()["requests"] if x["id"] == rid)
+        assert cap["requirement_id"] == out["requirement_id"] and cap["develop_task_id"] == out["task_id"]
 
-        # an edit that breaks the import is caught by the import check and blocks approval
-        broken = FAKE_TOOL.replace('@tool("gsd"', '@tool("nosuchgroup"')
-        r = c.put(f"/api/toolgen/{row['id']}", json={"code": broken}).json()
-        assert not r["check"]["ok"] and "nosuchgroup" in r["check"]["errors"][0]
-        assert c.post(f"/api/toolgen/{row['id']}/approve").status_code == 409
-        assert c.put(f"/api/toolgen/{row['id']}", json={"code": FAKE_TOOL}).json()["check"]["ok"]
-        assert c.post(f"/api/toolgen/{row['id']}/approve").json()["status"] == "approved"
-        caps = c.get("/api/capabilities").json()["requests"]
-        assert caps[0]["status"] == "accepted" and caps[0]["tool_names"] == ["catia_count_geoset_elements"]
+        # the code review of a catia-mcp tool is for administrators only
+        async def to_review() -> None:
+            async with svc.sm() as s:
+                t = await s.get(Task, out["task_id"])
+                t.stage, t.status = "review", "waiting_human"
+                s.add(
+                    GeneratedTool(
+                        module="gen_req1",
+                        code=FAKE_TOOL,
+                        tool_names=["catia_count_geoset_elements"],
+                        status="approved",
+                        request_id=rid,
+                        created_by=t.owner_id,
+                    )
+                )
+                await s.commit()
 
-        # build a (source, demo) package with the approved module; it is registered like an uploaded one
+        c.portal.call(to_review)
+        tid = out["task_id"]
+        assert c.post(f"/api/tasks/{tid}/approve", json={}, headers={"X-KBE-User": "bob"}).status_code == 403
+        assert c.post(f"/api/tasks/{tid}/reject", json={"comment": "x"}, headers={"X-KBE-User": "bob"}).status_code == 403
+        assert c.post(f"/api/tasks/{tid}/approve", json={}).status_code == 200
+
+        # build a (source, demo) package with the adopted module; it is registered like an uploaded one
         assert c.post("/api/toolgen/build", json={"version": "9.9.0", "compiled": False}).status_code == 200
         deadline = time.time() + 120
         while (b := c.get("/api/toolgen").json()["build"])["state"] == "running" and time.time() < deadline:
@@ -90,4 +109,7 @@ def test_generate_review_approve_and_build(tmp_path):
         pkg = c.portal.call(package)
         assert pkg.id == b["package_id"] and pkg.version == "9.9.0"
         assert "catia_count_geoset_elements" in {t["name"] for t in pkg.manifest["tools"]}
-        assert c.get("/api/toolgen").json()["tools"][0]["package_id"] == pkg.id
+        tools = c.get("/api/toolgen").json()["tools"]
+        assert tools[0]["package_id"] == pkg.id
+        assert c.post(f"/api/toolgen/{tools[0]['id']}/retire").json()["status"] == "retired"
+        assert c.post("/api/toolgen/build", json={"version": "9.9.1", "compiled": False}).status_code == 409

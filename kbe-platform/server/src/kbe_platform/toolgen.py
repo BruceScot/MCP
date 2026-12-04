@@ -1,19 +1,19 @@
-"""AI-generated catia-mcp tools.
+"""catia-mcp tool modules developed through the requirement pipeline (language ``mcppy``).
 
-An administrator starts from a capability request. The model writes one catia-mcp tool module that follows the
-catia-mcp conventions (``@tool`` functions whose first parameter is the CATIA ``Session``), learning them from the
-catia-mcp source itself: the session / reference helpers, the shared parameter types, an example module and the
-list of existing tools. The module is checked statically (allowed imports, no file / process / eval access, tool
-names, docstrings, no duplicates) and then imported in a separate interpreter together with the real catia-mcp
-registry, which builds every tool's argument schema.
+The generate stage learns the catia-mcp conventions (``@tool`` functions whose first parameter is the CATIA
+``Session``) from the catia-mcp source itself: the session / reference helpers, the shared parameter types, an
+example module and the list of existing tools. The check stage checks a module statically (allowed imports, no
+file / process / eval access, tool names, docstrings, no duplicates) and then imports it in a separate interpreter
+together with the real catia-mcp registry, which builds every tool's argument schema. The execute stage loads it
+into the node's catia-mcp for the test (Bridge ``mcp_dev``).
 
-The administrator reviews and edits the code and approves it. A build copies the catia-mcp source, adds every
-approved module, runs ``scripts/build_package.py`` (compiled with Nuitka; a source package only for demos) and
-registers the result like an uploaded package, so it is published to the nodes the usual way. The capability
-request is accepted with the new tool names, and ``capabilities.on_node_tools`` publishes it once a node runs them.
+After the review (an administrator), the publish stage records the module as approved. A build copies the catia-mcp
+source, adds every approved module, runs ``scripts/build_package.py`` (compiled with Nuitka; a source package only
+for demos) and registers the result like an uploaded package, so it is published to the nodes the usual way. A linked
+capability request is accepted with the new tool names, and ``capabilities.on_node_tools`` publishes it once a node
+runs them.
 
-Generated code never runs on the platform server other than the import check (module level only); it runs in
-CATIA on a designer PC after an administrator approved it.
+Generated code never runs on the platform server other than the import check (module level only).
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-import logging
 import re
 import shutil
 import sys
@@ -31,15 +30,8 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from . import prompts
 from .config import Settings
 from .llm.models_file import REPO_ROOT
-from .models import CapabilityRequest, GeneratedTool
-
-log = logging.getLogger("kbe.toolgen")
 
 ALLOWED_IMPORTS = {
     "__future__",
@@ -61,7 +53,6 @@ ALLOWED_RELATIVE = ("core", "registry", "config", "tools")  # ..core.x, ..regist
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "open", "input", "breakpoint", "globals", "vars"}
 FORBIDDEN_ATTRS = {"__globals__", "__builtins__", "__subclasses__", "__code__", "__dict__"}
 MODULE = re.compile(r"^gen_[a-z0-9_]{1,60}$")
-CODE_BLOCK = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.S)
 
 # Run in a fresh interpreter: the real catia-mcp registry plus the generated module, as part of the package.
 IMPORT_CHECK = r"""
@@ -165,16 +156,6 @@ def conventions(src: Path) -> dict[str, str]:
     }
 
 
-def extract_code(text: str) -> str:
-    blocks = CODE_BLOCK.findall(text or "")
-    return max(blocks, key=len).strip() + "\n" if blocks else ""
-
-
-def module_name(tools: list[str]) -> str:
-    base = tools[0].removeprefix("catia_") if tools else "tool"
-    return ("gen_" + re.sub(r"[^a-z0-9_]", "_", base.lower()))[:64]
-
-
 # --- checks -------------------------------------------------------------------------------------------------------
 
 
@@ -247,8 +228,9 @@ async def import_check(src: Path, module: str, code: str, work: Path) -> dict[st
     return {"ok": not data["errors"], "errors": data["errors"], "tools": data["tools"]}
 
 
-async def check(src: Path, module: str, code: str, work: Path) -> dict[str, Any]:
-    st = static_check(code, existing_tools(src, skip=[module]))
+async def check(src: Path, module: str, code: str, work: Path, also: dict[str, str] | None = None) -> dict[str, Any]:
+    """also: tools of other generated modules (not in the source yet) that must not be redefined."""
+    st = static_check(code, existing_tools(src, skip=[module]) | (also or {}))
     result = {**st, "imported": []}
     if st["ok"]:
         imp = await import_check(src, module, code, work)
@@ -297,79 +279,5 @@ async def run_build(root: Path, version: str, compiled: bool, dist: Path, log_li
     return zips[-1]
 
 
-# ------------------------------------------------------------------ drafting (admin page and the workflow's mcp stage)
-ATTEMPTS = 2  # one more try with the check errors when the first module fails them
-
-
 def work_dir(settings: Settings) -> Path:
     return Path(settings.data_dir) / "toolgen"
-
-
-def request_text(req: CapabilityRequest, extra: str = "") -> str:
-    parts = [f"标题：{req.title}", f"说明：{req.description}"]
-    d = {k: v for k, v in (req.details or {}).items() if v}
-    if d:
-        parts.append("提出时的情况：" + json.dumps(d, ensure_ascii=False)[:3000])
-    if extra:
-        parts.append(f"补充：{extra}")
-    return "\n".join(parts)
-
-
-async def write(svc: Any, src: Path, request: str, module_hint: str | None, tracer: Any) -> tuple[str, str, dict[str, Any], str]:
-    """Ask the model for a module; retry once with the check errors. Returns code, summary, check, module."""
-    conv = conventions(src)
-    feedback, code, summary, result, module = "", "", "", {}, module_hint or "gen_tool"
-    for attempt in range(ATTEMPTS):
-        existing = existing_tools(src, skip=[module_hint] if module_hint else [])
-        user = prompts.render(
-            "toolgen",
-            request=request,
-            existing="\n".join(f"- {n}（{d}）" for n, d in sorted(existing.items())),
-            feedback=feedback,
-            **conv,
-        )
-        msg = await svc.llm.chat([{"role": "user", "content": user}], purpose="toolgen", tracer=tracer)
-        text = msg.get("content") or ""
-        code = extract_code(text)
-        summary = CODE_BLOCK.sub("", text).strip()[:2000]
-        if not code:
-            result = {"ok": False, "errors": ["模型没有输出 python 代码块"], "warnings": [], "tools": [], "imported": []}
-            feedback = "\n## 上一次的问题\n上一次的回答里没有 ```python 代码块，请输出完整模块。\n"
-            continue
-        module = module_hint or module_name(static_check(code, {})["tools"])
-        result = await check(src, module, code, work_dir(svc.settings) / "check")
-        if result["ok"]:
-            break
-        log.info("generated tool failed its check (attempt %d): %s", attempt + 1, result["errors"])
-        feedback = (
-            "\n## 上一次生成的模块没有通过检查，请修正后重新输出完整模块\n"
-            + "\n".join(f"- {e}" for e in result["errors"])
-            + f"\n\n上一次的代码：\n```python\n{code}\n```\n"
-        )
-    return code, summary, result, module
-
-
-async def unique_module(s: AsyncSession, module: str, own_id: int | None) -> str:
-    taken = {m for (m,) in (await s.execute(select(GeneratedTool.module).where(GeneratedTool.id != (own_id or 0)))).all()}
-    name, n = module, 2
-    while name in taken:
-        name, n = f"{module}_{n}", n + 1
-    return name
-
-
-async def draft(
-    svc: Any, s: AsyncSession, src: Path, req: CapabilityRequest, user_id: int, extra: str = "", tracer: Any = None
-) -> GeneratedTool:
-    """Write (or rewrite) the draft module for a capability request; the administrator reviews it."""
-    row = (
-        await s.execute(select(GeneratedTool).where(GeneratedTool.request_id == req.id, GeneratedTool.status == "draft"))
-    ).scalar_one_or_none()
-    code, summary, result, module = await write(
-        svc, src, request_text(req, extra), row.module if row else None, tracer or svc.tracer(None, "toolgen")
-    )
-    if row is None:
-        row = GeneratedTool(request_id=req.id, created_by=user_id, module=await unique_module(s, module, None))
-        s.add(row)
-    row.code, row.summary, row.check, row.tool_names = code, summary, result, result.get("tools", [])
-    await s.flush()
-    return row

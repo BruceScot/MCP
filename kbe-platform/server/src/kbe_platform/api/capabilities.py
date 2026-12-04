@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import capabilities
 from ..models import CapabilityRequest, Notification, User, utcnow
 from ..services import Services
+from ..workflow import actions
 from .deps import current_user, get_session, get_svc, is_admin, require_admin
 
 router = APIRouter(prefix="/api", tags=["capabilities"])
@@ -37,6 +38,8 @@ def _out(r: CapabilityRequest, names: dict[int, str], available: set[str]) -> di
         "details": r.details,
         "requesters": [{**x, "user": names.get(x.get("user_id"), str(x.get("user_id")))} for x in (r.requesters or [])],
         "tool_names": r.tool_names,
+        "requirement_id": (r.details or {}).get("requirement_id"),
+        "develop_task_id": (r.details or {}).get("develop_task_id"),
         "tools_online": [t for t in r.tool_names if t in available],
         "admin_note": r.admin_note,
         "resolved_by": names.get(r.resolved_by) if r.resolved_by else None,
@@ -95,6 +98,38 @@ async def decide(
         req.status, req.resolved_by, req.resolved_at = "open", None, None
     await s.commit()
     return {"ok": True, "status": req.status}
+
+
+@router.post("/capabilities/{rid}/develop")
+async def develop(
+    rid: int,
+    s: AsyncSession = Depends(get_session),
+    admin: User = Depends(require_admin),
+    svc: Services = Depends(get_svc),
+):
+    """Turn a request into a requirement for a catia-mcp tool (language mcppy): it goes through the usual pipeline,
+    and once the reviewed tool is built and on the nodes, the request is published and the waiting tasks go on."""
+    req = await s.get(CapabilityRequest, rid)
+    if req is None:
+        raise HTTPException(404, "没有这个需求")
+    if (req.details or {}).get("requirement_id"):
+        raise HTTPException(409, f"已经转为开发需求 #{req.details['requirement_id']}")
+    if req.status not in capabilities.OPEN:
+        raise HTTPException(409, "只有未完成的能力需求可以转为开发需求")
+    lines = [req.description]
+    reason = (req.details or {}).get("reason")
+    if reason:
+        lines.append(f"提出原因：{reason}")
+    if req.task_id:
+        lines.append(f"来源：任务 #{req.task_id}（{(req.details or {}).get('requirement', '')}）")
+    r, task = await actions.create_requirement(
+        s, admin, f"catia-mcp 工具：{req.title}"[:300], "\n".join(lines), "mcppy", capability_request_id=req.id
+    )
+    req.details = {**(req.details or {}), "requirement_id": r.id, "develop_task_id": task.id}
+    req.admin_note = req.admin_note or f"已转为 MCP 开发需求 #{r.id}，评审后由管理员构建发布"
+    await s.commit()
+    svc.extras["engine"].wake()
+    return {"requirement_id": r.id, "task_id": task.id}
 
 
 @router.get("/notifications")

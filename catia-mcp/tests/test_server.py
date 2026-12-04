@@ -87,3 +87,30 @@ def test_errors_reach_the_client_as_tool_errors(s):
         assert "No document is open" in str(e.value)
     finally:
         ap.shutdown()
+
+
+def test_extra_tool_modules_load_from_env(tmp_path, monkeypatch):
+    from catia_mcp import registry
+
+    (tmp_path / "gen_req99.py").write_text(
+        "from ..registry import tool\n"
+        "\n"
+        "\n"
+        "@tool('part', tier='read')\n"
+        "def catia_gen_probe(s, n: int = 1) -> dict:\n"
+        '    """Probe tool loaded from the extra folder."""\n'
+        "    return {'n': n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "other.py").write_text("raise RuntimeError('not a gen_ module')\n", encoding="utf-8")
+    monkeypatch.setenv("CATIA_MCP_EXTRA_TOOLS", str(tmp_path))
+    monkeypatch.setattr(registry, "_EXTRA_LOADED", False)
+    try:
+        tools = registry.load_all()
+        assert "catia_gen_probe" in tools
+        assert tools["catia_gen_probe"].fn(None, n=3) == {"n": 3}
+    finally:
+        registry.REGISTRY.pop("catia_gen_probe", None)
+        import sys
+
+        sys.modules.pop("catia_mcp.tools.gen_req99", None)

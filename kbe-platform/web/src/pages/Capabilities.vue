@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Missing catia-mcp capabilities (filed by stopped tasks and the assistant) and in-platform notifications.
-import { computed, nextTick, onMounted, reactive, ref } from "vue";
-import { useRoute } from "vue-router";
+import { computed, onMounted, reactive, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import PageHeader from "../components/PageHeader.vue";
 import ToolGen from "../components/ToolGen.vue";
@@ -16,23 +16,29 @@ const STATUS: Record<string, { type: TagType; text: string }> = {
 };
 
 const route = useRoute();
+const router = useRouter();
 const focus = Number(route.query.id) || 0;
-const tab = ref(focus ? "requests" : "notes");
+const tab = ref(route.query.tab === "toolgen" ? "toolgen" : focus ? "requests" : "notes");
 const notes = ref<any[]>([]);
 const unread = ref(0);
 const requests = ref<any[]>([]);
 const admin = ref(false);
 const filter = ref("active");
 const form = reactive<Record<number, { tools: string; note: string }>>({});
-const toolgen = ref<InstanceType<typeof ToolGen>>();
-const generating = ref<number | null>(null);
+const converting = ref<number | null>(null);
 
-async function generateFor(r: any) {
-  tab.value = "toolgen";
-  generating.value = r.id;
-  await nextTick();
-  await toolgen.value?.generate(r.id);
-  generating.value = null;
+// the capability becomes a "Python（catia-mcp 工具）" requirement that goes through the normal pipeline
+async function develop(r: any) {
+  converting.value = r.id;
+  try {
+    const res = await post(`/api/capabilities/${r.id}/develop`, {});
+    ElMessage.success(`已创建需求 #${res.requirement_id}，进入需求流水线`);
+    router.push(`/tasks/${res.task_id}`);
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    converting.value = null;
+  }
 }
 
 const shown = computed(() =>
@@ -115,7 +121,7 @@ async function decide(r: any, action: string) {
       </div>
     </template>
 
-    <ToolGen v-else-if="tab === 'toolgen'" ref="toolgen" :generating="generating" @changed="load" />
+    <ToolGen v-else-if="tab === 'toolgen'" @changed="load" />
 
     <template v-else>
       <el-segmented v-model="filter" style="align-self: flex-start" :options="[{ label: '处理中', value: 'active' }, { label: '全部', value: 'all' }]" />
@@ -138,6 +144,7 @@ async function decide(r: any, action: string) {
         <dl class="kv">
           <template v-if="r.details?.reason"><dt>停下的原因</dt><dd>{{ r.details.reason }}</dd></template>
           <template v-if="r.details?.requirement"><dt>需求</dt><dd>{{ r.details.requirement }}（{{ r.details.stage }} 阶段）</dd></template>
+          <template v-if="r.requirement_id"><dt>MCP 开发</dt><dd>需求 #{{ r.requirement_id }}（<router-link :to="`/tasks/${r.develop_task_id}`">任务 #{{ r.develop_task_id }}</router-link>，Python（catia-mcp 工具））</dd></template>
           <template v-if="r.requesters.length">
             <dt>也需要</dt>
             <dd>
@@ -162,7 +169,7 @@ async function decide(r: any, action: string) {
           <div class="actions">
             <template v-if="r.status === 'open' || r.status === 'accepted'">
               <el-button type="primary" @click="decide(r, 'accept')">{{ r.status === "accepted" ? "更新工具名" : "采纳" }}</el-button>
-              <el-button v-if="r.status === 'open'" :loading="generating === r.id" @click="generateFor(r)">AI 生成工具</el-button>
+              <el-button v-if="r.status === 'open' && !r.requirement_id" :loading="converting === r.id" @click="develop(r)">转为 MCP 开发需求</el-button>
               <el-button @click="decide(r, 'publish')">标记已发布</el-button>
               <el-button type="danger" plain @click="decide(r, 'reject')">不采纳</el-button>
             </template>

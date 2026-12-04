@@ -14,7 +14,7 @@ from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEve
 from ..services import Services
 from ..workflow import actions, spec_chat, task_chat
 from . import serializers as ser
-from .deps import current_user, get_session, get_svc
+from .deps import current_user, get_session, get_svc, is_admin
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -158,6 +158,7 @@ async def approve(
     svc: Services = Depends(get_svc),
 ):
     t = await _task(s, tid)
+    await _review_guard(s, svc, t, user)
     try:
         await actions.approve(s, t, user, body.comment, body.spec, body.test_spec)
     except (actions.ActionError, ValueError) as exc:
@@ -175,7 +176,16 @@ async def reject(
     user: User = Depends(current_user),
     svc: Services = Depends(get_svc),
 ):
-    return await _act(s, svc, actions.reject, await _task(s, tid), user, body.comment)
+    t = await _task(s, tid)
+    await _review_guard(s, svc, t, user)
+    return await _act(s, svc, actions.reject, t, user, body.comment)
+
+
+async def _review_guard(s: AsyncSession, svc: Services, t: Task, user: User) -> None:
+    """A catia-mcp tool goes into the package every node runs: only administrators review its code."""
+    req = await s.get(Requirement, t.requirement_id)
+    if t.stage == "review" and req is not None and get_language(req.language).is_mcp and not is_admin(user, svc):
+        raise HTTPException(403, "catia-mcp 工具的代码评审只能由管理员完成")
 
 
 class RetryIn(BaseModel):

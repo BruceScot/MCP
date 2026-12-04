@@ -57,8 +57,10 @@ class Requirement(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(300))
     description: Mapped[str] = mapped_column(Text)
-    language: Mapped[str] = mapped_column(String(20), default="catscript")  # catscript | vba
+    language: Mapped[str] = mapped_column(String(20), default="catscript")  # codecheck/languages.py LANGUAGES
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    # a catia-mcp tool (language mcppy) developed for a capability request: publishing it serves that request
+    capability_request_id: Mapped[int | None] = mapped_column(ForeignKey("capability_requests.id", use_alter=True), nullable=True)
     tasks: Mapped[list[Task]] = relationship(back_populates="requirement", order_by="Task.id")
 
 

@@ -87,6 +87,7 @@ class Scenario(BaseModel):
     """主运行之后，在同一个测试模型上再运行一次工具（重复运行、其他输入、错误输入）。"""
 
     name: str = Field(description="场景说明，如“重复运行”“数量为 0 时应报错”")
+    tool: str | None = Field(None, description="catia-mcp 工具需求：这次调用的工具名（不填则同主运行）")
     inputs: dict[str, str] = Field(default_factory=dict, description="这次运行的输入（未给出的沿用主运行的输入）")
     assertions: list[Assertion] = Field(
         min_length=1, description="这次运行之后检查的断言；期望成功写 macro_ok，期望报错写 macro_error"
@@ -108,6 +109,7 @@ class TestSpec(BaseModel):
         default_factory=list, description="用 catia-mcp 工具准备测试模型（第一步通常是 catia_new_part）"
     )
     inputs: dict[str, str] = Field(default_factory=dict, description="传给工具的输入参数 名称->值")
+    tool: str | None = Field(None, description="catia-mcp 工具需求：被测的新工具名；inputs 就是它的参数")
     reopen: bool = Field(False, description="主运行后保存测试模型、关闭并重新打开，再检查断言（验证保存后的结果）")
     assertions: list[Assertion] = Field(min_length=1)
     scenarios: list[Scenario] = Field(

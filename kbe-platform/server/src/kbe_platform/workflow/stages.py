@@ -28,13 +28,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import capabilities, prompts, toolgen
 from ..codecheck import check_code
-from ..codecheck.checker import CheckResult
+from ..codecheck.checker import CheckResult, Issue
 from ..codecheck.languages import Language, get_language
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
 from ..models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, TestRun, ToolRelease
 from ..nodes.catalog import load as load_catalog
 from ..nodes.hub import NodeConnection, NodeError
-from ..nodes.mcp_client import McpClient, McpError
+from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
@@ -42,6 +42,8 @@ from .failures import Blocker, interactive_blocker, no_progress, run_blocker, tr
 from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier
+
+MCP_NO_SOURCE = "平台找不到 catia-mcp 源码：请设置 KBE_CATIA_MCP_SRC（含 src/catia_mcp 的目录）"
 
 SETUP_TOOLS = [
     "catia_new_part",
@@ -179,16 +181,35 @@ class StageContext:
 
     def system(self) -> dict[str, str]:
         # the designer's instructions from discussions of earlier stops reach every later stage
-        return {"role": "system", "content": prompts.load("system", self.stack.key) + guidance_prompt(self.task.context or {})}
+        system = prompts.load("system", self.stack.key, self.lang.key)
+        return {"role": "system", "content": system + guidance_prompt(self.task.context or {})}
 
     def lang_values(self) -> dict[str, Any]:
-        return {
+        values = {
             "lang_name": self.lang.label,
             "fence": self.lang.fence,
             "contract": self.lang.contract,
             "funclib": self.lang.funclib(),
             "rules": self.lang.rules(self.build_caps()),
         }
+        if self.lang.is_mcp:  # what the model learns about catia-mcp, read from its source
+            src = toolgen.source_dir(self.svc.settings)
+            if src is None:
+                raise RuntimeError(MCP_NO_SOURCE)
+            conv = toolgen.conventions(src)
+            values["rules"] = values["rules"].replace("{toolsets}", conv["toolsets"])
+            existing = toolgen.existing_tools(src, skip=[self.mcp_module()])
+            values |= {
+                "internal_api": conv["api"],
+                "types": conv["types"],
+                "example": conv["example"],
+                "existing": "\n".join(f"- {n}（{d}）" for n, d in sorted(existing.items())),
+            }
+        return values
+
+    def mcp_module(self) -> str:
+        """The catia-mcp module a catia-mcp tool task writes (fixed per requirement)."""
+        return f"gen_req{self.req.id}"
 
     async def rag_terms(self) -> dict[str, list[str]]:
         """Search terms from the chat model (once per task) when there is no embedding model to bridge
@@ -221,16 +242,10 @@ async def stop_with(ctx: StageContext, stage: str, blocker: Blocker, status: str
 
 
 async def stop_for_capability(
-    ctx: StageContext,
-    stage: str,
-    needs: list[tuple[str, str]],
-    reason: str,
-    details: dict[str, Any] | None = None,
-    develop: bool = False,
+    ctx: StageContext, stage: str, needs: list[tuple[str, str]], reason: str, details: dict[str, Any] | None = None
 ) -> Transition:
-    """catia-mcp lacks something the task needs: file request(s) to the administrators. A new capability (develop)
-    is written in the task's own mcp stage when the platform has the catia-mcp source; otherwise stop until it is
-    published."""
+    """catia-mcp lacks something the task needs: file request(s) to the administrators and stop until published
+    (the task goes on by itself then, see capabilities.resume_tasks)."""
     ids = []
     for title, description in needs:
         req = await capabilities.file_request(
@@ -244,15 +259,10 @@ async def stop_for_capability(
         )
         ids.append(req.id)
     refs = "、".join(f"#{i}" for i in ids)
-    rounds = ctx.get("mcp_rounds", 0)
-    if develop and ctx.stack.key == "catia" and toolgen.source_dir(ctx.svc.settings) and rounds < MCP_ROUNDS:
-        ctx.update(mcp_dev={"requests": ids, "resume": stage, "reason": reason}, mcp_rounds=rounds + 1)
-        await ctx.trace({"kind": "info", "name": "mcp_dev", "ok": True, "output": {"requests": ids, "reason": reason}})
-        return Transition("mcp", "queued", f"{reason}。进入 MCP 开发（能力需求 {refs}）")
     blocker = Blocker(
         "capability",
         reason,
-        f"已向管理员提交 {ctx.stack.app} 能力需求 {refs}；管理员发布新功能后会在平台内通知你，届时在任务页点“重试”继续",
+        f"已向管理员提交 {ctx.stack.app} 能力需求 {refs}；管理员发布新功能后任务自动继续，并在平台内通知你",
     )
     tr = await stop_with(ctx, stage, blocker)
     ctx.update(blocker=ctx.get("blocker") | {"requests": ids})
@@ -291,6 +301,7 @@ async def stage_spec(ctx: StageContext) -> Transition:
     user = prompts.render(
         "spec",
         stack=ctx.stack.key,
+        lang=ctx.lang.key,
         title=ctx.req.title,
         description=ctx.req.description,
         knowledge=knowledge,
@@ -313,7 +324,9 @@ async def stage_plan(ctx: StageContext) -> Transition:
     cases = await doc_context(
         ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=3, language=ctx.lang.key, stack=ctx.stack.key
     )
-    user = prompts.render("plan", stack=ctx.stack.key, spec=dumps(ctx.spec), api=api, cases=cases, **ctx.lang_values())
+    user = prompts.render(
+        "plan", stack=ctx.stack.key, lang=ctx.lang.key, spec=dumps(ctx.spec), api=api, cases=cases, **ctx.lang_values()
+    )
     plan = await ctx.svc.llm.structured([ctx.system(), {"role": "user", "content": user}], Plan, purpose="plan", tracer=ctx.trace)
     ctx.update(plan=plan.model_dump())
     return Transition("generate", "queued")
@@ -328,7 +341,14 @@ async def stage_generate(ctx: StageContext) -> Transition:
         ctx.svc.kb, ctx.s, ctx.profile, q, ["case", "code"], ctx.trace, k=2, language=ctx.lang.key, stack=ctx.stack.key
     )
     user = prompts.render(
-        "generate", stack=ctx.stack.key, spec=dumps(ctx.spec), plan=dumps(plan), api=api, cases=cases, **ctx.lang_values()
+        "generate",
+        stack=ctx.stack.key,
+        lang=ctx.lang.key,
+        spec=dumps(ctx.spec),
+        plan=dumps(plan),
+        api=api,
+        cases=cases,
+        **ctx.lang_values(),
     )
     code, _ = await ctx.svc.llm.code(
         [ctx.system(), {"role": "user", "content": user}], purpose="generate", tracer=ctx.trace, fences=ctx.lang.fences
@@ -343,7 +363,10 @@ async def stage_check(ctx: StageContext) -> Transition:
     if cv is None:
         return Transition("generate", "queued")
     api = await ctx.svc.kb.api_model(ctx.s)
-    if ctx.lang.is_compiled:
+    if ctx.lang.is_mcp:
+        result = await _mcp_check(ctx, cv)
+        cv.check = result.to_dict()
+    elif ctx.lang.is_compiled:
         result, waiting = await _compiled_check(ctx, cv, api)
         if waiting:
             return waiting
@@ -369,6 +392,36 @@ async def stage_check(ctx: StageContext) -> Transition:
     if not ctx.get("test_spec"):
         return Transition("testspec", "queued")
     return Transition("execute", "queued")
+
+
+async def _mcp_check(ctx: StageContext, cv: CodeVersion) -> CheckResult:
+    """A catia-mcp tool module: static rules, then imported with the real catia-mcp registry (in another process)."""
+    src = toolgen.source_dir(ctx.svc.settings)
+    if src is None:
+        raise RuntimeError(MCP_NO_SOURCE)
+    work = toolgen.work_dir(ctx.svc.settings) / f"task{ctx.task.id}"
+    r = await toolgen.check(src, ctx.mcp_module(), cv.code, work, await _generated_tools(ctx))
+    issues = [Issue("error", "mcp", _line_of(e), e) for e in r["errors"]]
+    issues += [Issue("warning", "mcp", _line_of(w), w) for w in r.get("warnings", [])]
+    if r["ok"] and not r["tools"]:
+        issues.append(Issue("error", "mcp", 0, "模块中没有用 @tool 注册的 catia_ 工具"))
+    stats = {"stage": "mcp", "tools": r["tools"], "imported": r.get("imported", [])}
+    return CheckResult(ok=r["ok"] and bool(r["tools"]), issues=issues, stats=stats)
+
+
+async def _generated_tools(ctx: StageContext) -> dict[str, str]:
+    """Tools of catia-mcp modules released by other requirements (they go into the next package)."""
+    rows = (
+        await ctx.s.execute(
+            select(GeneratedTool).where(GeneratedTool.status == "approved", GeneratedTool.module != ctx.mcp_module())
+        )
+    ).scalars()
+    return {n: f"{r.module}（已采用，待发布）" for r in rows for n in r.tool_names}
+
+
+def _line_of(text: str) -> int:
+    m = re.search(r"第 (\d+) 行", text)
+    return int(m.group(1)) if m else 0
 
 
 async def _build(ctx: StageContext, conn: NodeConnection, code: str, out_dir: str) -> dict[str, Any]:
@@ -498,6 +551,7 @@ async def stage_repair(ctx: StageContext) -> Transition:
     user = prompts.render(
         "repair",
         stack=ctx.stack.key,
+        lang=ctx.lang.key,
         failure_kind=FAILURE_NAMES.get(failure.get("kind", ""), "检查"),
         spec=dumps(ctx.spec),
         version=cv.version,
@@ -567,6 +621,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     user = prompts.render(
         "testspec",
         stack=ctx.stack.key,
+        lang=ctx.lang.key,
         spec=dumps(ctx.spec),
         acceptance="\n".join(f"{i}. {a}" for i, a in enumerate(acceptance, 1)) or "（规格中没有验收标准）",
         code=cv.code if cv else "",
@@ -598,7 +653,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
                 return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")
         needs = [(n.title, n.description) for n in ts.missing_capabilities]
         reason = f"部分验收标准无法用现有的 {ctx.stack.mcp} 功能自动验证：" + "；".join(t for t, _ in needs)
-        return await stop_for_capability(ctx, "testspec", needs, reason, develop=True)
+        return await stop_for_capability(ctx, "testspec", needs, reason)
     done = {c for a in ts.assertions for c in a.criteria}
     uncovered = [i for i in range(1, len(acceptance) + 1) if i not in done]
     if uncovered and not ctx.get("coverage_retried"):  # every acceptance criterion must reach a check
@@ -617,6 +672,14 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         and (not ts.setup or ts.setup[0].tool != "catia_new_part")
     ):
         ts.setup.insert(0, SetupStep(tool="catia_new_part"))
+    if ctx.lang.is_mcp:  # the tool under test is one the module registers (check stage)
+        tools = list(((cv.check if cv else None) or {}).get("stats", {}).get("tools") or [])
+        if tools and ts.tool not in tools:
+            ts.tool = tools[0]
+        for sc in ts.scenarios:
+            if sc.tool and sc.tool not in tools:
+                sc.tool = None
+        ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS]
     if not any(a.type == "macro_ok" for a in ts.assertions):
         ts.assertions.insert(0, Assertion(type="macro_ok"))
     spec = ts.model_dump(exclude_none=True)
@@ -624,65 +687,6 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         spec["uncovered_criteria"] = [acceptance[i - 1] for i in uncovered]
     ctx.update(test_spec=spec)
     return Transition("execute", "queued")
-
-
-# =================================================================== mcp
-MCP_ROUNDS = 2  # a task that keeps asking for new tools after they were published stops for a person
-
-
-async def stage_mcp(ctx: StageContext) -> Transition:
-    """Develop the catia-mcp tools the task needs: the model drafts each one (checked like on the admin page), an
-    administrator reviews, builds and publishes it, and the task goes on by itself once it is published."""
-    dev = ctx.get("mcp_dev") or {}
-    reqs = [r for r in [await ctx.s.get(CapabilityRequest, i) for i in dev.get("requests", [])] if r is not None]
-    if not reqs:
-        return Transition(dev.get("resume", "testspec"), "queued", "没有待开发的 catia-mcp 功能，继续")
-    rejected = [r for r in reqs if r.status == "rejected"]
-    if rejected:
-        notes = "；".join(f"#{r.id} {r.title}" + (f"（{r.admin_note}）" if r.admin_note else "") for r in rejected)
-        return await stop_with(
-            ctx,
-            "mcp",
-            Blocker(
-                "capability",
-                f"管理员不提供测试需要的 catia-mcp 功能：{notes}",
-                "请修改需求的验收标准（去掉无法自动验证的部分），或在评审时人工验证，然后点“重试”",
-            ),
-        )
-    if all(r.status == "published" for r in reqs):
-        names = "、".join(n for r in reqs for n in r.tool_names) or "（未注明）"
-        ctx.update(mcp_dev=None, capability_rechecked=False)
-        await ctx.trace({"kind": "info", "name": "mcp_dev", "ok": True, "output": {"published": names}})
-        return Transition(dev.get("resume", "testspec"), "queued", f"catia-mcp 新功能已发布：{names}，继续")
-    src = toolgen.source_dir(ctx.svc.settings)
-    drafted = []
-    for r in reqs:
-        has = (
-            (
-                await ctx.s.execute(
-                    select(GeneratedTool).where(GeneratedTool.request_id == r.id, GeneratedTool.status != "retired")
-                )
-            )
-            .scalars()
-            .first()
-        )
-        if has is None and r.status in ("open", "accepted") and src is not None:
-            has = await toolgen.draft(ctx.svc, ctx.s, src, r, ctx.task.owner_id, tracer=ctx.trace)
-            ctx.s.add(
-                Notification(
-                    user_id=None,
-                    kind="capability_request",
-                    title=f"任务 #{ctx.task.id} 的 catia-mcp 工具待审核：{r.title}",
-                    body=f"已自动生成模块 {has.module}（{'检查通过' if has.check.get('ok') else '检查未通过，需要修改'}）。"
-                    "请在“能力需求与通知 → AI 生成工具”中审核、构建并发布；发布后任务自动继续。",
-                    link=f"/capabilities?id={r.id}",
-                )
-            )
-        if has is not None:
-            drafted.append(f"{has.module}（{'检查通过' if (has.check or {}).get('ok') else '检查未通过'}）")
-    ctx.update(mcp_dev=dev | {"modules": drafted})
-    what = f"已生成 {'、'.join(drafted)}，" if drafted else ""
-    return Transition("mcp", "waiting_human", f"{what}等待管理员审核、构建并发布 catia-mcp 新功能；发布后任务自动继续")
 
 
 # =================================================================== execute
@@ -695,6 +699,17 @@ async def stage_execute(ctx: StageContext) -> Transition:
         return Transition("execute", "waiting_node", f"等待执行节点：{where}")
     if ctx.lang.is_compiled and not ctx.build_caps().get(ctx.lang.key):
         return await stop_with(ctx, "execute", _no_compiler(ctx))
+    dev = ctx.lang.is_mcp  # a catia-mcp tool module: loaded into the node's catia-mcp for the test, then removed
+    if dev and not (conn.hello.get("info") or {}).get("mcp_dev"):
+        return await stop_with(
+            ctx,
+            "execute",
+            Blocker(
+                "environment",
+                "执行节点的 KBE Bridge 不能临时加载待测的 catia-mcp 工具（版本过旧）",
+                "请在执行节点上更新 KBE Bridge，然后点“重试”",
+            ),
+        )
     cv = await ctx.latest_code()
     ts = TestSpec.model_validate(ctx.get("test_spec"))
     blocker = interactive_blocker(cv.code)
@@ -703,7 +718,11 @@ async def stage_execute(ctx: StageContext) -> Transition:
     available = {t["name"] for t in conn.mcp.tools}
     needed = [s.tool for s in ts.setup] + (["catia_batch"] if ts.setup else [])
     run_tool = ctx.stack.run_program_tool if ctx.lang.is_compiled else ctx.stack.run_macro_tool
-    needed += [run_tool, ctx.stack.status_tool]
+    if dev:
+        run_tool = ts.tool or ""
+        if not run_tool:
+            return Transition("testspec", "queued", "测试规格没有指定被测工具，重新设计测试")
+    needed += [ctx.stack.status_tool] + ([] if dev else [run_tool])
     if ts.reopen:
         needed += ["catia_save_as", "catia_close_document", "catia_open_document", "catia_save"]
     missing = sorted({n for n in needed if n not in available})
@@ -734,17 +753,22 @@ async def stage_execute(ctx: StageContext) -> Transition:
         target = f"{run_dir}/classes"
     elif ctx.lang.is_dotnet:
         target = f"{run_dir}/bin/{ctx.lang.toolkit.ASSEMBLY}.exe"
+    elif dev:
+        target = ctx.mcp_module()
     else:
         target = f"{run_dir}/kbe_test.CATScript"
     started = datetime.now(UTC)
     if conn.lock.locked():
         return Transition("execute", "waiting_node", f"执行节点{conn.busy_text()}，稍后自动重试")
     run: TestRun | None = None
+    loaded = False
     async with conn.lock:
         conn.busy_task = ctx.task.id
         try:
             mcp = await conn.wait_mcp()
             what = f"编译并运行程序 {target}" if ctx.lang.is_compiled else f"运行宏 {target}"
+            if dev:
+                what = f"临时加载新工具模块 {target}（重启 catia-mcp），调用 {run_tool}；测试结束后卸载"
             if tc:
                 summary = (
                     f"任务 #{ctx.task.id}「{title}」第 {cv.version} 版将在 Teamcenter 测试环境中运行自动测试：\n"
@@ -778,6 +802,25 @@ async def stage_execute(ctx: StageContext) -> Transition:
                         },
                         repaired=cv.source == "repair",
                     )
+            elif dev:
+                loaded = True
+                await conn.request("mcp_dev", {"modules": {target: cv.code}}, timeout=60)
+                mcp = await conn.wait_mcp(90)
+                await ctx.trace({"kind": "tool", "name": "mcp_dev", "input": {"module": target}})
+                tools = {t["name"] for t in mcp.tools}
+                absent = sorted({run_tool, *(sc.tool for sc in ts.scenarios if sc.tool)} - tools)
+                if absent:  # the module did not load in the node's catia-mcp (it passed the import check on the platform)
+                    exits = conn.mcp_exits[-1] if conn.mcp_exits else ""
+                    return await failure_or_stop(
+                        ctx,
+                        {
+                            "kind": "runtime",
+                            "version": cv.version,
+                            "summary": f"执行节点的 catia-mcp 加载模块 {target} 后没有工具 {'、'.join(absent)}"
+                            + (f"：{exits[-1200:]}" if exits else ""),
+                        },
+                        repaired=cv.source == "repair",
+                    )
             else:
                 full = assemble(cv.code, title=title, task_id=ctx.task.id, version=cv.version)
                 await conn.request("file_put", {"path": target, "text": full, "text_encoding": st.macro_encoding})
@@ -807,7 +850,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 saved = True
             results = [await Verifier(mcp, macro, log).check(a) for a in ts.assertions]
             for i, sc in enumerate(ts.scenarios, 1):  # further runs on the same model
-                m = await _run_once(ctx, mcp, run_tool, target, ts.inputs | sc.inputs, f"{run_dir}/run_s{i}.log")
+                tool = sc.tool or run_tool
+                m = await _run_once(ctx, mcp, tool, target, ts.inputs | sc.inputs, f"{run_dir}/run_s{i}.log")
                 created += list(m.get("created") or [])
                 checks = sc.assertions
                 if not any(a.type in ("macro_ok", "macro_error") for a in checks):
@@ -872,6 +916,11 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 )
             return Transition("execute", "needs_human", f"执行出错：{exc}")
         finally:
+            if loaded:  # back to the node's own tools, also after a failure
+                try:
+                    await conn.request("mcp_dev", {"modules": {}}, timeout=60)
+                except NodeError as exc:
+                    await ctx.trace({"kind": "error", "name": "mcp_dev", "ok": False, "output": str(exc)})
             conn.busy_task = None
     run.macro = {k: v for k, v in macro.items() if k != "log"} | {"catia": status.get("catia")}
     run.log = log.text
@@ -883,7 +932,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
         if st.require_review:
             return Transition("review", "waiting_human", "自动测试通过，请评审代码")
         return Transition("publish", "queued")
-    blocker = run_blocker(macro, log.started, results)
+    blocker = run_blocker(macro, log.started or dev, results)
     absent = sorted({r["missing_tool"] for r in results if r.get("missing_tool")})
     if blocker and blocker.category == "verification" and absent:
         names = "、".join(absent)
@@ -937,8 +986,14 @@ def _failed_text(result: dict, acceptance: list[str]) -> str:
 async def _run_once(
     ctx: StageContext, mcp: McpClient, run_tool: str, target: str, inputs: dict[str, str], log_path: str
 ) -> dict[str, Any]:
-    """One run of the tool under test with these inputs (macro, or compiled program)."""
+    """One run of the tool under test with these inputs (macro, compiled program, or catia-mcp tool)."""
     st = ctx.svc.settings
+    if ctx.lang.is_mcp:  # inputs are JSON values written as text; the tool's own error is the run's error
+        try:
+            out = await _call(ctx, mcp, run_tool, {k: _json_value(v) for k, v in inputs.items()}, timeout=st.macro_timeout_s)
+        except ToolCallError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "result": out}
     if ctx.lang.is_compiled:
         run_args = {"path": target, "args": ["{log}", arg_text(inputs)], "log_path": log_path, "timeout_s": st.macro_timeout_s}
         if ctx.lang.family == "java":
@@ -951,6 +1006,13 @@ async def _run_once(
         {"path": target, "function": TEST_ENTRY, "args": ["{log}", arg_text(inputs)], "log_path": log_path},
         timeout=st.macro_timeout_s,
     )
+
+
+def _json_value(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return text
 
 
 async def _restart_mcp(ctx: StageContext, conn: NodeConnection) -> None:
@@ -996,7 +1058,10 @@ async def stage_publish(ctx: StageContext) -> Transition:
     ).scalar_one()
     version = n + 1
     readme = _readme(ctx, title, version)
-    if ctx.lang.is_compiled:
+    if ctx.lang.is_mcp:
+        name = ctx.mcp_module()
+        files = {f"{name}.py": cv.code, "README.md": readme}
+    elif ctx.lang.is_compiled:
         files = ctx.lang.toolkit.deliverables(cv.code, ctx.lang.key, readme)
     else:
         files = deliverables(name, title, cv.code, readme, ctx.task.id, cv.version)
@@ -1024,7 +1089,41 @@ async def stage_publish(ctx: StageContext) -> Transition:
         )
     )
     await _learn(ctx, cv, title)
+    if ctx.lang.is_mcp:
+        tools = await _adopt_module(ctx, cv, title)
+        return Transition("done", "done", f"已采用 {name}（{'、'.join(tools)}），等待管理员构建并发布 catia-mcp")
     return Transition("done", "done", f"已发布 {name} v{version}")
+
+
+async def _adopt_module(ctx: StageContext, cv: CodeVersion, title: str) -> list[str]:
+    """A reviewed catia-mcp module goes into the next catia-mcp package: the administrators build and publish it."""
+    module = ctx.mcp_module()
+    tools = list(((cv.check or {}).get("stats") or {}).get("tools") or [])
+    row = (await ctx.s.execute(select(GeneratedTool).where(GeneratedTool.module == module))).scalar_one_or_none()
+    if row is None:
+        row = GeneratedTool(module=module, created_by=ctx.task.owner_id)
+        ctx.s.add(row)
+    row.request_id = ctx.req.capability_request_id
+    row.code, row.tool_names, row.status = cv.code, tools, "approved"
+    row.summary = f"需求 #{ctx.req.id}「{title}」任务 #{ctx.task.id} 第 {cv.version} 版"
+    row.check = {"ok": True, "errors": [], "warnings": [], "tools": tools}
+    names = "、".join(tools)
+    req = await ctx.s.get(CapabilityRequest, ctx.req.capability_request_id) if ctx.req.capability_request_id else None
+    if req is not None and req.status in ("open", "accepted"):
+        # published (and the waiting tasks resumed) once a node runs a package with these tools
+        req.status, req.tool_names = "accepted", tools
+    ctx.s.add(
+        Notification(
+            user_id=None,
+            kind="mcp_module",
+            title=f"catia-mcp 新工具待发布：{names}",
+            body=f"需求 #{ctx.req.id}「{title}」已通过测试和评审，模块 {module} 已采用。"
+            "请在「能力需求与通知 → AI 生成工具」中构建并发布 catia-mcp 新版本"
+            + (f"；发布后能力需求 #{req.id} 的任务会自动继续。" if req is not None else "。"),
+            link="/capabilities?tab=toolgen",
+        )
+    )
+    return tools
 
 
 async def _fetch_binaries(ctx: StageContext, cv: CodeVersion, rel_dir: Path) -> dict[str, str]:
@@ -1158,7 +1257,6 @@ STAGES = {
     "check": stage_check,
     "repair": stage_repair,
     "testspec": stage_testspec,
-    "mcp": stage_mcp,
     "execute": stage_execute,
     "publish": stage_publish,
 }

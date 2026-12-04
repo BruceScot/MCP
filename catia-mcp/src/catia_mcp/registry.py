@@ -12,10 +12,14 @@ arguments with the same pydantic model the MCP schema is generated from.
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
+import os
+import sys
 import typing
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -78,7 +82,31 @@ def tool(group: str, tier: str = "write", destructive: bool = False) -> Callable
     return deco
 
 
+_EXTRA_LOADED = False
+
+
 def load_all() -> dict[str, ToolSpec]:
     from . import tools  # noqa: F401 - importing registers every tool
 
+    _load_extra()
     return REGISTRY
+
+
+def _load_extra() -> None:
+    """Tool modules under test: every ``gen_*.py`` in the folder named by CATIA_MCP_EXTRA_TOOLS is imported as a
+    module of ``catia_mcp.tools`` (the KBE platform loads a generated tool this way to test it in CATIA)."""
+    global _EXTRA_LOADED
+    folder = os.environ.get("CATIA_MCP_EXTRA_TOOLS", "").strip()
+    if _EXTRA_LOADED or not folder:
+        return
+    _EXTRA_LOADED = True
+    for path in sorted(Path(folder).glob("gen_*.py")):
+        name = f"{__package__}.tools.{path.stem}"
+        if name in sys.modules:
+            continue
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            continue
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)

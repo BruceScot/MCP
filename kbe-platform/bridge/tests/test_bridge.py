@@ -90,3 +90,60 @@ async def test_fake_compiler_and_simulated_program(tmp_path):
         await build(tmp_path, tc, {"language": "csharp", "out_dir": "../escape", "files": files})
     assert discover("fake").capabilities()["compiler"] == "fake"
     assert discover("auto", fake=True).capabilities()["csharp"]
+
+
+GEN_TOOL = '''from ..registry import tool
+
+
+@tool("gsd", tier="read")
+def catia_count_geoset_elements(s, geoset: str) -> dict:
+    """Count the elements of a geometrical set."""
+    hb = s.find(s.part_doc()[1], geoset)
+    return {"count": hb.HybridShapes.Count}
+'''
+
+
+async def test_dev_tools_restart_catia_mcp_with_the_module(tmp_path, monkeypatch):
+    from kbe_bridge import fake_mcp
+    from kbe_bridge.relay import Bridge
+
+    cfg = BridgeConfig(server_url="ws://x", token="t", workdir=tmp_path, fake_catia=True)
+    bridge = Bridge(cfg)
+    envs: list[dict] = []
+
+    async def fake_start():
+        envs.append(cfg.mcp_env(None, str(bridge.dev_dir) if bridge.dev_tools else None))
+
+    async def noop():
+        return None
+
+    monkeypatch.setattr(bridge, "start_mcp", fake_start)
+    monkeypatch.setattr(bridge, "stop_mcp", noop)
+    with pytest.raises(FileOpError):
+        await bridge.load_dev_tools({"../evil": "x"})
+    assert await bridge.load_dev_tools({"gen_req7": GEN_TOOL}) == {"modules": ["gen_req7"]}
+    assert (tmp_path / "kbe_dev_tools" / "gen_req7.py").read_text(encoding="utf-8") == GEN_TOOL
+    assert envs[-1]["CATIA_MCP_EXTRA_TOOLS"] == str(tmp_path / "kbe_dev_tools")
+
+    # the simulator registers the tool from the source and answers the geometrical-set pattern
+    monkeypatch.setattr(fake_mcp, "TOOLS", dict(fake_mcp.TOOLS))
+    monkeypatch.setattr(fake_mcp, "META", dict(fake_mcp.META))
+    monkeypatch.setattr(fake_mcp, "EXTRA", {})
+    fake_mcp.load_extra(envs[-1]["CATIA_MCP_EXTRA_TOOLS"])
+    sim = Sim(tmp_path)
+    listed = handle(sim, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+    spec = next(t for t in listed if t["name"] == "catia_count_geoset_elements")
+    assert spec["_meta"]["catia-mcp/tier"] == "read"
+    sim.catia_new_part()
+    for i in range(3):
+        sim.catia_gsd_point(i, 0, 0, geo_set="Pts")
+
+    def call(args):
+        msg = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": spec["name"], "arguments": args}}
+        return handle(sim, msg)["result"]
+
+    assert call({"geoset": "Pts"})["structuredContent"]["count"] == 3
+    assert call({"geoset": "Nope"})["isError"]
+
+    assert await bridge.load_dev_tools({}) == {"modules": []}
+    assert not (tmp_path / "kbe_dev_tools").exists() and "CATIA_MCP_EXTRA_TOOLS" not in envs[-1]

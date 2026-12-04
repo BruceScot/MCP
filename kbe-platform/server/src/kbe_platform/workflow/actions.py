@@ -22,9 +22,15 @@ def _requeue(task: Task, stage: str, message: str = "") -> None:
 
 
 async def create_requirement(
-    s: AsyncSession, user: User, title: str, description: str, language: str
+    s: AsyncSession, user: User, title: str, description: str, language: str, capability_request_id: int | None = None
 ) -> tuple[Requirement, Task]:
-    req = Requirement(title=title, description=description, language=language, created_by=user.id)
+    req = Requirement(
+        title=title,
+        description=description,
+        language=language,
+        created_by=user.id,
+        capability_request_id=capability_request_id,
+    )
     s.add(req)
     await s.flush()
     task = Task(requirement_id=req.id, owner_id=user.id, stage="spec", status="queued", context={})
@@ -94,7 +100,6 @@ async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
         "testspec_attempts",
         "capability_rechecked",
         "coverage_retried",
-        "mcp_rounds",
     )
     task.context = {k: v for k, v in (task.context or {}).items() if k not in stale}
     _requeue(task, task.stage, "重试")

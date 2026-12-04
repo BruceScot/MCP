@@ -327,6 +327,60 @@ async def test_dotnet_pipeline(server, language):
             await asyncio.gather(btask, return_exceptions=True)
 
 
+async def test_catia_mcp_tool_pipeline(server):
+    """Python (catia-mcp tool): generated, import-checked, loaded into the node's catia-mcp for the test, reviewed by
+    an administrator, adopted for the next catia-mcp package."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "carol"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work_mcp",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-mcp",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            body = {"title": "统计几何集中的元素", "description": "返回几何集中元素的数量", "language": "mcppy"}
+            r = (await c.post("/api/requirements", json=body)).json()
+            tid, req_id = r["task"]["id"], r["requirement"]["id"]
+            t = await wait_status(c, tid, {"waiting_human"})
+            assert t["context"]["spec"]["rules"] == ["工具名 catia_count_geoset_elements，只读"]
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review", t["message"]
+            cv = t["code_versions"][-1]
+            assert cv["check"]["ok"] and cv["check"]["stats"]["tools"] == ["catia_count_geoset_elements"]
+            run = t["test_runs"][-1]
+            assert run["ok"], run["assertions"]
+            by_type = {(a.get("scenario"), a["assertion"]["type"]): a for a in run["assertions"]}
+            assert "count = 3" in by_type[(None, "result_value")]["detail"]
+            assert by_type[("几何集不存在时报错", "macro_error")]["ok"]
+            trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
+            assert [e["stage"] for e in trace if e["name"] == "mcp_dev"] == ["execute"]
+            # the module was unloaded again: the node runs its own catia-mcp tools
+            assert not bridge.dev_tools and not (tmp / "work_mcp" / "kbe_dev_tools").exists()
+
+            # only an administrator reviews a catia-mcp tool
+            assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 403
+            assert (await c.post(f"/api/tasks/{tid}/approve", json={}, headers={"X-KBE-User": "dev"})).status_code == 200
+            t = await wait_status(c, tid, {"done"})
+            assert "等待管理员构建并发布" in t["message"]
+            tools = (await c.get("/api/toolgen", headers={"X-KBE-User": "dev"})).json()["tools"]
+            assert [(x["module"], x["status"], x["tool_names"]) for x in tools] == [
+                (f"gen_req{req_id}", "approved", ["catia_count_geoset_elements"])
+            ]
+            rel = next(r for r in (await c.get("/api/releases")).json() if r["task_id"] == tid)
+            assert {f"gen_req{req_id}.py", "README.md"} <= set(rel["files"])
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
 async def test_assistant_emulated_tools_without_node(server):
     base, _ = server
     async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "nobody"}, timeout=30) as c:

@@ -14,6 +14,7 @@ def _bundled_for_catia_mcp():  # pragma: no cover - read by PyInstaller, never r
     import concurrent.futures  # noqa: F401
     import contextlib  # noqa: F401
     import dataclasses  # noqa: F401
+    import importlib.util  # noqa: F401
     import inspect  # noqa: F401
     import json  # noqa: F401
     import logging  # noqa: F401

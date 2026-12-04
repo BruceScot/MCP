@@ -2,7 +2,8 @@
 
 Templates can be overridden without a release: put a file with the same name into
 KBE_PROMPT_DIR. That is the main knob for continuous optimisation (A/B against eval/).
-Stacks other than CATIA can replace a template with <stack>/<name>.md (in KBE_PROMPT_DIR or here).
+Stacks other than CATIA can replace a template with <stack>/<name>.md, and a language with <language>/<name>.md
+(e.g. mcppy/generate.md for catia-mcp tools), in KBE_PROMPT_DIR or here. The language wins over the stack.
 """
 
 from __future__ import annotations
@@ -18,9 +19,10 @@ class _SafeDict(dict):
         return "{" + key + "}"
 
 
-def load(name: str, stack: str | None = None) -> str:
+def load(name: str, stack: str | None = None, lang: str | None = None) -> str:
     override = os.environ.get("KBE_PROMPT_DIR")
-    names = ([f"{stack}/{name}.md"] if stack and stack != "catia" else []) + [f"{name}.md"]
+    names = [f"{lang}/{name}.md"] if lang else []
+    names += ([f"{stack}/{name}.md"] if stack and stack != "catia" else []) + [f"{name}.md"]
     for rel in names:
         for base in ([Path(override)] if override else []) + [_DIR]:
             if (base / rel).exists():
@@ -28,5 +30,5 @@ def load(name: str, stack: str | None = None) -> str:
     raise FileNotFoundError(f"prompt template {name}.md")
 
 
-def render(name: str, *, stack: str | None = None, **values: object) -> str:
-    return load(name, stack).format_map(_SafeDict({k: str(v) for k, v in values.items()}))
+def render(name: str, *, stack: str | None = None, lang: str | None = None, **values: object) -> str:
+    return load(name, stack, lang).format_map(_SafeDict({k: str(v) for k, v in values.items()}))

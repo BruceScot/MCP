@@ -119,20 +119,25 @@ def _requesters(req: CapabilityRequest) -> list[tuple[int, int | None]]:
     return out
 
 
-async def _resume_tasks(s: AsyncSession, req: CapabilityRequest) -> set[int]:
-    """Tasks waiting in their mcp stage for this request run that stage again: it goes on or stops."""
+async def resume_tasks(s: AsyncSession, req: CapabilityRequest) -> set[int]:
+    """Tasks stopped for this request go on from where they stopped once all their requests are published."""
     resumed = set()
     for _, task_id in _requesters(req):
         task = await s.get(Task, task_id) if task_id else None
-        if task is not None and task.stage == "mcp" and task.status == "waiting_human":
-            if req.id in ((task.context or {}).get("mcp_dev") or {}).get("requests", []):
-                task.status, task.message, task.updated_at = "queued", f"能力需求 #{req.id} 已处理，继续", utcnow()
-                resumed.add(task_id)
+        blocker = (task.context or {}).get("blocker") or {} if task is not None else {}
+        if task is None or task.status != "needs_human" or req.id not in blocker.get("requests", []):
+            continue
+        others = [await s.get(CapabilityRequest, i) for i in blocker["requests"] if i != req.id]
+        if all(o is None or o.status == "published" for o in others):
+            task.context = {k: v for k, v in task.context.items() if k not in ("blocker", "capability_rechecked")}
+            task.stage = blocker.get("stage") or task.stage
+            task.status, task.message, task.updated_at = "queued", f"能力需求 #{req.id} 已发布，继续", utcnow()
+            resumed.add(task_id)
     return resumed
 
 
 async def _notify_requesters(s: AsyncSession, req: CapabilityRequest, kind: str, title: str, body: str) -> None:
-    resumed = await _resume_tasks(s, req)
+    resumed = await resume_tasks(s, req) if kind == "capability_published" else set()
     for user_id, task_id in _requesters(req):
         if task_id in resumed:
             how = "任务已自动继续。"
@@ -143,7 +148,7 @@ async def _notify_requesters(s: AsyncSession, req: CapabilityRequest, kind: str,
                 user_id=user_id,
                 kind=kind,
                 title=title,
-                body=body + ("\n\n" + how if kind == "capability_published" or task_id in resumed else ""),
+                body=body + ("\n\n" + how if kind == "capability_published" else ""),
                 link=f"/tasks/{task_id}" if task_id else "/assistant",
             )
         )
@@ -164,7 +169,7 @@ async def reject(s: AsyncSession, req: CapabilityRequest, by: int, note: str) ->
     req.status = "rejected"
     req.admin_note = note
     req.resolved_by, req.resolved_at = by, utcnow()
-    body = f"管理员不提供这项功能。{('理由：' + note) if note else ''}请人工处理相关任务。"
+    body = f"管理员不提供这项功能。{('理由：' + note + '。') if note else ''}请人工处理相关任务。"
     await _notify_requesters(s, req, "capability_rejected", f"能力需求 #{req.id} 未被采纳：{req.title}", body)
     await s.flush()
 

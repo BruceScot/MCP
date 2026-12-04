@@ -114,9 +114,10 @@ class BridgeConfig:
         sub = "fake-mcp" if self.fake_catia else "mcp"
         return [sys.executable, sub] if frozen else [sys.executable, "-m", "kbe_bridge", sub]
 
-    def mcp_env(self, package_dir: str | None = None) -> dict[str, str]:
+    def mcp_env(self, package_dir: str | None = None, extra_tools: str | None = None) -> dict[str, str]:
         env = dict(os.environ)
         env.pop("KBE_MCP_PACKAGE", None)
+        env.pop("CATIA_MCP_EXTRA_TOOLS", None)
         if package_dir:
             env["KBE_MCP_PACKAGE"] = package_dir
         if self.stack == "teamcenter":
@@ -138,4 +139,6 @@ class BridgeConfig:
                 "PYTHONIOENCODING": "utf-8",
             }
         )
+        if extra_tools:  # a generated tool module under test (relay.py: mcp_dev)
+            env["CATIA_MCP_EXTRA_TOOLS"] = extra_tools
         return env

@@ -89,6 +89,7 @@ End Sub
 - [ ] 编译后的 catia-mcp 在真实 R34 上运行 1.1 / 1.2 节的用例（重点：pywin32 COM 调用、`catia_run_macro`）。
 - [ ] 发布新版本时，正在运行的测试结束后才更新；更新过程中 CATIA 不受影响（只重启 catia-mcp 进程）。
 - [ ] 杀毒软件 / 应用白名单是否拦截 `%APPDATA%\KBE\mcp_packages` 下的 `.pyd`（如拦截，需要 IT 加白名单或改目录）。
+- [ ] Python（catia-mcp 工具）需求的 CATIA 测试：真实 catia-mcp（编译包）在 `CATIA_MCP_EXTRA_TOOLS` 下导入源码形式的 `gen_*.py`（Nuitka 编译的包能否导入未编译的模块、相对导入 `..registry` 是否成立）；Bridge 重启 catia-mcp 的耗时；测试后卸载是否干净。
 - [ ] 平台服务器上直接构建（“AI 生成工具 → 构建”）：服务器 Python 与 kbe-bridge.exe 的 Python 版本一致，Nuitka + MSVC 在服务账户下能运行（编译耗时、杀毒软件）。
 - [ ] AI 生成的工具在真实 R34 上的正确率：用 3～5 个真实能力需求试生成，记录通过检查的比例、管理员修改量、在 CATIA 中实际运行的结果。
 

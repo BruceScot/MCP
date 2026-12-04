@@ -128,13 +128,13 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         </div>
       </div>
       <div style="overflow-x: auto">
-        <el-steps :active="current" :process-status="stepStatus" finish-status="success" align-center style="min-width: 980px">
+        <el-steps :active="current" :process-status="stepStatus" finish-status="success" align-center style="min-width: 900px">
           <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
         </el-steps>
       </div>
       <el-alert v-if="task.message" :title="task.message" :type="['failed', 'needs_human'].includes(task.status) ? 'error' : 'info'" show-icon :closable="false" style="margin-top: 12px">
-        <template v-if="(ctx.mcp_dev?.requests ?? ctx.blocker?.requests)?.length">
-          查看能力需求<template v-if="ctx.mcp_dev">（管理员在“能力需求与通知 → AI 生成工具”中审核、构建并发布）</template>：<router-link v-for="rid in ctx.mcp_dev?.requests ?? ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
+        <template v-if="ctx.blocker?.requests?.length">
+          查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
         </template>
       </el-alert>
       <TaskChat v-if="canDiscuss" :task-id="id" :history="ctx.task_chat ?? []" :stage="task.stage" :guidance="ctx.user_guidance ?? []" @changed="load" />

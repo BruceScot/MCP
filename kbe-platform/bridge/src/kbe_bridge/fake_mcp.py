@@ -8,6 +8,7 @@ loop over ``Count``, creates points so that verification has something real to c
 
 from __future__ import annotations
 
+import ast
 import base64
 import json
 import os
@@ -397,6 +398,45 @@ class Sim:
         return {"ok": True, "closed": d["name"]}
 
 
+# generated tool modules under test (CATIA_MCP_EXTRA_TOOLS, see catia-mcp registry._load_extra): name -> params
+EXTRA: dict[str, list[str]] = {}
+
+
+def load_extra(folder: str) -> None:
+    """Register the @tool functions of every gen_*.py by reading their source (the code itself is not run).
+    A call answers with the geometrical-set pattern when the tool reads HybridShapes, otherwise with its arguments."""
+    for path in sorted(Path(folder).glob("gen_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in tree.body:
+            if not isinstance(fn, ast.FunctionDef) or not fn.name.startswith("catia_"):
+                continue
+            deco = next((d for d in fn.decorator_list if isinstance(d, ast.Call) and getattr(d.func, "id", "") == "tool"), None)
+            if deco is None:
+                continue
+            group = deco.args[0].value if deco.args and isinstance(deco.args[0], ast.Constant) else "gsd"
+            tier = next((k.value.value for k in deco.keywords if k.arg == "tier"), "write")
+            TOOLS[fn.name] = (ast.get_docstring(fn) or fn.name).splitlines()[0]
+            META[fn.name] = (group, tier)
+            EXTRA[fn.name] = [a.arg for a in fn.args.args[1:]]
+            if "HybridShapes" in ast.get_source_segment(path.read_text(encoding="utf-8"), fn):
+                EXTRA[fn.name].append("__geoset__")
+
+
+def call_extra(sim: Sim, name: str, args: dict[str, Any]) -> dict:
+    params = EXTRA[name]
+    unknown = [k for k in args if k not in params]
+    if unknown:
+        raise RuntimeError(f"unexpected arguments {unknown}")
+    if "__geoset__" in params:
+        key = next((k for k in params if "set" in k.lower()), None)
+        sets = sim._part()["sets"]
+        set_name = args.get(key or "", "")
+        if set_name not in sets:
+            raise RuntimeError(f"Object {set_name!r} not found")
+        return {key: set_name, "count": len(sets[set_name]), "names": list(sets[set_name])}
+    return {"ok": True, "tool": name, "args": args}
+
+
 def _result(rid: Any, result: Any) -> dict:
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
@@ -437,7 +477,7 @@ def handle(sim: Sim, msg: dict[str, Any]) -> dict | None:
         if name not in TOOLS:
             return _result(rid, {"content": [{"type": "text", "text": f"unknown tool {name}"}], "isError": True})
         try:
-            out = getattr(sim, name)(**args)
+            out = call_extra(sim, name, args) if name in EXTRA else getattr(sim, name)(**args)
             if isinstance(out, dict) and "__image__" in out:  # like catia-mcp's catia_screenshot (MCP image content)
                 return _result(
                     rid, {"content": [{"type": "image", "data": out["__image__"], "mimeType": "image/png"}], "isError": False}
@@ -461,6 +501,8 @@ def handle(sim: Sim, msg: dict[str, Any]) -> dict | None:
 
 def main() -> None:
     sim = Sim(Path(os.environ.get("CATIA_MCP_WORKDIR", ".")).resolve())
+    if os.environ.get("CATIA_MCP_EXTRA_TOOLS"):
+        load_extra(os.environ["CATIA_MCP_EXTRA_TOOLS"])
     stdin = sys.stdin.buffer
     out = sys.stdout.buffer
     for line in stdin:

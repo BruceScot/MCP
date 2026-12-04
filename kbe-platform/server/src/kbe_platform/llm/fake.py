@@ -187,6 +187,50 @@ def catia_count_geoset_elements(s: Session, geoset: Annotated[str, Field(descrip
     return {"geoset": geoset, "count": len(names), "names": names}
 '''
 
+# a catia-mcp tool requirement (language mcppy)
+MCP_SPEC = {
+    "title": "统计几何集中的元素",
+    "summary": "新增 catia-mcp 只读工具 catia_count_geoset_elements：返回几何集中元素的数量和名称。",
+    "target_document": "part",
+    "inputs": [{"name": "geoset", "type": "string", "description": "几何集名称", "default": ""}],
+    "preconditions": ["当前文档为 CATPart"],
+    "behaviour": ["按名称查找几何集", "读取其中的元素名称", "返回 count 和 names"],
+    "outputs": ["结果字段 count（元素数量）、names（元素名称）"],
+    "rules": ["工具名 catia_count_geoset_elements，只读"],
+    "acceptance": ["工具调用成功", "count 等于几何集中的元素数量", "几何集不存在时报错"],
+    "open_questions": [],
+}
+MCP_PLAN = {
+    "approach": "用 Session.part_doc() 和 Session.find() 找到几何集，遍历 HybridShapes 取名称。",
+    "steps": [
+        {"id": 1, "description": "查找几何集", "apis": ["Part.HybridBodies"], "helpers": ["Session.find"]},
+        {"id": 2, "description": "读取元素名称并返回", "apis": ["HybridBody.HybridShapes"], "helpers": ["iter_collection"]},
+    ],
+    "risks": [],
+}
+MCP_TESTSPEC = {
+    "setup": [
+        {"tool": "catia_new_part", "args": {}},
+        {"tool": "catia_new_geometrical_set", "args": {"name": "KBE_Test"}},
+        *({"tool": "catia_gsd_point", "args": {"x": i * 10, "y": 0, "z": 0, "geo_set": "KBE_Test"}} for i in range(3)),
+    ],
+    "tool": "catia_count_geoset_elements",
+    "inputs": {"geoset": "KBE_Test"},
+    "assertions": [
+        {"type": "macro_ok", "criteria": [1]},
+        {"type": "result_value", "name": "count", "expected": "3", "criteria": [2]},
+    ],
+    "reopen": False,
+    "scenarios": [
+        {
+            "name": "几何集不存在时报错",
+            "inputs": {"geoset": "NoSuchSet"},
+            "assertions": [{"type": "macro_error", "text": "not found", "criteria": [3]}],
+        }
+    ],
+    "missing_capabilities": [],
+}
+
 CSHARP = """using System;
 
 public static class KbeTool
@@ -323,10 +367,12 @@ def _spec_chat(body: dict[str, Any]) -> dict[str, Any]:
 def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
     msgs = body.get("messages", [])
     user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
-    tc = "teamcenter-mcp" in user or "Teamcenter" in str(msgs[0].get("content") if msgs else "")
+    system = str(msgs[0].get("content") if msgs else "")
+    tc = "teamcenter-mcp" in user or "Teamcenter" in system
+    mcp = system.startswith("你是 catia-mcp")  # a catia-mcp tool requirement (prompts/mcppy)
     if purpose == "spec":
         m = re.search(r"## 需求标题\n(.+)", user)
-        base = TC_SPEC if tc else SPEC
+        base = MCP_SPEC if mcp else TC_SPEC if tc else SPEC
         spec = dict(base, title=m.group(1).strip() if m else base["title"])
         return {"content": json.dumps(spec, ensure_ascii=False)}
     if purpose == "spec_revise":
@@ -337,8 +383,11 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
     if purpose == "spec_chat":
         return _spec_chat(body)
     if purpose == "plan":
-        return {"content": "```json\n" + json.dumps(TC_PLAN if tc else PLAN, ensure_ascii=False) + "\n```"}
+        plan = MCP_PLAN if mcp else TC_PLAN if tc else PLAN
+        return {"content": "```json\n" + json.dumps(plan, ensure_ascii=False) + "\n```"}
     if purpose in ("generate", "repair"):
+        if mcp:
+            return {"content": "```python\n" + FAKE_TOOL + "```"}
         return {"content": _code_answer(user, purpose == "repair")}
     if purpose == "capability_check":  # existing tools cover coordinates (catia_measure returns point xyz)
         need = user.split("## 需求", 1)[-1].split("##", 1)[0]
@@ -347,7 +396,7 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         tools = ["catia_measure"] if covered else []
         return {"content": json.dumps({"covered": covered, "tools": tools, "how": how}, ensure_ascii=False)}
     if purpose == "testspec":
-        return {"content": json.dumps(TC_TESTSPEC if tc else TESTSPEC, ensure_ascii=False)}
+        return {"content": json.dumps(MCP_TESTSPEC if mcp else TC_TESTSPEC if tc else TESTSPEC, ensure_ascii=False)}
     if purpose == "expand":
         return {
             "content": json.dumps(
@@ -368,8 +417,6 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
     if purpose == "assistant":
         return _assistant(body)
-    if purpose == "toolgen":
-        return {"content": f"```python\n{FAKE_TOOL}```\n新增 catia_count_geoset_elements：读取几何集中元素的数量和名称。"}
     if purpose == "requirement_draft":
         moved = "catia_move_component" in user
         draft = {

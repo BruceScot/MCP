@@ -6,7 +6,10 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
+import shutil
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 import websockets
@@ -21,6 +24,7 @@ from .packages import PackageStore, download, ext_suffix, http_base
 
 log = logging.getLogger("kbe.bridge")
 LINE_LIMIT = 64 * 1024 * 1024  # screenshots / big trees come back as one JSON line
+DEV_MODULE = re.compile(r"gen_[A-Za-z0-9_]{1,60}")
 
 
 class Rejected(RuntimeError):
@@ -39,6 +43,7 @@ class Bridge:
         self.java = discover_java(cfg.javac, cfg.soa_libs_dir(), cfg.java_release)
         self.packages = PackageStore(cfg.packages_dir)
         self.stderr_tail: deque[str] = deque(maxlen=8)  # reported when catia-mcp exits
+        self.dev_tools = False  # catia-mcp runs with the generated tool modules under test (never after a restart)
 
     def package(self) -> dict[str, Any] | None:
         return self.packages.current() if self.cfg.uses_packages else None
@@ -64,7 +69,7 @@ class Bridge:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=self.cfg.mcp_env((self.package() or {}).get("dir")),
+            env=self.cfg.mcp_env((self.package() or {}).get("dir"), str(self.dev_dir) if self.dev_tools else None),
             cwd=str(self.cfg.workdir),
             limit=LINE_LIMIT,
         )
@@ -92,6 +97,7 @@ class Bridge:
                     tail = " | ".join(self.stderr_tail)[-1500:]
                     detail = f"exit code {code}" + (f": {tail}" if tail else "")
                     await self.send({"type": "mcp_state", "state": "exited", "detail": detail})
+                    self.dev_tools = False  # a module under test that crashed catia-mcp is not loaded again
                     await asyncio.sleep(3)
                     if self.proc is proc:
                         await self.start_mcp()
@@ -157,6 +163,8 @@ class Bridge:
                 await self.stop_mcp()
                 await self.start_mcp()
                 result = {"restarted": True}
+            elif op == "mcp_dev":
+                result = await self.load_dev_tools(args.get("modules") or {})
             elif op == "mcp_install":
                 result = await self.install_package(args)
             elif op == "mcp_rollback":
@@ -185,6 +193,27 @@ class Bridge:
         await self.start_mcp()
         return {"package": {"version": entry["version"], "sha256": entry["sha256"]}}
 
+    @property
+    def dev_dir(self) -> Path:
+        return self.cfg.workdir / "kbe_dev_tools"
+
+    async def load_dev_tools(self, modules: dict[str, str]) -> dict[str, Any]:
+        """Restart catia-mcp with the given generated tool modules loaded (``{}`` = back to the normal tools)."""
+        if self.cfg.stack != "catia":
+            raise FileOpError("only a CATIA node can load catia-mcp tool modules")
+        for name in modules:
+            if not DEV_MODULE.fullmatch(name):
+                raise FileOpError(f"bad module name {name!r} (gen_ + letters, digits, _)")
+        shutil.rmtree(self.dev_dir, ignore_errors=True)
+        if modules:
+            self.dev_dir.mkdir(parents=True, exist_ok=True)
+            for name, code in modules.items():
+                (self.dev_dir / f"{name}.py").write_text(code, encoding="utf-8")
+        self.dev_tools = bool(modules)
+        await self.stop_mcp()
+        await self.start_mcp()
+        return {"modules": sorted(modules)}
+
     def _spawn(self, coro) -> None:
         t = asyncio.create_task(coro)
         self._tasks.add(t)
@@ -211,6 +240,7 @@ class Bridge:
                         "java": self.java.capabilities(),
                         "packages": self.cfg.uses_packages,
                         "ext_suffix": ext_suffix(),
+                        "mcp_dev": self.cfg.stack == "catia",
                     },
                 }
             )

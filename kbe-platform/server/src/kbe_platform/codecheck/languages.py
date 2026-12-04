@@ -3,6 +3,8 @@
 script : CATScript / VBA   -> platform static checker, run as macro (catia_run_macro)
 dotnet : C# / VB.NET        -> lint + compiler on a node (KBE Bridge), run as program (catia_run_program)
 java   : Teamcenter Java    -> lint + javac on a node (KBE Bridge),    run as program (tc_run_program)
+mcp    : catia-mcp tool     -> static + import check on the server (toolgen), loaded into the node's catia-mcp and
+                               called as an MCP tool; released into the next catia-mcp package by an administrator
 
 Each language belongs to one technology stack (stacks.py); a requirement's stack follows from its language.
 """
@@ -21,7 +23,7 @@ from .apimodel import load_helpers
 class Language:
     key: str
     label: str
-    family: str  # script | dotnet | java
+    family: str  # script | dotnet | java | mcp
     fence: str  # code fence the model must use
     fences: tuple[str, ...]  # fences accepted when extracting code
     source_name: str  # user code file name (compiled languages) / module name suffix
@@ -31,6 +33,11 @@ class Language:
     @property
     def is_dotnet(self) -> bool:
         return self.family == "dotnet"
+
+    @property
+    def is_mcp(self) -> bool:
+        """A catia-mcp tool module (Python) rather than a program that uses CATIA."""
+        return self.family == "mcp"
 
     @property
     def is_compiled(self) -> bool:
@@ -43,6 +50,8 @@ class Language:
         return java if self.family == "java" else dotnet
 
     def funclib(self) -> str:
+        if self.is_mcp:
+            return "（catia-mcp 工具不使用 KBE 函数库，使用下方的 catia-mcp 内部接口）"
         if self.is_compiled:
             rows = []
             for name, h in self.toolkit.helpers().items():
@@ -58,6 +67,8 @@ class Language:
         return "\n".join(rows)
 
     def rules(self, caps: dict[str, Any] | None = None) -> str:
+        if self.is_mcp:
+            return (ASSETS_DIR / "mcp" / "rules_mcp.md").read_text(encoding="utf-8")
         if self.family == "java":
             version = (caps or {}).get("java_version") or "11"
             return java.asset("rules_java.md").replace(
@@ -119,6 +130,15 @@ LANGUAGES: dict[str, Language] = {
         ("vbnet", "vb.net", "vb"),
         "KbeTool.vb",
         "Public Module KbeTool ... Public Sub Run() ... End Module",
+    ),
+    "mcppy": Language(
+        "mcppy",
+        "Python（catia-mcp 工具）",
+        "mcp",
+        "python",
+        ("python", "py"),
+        "gen_tool.py",
+        "一个 catia-mcp 工具模块：@tool(...) def catia_xxx(s: Session, ...) -> dict",
     ),
     "tcjava": Language(
         "tcjava",

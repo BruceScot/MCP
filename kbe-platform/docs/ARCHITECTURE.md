@@ -64,10 +64,17 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
   └────────────┘                                        ▼  │          ▼  │         ▼                ▼
                                                       repair ◄───────────┼─────────┴────────────────┘
                                                 (超过 KBE_MAX_REPAIR_ROUNDS → needs_human)
-                                                                   mcp（MCP 开发：生成 catia-mcp 工具 → 管理员审核、构建、发布 → 自动回到 testspec）
 ```
 
-- **MCP 开发是需求流水线的一个阶段**（`workflow/stages.py: stage_mcp`）：测试设计发现某条验收标准需要 catia-mcp 还没有的功能时，任务不再停下，而是：提交能力需求 → 进入 `mcp` 阶段，用“AI 生成工具”（`toolgen.draft`）写出模块并做静态检查和导入检查 → 状态 `waiting_human`，通知管理员 → 管理员在“能力需求与通知 → AI 生成工具”中审核、采用、构建并发布 → 节点装上新包（或管理员手动标记已发布）后，任务自动回到 `testspec` 继续；管理员“不采纳”时任务停下并显示理由。这一阶段**保留管理员审核**：新工具会下发到所有设计师电脑。每个任务最多走 2 轮 MCP 开发，之后转人工。条件：CATIA 技术栈且平台能找到 catia-mcp 源码（`KBE_CATIA_MCP_SRC`）；否则（包括 Teamcenter）按原来的方式停下等待能力需求发布。执行阶段发现的“节点缺少工具”（版本旧、工具集被限制）不走 MCP 开发。
+- **catia-mcp 工具和 C# / Java 一样走需求流水线**（语言 `mcppy`，“Python（catia-mcp 工具）”）：开发 catia-mcp 新工具就是提交一个该语言的需求，复用同一条流水线，没有单独的阶段：
+  - `spec` / `plan` / `generate` / `repair` / `testspec`：使用 `prompts/mcppy/*.md`（Prompt 查找顺序：`prompts/<语言>/` → `prompts/<技术栈>/` → `prompts/`）。生成时把 catia-mcp 源码中的约定交给模型：`Session` / 引用解析等内部接口的签名摘要、共享参数类型、示例模块、已有工具清单（`toolgen.conventions`、`existing_tools`）。模块名固定为 `gen_req<需求号>`。
+  - `check`：静态检查（只允许 catia-mcp 内部模块和少量标准库，禁止 `open`、`eval`、`exec` 等；工具名以 `catia_` 开头、第一个参数为 `s`、必须有说明、不能与已有工具或其他已采用模块重名），然后在另一个 Python 进程中用真实的 catia-mcp 注册表导入一次（检查分组、生成参数结构）。没通过时进入自动修复。
+  - `testspec`：测试规格多一个 `tool`（被测工具名，默认取检查阶段找到的第一个工具），`inputs` 是工具参数（值为 JSON 文本），场景可以调用模块中的另一个工具。
+  - `execute`：Bridge 的 `mcp_dev` 操作把模块写到工作目录的 `kbe_dev_tools`，带 `CATIA_MCP_EXTRA_TOOLS` 重启 catia-mcp（catia-mcp 的 `registry.load_all` 额外导入其中的 `gen_*.py`）；用 `setup` 准备测试零件后直接调用新工具，`macro_ok` / `macro_error` 表示调用成功 / 按预期报错，`result_value` 按字段路径读取工具返回的结果；结束后（包括失败时）再发一次空的 `mcp_dev`，恢复节点原来的工具。catia-mcp 加载模块后崩溃时，Bridge 不再带这个模块重启。
+  - `review`：**只有管理员能评审**（通过或驳回）——新工具会随 catia-mcp 下发到所有设计师电脑。
+  - `publish`：交付物是 `gen_req<需求号>.py`；模块登记为“已采用”（表 `generated_tools`），通知管理员在“能力需求与通知 → AI 生成工具”中构建并发布 catia-mcp 新版本。
+  - 能力需求可以“转为 MCP 开发需求”（管理员，`POST /api/capabilities/{id}/develop`）：创建一个 `mcppy` 需求（`requirements.capability_request_id` 指向能力需求）。它发布时能力需求变为“已采纳”，工具名为模块中的工具；节点装上包含它的新包后，能力需求自动标为已发布，等这个能力的任务**自动继续**（`capabilities.resume_tasks`：任务回到停下的阶段重新排队；同一任务还在等其他能力需求时不动），并通知需求人。
+  - 所有人都可以提交 `mcppy` 需求。条件：平台能找到 catia-mcp 源码（`KBE_CATIA_MCP_SRC`，默认源码检出中的 `catia-mcp`）。
 - **测试场景**（`workflow/schemas.py: TestSpec`）：除主运行外，测试规格可以写 `scenarios`（在同一个测试模型上依次再运行工具，每个场景有自己的输入和断言，例如重复运行、多组输入、错误输入）和 `reopen`（主运行后保存、关闭、重新打开测试模型再检查）。断言类型 `macro_error` 表示期望工具报错。这些情况以前被当作“缺少 catia-mcp 功能”，现在由平台直接验证。
 
 - **规格确认时与 AI 讨论**（`workflow/spec_chat.py`）：任务停在 `spec_review` 时，设计师可以在任务页和大模型讨论规格。大模型能看到需求、编辑器中当前的规格，以及检索到的规范、案例和文档，也能自己调用 `kb_search` / `kb_api` 查询知识库。讨论记录保存在任务上下文的 `spec_chat` 中，并写入追踪。点“根据对话更新规格”后，大模型输出一份完整的修订版规格（`spec_revise`，结构化输出 + Pydantic 校验）。修订版只以差异对比的形式载入编辑器，**不会直接生效**：设计师核对后点“确认规格”才会采用。
@@ -86,14 +93,12 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 - **catia-mcp 缺少功能时提交能力需求**（`capabilities.py`、`api/capabilities.py`、页面“能力需求与通知”）：
   - 发现的地方：测试设计阶段（大模型在 `missing_capabilities` 中说明哪些验收标准用现有断言和只读工具无法验证）、CATIA 验证阶段（节点缺少测试需要的工具，或 `tool_value` 断言用到的工具不存在）、设计助手（大模型调用 `request_catia_capability`，`run_agent` 立即结束本轮）。
   - 处理：任务停为 `needs_human`（`blocker.category = capability`，`blocker.requests` 为需求编号），向管理员发送平台内通知，内容包括功能描述、需求人、时间、来源任务。标题相同的未完成需求会合并，后来的需求人记入 `requesters`。
-  - 管理员“采纳”时填写将提供这项能力的 catia-mcp 工具名。任何执行节点的 catia-mcp（重新）启动后，平台读取工具列表；需求的工具全部出现时自动标为“已发布”，并通知所有需求人（任务需求附任务链接，由需求人点“重试”继续）。管理员也可以手动“标记已发布”或“不采纳”（附理由）。
+  - 管理员“采纳”时填写将提供这项能力的 catia-mcp 工具名，或点“转为 MCP 开发需求”在平台上开发（见上）。任何执行节点的 catia-mcp（重新）启动后，平台读取工具列表；需求的工具全部出现时自动标为“已发布”，等它的任务自动继续，并通知所有需求人。管理员也可以手动“标记已发布”或“不采纳”（附理由；任务保持停止，由需求人处理）。
   - 平台和 Bridge 都不需要重启：Bridge 每次重启 catia-mcp 子进程后，平台都会重新读取工具列表。
-- **管理员用 AI 生成 catia-mcp 工具**（`toolgen.py`、`api/toolgen.py`、`prompts/toolgen.md`、组件 `ToolGen.vue`，表 `generated_tools`）：
-  - 在能力需求上点“AI 生成工具”（或直接描述）。模型从 catia-mcp 源码中学习约定：`Session` / 引用解析等内部接口的签名摘要、共享参数类型、示例模块 `measure.py`、已有工具清单。
-  - 检查分两步：静态检查（只允许 catia-mcp 内部模块和少量标准库，禁止 `open`、`eval`、`exec` 等，工具名以 `catia_` 开头、第一个参数为 `s`、必须有说明、不能与已有工具重名），然后在另一个 Python 进程中用真实的 catia-mcp 注册表导入一次（检查分组、生成参数结构）。第一次没通过时把错误交给模型改一次。
-  - 管理员审核、修改代码（保存后重新检查），点“采用”：对应的能力需求变为“已采纳”，工具名就是生成的工具名。
-  - “构建”复制 catia-mcp 源码，加入所有已采用的模块，运行 `scripts/build_package.py`（Nuitka 编译；没有编译器时只能打演示用源码包），结果登记为 catia-mcp 包，可选立即发布。节点装上新包后，`on_node_tools` 自动把能力需求标为已发布并通知需求人。
-  - 生成的代码在服务器上只做导入（模块级代码），不连接 CATIA；在真实 CATIA 中的效果要在发布前用一台执行节点试用。源码位置：`KBE_CATIA_MCP_SRC`（默认：源码检出中的 `catia-mcp`）。
+- **构建并发布采用的 catia-mcp 工具**（`toolgen.py`、`api/toolgen.py`、组件 `ToolGen.vue`，表 `generated_tools`；管理员）：
+  - “能力需求与通知 → AI 生成工具”列出 `mcppy` 需求发布时采用的模块（只读代码、所属需求、是否已打入包），可以停用或下载。
+  - “构建”复制 catia-mcp 源码，加入所有已采用的模块，运行 `scripts/build_package.py`（Nuitka 编译；没有编译器时只能打演示用源码包），结果登记为 catia-mcp 包，可选立即发布。节点装上新包后，`on_node_tools` 自动把对应的能力需求标为已发布并通知需求人。
+  - 生成的代码在服务器上只做导入（模块级代码），不连接 CATIA；在 CATIA 中的测试由执行阶段在设计师电脑上完成。
 - **catia-mcp 以编译包下发，不停机更新**（`catia-mcp/scripts/build_package.py`、`nodes/packages.py`、`api/mcp_packages.py`、`bridge/packages.py`）：
   - 设计师电脑上没有 catia-mcp 源码：管理员用 Nuitka 编译出包，在“执行节点”页上传、发布。每种 Python 标记各有一个当前版本。
   - 下发过程：平台先拿到节点的 CATIA 锁（等正在运行的测试或助手调用结束），在 Bridge 上执行 `mcp_install`；Bridge 用令牌下载、校验，解压到 `%APPDATA%\KBE\mcp_packages`，设为当前版本后只重启 catia-mcp 子进程（`KBE_MCP_PACKAGE` 指向包目录）。平台等新 catia-mcp 就绪并读到工具列表才算成功；如果启动后反复退出或超时，就执行 `mcp_rollback` 回滚，并在节点页显示 catia-mcp 的报错。同一个包在同一节点失败后不会自动重试，管理员可以点“重试”或重新发布。
@@ -122,6 +127,7 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 |---|---|---|---|
 | CATScript / VBA | 平台静态检查器（块结构、安全、API 校验） | `catia_run_macro` | `.CATScript`、`.bas` |
 | C# / VB.NET | 预检查（约定、安全、`Kbe.*` 函数、API 名称）+ **在用户电脑上编译**（Bridge 的 `build` 操作） | `catia_run_program` 运行 `KbeTool.exe` | 源码、`build.cmd`、`KbeTool.exe`、`Kbe.Runtime.dll` |
+| Python（catia-mcp 工具，`mcppy`） | 静态安全检查 + 用真实 catia-mcp 注册表导入 | Bridge `mcp_dev` 临时加载模块并重启 catia-mcp，调用新工具，结束后卸载 | `gen_req<需求号>.py`（管理员构建 catia-mcp 包后发布到节点） |
 | Java（Teamcenter SOA，`tcjava`） | 预检查（约定、安全、禁止自行登录和写密码）+ 在 Teamcenter 节点上用 `javac` 编译 | `tc_run_program` 运行 `KbeMain`，结束后 `tc_delete_objects` 删除本次创建的对象 | `KbeTool.java`、`Kbe.java`、`KbeMain.java`、`build.cmd`、`run.cmd` |
 
 .NET 程序由三部分组成：运行时 `Kbe.Runtime.dll`（静态类 `Kbe`，提供日志、参数、结果、CATIA 连接和函数库，按 C# 5 编写，Windows 自带的编译器就能编译）、平台生成的入口 `KbeEntry`，以及模型编写的 `KbeTool.Run()`。

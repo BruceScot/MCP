@@ -1,4 +1,4 @@
-"""Administrators: let the model write catia-mcp tools for capability requests, review them, build and publish."""
+"""Administrators: catia-mcp tool modules released by mcppy requirements (publish stage) -> build and publish a package."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import toolgen
-from ..models import CapabilityRequest, GeneratedTool, User
+from ..models import GeneratedTool, User
 from ..nodes.packages import PackageInvalid, read_manifest
 from ..services import Services
 from .deps import get_session, get_svc, require_admin
@@ -72,81 +72,11 @@ async def overview(s: AsyncSession = Depends(get_session), _: User = Depends(req
     }
 
 
-class GenerateIn(BaseModel):
-    request_id: int | None = None
-    title: str = ""
-    description: str = ""
-
-
-@router.post("/generate")
-async def generate(
-    body: GenerateIn,
-    s: AsyncSession = Depends(get_session),
-    admin: User = Depends(require_admin),
-    svc: Services = Depends(get_svc),
-):
-    src = _src(svc)
-    req = await s.get(CapabilityRequest, body.request_id) if body.request_id else None
-    if body.request_id and req is None:
-        raise HTTPException(404, "没有这个能力需求")
-    if req is None and not body.title.strip():
-        raise HTTPException(422, "请描述要生成的能力")
-    if req is not None:
-        row = await toolgen.draft(svc, s, src, req, admin.id, body.description)
-    else:
-        text = f"{body.title}\n{body.description}".strip()
-        code, summary, result, module = await toolgen.write(svc, src, text, None, svc.tracer(None, "toolgen"))
-        row = GeneratedTool(request_id=None, created_by=admin.id, module=await toolgen.unique_module(s, module, None))
-        row.code, row.summary, row.check, row.tool_names = code, summary, result, result.get("tools", [])
-        s.add(row)
-    await s.commit()
-    return _out(row)
-
-
-class CodeIn(BaseModel):
-    code: str = Field(min_length=1, max_length=200_000)
-
-
 async def _row(s: AsyncSession, tid: int) -> GeneratedTool:
     row = await s.get(GeneratedTool, tid)
     if row is None:
         raise HTTPException(404, "没有这个生成的工具")
     return row
-
-
-@router.put("/{tid}")
-async def save(
-    tid: int,
-    body: CodeIn,
-    s: AsyncSession = Depends(get_session),
-    _: User = Depends(require_admin),
-    svc: Services = Depends(get_svc),
-):
-    """The administrator's edit: checked again; an approved module goes back to draft."""
-    row = await _row(s, tid)
-    if row.status == "retired":
-        raise HTTPException(409, "已停用的工具不能修改")
-    result = await toolgen.check(_src(svc), row.module, body.code, _work(svc) / "check")
-    row.code, row.check, row.tool_names, row.status = body.code, result, result["tools"], "draft"
-    await s.commit()
-    return _out(row)
-
-
-@router.post("/{tid}/approve")
-async def approve(
-    tid: int, s: AsyncSession = Depends(get_session), admin: User = Depends(require_admin), svc: Services = Depends(get_svc)
-):
-    row = await _row(s, tid)
-    if not (row.check or {}).get("ok"):
-        raise HTTPException(409, "检查没有通过，不能采用")
-    row.status = "approved"
-    req = await s.get(CapabilityRequest, row.request_id) if row.request_id else None
-    if req is not None and req.status in ("open", "accepted"):
-        # published automatically (and the requesters notified) once a node runs a package with these tools
-        req.status, req.tool_names = "accepted", row.tool_names
-        req.admin_note = req.admin_note or "由 AI 生成、管理员审核的 catia-mcp 新工具，随下一个 catia-mcp 版本发布。"
-    await s.commit()
-    return _out(row)
 
 
 @router.post("/{tid}/retire")

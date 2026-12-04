@@ -288,4 +288,4 @@ python eval\rag_eval.py ... --baseline eval\rag_r0.json      # 修改后与基�
 - [ ] 内存 BM25（R1 起支持增量更新）只适用于单进程部署；以后多实例部署时改用数据库全文索引。
 - [ ] **术语表还没有按技术栈分开**：目前 Teamcenter 共用 CATIA 的术语表（加了少量 PLM 词）。导入 Teamcenter 资料、积累用例后再拆分。
 - [ ] Teamcenter 知识资料：用现场导出的 `tc_soa_api.json`（`TcSoaInventory`）替换样例；用真实需求建立 Teamcenter 评测集（当前 4 条偏乐观）。
-- [ ] 设计助手、AI 生成工具和智能体里的知识库工具（`kb_tools`）暂时只按 CATIA 检索。
+- [ ] 设计助手、catia-mcp 工具需求和智能体里的知识库工具（`kb_tools`）暂时只按 CATIA 检索。
