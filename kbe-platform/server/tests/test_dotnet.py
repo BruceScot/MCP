@@ -36,6 +36,18 @@ def test_lint_contract_and_safety(api):
     assert r.ok
 
 
+def test_dotnet_framework_names_are_not_reported_as_unknown_api(api):
+    extra = (
+        "    static double R(System.Random rnd) { return rnd.NextDouble() + rnd.Next(3); }\n"
+        "    static string F(double v) { return v.ToString(System.Globalization.CultureInfo.InvariantCulture); }\n"
+        "    static object X(dynamic part) { return part.MadeUpMember; }\n"
+    )
+    code = GOOD.rstrip().rstrip("}") + extra + "}\n"
+    unknown = [i.message for i in lint(code, "csharp", api).issues if i.code == "api-unknown-name"]
+    assert not any(n in m for m in unknown for n in ("NextDouble", "Globalization", "CultureInfo", "Random")), unknown
+    assert any("MadeUpMember" in m for m in unknown)  # invented CATIA members are still reported
+
+
 def test_compiler_output_parsing_and_hints(api):
     out = (
         "C:\\w\\src\\KbeTool.cs(8,13): error CS0266: Cannot implicitly convert type 'double' to 'int'\n"

@@ -56,6 +56,7 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),
     "testspec": ("测试设计：把验收标准变成 CATIA 中的检查", "reasoning"),
     "investigate": ("断言失败时查看实际模型：判断是代码还是断言的问题", "reasoning"),
+    "learn_fix": ("发布时总结人工修复：从代码改动写出修复经验（待知识审核）", "reasoning"),
     "capability_check": ("能力判断：现有 catia-mcp 工具能否满足某项需要", "reasoning"),
     "assistant": ("设计助手：对话操作 CATIA", "reasoning"),
     "task_chat": ("任务中断后与设计师讨论", "reasoning"),

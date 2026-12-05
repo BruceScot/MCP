@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -225,3 +226,60 @@ async def test_no_progress_points_at_the_sample_api_library(svc):
         again = {"kind": "runtime", "version": 2, "summary": "Property 'AddNewBlend.FirstCurve'"}
         tr = await failure_or_stop(ctx, again, repaired=True)
         assert tr.status == "needs_human" and "内置样例" in ctx.get("blocker")["advice"] and "import-api" in tr.message
+
+
+async def test_publish_learns_only_fixes_that_worked_including_human_edits(svc):
+    """Task 7: two repairs kept guessing at the blend continuity (same error after each), a designer's edit
+    sorting the points fixed it. Only the working fixes become (pending) repair experience."""
+    from sqlalchemy import select
+
+    from kbe_platform.models import CodeVersion, KnowledgeChunk, KnowledgeDoc, TestRun
+
+    tid = await _task(svc, stage="repair", status="needs_human")
+    check = "ERROR step=[CheckDocument] KbeException: 当前活动文档不是 CATPart"
+    blend = "ERROR step=[UpdatePart] KbeException: 零件更新失败，失败对象：KBE_Blend_Surface。原因：The method Update failed"
+
+    def fail(v: int, summary: str) -> dict:
+        return {"kind": "runtime", "version": v, "summary": summary, "detail": "log"}
+
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        user = await s.get(User, t.owner_id)
+
+        async def version(n: int, source: str, notes: str, ok: bool) -> CodeVersion:
+            cv = CodeVersion(task_id=tid, version=n, source=source, code=f"code v{n}\nline", notes=notes)
+            s.add(cv)
+            await s.flush()
+            s.add(TestRun(task_id=tid, code_version_id=cv.id, ok=ok))
+            return cv
+
+        def repair(f: dict, why: str) -> str:
+            return json.dumps({"failure": f, "explanation": why}, ensure_ascii=False)
+
+        await version(1, "generate", "", False)
+        await version(2, "repair", repair(fail(1, check), "IsAKindOf 不可用，改读 PartDocument.Part"), False)
+        await version(3, "repair", repair(fail(2, blend), "G1 需要支撑面，回退 G0"), False)
+        t.context = {"last_failure": fail(3, blend)}
+        await s.flush()
+        v4 = await actions.edit_code(s, t, user, "code v4\nline", note="先全量更新曲线")
+        await s.flush()
+        s.add(TestRun(task_id=tid, code_version_id=v4.id, ok=False))
+        await version(5, "repair", repair(fail(4, blend), "SetContinuity 索引写错"), False)
+        t.context = {"last_failure": fail(5, blend)}
+        v6 = await actions.edit_code(s, t, user, "code v6\nSortByX(p);\nline")
+        await s.flush()
+        s.add(TestRun(task_id=tid, code_version_id=v6.id, ok=True))
+        assert json.loads(v6.notes)["failure"]["version"] == 5
+        await s.flush()
+
+        req = await s.get(Requirement, t.requirement_id)
+        await stages._learn(StageContext(svc, s, t, req), v6, "随机曲面")
+        await s.commit()
+        docs = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.kind == "errorfix"))).scalars().all()
+        human = (await s.execute(select(KnowledgeChunk.text).where(KnowledgeChunk.kind == "errorfix"))).scalars().all()
+
+    learned = {d.meta["code_version"]: d for d in docs}
+    assert set(learned) == {2, 6}  # v3 / v4 / v5 failed the same way afterwards: not experience
+    assert learned[6].meta["fixed_by"] == "human" and all(d.status == "pending" for d in docs)
+    assert any("按 X 升序" in t for t in human)  # the designer's edit, summarized from the diff
+    assert not any("回退 G0" in t or "SetContinuity" in t for t in human)

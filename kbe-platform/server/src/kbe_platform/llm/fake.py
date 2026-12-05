@@ -437,6 +437,8 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
     if purpose == "assistant":
         return _assistant(body)
+    if purpose == "learn_fix":
+        return {"content": "原因：两条边界曲线走向不一致。修复：生成点后按 X 升序排序再建样条。"}
     if purpose == "investigate":  # look at the tree once, then blame the code (the usual case)
         looked = msgs[-1]["role"] == "tool" or str(msgs[-1].get("content", "")).startswith("【工具结果】")
         if not looked and "catia_get_tree" in user + system:

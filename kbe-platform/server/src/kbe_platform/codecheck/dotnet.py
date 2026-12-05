@@ -106,6 +106,14 @@ DOTNET_COMMON = {
     "message",
     "innerexception",
     "invariantculture",
+    "cultureinfo",
+    "globalization",
+    "numberstyles",
+    "next",
+    "nextdouble",
+    "append",
+    "appendline",
+    "newline",
     "value",
     "key",
     "item",
@@ -225,6 +233,9 @@ def lint(code: str, language: str, api: ApiModel) -> CheckResult:
         seen.add(low)
         prev = clean[max(0, m.start() - 4) : m.start()]
         if prev.endswith("Kbe"):
+            continue
+        root = re.search(r"([A-Za-z_]\w*)(?:\s*\.\s*[A-Za-z_]\w*)*\s*$", clean[max(0, m.start() - 200) : m.start()])
+        if root and root.group(1) == "System":  # System.Globalization.CultureInfo...: .NET, not CATIA
             continue
         close = difflib.get_close_matches(
             name, sorted({mm.name for ms in api.members.values() for mm in ms.values()}), n=3, cutoff=0.7

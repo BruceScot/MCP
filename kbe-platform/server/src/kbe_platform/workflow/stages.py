@@ -16,6 +16,7 @@ and delete the objects the program reports as created afterwards.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from dataclasses import dataclass
@@ -39,7 +40,7 @@ from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
-from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
+from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
 from .investigate import investigate
 from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
@@ -1314,36 +1315,43 @@ async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
     )
     learned.append(doc.title)
     versions = (
-        (
-            await ctx.s.execute(
-                select(CodeVersion)
-                .where(CodeVersion.task_id == ctx.task.id, CodeVersion.source == "repair")
-                .order_by(CodeVersion.version)
-            )
-        )
+        (await ctx.s.execute(select(CodeVersion).where(CodeVersion.task_id == ctx.task.id).order_by(CodeVersion.version)))
         .scalars()
         .all()
     )
+    passed = set(
+        (await ctx.s.execute(select(TestRun.code_version_id).where(TestRun.task_id == ctx.task.id, TestRun.ok))).scalars()
+    )
+    notes = {v.version: _notes(v) for v in versions}
+    # the failure each version ran into, as recorded by the next repair / human edit
+    recorded = [n["failure"] for n in notes.values() if isinstance(n.get("failure"), dict)]
+    failed = {f["version"]: f for f in recorded if isinstance(f.get("version"), int)}
+    previous: CodeVersion | None = None
     for v in versions:
-        try:
-            notes = json.loads(v.notes or "{}")
-        except json.JSONDecodeError:
+        fixed = notes[v.version].get("failure") or {}
+        prev, previous = previous, v
+        if v.source not in ("repair", "human") or not fixed or fixed.get("kind") == "review":
             continue
-        failure = notes.get("failure", {})
-        if failure.get("kind") == "review":
+        # only fixes that worked: the version passed a test, or its next failure is a different one
+        own = failed.get(v.version)
+        if not (v.id in passed or (own is not None and _signature(own) != _signature(fixed))):
             continue
+        if v.source == "repair":
+            explanation = notes[v.version].get("explanation", "")
+        else:
+            explanation = await _human_fix(ctx, fixed, prev.code if prev else "", v.code, notes[v.version].get("note", ""))
         text = (
-            f"语言：{ctx.lang.label}\n错误类型：{FAILURE_NAMES.get(failure.get('kind', ''), failure.get('kind'))}\n"
-            f"错误：{failure.get('summary', '')[:800]}\n原因与修复：{notes.get('explanation', '')[:800]}"
+            f"语言：{ctx.lang.label}\n错误类型：{FAILURE_NAMES.get(fixed.get('kind', ''), fixed.get('kind'))}\n"
+            f"错误：{fixed.get('summary', '')[:800]}\n原因与修复：{explanation[:1200]}"
         )
         doc = await kb.add_document(
             ctx.s,
             kind="errorfix",
-            title=f"修复经验：{failure.get('summary', '')[:60]}",
+            title=f"修复经验：{fixed.get('summary', '')[:60]}",
             content="",
             source=f"task:{ctx.task.id}:v{v.version}",
             origin="auto",
-            meta={"task_id": ctx.task.id, "failure_kind": failure.get("kind"), "code_version": v.version},
+            meta={"task_id": ctx.task.id, "failure_kind": fixed.get("kind"), "code_version": v.version, "fixed_by": v.source},
             chunks=[text],
             status=status,
             language=ctx.lang.key,
@@ -1357,6 +1365,35 @@ async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
             "output": {"documents": learned, "status": status},
         }
     )
+
+
+def _notes(v: CodeVersion) -> dict[str, Any]:
+    """Repair notes are {failure, explanation}; human edits {note, failure}; older human edits plain text."""
+    try:
+        n = json.loads(v.notes or "{}")
+    except json.JSONDecodeError:
+        return {"note": v.notes}
+    return n if isinstance(n, dict) else {}
+
+
+async def _human_fix(ctx: StageContext, failure: dict[str, Any], before: str, after: str, note: str) -> str:
+    """What a designer's edit changed and why it fixed the failure, in a few sentences (from the diff)."""
+    diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), "修改前", "修改后", n=2, lineterm=""))[:8000]
+    user = (
+        f"错误：{failure.get('summary', '')}\n\n错误详情（节选）：\n{str(failure.get('detail', ''))[-1500:]}\n\n"
+        f"设计师的说明：{note or '（无）'}\n\n代码改动（unified diff）：\n{diff}"
+    )
+    try:
+        msg = await ctx.svc.llm.chat(
+            [{"role": "system", "content": prompts.load("learn_fix")}, {"role": "user", "content": user}],
+            purpose="learn_fix",
+            tracer=ctx.trace,
+        )
+        text = str(msg.get("content") or "").strip()
+    except Exception as exc:  # noqa: BLE001 - learning must not block publishing
+        await ctx.trace({"kind": "error", "name": "learn_fix", "ok": False, "output": str(exc)})
+        text = ""
+    return text or f"人工修复。{note}\n改动：\n{diff[:1000]}"
 
 
 STAGES = {

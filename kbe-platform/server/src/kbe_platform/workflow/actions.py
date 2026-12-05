@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -244,7 +245,13 @@ async def edit_code(s: AsyncSession, task: Task, user: User, code: str, note: st
     from sqlalchemy import func, select
 
     n = (await s.execute(select(func.max(CodeVersion.version)).where(CodeVersion.task_id == task.id))).scalar()
-    cv = CodeVersion(task_id=task.id, version=(n or 0) + 1, source="human", code=code, notes=note or f"由 {user.username} 修改")
+    info: dict[str, Any] = {"note": note or f"由 {user.username} 修改"}
+    failure = (task.context or {}).get("last_failure") or {}
+    if failure.get("version") == n:  # the failure this edit answers: kept so a working fix can be learned
+        info["failure"] = {k: failure.get(k) for k in ("kind", "version", "summary")}
+        info["failure"]["detail"] = str(failure.get("detail", ""))[-4000:]
+    notes = json.dumps(info, ensure_ascii=False)
+    cv = CodeVersion(task_id=task.id, version=(n or 0) + 1, source="human", code=code, notes=notes)
     s.add(cv)
     task.repair_round = 0
     _requeue(task, "check", "人工修改代码，重新检查")
