@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from kbe_platform.api.assistant import FIND_TOOL, _find_tool, _split_tools
+from kbe_platform.api.assistant import CORE_TOOLS, FIND_TOOL, SHOWN_TOOLS, _find_tool, _split_tools
 from kbe_platform.llm.tools import ToolDef, run_agent
 from kbe_platform.nodes.catalog import ToolCatalog
 
@@ -43,7 +43,7 @@ def test_relevant_tools_are_listed(question, expected):
     shown, hidden = _split_tools(ToolCatalog(tools), _defs(tools), question)
     names = [d.name for d in shown]
     assert expected in names, names
-    assert names[0] == "catia_status" and len(shown) <= 18 and len(shown) + len(hidden) == len(tools)
+    assert names[0] == "catia_status" and len(shown) <= len(CORE_TOOLS) + SHOWN_TOOLS and len(shown) + len(hidden) == len(tools)
 
 
 async def test_hidden_tools_are_found_and_callable():

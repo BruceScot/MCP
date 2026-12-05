@@ -29,6 +29,7 @@ TOOLS = {
     "catia_create_parameter": "Create a parameter.",
     "catia_new_geometrical_set": "Create a geometrical set.",
     "catia_gsd_point": "Create a point.",
+    "catia_gsd_spline": "Spline through existing points.",
     "catia_update": "Update the active part.",
     "catia_measure_body": "Measure the in-work body.",
     "catia_measure": "Measure one element: volume, area, length, radius, centre of gravity, end points, plane normal, "
@@ -58,6 +59,7 @@ META = {
     "catia_create_parameter": ("parameters", "write"),
     "catia_new_geometrical_set": ("gsd", "write"),
     "catia_gsd_point": ("gsd", "write"),
+    "catia_gsd_spline": ("gsd", "write"),
     "catia_update": ("session", "write"),
     "catia_measure_body": ("measure", "read"),
     "catia_measure": ("measure", "read"),
@@ -184,6 +186,15 @@ class Sim:
         s = d["sets"].setdefault(geo_set or "Geometrical Set.1", [])
         s.append(name or f"Point.{len(s) + 1}")
         d.setdefault("points", {})[s[-1]] = [float(x), float(y), float(z)]
+        return {"ok": True, "name": s[-1]}
+
+    def catia_gsd_spline(self, points: list[str], name: str | None = None, geo_set: str | None = None) -> dict:
+        d = self._part()
+        missing = [p for p in points if p not in d.get("points", {})]
+        if missing:
+            raise ValueError(f"no point named {missing[0]!r}")
+        s = d["sets"].setdefault(geo_set or "Geometrical Set.1", [])
+        s.append(name or f"Spline.{len(s) + 1}")
         return {"ok": True, "name": s[-1]}
 
     def catia_update(self, **_: Any) -> dict:

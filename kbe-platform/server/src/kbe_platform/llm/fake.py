@@ -302,6 +302,17 @@ def _code_answer(user: str, repair: bool) -> str:
     return "```vba\n" + CODE.replace("{SET}", "") + "```"
 
 
+# "画一条样条曲线": three points and the spline through them, confirmed once
+SPLINE_BATCH = {
+    "steps": [
+        {"tool": "catia_gsd_point", "args": {"x": 0, "y": 0, "z": 0, "name": "SP_1"}},
+        {"tool": "catia_gsd_point", "args": {"x": 50, "y": 20, "z": 0, "name": "SP_2"}},
+        {"tool": "catia_gsd_point", "args": {"x": 100, "y": 0, "z": 0, "name": "SP_3"}},
+        {"tool": "catia_gsd_spline", "args": {"points": ["SP_1", "SP_2", "SP_3"], "name": "Spline_1"}},
+    ]
+}
+
+
 def _assistant(body: dict[str, Any]) -> dict[str, Any]:
     msgs = body.get("messages", [])
     last_text = str(msgs[-1].get("content") or "") if msgs else ""
@@ -317,6 +328,10 @@ def _assistant(body: dict[str, Any]) -> dict[str, Any]:
         if ("爆炸图" in last_text or "坐标" in last_text) and "request_catia_capability" in tool_names:
             call = {"name": "request_catia_capability", "arguments": json.dumps(need, ensure_ascii=False)}
             return {"content": "", "tool_calls": [{"id": "c0", "type": "function", "function": call}]}
+        if "样条" in last_text and "catia_batch" in tool_names:
+            call = {"name": "catia_batch", "arguments": json.dumps(SPLINE_BATCH)}
+            calls = [{"id": "c2", "type": "function", "function": call}]
+            return {"content": "先建三个点，再过这三点建样条曲线。", "tool_calls": calls}
         if "移动" in last_text and "catia_move_component" in tool_names:
             call = {"name": "catia_move_component", "arguments": json.dumps(move)}
             return {"content": "把 Part1.1 沿 X 移动 10 mm。", "tool_calls": [{"id": "c1", "type": "function", "function": call}]}
@@ -335,6 +350,9 @@ def _assistant(body: dict[str, Any]) -> dict[str, Any]:
         return {"content": '{"action": "call", "tool": "catia_screenshot", "arguments": {}}'}
     if ("爆炸图" in last or "坐标" in last) and "- request_catia_capability：" in system:
         call = {"action": "call", "tool": "request_catia_capability", "arguments": need}
+        return {"content": json.dumps(call, ensure_ascii=False)}
+    if "样条" in last and "- catia_batch：" in system:
+        call = {"action": "call", "tool": "catia_batch", "arguments": SPLINE_BATCH, "reason": "建三个点，再过这三点建样条曲线"}
         return {"content": json.dumps(call, ensure_ascii=False)}
     if "移动" in last and "- catia_move_component：" in system:
         call = {"action": "call", "tool": "catia_move_component", "arguments": move, "reason": "把 Part1.1 沿 X 移动 10 mm"}

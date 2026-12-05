@@ -184,6 +184,21 @@ async def test_full_pipeline_with_bridge(server):
             )
             assert bad.status_code == 409  # unknown tools cannot be confirmed
 
+            # several model changes for one request: one catia_batch, confirmed once, every step on the card
+            ask = [{"role": "user", "content": "画一条样条曲线"}]
+            new_part = {"tool": "catia_new_part", "args": {}}  # the points need an open part
+            assert (await c.post("/api/assistant/chat", json={"messages": ask, "confirmed": new_part})).status_code == 200
+            r = (await c.post("/api/assistant/chat", json={"messages": ask})).json()
+            plan = r["pending"]
+            assert plan["tool"] == "catia_batch" and plan["tier"] == "write"
+            assert [st["tool"] for st in plan["steps"]] == ["catia_gsd_point"] * 3 + ["catia_gsd_spline"]
+            assert all(st["title"] and st["tier"] == "write" for st in plan["steps"])
+            ask.append({"role": "assistant", "content": r["answer"]})
+            ok_plan = {"tool": plan["tool"], "args": plan["args"]}
+            r = (await c.post("/api/assistant/chat", json={"messages": ask, "confirmed": ok_plan})).json()
+            assert r["steps"][0]["tool"] == "catia_batch" and r["steps"][0]["confirmed"] and r["steps"][0]["ok"]
+            assert '"failed": 0' in r["steps"][0]["result"], r["steps"][0]["result"]
+
             # the model wrongly says no tool reads point coordinates: checked against the catalog, nothing is filed
             r = (await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "读取点 P1 的坐标"}]})).json()
             assert r["capability_request"] is None and "catia_measure" in r["answer"], r

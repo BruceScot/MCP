@@ -9,7 +9,16 @@ import { useRouter } from "vue-router";
 import { api, post } from "../api";
 
 type Step = { tool: string; args?: any; ok?: boolean; result?: string; confirmed?: boolean };
-type Pending = { tool: string; args: Record<string, any>; title?: string; group?: string; state: "waiting" | "done" | "cancelled" };
+type PlanStep = { tool: string; title?: string | null; tier?: string | null; args: Record<string, any> };
+type Pending = {
+  tool: string;
+  args: Record<string, any>;
+  title?: string;
+  group?: string;
+  tier?: string;
+  steps?: PlanStep[]; // catia_batch: every step runs after one confirmation
+  state: "waiting" | "done" | "cancelled";
+};
 type Msg = { role: "user" | "assistant"; content: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null; request?: { request_id: number; title: string } | null };
 type ToolInfo = { name: string; title: string; description: string; group: string; tier: string; confirm: boolean };
 type Group = { group: string; label: string; tools: ToolInfo[] };
@@ -241,10 +250,22 @@ const EXAMPLES = [
             <div v-if="m.pending" :class="['plan', m.pending.state]">
               <div class="plan-head">
                 <span class="plan-badge">{{ m.pending.state === "waiting" ? "待确认" : m.pending.state === "done" ? "已执行" : "已取消" }}</span>
-                <b>{{ byName[m.pending.tool]?.title ?? m.pending.title ?? m.pending.tool }}</b>
+                <b v-if="m.pending.steps">一次执行 {{ m.pending.steps.length }} 步</b>
+                <b v-else>{{ byName[m.pending.tool]?.title ?? m.pending.title ?? m.pending.tool }}</b>
                 <span class="muted">{{ groupLabel[m.pending.group || ""] ?? m.pending.group }} · {{ m.pending.tool }}</span>
               </div>
-              <dl class="args">
+              <ol v-if="m.pending.steps" class="plan-steps">
+                <li v-for="(st, i) in m.pending.steps" :key="i">
+                  <div>
+                    <b>{{ byName[st.tool]?.title ?? st.title ?? st.tool }}</b>
+                    <span class="muted"> · {{ st.tool }}</span>
+                  </div>
+                  <div class="muted step-args">
+                    <span v-for="(v, k) in st.args" :key="k">{{ k }}={{ fmtArg(v) }}</span>
+                  </div>
+                </li>
+              </ol>
+              <dl v-else class="args">
                 <template v-for="(v, k) in m.pending.args" :key="k">
                   <dt>{{ k }}</dt>
                   <dd>{{ fmtArg(v) }}</dd>
@@ -338,6 +359,9 @@ const EXAMPLES = [
 .args { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 8px 0 0; font-size: 13px; }
 .args dt { color: var(--kbe-text-2); }
 .args dd { margin: 0; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+.plan-steps { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 6px; }
+.plan-steps li { font-size: 13px; }
+.step-args { font-size: 12px; display: flex; flex-wrap: wrap; gap: 2px 10px; word-break: break-all; }
 .plan-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .composer { display: flex; gap: 8px; align-items: stretch; }
 .send { height: auto; }

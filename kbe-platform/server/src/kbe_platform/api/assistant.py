@@ -78,7 +78,9 @@ REQUEST_SCHEMA = {
 
 # Listed in every prompt; the others are found by relevance (and with catia_find_tools), so a mid-size model is not
 # handed ~90 tool descriptions at once.
-CORE_TOOLS = ("catia_status", "catia_get_tree", "catia_list_documents", "catia_screenshot")
+CORE_TOOLS = ("catia_status", "catia_get_tree", "catia_list_documents", "catia_screenshot", "catia_batch")
+BATCH = "catia_batch"  # several model changes in one call: the user confirms them once
+_TIER_ORDER = ("read", "write", "macro", "dangerous")
 SHOWN_TOOLS = 14
 FIND_TOOL = "catia_find_tools"
 
@@ -235,6 +237,16 @@ async def _describe(svc: Services, image: dict[str, str], question: str, tracer:
         return f"（截图描述失败：{exc}）"
 
 
+def _batch_plan(args: dict[str, Any], infos: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The steps of a catia_batch call for the confirmation card, and the highest tier among them."""
+    steps = []
+    for st in args.get("steps") or []:
+        info = infos.get(str(st.get("tool")), {}) if isinstance(st, dict) else {}
+        steps.append({"tool": st.get("tool"), "title": info.get("title"), "tier": info.get("tier"), "args": st.get("args") or {}})
+    tiers = [t["tier"] for t in steps if t["tier"] in _TIER_ORDER] or ["write"]
+    return {"steps": steps, "tier": max(tiers, key=_TIER_ORDER.index)}
+
+
 def _text(result: Any, limit: int = 8000) -> str:
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
     return text if len(text) <= limit else text[:limit] + "...(已截断)"
@@ -310,6 +322,8 @@ async def chat(
     if result.pending:
         info = infos.get(result.pending["tool"], {})
         pending = {**result.pending, "title": info.get("title"), "group": info.get("group"), "tier": info.get("tier")}
+        if pending["tool"] == BATCH:
+            pending |= _batch_plan(pending["args"], infos)
     answer = result.answer or (f"准备执行 {pending['tool']}，请确认。" if pending else "")
     return {
         "answer": answer,
