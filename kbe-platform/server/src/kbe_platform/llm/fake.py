@@ -35,20 +35,28 @@ SPEC = {
 PLAN = {
     "approach": "使用 KBE 函数库获取零件和几何集，循环调用 KBE_AddPoint 创建点。",
     "steps": [
-        {"id": 1, "description": "读取输入", "apis": [], "helpers": ["KBE_Arg", "KBE_ToNumber"]},
+        {"id": 1, "description": "读取输入", "apis": [], "helpers": ["KBE_Arg", "KBE_ToNumber"], "behaviour": [1]},
         {
             "id": 2,
             "description": "获取零件和几何集",
             "apis": ["Part.HybridBodies"],
             "helpers": ["KBE_ActivePart", "KBE_GetOrCreateGeoSet"],
+            "behaviour": [2],
         },
         {
             "id": 3,
             "description": "循环创建点",
             "apis": ["HybridShapeFactory.AddNewPointCoord", "HybridBody.AppendHybridShape"],
             "helpers": ["KBE_AddPoint"],
+            "behaviour": [3],
         },
-        {"id": 4, "description": "更新并输出结果", "apis": ["Part.Update"], "helpers": ["KBE_Update", "KBE_Result"]},
+        {
+            "id": 4,
+            "description": "更新并输出结果",
+            "apis": ["Part.Update"],
+            "helpers": ["KBE_Update", "KBE_Result"],
+            "behaviour": [4],
+        },
     ],
     "risks": [],
 }
@@ -125,8 +133,20 @@ TC_SPEC = {
 TC_PLAN = {
     "approach": "用 Kbe.findItem 查源 Item，Kbe.prop 读名称，Kbe.createItem 新建。",
     "steps": [
-        {"id": 1, "description": "查找源 Item", "apis": ["SavedQueryService.executeSavedQueries"], "helpers": ["Kbe.findItem"]},
-        {"id": 2, "description": "新建 Item", "apis": ["DataManagementService.createItems"], "helpers": ["Kbe.createItem"]},
+        {
+            "id": 1,
+            "description": "查找源 Item",
+            "apis": ["SavedQueryService.executeSavedQueries"],
+            "helpers": ["Kbe.findItem"],
+            "behaviour": [1, 2],
+        },
+        {
+            "id": 2,
+            "description": "新建 Item",
+            "apis": ["DataManagementService.createItems"],
+            "helpers": ["Kbe.createItem"],
+            "behaviour": [3, 4],
+        },
     ],
     "risks": [],
 }
@@ -203,8 +223,14 @@ MCP_SPEC = {
 MCP_PLAN = {
     "approach": "用 Session.part_doc() 和 Session.find() 找到几何集，遍历 HybridShapes 取名称。",
     "steps": [
-        {"id": 1, "description": "查找几何集", "apis": ["Part.HybridBodies"], "helpers": ["Session.find"]},
-        {"id": 2, "description": "读取元素名称并返回", "apis": ["HybridBody.HybridShapes"], "helpers": ["iter_collection"]},
+        {"id": 1, "description": "查找几何集", "apis": ["Part.HybridBodies"], "helpers": ["Session.find"], "behaviour": [1]},
+        {
+            "id": 2,
+            "description": "读取元素名称并返回",
+            "apis": ["HybridBody.HybridShapes"],
+            "helpers": ["iter_collection"],
+            "behaviour": [2, 3],
+        },
     ],
     "risks": [],
 }

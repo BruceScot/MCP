@@ -66,6 +66,7 @@ End Sub
 - [ ] 确认编译器输出的中文错误信息没有乱码（Bridge 用 `-utf8output` 参数，并对代码页做了兜底）。
 - [ ] 用 `kbe-bridge gen-interop` 生成互操作程序集，配置 `dotnet_interop_dir`，确认强类型代码（如 `MECMOD.Part`）能编译，写错的成员名会被编译器拦下。
 - [ ] 公司安全策略是否允许在工作目录中运行新编译的 exe；如有要求，需要评估代码签名。
+- [ ] 参数对话框（`Kbe.Field` + `Kbe.ShowForm`）：用 Windows 自带的 csc 编译运行时（新增引用 System.Windows.Forms、System.Drawing），双击 `KbeTool.exe` 确认对话框显示在 CATIA 前面、中文标签不乱码、高 DPI 下布局正常、回车 = 确定、Esc = 取消，取消后模型没有变化；VB.NET 工具同样验证一次。（Linux 上只用 Mono 验证了编译和测试模式，没有看到真实界面。）
 
 ## 3. 类型库导出
 

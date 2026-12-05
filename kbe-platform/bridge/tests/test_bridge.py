@@ -86,6 +86,15 @@ async def test_fake_compiler_and_simulated_program(tmp_path):
     out = sim.catia_run_program("b/bin/KbeTool.exe", ["{log}", "Count=4"], "b/run.log")
     assert out["ok"] and "RESULT PointCount=4" in out["log"]
     assert sim.active["sets"]["S"] == ["P1", "P2", "P3", "P4"]
+    # the parameter dialog: a test run never shows it; KBE_Cancel=1 is the user pressing Cancel
+    files["KbeTool.cs"] = files["KbeTool.cs"].replace(
+        "Run() {", 'Run() { Kbe.Field("Count", "点数", "5"); if (!Kbe.ShowForm("批量创建点")) return; ', 1
+    )
+    assert (await build(tmp_path, tc, {"language": "csharp", "out_dir": "b", "files": files}))["ok"]
+    out = sim.catia_run_program("b/bin/KbeTool.exe", ["{log}", "Count=1;KBE_Cancel=1"], "b/run.log")
+    assert out["ok"] and "CANCELLED" in out["log"] and len(sim.active["sets"]["S"]) == 4
+    out = sim.catia_run_program("b/bin/KbeTool.exe", ["{log}", "Count=1"], "b/run.log")
+    assert "FORM 批量创建点" in out["log"] and len(sim.active["sets"]["S"]) == 5
     with pytest.raises(FileOpError):
         await build(tmp_path, tc, {"language": "csharp", "out_dir": "../escape", "files": files})
     assert discover("fake").capabilities()["compiler"] == "fake"

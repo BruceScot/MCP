@@ -339,15 +339,46 @@ async def stage_spec(ctx: StageContext) -> Transition:
     return Transition("plan", "queued")
 
 
+def _uncovered(plan: Plan, behaviour: list[str]) -> list[int]:
+    done = {n for st in plan.steps for n in st.behaviour}
+    return [i for i in range(1, len(behaviour) + 1) if i not in done]
+
+
 async def stage_plan(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
     api = await ctx.apis(apis, q)
     cases = await ctx.docs(q, ["case", "code"], k=3)
+    behaviour = [str(b) for b in ctx.spec.get("behaviour") or []]
     user = prompts.render(
-        "plan", stack=ctx.stack.key, lang=ctx.lang.key, spec=dumps(ctx.spec), api=api, cases=cases, **ctx.lang_values()
+        "plan",
+        stack=ctx.stack.key,
+        lang=ctx.lang.key,
+        spec=dumps(ctx.spec),
+        behaviour="\n".join(f"{i}. {b}" for i, b in enumerate(behaviour, 1)) or "（规格中没有功能条目）",
+        api=api,
+        cases=cases,
+        **ctx.lang_values(),
     )
-    plan = await ctx.svc.llm.structured([ctx.system(), {"role": "user", "content": user}], Plan, purpose="plan", tracer=ctx.trace)
-    ctx.update(plan=plan.model_dump())
+    messages = [ctx.system(), {"role": "user", "content": user}]
+    plan = await ctx.svc.llm.structured(messages, Plan, purpose="plan", tracer=ctx.trace)
+    missing = _uncovered(plan, behaviour)
+    if missing:  # every function of the confirmed spec must reach a step: ask once more
+        await ctx.trace({"kind": "info", "name": "plan_coverage", "ok": False, "output": missing})
+        messages += [
+            {"role": "assistant", "content": plan.model_dump_json()},
+            {
+                "role": "user",
+                "content": "以下功能没有步骤落实（没有步骤的 behaviour 包含它们的编号）：\n"
+                + "\n".join(f"{i}. {behaviour[i - 1]}" for i in missing)
+                + "\n请补充步骤（没有 CATIA API 的功能 apis 可以为空），输出完整的修订方案，格式同上。",
+            },
+        ]
+        plan = await ctx.svc.llm.structured(messages, Plan, purpose="plan", tracer=ctx.trace)
+        missing = _uncovered(plan, behaviour)
+    data = plan.model_dump()
+    if missing:  # still missing: generate is told to implement them from the spec
+        data["uncovered"] = [behaviour[i - 1] for i in missing]
+    ctx.update(plan=data)
     return Transition("generate", "queued")
 
 
@@ -362,7 +393,12 @@ async def stage_generate(ctx: StageContext) -> Transition:
         stack=ctx.stack.key,
         lang=ctx.lang.key,
         spec=dumps(ctx.spec),
-        plan=dumps(plan),
+        plan=dumps({k: v for k, v in plan.items() if k != "uncovered"}),
+        uncovered=(
+            "\n方案没有落实下面这些功能，请按规格实现：\n" + "\n".join(f"- {b}" for b in plan["uncovered"])
+            if plan.get("uncovered")
+            else ""
+        ),
         api=api,
         cases=cases,
         **ctx.lang_values(),

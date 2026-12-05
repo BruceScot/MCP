@@ -36,6 +36,7 @@ class PlanStep(BaseModel):
         default_factory=list, description="要用到的 CATIA API，写成 接口.成员，如 HybridShapeFactory.AddNewPointCoord"
     )
     helpers: list[str] = Field(default_factory=list, description="要用到的 KBE 函数库函数，如 KBE_ActivePart")
+    behaviour: list[int] = Field(default_factory=list, description="这一步落实的需求规格 behaviour 编号（从 1 开始）")
 
 
 class Plan(BaseModel):

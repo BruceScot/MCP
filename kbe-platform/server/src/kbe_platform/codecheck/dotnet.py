@@ -32,6 +32,10 @@ FORBIDDEN = [
 INTERACTIVE = [
     (r"\bMessageBox\s*\.\s*Show\b|\bMsgBox\s*\(", "测试运行时会阻塞：请用 Kbe.Message"),
     (r"\bInputBox\s*\(|\bConsole\s*\.\s*Read(Line|Key)?\b", "测试运行时会阻塞：请用 Kbe.Arg"),
+    (
+        r"\.\s*ShowDialog\s*\(|\bApplication\s*\.\s*Run\s*\(|\bNew\s+(System\.Windows\.Forms\.)?Form\b|\bnew\s+(System\.Windows\.Forms\.)?Form\s*\(",
+        "测试运行时会阻塞：参数对话框请用 Kbe.Field + Kbe.ShowForm",
+    ),
 ]
 # Members that are not CATIA API but common .NET / runtime names (for the 'unknown member' warning).
 DOTNET_COMMON = {
@@ -312,7 +316,7 @@ set FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
 if not exist "%FW%\csc.exe" set FW=%WINDIR%\Microsoft.NET\Framework\v4.0.30319
 set REFS=/r:Kbe.Runtime.dll /r:System.Core.dll
 if defined KBE_INTEROP for %%f in ("%KBE_INTEROP%\*.dll") do set REFS=!REFS! /r:"%%f"
-"%FW%\csc.exe" /nologo /target:library /out:Kbe.Runtime.dll /r:Microsoft.CSharp.dll /r:System.Core.dll KbeRuntime.cs KbeLib.cs || exit /b 1
+"%FW%\csc.exe" /nologo /target:library /out:Kbe.Runtime.dll /r:Microsoft.CSharp.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll KbeRuntime.cs KbeLib.cs || exit /b 1
 {exe_line}
 echo Built {assembly}.exe
 """

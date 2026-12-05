@@ -66,6 +66,8 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
                                                 (超过 KBE_MAX_REPAIR_ROUNDS → needs_human)
 ```
 
+- **方案必须落实规格的每条功能**：方案 Prompt 按编号列出规格 behaviour，每个步骤用 `behaviour` 字段标明落实的编号；对话框、输入校验、取消、提示这类没有 CATIA API 的功能也要成为步骤。有编号没有步骤时带着遗漏的条目让模型再出一次完整方案；仍有遗漏的记在方案的 `uncovered` 中，生成代码的 Prompt 单独列出“方案没有落实的功能，请按规格实现”。生成 Prompt 同时写明以规格为准：方案只是实现思路。
+
 - **catia-mcp 工具和 C# / Java 一样走需求流水线**（语言 `mcppy`，“Python（catia-mcp 工具）”）：开发 catia-mcp 新工具就是提交一个该语言的需求，复用同一条流水线，没有单独的阶段：
   - `spec` / `plan` / `generate` / `repair` / `testspec`：使用 `prompts/mcppy/*.md`（Prompt 查找顺序：`prompts/<语言>/` → `prompts/<技术栈>/` → `prompts/`）。生成时把 catia-mcp 源码中的约定交给模型：`Session` / 引用解析等内部接口的签名摘要、共享参数类型、示例模块、已有工具清单（`toolgen.conventions`、`existing_tools`）。模块名固定为 `gen_req<需求号>`。
   - `check`：静态检查（只允许 catia-mcp 内部模块和少量标准库，禁止 `open`、`eval`、`exec` 等；工具名以 `catia_` 开头、第一个参数为 `s`、必须有说明、不能与已有工具或其他已采用模块重名），然后在另一个 Python 进程中用真实的 catia-mcp 注册表导入一次（检查分组、生成参数结构）。没通过时进入自动修复。
@@ -165,6 +167,8 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 | Java（Teamcenter SOA，`tcjava`） | 预检查（约定、安全、禁止自行登录和写密码）+ 在 Teamcenter 节点上用 `javac` 编译 | `tc_run_program` 运行 `KbeMain`，结束后 `tc_delete_objects` 删除本次创建的对象 | `KbeTool.java`、`Kbe.java`、`KbeMain.java`、`build.cmd`、`run.cmd` |
 
 .NET 程序由三部分组成：运行时 `Kbe.Runtime.dll`（静态类 `Kbe`，提供日志、参数、结果、CATIA 连接和函数库，按 C# 5 编写，Windows 自带的编译器就能编译）、平台生成的入口 `KbeEntry`，以及模型编写的 `KbeTool.Run()`。
+
+**参数对话框**：需求要求“启动后在对话框中输入全部参数，确定执行、取消退出”时，代码先用 `Kbe.Field("名称", "说明", "默认值")` 声明每个输入，再 `if (!Kbe.ShowForm("标题")) return;`，之后照常用 `Kbe.Arg` 读取。设计师双击运行时，运行时（Windows Forms，在单独的 STA 线程中）弹出一个列出全部输入项的对话框；点“取消”时日志记 `CANCELLED`，工具直接返回、不修改模型。自动测试时不弹框，输入取测试给的值；测试输入 `KBE_Cancel=1` 模拟取消（测试设计 Prompt 中说明了写法）。代码自己写 `Form` / `ShowDialog` / `Application.Run` 会被预检查拦下。运行时因此多引用 `System.Windows.Forms.dll`、`System.Drawing.dll`（Bridge 编译和 `build.cmd` 同步）。CATScript / VBA 没有窗体，仍用 `KBE_Arg` 逐个输入。
 
 编译器的错误会精确到行，并附上 API 库给出的“相近成员”提示，再交给修复阶段。生成互操作程序集（`kbe-bridge gen-interop`）之后，CATIA 对象可以使用强类型，编译器会检查接口和成员是否存在。
 

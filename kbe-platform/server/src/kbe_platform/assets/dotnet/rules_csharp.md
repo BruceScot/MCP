@@ -13,6 +13,7 @@
 
 ## 输入、输出与日志
 - 输入参数用 `Kbe.Arg("名称", "默认值")` 读取（返回 string），数值用 `Kbe.ToNumber` 转换（返回 double，赋给 int 时要显式转换 `(int)`）。
+- 需求要求“启动后弹出对话框输入参数、确定执行、取消退出”时，用平台的参数对话框：先对每个输入调用 `Kbe.Field("名称", "说明", "默认值")`，再 `if (!Kbe.ShowForm("标题")) return;`（取消时直接返回，不修改模型），之后照常用 `Kbe.Arg` 读取。不要自己写 Form / ShowDialog：自动测试会被卡住。
 - 每个业务步骤开始时调用 `Kbe.Step("步骤说明")`。出错时，平台会报告是哪一步失败的。
 - 关键结果用 `Kbe.Result("键", 值)` 输出，供自动测试校验。
 - 提示信息用 `Kbe.Message`，主动报错用 `Kbe.Fail("原因")`。不要使用 MessageBox、Console.ReadLine。

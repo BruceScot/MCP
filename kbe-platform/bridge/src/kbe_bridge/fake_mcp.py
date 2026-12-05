@@ -272,6 +272,11 @@ class Sim:
     def _simulate(self, user: str, inputs: dict[str, str]) -> list[str]:
         """Recognise the 'points in a geometrical set' pattern in VBA, C# or VB.NET and apply it to the model."""
         lines = ["START"]
+        form = re.search(r'Kbe\.ShowForm\s*\(\s*"([^"]*)"', user)
+        if form:  # Kbe.ShowForm: a test run never shows the dialog; KBE_Cancel=1 means the user pressed Cancel
+            if inputs.get("KBE_Cancel", "").strip().lower() in ("1", "true"):
+                return [*lines, "CANCELLED", "END OK"]
+            lines.append(f"FORM {form.group(1)}")
         lines += [f"STEP {s}" for s in re.findall(r'(?:KBE_|Kbe\.)Step\s*\(?\s*"([^"]*)"', user)]
         try:
             part = self._part()

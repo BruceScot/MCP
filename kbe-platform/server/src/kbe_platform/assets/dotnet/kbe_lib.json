@@ -7,6 +7,8 @@
     "Message": {"params": ["string message"], "returns": "void", "doc": "提示信息：交互运行时弹框，测试时只写日志。不要直接用 MessageBox。"},
     "Fail": {"params": ["string message"], "returns": "void", "doc": "主动报错并终止（抛出 KbeException）。"},
     "Arg": {"params": ["string name", "string defaultValue"], "returns": "string", "doc": "读取输入参数（字符串）。测试时取平台给的值，交互运行时弹出输入框。数值用 Kbe.ToNumber 转换。"},
+    "Field": {"params": ["string name", "string label", "string defaultValue"], "returns": "void", "doc": "声明参数对话框的一个输入项（名称同 Kbe.Arg 的名称、显示的说明、默认值）。需求要求“对话框中输入参数”时，先为每个输入调用一次，再调用 Kbe.ShowForm。"},
+    "ShowForm": {"params": ["string title"], "returns": "bool", "doc": "一次显示全部 Kbe.Field 输入项的对话框（确定 / 取消）。返回 false 表示用户取消：工具应立即 return，不修改模型。返回 true 后用 Kbe.Arg 读取各项。测试时不弹框，取测试给的输入；输入 KBE_Cancel=1 模拟取消。"},
     "ToNumber": {"params": ["string text"], "returns": "double", "doc": "字符串转数值（兼容逗号小数点）。"},
     "Catia": {"params": null, "returns": "dynamic", "doc": "属性：运行中的 CATIA.Application。"},
     "ActivePart": {"params": [], "returns": "dynamic (Part)", "doc": "当前激活 CATPart 的 Part 对象；不是零件时报错。"},

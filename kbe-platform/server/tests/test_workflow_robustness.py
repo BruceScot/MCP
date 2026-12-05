@@ -283,3 +283,47 @@ async def test_publish_learns_only_fixes_that_worked_including_human_edits(svc):
     assert learned[6].meta["fixed_by"] == "human" and all(d.status == "pending" for d in docs)
     assert any("按 X 升序" in t for t in human)  # the designer's edit, summarized from the diff
     assert not any("回退 G0" in t or "SetContinuity" in t for t in human)
+
+
+async def test_plan_must_cover_every_function_of_the_spec(svc):
+    """A dialog in the spec has no CATIA API: the plan dropped it. It is asked for once more, and what is still missing
+    goes to code generation as functions to implement from the spec."""
+    from kbe_platform.workflow.schemas import Plan
+
+    tid = await _task(svc, stage="plan", status="running")
+    spec = {"summary": "s", "behaviour": ["启动后弹出对话框输入全部参数，取消则退出", "创建点", "更新零件"]}
+    plans = [
+        {"approach": "a", "steps": [{"id": 1, "description": "创建点", "behaviour": [2]}]},
+        {
+            "approach": "a",
+            "steps": [{"id": 1, "description": "创建点", "behaviour": [2]}, {"id": 2, "description": "更新", "behaviour": [3]}],
+        },
+    ]
+    seen: list[list[dict]] = []
+
+    original = svc.llm.structured
+
+    async def structured(messages, model, **kw):
+        if kw.get("purpose") != "plan":  # query expansion
+            return await original(messages, model, **kw)
+        seen.append(list(messages))
+        return Plan.model_validate(plans[len(seen) - 1])
+
+    async def code(messages, **kw):
+        seen.append(list(messages))
+        return "Sub KBEMain()\nEnd Sub", ""
+
+    svc.llm.structured, svc.llm.code = structured, code
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = {"spec": spec}
+        req = await s.get(Requirement, t.requirement_id)
+        ctx = StageContext(svc, s, t, req)
+        tr = await stages.stage_plan(ctx)
+        assert tr.stage == "generate"
+        assert "1. 启动后弹出对话框输入全部参数，取消则退出" in seen[0][-1]["content"]  # numbered in the prompt
+        assert "以下功能没有步骤落实" in seen[1][-1]["content"] and "1. 启动后弹出对话框" in seen[1][-1]["content"]
+        assert ctx.get("plan")["uncovered"] == ["启动后弹出对话框输入全部参数，取消则退出"]
+        await stages.stage_generate(ctx)
+        prompt = seen[2][-1]["content"]
+        assert "方案没有落实下面这些功能，请按规格实现：\n- 启动后弹出对话框" in prompt and '"uncovered"' not in prompt

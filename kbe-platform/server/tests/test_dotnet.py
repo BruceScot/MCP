@@ -84,3 +84,17 @@ async def test_real_compile_with_bridge_builder(tmp_path):
     assert r["ok"], r.get("output")
     assert Path(tmp_path, "b2", "bin", "KbeTool.exe").exists() and Path(tmp_path, "b2", "bin", "Kbe.Runtime.dll").exists()
     assert len(list((tmp_path / ".kbe_cache").iterdir())) == 1  # runtime compiled once
+
+
+def test_parameter_dialog_uses_the_runtime_form(api):
+    form = GOOD.replace(
+        "public static void Run()\n    {",
+        'public static void Run()\n    {\n        Kbe.Field("Count", "点数", "5");\n'
+        '        if (!Kbe.ShowForm("批量创建点")) return;',
+    )
+    assert form != GOOD and lint(form, "csharp", api).ok  # Kbe.Field / Kbe.ShowForm are runtime functions
+    own = GOOD.replace("public static void Run()\n    {", "public static void Run()\n    {\n        new Form().ShowDialog();")
+    r = lint(own, "csharp", api)
+    assert not r.ok and any("Kbe.ShowForm" in (i.hint or "") for i in r.issues if i.code == "interactive")
+    vb = VBNET.replace("Public Sub Run()", "Public Sub Run()\n        Dim f As New Form()")
+    assert vb != VBNET and "interactive" in codes(lint(vb, "vbnet", api), "error")
