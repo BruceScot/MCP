@@ -582,3 +582,61 @@ async def test_a_failed_assertion_is_checked_against_the_model_before_repair(ser
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)
+
+
+async def test_review_rejection_goes_where_the_reviewer_says(server):
+    """Reject at code review: code (repair, then a new test design), test (new design, same code), spec."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "rita"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        tid = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()[
+            "task"
+        ]["id"]
+        await wait_status(c, tid, {"waiting_human"})
+        await c.post(f"/api/tasks/{tid}/approve", json={})
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work_reject",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-reject",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+
+        async def at_review():
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review" and t["status"] == "waiting_human", t["message"]
+            return t
+
+        def testspecs(trace):
+            return sum(1 for e in trace if e["stage"] == "testspec" and e["name"] == "testspec")
+
+        try:
+            t = await at_review()
+            versions, designs = len(t["code_versions"]), testspecs((await c.get(f"/api/tasks/{tid}/trace")).json())
+            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "点名改成 KBE_Pt", "target": "code"})
+            assert r.status_code == 200
+            t = await at_review()
+            trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
+            assert len(t["code_versions"]) == versions + 1 and t["code_versions"][-1]["source"] == "repair"
+            assert testspecs(trace) == designs + 1  # the test was designed again with the comment
+            assert "点名改成 KBE_Pt" in t["context"]["user_guidance"][-1]["text"]
+
+            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "测试没有检查间距", "target": "test"})
+            t = await at_review()
+            trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
+            assert len(t["code_versions"]) == versions + 1 and testspecs(trace) == designs + 2  # same code, new test
+
+            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "x", "target": "nowhere"})
+            assert r.status_code == 409
+            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "数量应由选中的曲线决定", "target": "spec"})
+            t = await wait_status(c, tid, {"waiting_human"})
+            assert t["stage"] == "spec_review" and "test_spec" not in t["context"] and t["repair_round"] == 0
+            assert [a["decision"] for a in t["approvals"]].count("reject") == 3
+            assert len(t["context"]["user_guidance"]) == 3
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)

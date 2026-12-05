@@ -295,6 +295,8 @@ def _code_answer(user: str, repair: bool) -> str:
         return note + "```csharp\n" + code + "```"
     if "```vbnet" in user:
         return "```vbnet\n" + VBNET + "```"
+    if repair and "评审意见：" in user:  # a rejected review: change what the reviewer asked for
+        return "按评审意见修改。\n```vba\n' reviewed\n" + CODE.replace("{SET}", "Set ") + "```"
     if repair:
         return "对象赋值缺少 Set，已修正。\n```vba\n" + CODE.replace("{SET}", "Set ") + "```"
     return "```vba\n" + CODE.replace("{SET}", "") + "```"

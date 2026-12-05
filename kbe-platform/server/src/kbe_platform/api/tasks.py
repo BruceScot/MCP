@@ -127,6 +127,7 @@ async def spec_revise(tid: int, body: SpecIn, s: AsyncSession = Depends(get_sess
 
 class Decision(BaseModel):
     comment: str = ""
+    target: str = "code"  # reject at code review: code | test | spec
     spec: dict[str, Any] | None = None
     test_spec: dict[str, Any] | None = None
 
@@ -170,7 +171,7 @@ async def reject(
 ):
     t = await _task(s, tid)
     await _review_guard(s, svc, t, user)
-    return await _act(s, svc, actions.reject, t, user, body.comment)
+    return await _act(s, svc, actions.reject, t, user, body.comment, body.target)
 
 
 async def _review_guard(s: AsyncSession, svc: Services, t: Task, user: User) -> None:

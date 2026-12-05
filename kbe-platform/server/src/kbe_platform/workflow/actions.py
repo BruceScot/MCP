@@ -65,23 +65,46 @@ async def approve(
         raise ActionError(f"阶段 {task.stage} 不支持审批")
 
 
-async def reject(s: AsyncSession, task: Task, user: User, comment: str) -> None:
+REJECT_TARGETS = {"code": "修改代码", "test": "重新设计测试", "spec": "修改规格"}
+# the test design and the counters of its automatic corrections: a new design starts with all of them again
+_TEST_STATE = ("test_spec", "testspec_hint", "assertions_fixed", "test_redesigns", "coverage_retried", "capability_rechecked")
+
+
+async def reject(s: AsyncSession, task: Task, user: User, comment: str, target: str = "code") -> None:
+    """Send the task back with the reviewer's comment. At code review ``target`` says where the problem is:
+    the code (repair it, then check the test against the comment), the test (design it again, code unchanged) or
+    the spec (write it again from the comment). The comment is kept for every later stage (user_guidance)."""
     if task.status != "waiting_human":
         raise ActionError(f"任务当前状态为 {task.status}，不能驳回")
     if not comment.strip():
         raise ActionError("驳回时请填写意见")
+    if task.stage == "review" and target not in REJECT_TARGETS:
+        raise ActionError(f"不支持的退回目标：{target}")
     s.add(Approval(task_id=task.id, stage=task.stage, decision="reject", comment=comment, user_id=user.id))
-    ctx = dict(task.context or {})
     if task.stage == "spec_review":
-        ctx["spec_feedback"] = comment
-        task.context = ctx
+        task.context = dict(task.context or {}) | {"spec_feedback": comment}
         _requeue(task, "spec", "按意见重新整理规格")
-    elif task.stage == "review":
-        ctx["last_failure"] = {"kind": "review", "summary": comment, "detail": f"评审意见：{comment}"}
-        task.context = ctx
-        _requeue(task, "repair", "按评审意见修改")
-    else:
+        return
+    if task.stage != "review":
         raise ActionError(f"阶段 {task.stage} 不支持驳回")
+    from .task_chat import add_guidance
+
+    add_guidance(task, f"评审驳回（{REJECT_TARGETS[target]}）：{comment}")
+    ctx = {k: v for k, v in (task.context or {}).items() if k not in _STALE and k not in _TEST_STATE}
+    hint = f"评审人驳回了上一版，意见：{comment}\n请按意见设计测试：断言要检查评审要求的结果，不再检查被意见否定的旧要求。"
+    if target == "code":  # the test is designed again after the repair, so it checks what the reviewer asked for
+        ctx |= {"last_failure": {"kind": "review", "summary": comment, "detail": f"评审意见：{comment}"}, "testspec_hint": hint}
+        task.context = ctx
+        _requeue(task, "repair", "按评审意见修改代码")
+    elif target == "test":
+        ctx |= {"testspec_hint": hint}
+        task.context = ctx
+        _requeue(task, "testspec", "按评审意见重新设计测试")
+    else:
+        ctx = {k: v for k, v in ctx.items() if k not in ("last_failure", "plan")}
+        task.context = ctx | {"spec_feedback": comment}
+        task.repair_round = 0
+        _requeue(task, "spec", "按评审意见修改规格")
 
 
 async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:

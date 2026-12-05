@@ -139,7 +139,10 @@ async def conclude(svc: Services, s: AsyncSession, task: Task, req: Requirement)
     conversation = _conversation(task)
     if not conversation:
         raise ActionError("还没有讨论这一步")
-    kind = {"review": "代码评审意见（发给修复阶段）", "spec_review": "规格修改意见（平台据此修订规格）"}
+    kind = {
+        "review": "评审意见（驳回时交给所选的阶段：修改代码、重新设计测试或修改规格）",
+        "spec_review": "规格修改意见（平台据此修订规格）",
+    }
     user = prompts.render(
         "task_conclude",
         stage=STAGE_NAMES.get(task.stage, task.stage),

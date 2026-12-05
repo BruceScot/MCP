@@ -22,6 +22,18 @@ const specText = ref<string | null>(null);
 const specBefore = ref<string | null>(null); // set while a revision from the discussion is shown as a diff
 const rejecting = ref(false);
 const comment = ref("");
+// where a rejected code review goes back to (server: actions.reject)
+const REJECT_TARGETS = [
+  { value: "code", label: "修改代码", hint: "代码不对：按意见修改代码，再按意见重新设计测试并运行" },
+  { value: "test", label: "重新设计测试", hint: "代码没问题，测试有遗漏或写错：代码不变，按意见重新设计测试并运行" },
+  { value: "spec", label: "修改规格", hint: "需求理解错了：按意见重新整理规格，之后重新生成方案、代码和测试" },
+];
+const rejectTarget = ref("code");
+function openReject() {
+  // stopped because the checks could not run: the test is the usual suspect
+  rejectTarget.value = task.value?.context?.blocker?.category === "verification" ? "test" : "code";
+  rejecting.value = true;
+}
 const traceDetail = ref<any>(null);
 const fullSource = ref<string | null>(null);
 const specMode = ref<"read" | "json">("read");
@@ -180,7 +192,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         <div class="actions">
           <template v-if="task.status === 'waiting_human' && ['spec_review', 'review'].includes(task.stage)">
             <el-button type="primary" @click="approve">{{ task.stage === "spec_review" ? "确认规格" : "评审通过并发布" }}</el-button>
-            <el-button type="danger" plain @click="rejecting = true">驳回</el-button>
+            <el-button type="danger" plain @click="openReject">驳回</el-button>
           </template>
           <el-button v-if="['failed', 'needs_human', 'cancelled', 'waiting_node'].includes(task.status) || redoTest" @click="act('retry')">{{ redoTest ? "重新设计测试" : "重试" }}</el-button>
           <el-button v-if="canSkip" @click="skip">跳过此阶段</el-button>
@@ -385,8 +397,16 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
     </el-card>
 
     <el-dialog v-model="rejecting" title="驳回意见" width="min(560px, 92vw)">
-      <el-input v-model="comment" type="textarea" :rows="5" :placeholder="task.stage === 'spec_review' ? '说明规格哪里不对，平台会重新整理' : '说明代码需要怎么改，平台会按意见修改并重新测试'" />
-      <template #footer><el-button @click="rejecting = false">取消</el-button><el-button type="danger" @click="act('reject', { comment })">驳回</el-button></template>
+      <template v-if="task.stage === 'review'">
+        <div class="reject-label">问题在哪里</div>
+        <el-radio-group v-model="rejectTarget" class="reject-targets">
+          <el-radio v-for="t in REJECT_TARGETS" :key="t.value" :value="t.value" border>
+            <b>{{ t.label }}</b><small>{{ t.hint }}</small>
+          </el-radio>
+        </el-radio-group>
+      </template>
+      <el-input v-model="comment" type="textarea" :rows="5" :placeholder="task.stage === 'spec_review' ? '说明规格哪里不对，平台会重新整理' : '具体说明要怎么改；这段意见之后每个阶段都会看到'" />
+      <template #footer><el-button @click="rejecting = false">取消</el-button><el-button type="danger" @click="act('reject', { comment, target: rejectTarget })">驳回</el-button></template>
     </el-dialog>
     <el-dialog :model-value="!!traceDetail" :title="traceDetail ? `${traceDetail.kind} · ${traceDetail.name}` : ''" width="min(1000px, 95vw)" @close="traceDetail = null">
       <el-tabs v-if="traceDetail">
@@ -402,6 +422,11 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 </template>
 
 <style scoped>
+.reject-label { font-size: 13px; color: var(--kbe-text-2); margin-bottom: 8px; }
+.reject-targets { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 12px; }
+.reject-targets .el-radio { height: auto; margin: 0; padding: 8px 12px; white-space: normal; align-items: flex-start; }
+.reject-targets :deep(.el-radio__label) { display: flex; flex-direction: column; gap: 2px; }
+.reject-targets small { color: var(--kbe-text-3); font-size: 12px; font-weight: 400; line-height: 1.5; }
 .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 .now { display: flex; align-items: baseline; gap: 8px; }
 .now .muted { font-size: 13px; }
