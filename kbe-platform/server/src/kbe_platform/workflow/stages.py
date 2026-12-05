@@ -42,6 +42,7 @@ from ..stacks import get_stack
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
 from .investigate import investigate
+from .names import code_names, mismatches, referenced
 from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
@@ -568,6 +569,7 @@ async def stage_repair(ctx: StageContext) -> Transition:
         failure=failure.get("detail") or q,
         api=api,
         errorfix=errorfix,
+        test_names="、".join(referenced(ctx.get("test_spec") or {})) or "（无）",
         **ctx.lang_values(),
     )
     llm = ctx.svc.llm
@@ -663,6 +665,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     if hint:
         feedback.append(f"## 上一次测试设计的问题\n{hint}")
     query = "\n".join([ctx.spec.get("summary", ""), *acceptance])
+    names = code_names(cv.code) if cv and not ctx.lang.is_mcp else None  # a catia-mcp tool returns its own fields
     user = prompts.render(
         "testspec",
         stack=ctx.stack.key,
@@ -670,6 +673,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         spec=dumps(ctx.spec),
         acceptance="\n".join(f"{i}. {a}" for i, a in enumerate(acceptance, 1)) or "（规格中没有验收标准）",
         code=cv.code if cv else "",
+        outputs=names.prompt() if names else "（以工具返回的字段为准）",
         tools=await _tool_help(ctx),
         verify_tools=catalog.prompt(query, tier="read", k=10),
         feedback="\n\n".join(feedback),
@@ -694,6 +698,18 @@ async def stage_testspec(ctx: StageContext) -> Transition:
             )
             await ctx.trace({"kind": "info", "name": "capability_check", "ok": True, "output": covered})
             return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")
+    if names:  # names the code does not have: fixed before a run is spent on them
+        known = dumps(ctx.spec) + json.dumps([st.model_dump() for st in ts.setup], ensure_ascii=False)
+        wrong = mismatches(ts.model_dump(exclude_none=True), names, known)
+        if wrong:
+            await ctx.trace({"kind": "info", "name": "test_names", "ok": False, "output": wrong})
+        if wrong and not ctx.get("names_retried"):
+            ctx.update(
+                names_retried=True,
+                testspec_hint="以下断言用了代码中没有的名字，请对照代码改正（名字由程序输出时用 {result.键}，键名必须是程序"
+                "实际输出的）：\n" + "\n".join(f"- {w}" for w in wrong) + "\n" + names.prompt(),
+            )
+            return Transition("testspec", "queued", "断言用了代码中没有的结果键或对象名，重新设计测试")
     done = {c for a in ts.assertions for c in a.criteria} | {c for m in ts.manual_checks for c in m.criteria}
     uncovered = [i for i in range(1, len(acceptance) + 1) if i not in done]
     if uncovered and not ctx.get("coverage_retried"):  # every acceptance criterion must reach a check

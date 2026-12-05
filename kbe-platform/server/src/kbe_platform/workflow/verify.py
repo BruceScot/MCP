@@ -209,6 +209,12 @@ class Verifier:
             value = dig(self.macro["result"], path)
         return value
 
+    def returned(self) -> str:
+        """What this run did return, so a wrong reference can be corrected instead of guessed again."""
+        res = self.macro.get("result")
+        keys = list(self.log.results) or (list(res) if isinstance(res, dict) else [])
+        return "实际返回的键：" + "、".join(keys[:30]) if keys else "这次运行没有返回结果"
+
     def resolve(self, value: Any) -> Any:
         """``{result.<path>}`` in an expected value or a tool argument: the value this run returned (the name of the
         object the tool created, a measured value to compare with ...). A whole-string reference keeps its type."""
@@ -222,7 +228,7 @@ class Verifier:
         def get(path: str) -> Any:
             v = self.result(path)
             if v is None:
-                raise Unverifiable(f"本次运行的返回结果中没有 {path}，无法引用 {{result.{path}}}")
+                raise Unverifiable(f"本次运行的返回结果中没有 {path}，无法引用 {{result.{path}}}（{self.returned()}）")
             return v
 
         whole = _REF.fullmatch(value.strip())

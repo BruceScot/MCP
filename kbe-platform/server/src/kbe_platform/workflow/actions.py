@@ -68,7 +68,15 @@ async def approve(
 
 REJECT_TARGETS = {"code": "修改代码", "test": "重新设计测试", "spec": "修改规格"}
 # the test design and the counters of its automatic corrections: a new design starts with all of them again
-_TEST_STATE = ("test_spec", "testspec_hint", "assertions_fixed", "test_redesigns", "coverage_retried", "capability_rechecked")
+_TEST_STATE = (
+    "test_spec",
+    "testspec_hint",
+    "assertions_fixed",
+    "test_redesigns",
+    "coverage_retried",
+    "capability_rechecked",
+    "names_retried",
+)
 
 
 async def reject(s: AsyncSession, task: Task, user: User, comment: str, target: str = "code") -> None:
@@ -141,6 +149,7 @@ _STALE = (
     "testspec_attempts",
     "capability_rechecked",
     "coverage_retried",
+    "names_retried",
 )
 SKIPPABLE_STATUS = ("waiting_human", "waiting_node", "needs_human", "failed", "cancelled")
 STAGE_NAMES = {  # the same titles as STAGES in web/src/api.ts
