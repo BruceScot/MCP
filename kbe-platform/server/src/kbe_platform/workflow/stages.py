@@ -39,6 +39,7 @@ from ..services import Services
 from ..stacks import get_stack
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
+from .investigate import investigate
 from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
@@ -592,10 +593,12 @@ def _test_issue(text: str) -> str:
     return m.group(1).strip()[:1500] if m else ""
 
 
-async def _test_redesign(ctx: StageContext, issue: str) -> Transition:
-    """The code meets the spec but an assertion does not: design the test again once (the repair round does not
-    count); if the new test is judged wrong as well, the reviewer checks the code instead of repairs going on."""
-    ctx.task.repair_round = max(0, ctx.task.repair_round - 1)
+async def _test_redesign(ctx: StageContext, issue: str, repaired: bool = True) -> Transition:
+    """The code meets the spec but an assertion does not (said by repair, or found by looking at the model after
+    the run): design the test again once (a repair round spent on it does not count); if the new test is judged
+    wrong as well, the reviewer checks the code instead of repairs going on."""
+    if repaired:
+        ctx.task.repair_round = max(0, ctx.task.repair_round - 1)
     await ctx.trace({"kind": "info", "name": "test_issue", "ok": True, "output": issue})
     if ctx.get("test_redesigns", 0) >= 1:
         return await stop_with(
@@ -900,6 +903,10 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     checks = [Assertion(type="macro_ok"), *checks]
                 v = Verifier(mcp, m, MacroLog.parse(m.get("log")), before)
                 results += [await v.check(a) | {"scenario": sc.name} for a in checks]
+            finding = None
+            real = [r for r in results if not r["ok"] and not r.get("error")]
+            if real and macro.get("ok") and not log.errors and not _fix_assertions_first(ctx, results):
+                finding = await _investigate(ctx, mcp, cv.code, real, macro.get("result") or log.results, bool(ts.scenarios))
             if tc and created:  # test data stays out of the test server once verified
                 try:
                     await _call(ctx, mcp, "tc_delete_objects", {"uids": created})
@@ -965,6 +972,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     await ctx.trace({"kind": "error", "name": "mcp_dev", "ok": False, "output": str(exc)})
             conn.busy_task = None
     run.macro = {k: v for k, v in macro.items() if k != "log"} | {"catia": status.get("catia")}
+    if finding:
+        run.macro["investigation"] = finding
     run.log = log.text
     run.assertions = results
     run.ok = all(r["ok"] for r in results)
@@ -974,8 +983,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
         if st.require_review:
             return Transition("review", "waiting_human", "自动测试通过，请评审代码")
         return Transition("publish", "queued")
-    broken = [r for r in results if r.get("error") and not r.get("missing_tool")]
-    if broken and macro.get("ok") and not log.errors and not ctx.get("assertions_fixed"):
+    broken = _malformed(results)
+    if broken and macro.get("ok") and not log.errors and _fix_assertions_first(ctx, results):
         # the code ran; some assertions are malformed (a wrong field path, a guessed name ...): fix the test once
         lines = "\n".join(f"- {dumps(r['assertion'])[:300]}\n  {r['detail'][:400]}" for r in broken[:8])
         ctx.update(
@@ -998,6 +1007,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
         )
     if blocker:
         return await stop_with(ctx, "execute", blocker)
+    if finding and finding["verdict"] == "test":  # the model as it is meets the spec: the assertions are wrong
+        return await _test_redesign(ctx, finding["reason"], repaired=False)
     failed = [r for r in results if not r["ok"] and not r.get("error")]  # checks that could not run are not code failures
     runtime_error = not macro.get("ok") or log.errors
     detail = {
@@ -1007,6 +1018,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
         "failed_assertions": failed,
         "results": log.results,
         "log_tail": log.text[-2000:],
+        **({"investigation": finding["reason"]} if finding and finding["verdict"] == "code" else {}),
         **({"stderr": (macro.get("stderr") or "")[-1500:]} if ctx.lang.is_compiled else {}),
     }
     summary = (
@@ -1035,6 +1047,31 @@ async def _before(mcp: McpClient, assertions: list[Assertion]) -> list | None:
     if "catia_get_tree" not in {t["name"] for t in mcp.tools}:
         return None  # the assertion reports that it could not be checked
     return await snapshot(mcp)
+
+
+def _malformed(results: list[dict]) -> list[dict]:
+    """Assertions that could not be judged because of how they are written (not a missing tool)."""
+    return [r for r in results if r.get("error") and not r.get("missing_tool")]
+
+
+def _fix_assertions_first(ctx: StageContext, results: list[dict]) -> bool:
+    """Malformed assertions are corrected (once) before anything else is concluded from the run."""
+    return bool(_malformed(results)) and not ctx.get("assertions_fixed")
+
+
+async def _investigate(
+    ctx: StageContext, mcp: McpClient, code: str, failed: list[dict], returned: Any, scenarios: bool
+) -> dict | None:
+    """Read the test model (still open) to tell a code failure from a wrong assertion; None when undecided."""
+    try:
+        finding = await investigate(
+            ctx.svc.llm, mcp, spec=ctx.spec, code=code, failed=failed, returned=returned, scenarios=scenarios, tracer=ctx.trace
+        )
+    except Exception as exc:  # noqa: BLE001 - only advice: the assertions stay the verdict
+        await ctx.trace({"kind": "error", "name": "investigate", "ok": False, "output": str(exc)})
+        return None
+    await ctx.trace({"kind": "info", "name": "investigate", "ok": finding is not None, "output": finding})
+    return finding
 
 
 def _failed_text(result: dict, acceptance: list[str]) -> str:

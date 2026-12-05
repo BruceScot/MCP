@@ -453,11 +453,12 @@ async def test_skip_stages_and_restart(server):
             await asyncio.gather(btask, return_exceptions=True)
 
 
-def _add_broken_assertion(db_path, tid: int, tool: str = "catia_no_such_tool", path: str = "x") -> None:
+def _add_broken_assertion(db_path, tid: int, tool: str = "catia_no_such_tool", path: str = "x", assertion=None) -> None:
     """A test design whose check cannot run (a read tool the node does not have, a field the tool does not return)."""
     db = sqlite3.connect(db_path)
     ctx = json.loads(db.execute("select context from tasks where id=?", (tid,)).fetchone()[0])
-    ctx["test_spec"]["assertions"].append({"type": "tool_value", "tool": tool, "path": path, "expected": "1", "criteria": [1]})
+    a = assertion or {"type": "tool_value", "tool": tool, "path": path, "expected": "1", "criteria": [1]}
+    ctx["test_spec"]["assertions"].append(a)
     db.execute("update tasks set context=? where id=?", (json.dumps(ctx), tid))
     db.commit()
     db.close()
@@ -541,6 +542,43 @@ async def test_a_wrong_field_path_redesigns_the_test_once_instead_of_repairing(s
             assert not first["ok"] and broken and "可用字段" in broken[0]["detail"]
             assert last["ok"] and t["repair_round"] == 1  # the earlier static repair only: no repair for the test
             assert t["context"]["assertions_fixed"] and "blocker" not in t["context"]
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
+async def test_a_failed_assertion_is_checked_against_the_model_before_repair(server):
+    """A guessed object name fails as a real verdict; looking at the model shows the code is right: test again."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "erin"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        r = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()
+        tid = r["task"]["id"]
+        await wait_status(c, tid, {"waiting_human"})
+        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await wait_status(c, tid, {"waiting_node"})
+        _add_broken_assertion(tmp / "kbe.db", tid, assertion={"type": "object_exists", "name": "KBE_WrongName", "criteria": [1]})
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work_look",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-look",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review" and t["status"] == "waiting_human", t["message"]
+            first, last = t["test_runs"][0], t["test_runs"][-1]
+            assert not first["ok"] and first["macro"]["investigation"]["verdict"] == "test"
+            assert last["ok"] and t["repair_round"] == 1  # no repair round for the wrong assertion
+            assert t["context"]["test_redesigns"] == 1
+            trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
+            looked = [e for e in trace if e["name"] == "catia_get_tree" and e["stage"] == "execute"]
+            assert looked and any(e["name"] == "investigate" for e in trace)
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)

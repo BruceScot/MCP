@@ -26,6 +26,8 @@ const traceDetail = ref<any>(null);
 const fullSource = ref<string | null>(null);
 const specMode = ref<"read" | "json">("read");
 const testMode = ref<"read" | "json">("read");
+// what looking at the test model said about failed assertions (server: workflow/investigate.py)
+const INVESTIGATION: Record<string, string> = { code: "代码没有做到规格要求，交给修复", test: "代码符合规格，是断言写错了，重新设计测试", unsure: "无法判断，按断言结果交给修复" };
 
 async function load() {
   try {
@@ -343,6 +345,14 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                   <el-table-column label="结果" width="84"><template #default="{ row }"><el-tag :type="row.ok ? 'success' : row.error ? 'warning' : 'danger'" size="small">{{ row.ok ? "通过" : row.error ? "无法验证" : "失败" }}</el-tag></template></el-table-column>
                   <el-table-column prop="detail" label="说明" />
                 </el-table>
+                <el-alert
+                  v-if="r.macro?.investigation"
+                  :type="r.macro.investigation.verdict === 'test' ? 'warning' : 'info'"
+                  :title="`查看模型后的判断：${INVESTIGATION[r.macro.investigation.verdict] ?? r.macro.investigation.verdict}`"
+                  :description="r.macro.investigation.reason"
+                  :closable="false"
+                  style="margin-top: 10px"
+                />
                 <pre v-if="r.log" class="log">{{ r.log }}</pre>
                 <el-alert v-if="r.macro?.error" type="error" :title="r.macro.error" :closable="false" />
               </el-card>

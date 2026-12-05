@@ -396,3 +396,17 @@ async def test_spec_stage_knows_what_can_be_read_back(svc):
         await s.commit()
     await WorkflowEngine(svc).run_stage(tid)
     assert "point xyz" in seen[-1] and "catia_pad" not in seen[-1]  # read-only tools, full text
+
+
+async def test_investigation_reads_the_model_before_its_verdict(svc):
+    from kbe_platform.workflow.investigate import investigate
+
+    mcp = TreeMcp(["Point.1"])
+    mcp.tools = [
+        {"name": "catia_get_tree", "_meta": {"catia-mcp/tier": "read"}},
+        {"name": "catia_pad", "_meta": {"catia-mcp/tier": "write"}},
+    ]
+    failed = [{"assertion": {"type": "object_count", "name_prefix": "KBE_P", "min": 5}, "detail": "匹配 1 个"}]
+    out = await investigate(svc.llm, mcp, spec={}, code="", failed=failed, returned={}, scenarios=False)
+    assert out["verdict"] == "code" and out["steps"] == 2  # looked at the tree, then decided
+    assert mcp.calls == [("catia_get_tree", {})]  # only read tools are offered

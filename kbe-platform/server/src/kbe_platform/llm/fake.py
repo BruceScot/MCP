@@ -417,6 +417,16 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
     if purpose == "assistant":
         return _assistant(body)
+    if purpose == "investigate":  # look at the tree once, then blame the code (the usual case)
+        looked = msgs[-1]["role"] == "tool" or str(msgs[-1].get("content", "")).startswith("【工具结果】")
+        if not looked and "catia_get_tree" in user + system:
+            call = {"action": "call", "tool": "catia_get_tree", "arguments": {}}
+        else:
+            wrong = any("KBE_WrongName" in str(m.get("content")) for m in msgs)  # tests: a guessed name
+            reason = "模型中没有 KBE_WrongName，点按规格建在 KBE_Points 中" if wrong else "模型中的实际状态与规格要求不一致"
+            verdict = "test" if wrong else "code"
+            call = {"action": "call", "tool": "report_verdict", "arguments": {"verdict": verdict, "reason": reason}}
+        return {"content": "```json\n" + json.dumps(call, ensure_ascii=False) + "\n```"}
     if purpose == "requirement_draft":
         moved = "catia_move_component" in user
         draft = {
