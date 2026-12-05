@@ -100,7 +100,30 @@ async def api_context(
         if tracer:
             await tracer({"kind": "rag", "name": "api", "input": {"query": query, "names": names}, "output": trace_hits(hits)})
     limit = max(10, profile.rag_api_k * 2)
-    return "\n".join(lines[:limit]) or "（无）"
+    missing = absent_members(model, names or []) if stack == "catia" else []
+    return "\n".join(lines[:limit] + missing) or "（无）"
+
+
+def absent_members(model: Any, names: list[str]) -> list[str]:
+    """``Interface.Member`` names the type library does not have, with the members the object really has: the
+    interface itself, or what a factory method returns (``AddNewBlend.FirstCurve`` -> HybridShapeBlend)."""
+    out: list[str] = []
+    for n in dict.fromkeys(x.strip().strip("()") for x in names):
+        if "." not in n:
+            continue
+        owner, member = n.rsplit(".", 1)
+        iface = model.canonical(owner)
+        if not iface:
+            returns = [m.returns for m in model.members_named(owner) if m.returns and model.canonical(m.returns)]
+            iface = model.canonical(returns[0]) if returns else None
+        if not iface or model.resolve_member(iface, member):
+            continue
+        members = [m.name for m in model.members_of(iface)]
+        out.append(
+            f"- 注意：{iface} 没有成员 {member}（{n} 不存在）。{iface} 的全部成员：{'、'.join(members[:80])}"
+            + ("……" if len(members) > 80 else "")
+        )
+    return out
 
 
 async def doc_context(

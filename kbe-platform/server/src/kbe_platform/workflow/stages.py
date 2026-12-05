@@ -30,6 +30,7 @@ from .. import capabilities, prompts, toolgen
 from ..codecheck import check_code
 from ..codecheck.checker import CheckResult, Issue
 from ..codecheck.languages import Language, get_language
+from ..codecheck.pycom import unknown_members
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
 from ..models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, TestRun, ToolRelease
 from ..nodes.catalog import load as load_catalog
@@ -44,6 +45,11 @@ from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, T
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
 
+# Repairs that go nowhere are often about members the bundled sample API library does not describe.
+API_SAMPLE_NOTE = (
+    "。注意：当前知识库中的 CATIA API 库是内置样例（只有少量接口），修复时查不到正确的成员；"
+    "请按 docs/KB_GUIDE.md 用 kbe-admin export-typelib / import-api 导入 R34 类型库后再重试"
+)
 MCP_NO_SOURCE = "平台找不到 catia-mcp 源码：请设置 KBE_CATIA_MCP_SRC（含 src/catia_mcp 的目录）"
 
 SETUP_TOOLS = [
@@ -249,6 +255,8 @@ class StageContext:
 
 async def stop_with(ctx: StageContext, stage: str, blocker: Blocker, status: str = "needs_human") -> Transition:
     """Stop automatic processing with a reason the designer can act on (kept in the context for the page)."""
+    if blocker.category == "no_progress" and ctx.stack.key == "catia" and not (await ctx.svc.kb.api_model(ctx.s)).complete:
+        blocker = Blocker(blocker.category, blocker.reason, blocker.advice + API_SAMPLE_NOTE)
     ctx.update(blocker=blocker.to_dict() | {"stage": stage})
     await ctx.trace({"kind": "info", "name": "blocked", "ok": False, "output": blocker.to_dict()})
     return Transition(stage, status, blocker.message())
@@ -412,8 +420,10 @@ async def _mcp_check(ctx: StageContext, cv: CodeVersion) -> CheckResult:
     issues += [Issue("warning", "mcp", _line_of(w), w) for w in r.get("warnings", [])]
     if r["ok"] and not r["tools"]:
         issues.append(Issue("error", "mcp", 0, "模块中没有用 @tool 注册的 catia_ 工具"))
+    com = unknown_members(cv.code, await ctx.svc.kb.api_model(ctx.s))  # e.g. blend.FirstCurve: not in R34
+    issues += com
     stats = {"stage": "mcp", "tools": r["tools"], "imported": r.get("imported", [])}
-    return CheckResult(ok=r["ok"] and bool(r["tools"]), issues=issues, stats=stats)
+    return CheckResult(ok=r["ok"] and bool(r["tools"]) and not com, issues=issues, stats=stats)
 
 
 async def _generated_tools(ctx: StageContext) -> dict[str, str]:

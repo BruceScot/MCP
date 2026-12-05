@@ -88,6 +88,11 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
     - **`parent`**：`object_exists` / `object_count` 检查对象建在指定几何集或实体下；`object_count` 的 `expected` 也可引用返回值。
     - 一条验收标准含多个要求时拆成多条断言（编号相同），不整条放进人工核对（Prompt 中说明）。
     - 断言写错不再算代码失败：`tool_value` 的字段路径在工具返回中不存在（如把 `area_mm2` 写成 `area`）时，判为“验证本身出错”并列出该层实际有的字段；`expected` 写成 `"None"` / `"null"` 同样判为写法错误；列表可以和 JSON 期望值比较（`warnings` = `[]`）；`rel_tolerance` 低于 1e-4 时按 1e-4 计算（两种计算的数值不会更接近）。
+    - **不存在的 CATIA 成员**（任务 4“曲面桥接”复盘：规格写了 `blend.FirstCurve = ref1`，R34 中 HybridShapeBlend 只有 `SetCurve(序号, 引用)` 等方法；修复在几个猜测的属性名之间轮换，最终无进展停下）：
+      - 规格 Prompt 要求只写“做什么”，不写 API 成员名或代码；方案 Prompt 要求不编造成员名；修复 Prompt 说明规格 / 方案中的 API 名不是约束，以“相关 API”为准，不要在猜测的名称之间轮换。
+      - 修复和生成拿到的“相关 API”中，对不存在的 `接口.成员`（含 `AddNewBlend.FirstCurve` 这种“工厂方法.成员”，按返回类型找到 HybridShapeBlend）列出该接口的全部成员（`workflow/context.py: absent_members`）。
+      - catia-mcp 新工具（Python）在检查阶段核对用到的 COM 成员（属性访问、`getattr` / `setattr` / `safe_get` 的字符串成员名、候选成员名列表），R34 类型库中没有的报错并给出相近成员（`codecheck/pycom.py`）。只在导入了完整类型库（`complete`）时生效；内置样例不做此检查。
+      - 修复无进展停下时，如果 API 库还是内置样例，提示按 `docs/KB_GUIDE.md` 导入 R34 类型库。**这是根治办法**：样例中没有 HybridShapeBlend 等大部分接口。
     - **断言失败时先查看模型**（`workflow/investigate.py`、`prompts/investigate.md`）：代码运行无报错、但有断言真实失败时，平台趁测试模型还打开着，让模型用**只读** MCP 工具（平台模拟工具调用，最多 8 步）查看实际状态，再给出结论：`code`（代码没做到规格要求：查看到的情况写进失败信息交给修复）、`test`（代码符合规格、断言写错：重新设计测试，不计修复轮数，与修复阶段的 `TEST_ISSUE` 共用“只重设计一次、之后转评审”的限制）、`unsure`（按断言结果修复）。通过与否仍以断言为准，查看只决定下一步去哪里。结论保存在测试记录 `macro.investigation`，任务页“测试”标签的运行记录中显示。用途名 `investigate`，可在系统页“分工”中指定模型。
     - **测试自我修正一次**：代码运行成功、但有断言因写法问题无法判断时，平台把这些断言和实际返回的字段交给测试设计重新设计一次（`assertions_fixed`），不进入修复；之后仍无法判断才按原规则转人工评审。
     - catia-mcp 只读工具（`catia_measure`、`catia_measure_body`、`catia_list_edges`、`catia_list_faces`、组件测量、干涉检查、组件列表）的说明里写出了返回字段名，测试设计按说明取字段。执行节点需要更新 catia-mcp 后才能看到新说明。

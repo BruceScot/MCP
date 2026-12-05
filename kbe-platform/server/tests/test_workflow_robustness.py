@@ -214,3 +214,14 @@ async def test_repair_that_finds_the_test_wrong_redesigns_the_test_once(svc):
     assert tr.stage == "review" and tr.status == "waiting_human"
     async with svc.sm() as s:
         assert (await s.get(Task, tid)).context["blocker"]["category"] == "verification"
+
+
+async def test_no_progress_points_at_the_sample_api_library(svc):
+    tid = await _task(svc, stage="execute", status="running")
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = {"last_failure": {"kind": "runtime", "version": 1, "summary": "Property 'AddNewBlend.FirstCurve'"}}
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        again = {"kind": "runtime", "version": 2, "summary": "Property 'AddNewBlend.FirstCurve'"}
+        tr = await failure_or_stop(ctx, again, repaired=True)
+        assert tr.status == "needs_human" and "内置样例" in ctx.get("blocker")["advice"] and "import-api" in tr.message

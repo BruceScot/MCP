@@ -21,4 +21,5 @@
 - outputs：工具返回的 dict 中有哪些字段（字段名用英文，写明单位）。
 - acceptance：可以在 CATIA 中自动验证的标准：调用工具后**返回字段的期望值**（如“返回 count 等于 5”）、模型状态（对象名 + 读哪个量 + 期望值），以及错误输入时应报错（如“几何集不存在时报错，错误信息包含 not found”）。
 - target_document：工具作用的文档类型（part / product / drawing / any）。
+- 规格只描述要做什么，不写怎么实现：behaviour、rules 中不要写 CATIA API 的接口名、属性名、方法名或代码（如 blend.FirstCurve = ref1），选用哪些 API 由方案阶段根据 API 库决定。
 - 需求中不明确的地方写进 open_questions；能合理假设的直接假设，并在 rules 中注明。
