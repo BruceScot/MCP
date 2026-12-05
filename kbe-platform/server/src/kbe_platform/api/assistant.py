@@ -302,7 +302,8 @@ async def chat(
         if problems:
             raise HTTPException(422, "参数不合法：" + "；".join(problems))
         try:
-            result, ok = await tool.handler(args), True
+            result = await tool.handler(args)
+            ok = not (isinstance(result, dict) and result.get("ok") is False)  # e.g. a batch step failed
         except Exception as exc:  # noqa: BLE001 - reported to the model and the user
             result, ok = {"error": str(exc)}, False
         text = _text(result)

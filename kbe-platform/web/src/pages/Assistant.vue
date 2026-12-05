@@ -17,7 +17,7 @@ type Pending = {
   group?: string;
   tier?: string;
   steps?: PlanStep[]; // catia_batch: every step runs after one confirmation
-  state: "waiting" | "done" | "cancelled";
+  state: "waiting" | "done" | "failed" | "cancelled";
 };
 type Msg = { role: "user" | "assistant"; content: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null; request?: { request_id: number; title: string } | null };
 type ToolInfo = { name: string; title: string; description: string; group: string; tier: string; confirm: boolean };
@@ -147,10 +147,10 @@ async function ask(history: Msg[], confirmed?: { tool: string; args: any }) {
         request: r.capability_request,
       },
     ];
-    return true;
+    return r;
   } catch (e: any) {
     ElMessage.error(e.message);
-    return false;
+    return null;
   } finally {
     busy.value = false;
   }
@@ -168,8 +168,11 @@ async function send() {
 }
 async function execute(m: Msg) {
   if (!m.pending || busy.value) return;
-  m.pending.state = "done";
-  if (!(await ask(msgs.value, { tool: m.pending.tool, args: m.pending.args }))) m.pending.state = "waiting";
+  const p = m.pending;
+  p.state = "done";
+  const r = await ask(msgs.value, { tool: p.tool, args: p.args });
+  if (!r) p.state = "waiting";
+  else if (r.steps?.[0]?.confirmed && r.steps[0].ok === false) p.state = "failed";
 }
 function cancel(m: Msg) {
   if (m.pending) m.pending.state = "cancelled";
@@ -191,7 +194,7 @@ const catiaText = computed(() => {
   return `${c.catia?.label ?? "CATIA"}${c.active_document ? ` · 活动文档 ${c.active_document}` : ""}${docs ? ` · 打开 ${docs}` : " · 未打开文档"}`;
 });
 const fmtArg = (v: any) => (typeof v === "string" ? v : JSON.stringify(v));
-const stepTitle = (s: Step) => `${byName.value[s.tool]?.title ?? s.tool}${s.confirmed ? "（已确认）" : ""}`;
+const stepTitle = (s: Step) => `${byName.value[s.tool]?.title ?? s.tool}${s.confirmed ? "（已确认）" : ""}${s.ok === false ? " · 失败" : ""}`;
 const EXAMPLES = [
   "检查当前装配有没有干涉",
   "测量 Part1.1 和 Part2.1 之间的最小距离",
@@ -249,7 +252,7 @@ const EXAMPLES = [
             </router-link>
             <div v-if="m.pending" :class="['plan', m.pending.state]">
               <div class="plan-head">
-                <span class="plan-badge">{{ m.pending.state === "waiting" ? "待确认" : m.pending.state === "done" ? "已执行" : "已取消" }}</span>
+                <span class="plan-badge">{{ m.pending.state === "waiting" ? "待确认" : m.pending.state === "done" ? "已执行" : m.pending.state === "failed" ? "执行失败" : "已取消" }}</span>
                 <b v-if="m.pending.steps">一次执行 {{ m.pending.steps.length }} 步</b>
                 <b v-else>{{ byName[m.pending.tool]?.title ?? m.pending.title ?? m.pending.tool }}</b>
                 <span class="muted">{{ groupLabel[m.pending.group || ""] ?? m.pending.group }} · {{ m.pending.tool }}</span>
@@ -355,6 +358,8 @@ const EXAMPLES = [
 .plan-head .muted { font-size: 12px; }
 .plan-badge { font-size: 11.5px; font-weight: 600; color: var(--kbe-orange); }
 .plan.done .plan-badge { color: var(--kbe-green); }
+.plan.failed { border-left-color: var(--kbe-red); }
+.plan.failed .plan-badge { color: var(--kbe-red); }
 .plan.cancelled .plan-badge { color: var(--kbe-text-3); }
 .args { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 8px 0 0; font-size: 13px; }
 .args dt { color: var(--kbe-text-2); }
