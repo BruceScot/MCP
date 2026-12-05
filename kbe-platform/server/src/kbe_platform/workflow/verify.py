@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -135,7 +136,38 @@ def dig(value: Any, path: str | None) -> Any:
     return value
 
 
+def missing_field(value: Any, path: str | None) -> str:
+    """Why ``path`` finds nothing in ``value``: the first step that does not exist and the fields there are ("" when
+    the path exists, possibly with a null value)."""
+    done: list[str] = []
+    for key, want, part in _PATH.findall(path or ""):
+        step = f"[{key}={want}]" if key else part
+        nxt = dig(value, step)
+        if nxt is None and not (isinstance(value, dict) and part in value):
+            here = ".".join(done) or "结果顶层"
+            if isinstance(value, dict):
+                return f"{here} 没有 {step}，可用字段：{', '.join(list(value)[:30])}"
+            if isinstance(value, list) and key:
+                names = [str(x.get(key.strip())) for x in value if isinstance(x, dict)][:20]
+                return f"{here} 中没有 {key}={want} 的项，已有：{', '.join(names)}"
+            return f"{here} 是 {type(value).__name__}，没有 {step}"
+        value = nxt
+        done.append(step)
+    return ""
+
+
 _REF = re.compile(r"\{result\.([^{}]+)\}")
+
+
+# Values from two different calculations (the tool's own result, catia_measure) never agree more closely than this.
+MIN_REL_TOLERANCE = 1e-4
+
+
+def _json(text: str | None) -> Any:
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
 
 
 class MissingTool(Exception):
@@ -206,17 +238,24 @@ class Verifier:
                 raise Unverifiable(f"{label[:200]} 不是数值列表，无法检查顺序")
             ok = all(_ORDER[a.order](x, y) for x, y in zip(nums, nums[1:], strict=False))
             return ok, f"{label[:300]}（要求 {_ORDER_TEXT[a.order]}）"
-        if isinstance(value, (dict, list)):  # comparing a whole object with a value can never pass
+        if isinstance(value, (dict, list)):
+            whole = _json(a.expected)
+            if isinstance(whole, (dict, list)):  # e.g. warnings == []
+                return value == whole, f"{label[:300]}，期望 {a.expected}"
+            # comparing a whole object with a value can never pass
             raise Unverifiable(f"{label[:200]}：path 指向的是对象或列表，不是单个值（列表长度用 .#）")
         if a.min is not None or a.max is not None:
             v = _num(value)
             lo = a.min if a.min is not None else float("-inf")
             hi = a.max if a.max is not None else float("inf")
             return v is not None and lo <= v <= hi, f"{label}（要求 {a.min}~{a.max}）"
+        if a.expected is not None and a.expected.strip().lower() in ("none", "null"):
+            raise Unverifiable(f"{label[:200]}：expected 写成了 {a.expected}，要求非空请用 min / max，要求数值请写具体值")
         expected = self.resolve(a.expected)
-        tols = [f"±{a.tolerance}" if a.tolerance is not None else "", f"相对误差 {a.rel_tolerance}" if a.rel_tolerance else ""]
+        rel = max(a.rel_tolerance, MIN_REL_TOLERANCE) if a.rel_tolerance else None
+        tols = [f"±{a.tolerance}" if a.tolerance is not None else "", f"相对误差 {rel}" if rel else ""]
         tol = f"（{'，'.join(x for x in tols if x)}）" if any(tols) else ""
-        return values_match(value, expected, a.tolerance, a.rel_tolerance), f"{label}，期望 {expected}{tol}"
+        return values_match(value, expected, a.tolerance, rel), f"{label}，期望 {expected}{tol}"
 
     async def check(self, a: Assertion) -> dict[str, Any]:
         error = False  # the check itself could not be carried out (not a verdict on the code)
@@ -259,7 +298,8 @@ class Verifier:
             if actual is None:
                 out = self.macro.get("result")
                 have = list(self.log.results) or (list(out) if isinstance(out, dict) else [])
-                return False, f"没有输出结果 {a.name}（已有：{have}）"
+                why = missing_field(out, a.name) if isinstance(out, (dict, list)) else ""
+                return False, f"没有输出结果 {a.name}（{why or f'已有：{have}'}）"
             return self.compare(f"{a.name} = {actual}", actual, a)
         if t == "update_ok":
             r = await self.mcp.call_tool("catia_update", {})
@@ -323,7 +363,10 @@ class Verifier:
             if tier_of(spec) != "read":
                 return False, f"tool_value 只能使用只读工具，{a.tool} 会修改模型"
             args = self.resolve(a.args or {})
-            value = dig(await self.mcp.call_tool(a.tool or "", args), a.path)
+            out = await self.mcp.call_tool(a.tool or "", args)
+            value = dig(out, a.path)
+            if value is None and a.path and missing_field(out, a.path):  # a wrong path, not a wrong model
+                raise Unverifiable(f"{a.tool} 的返回中找不到 {a.path}：{missing_field(out, a.path)}")
             shown = f"({', '.join(f'{k}={v!r}' for k, v in args.items())})" if args != (a.args or {}) else ""
             return self.compare(f"{a.tool}{shown}{'.' + a.path if a.path else ''} = {value}", value, a)
         return False, f"未知断言类型 {t}"

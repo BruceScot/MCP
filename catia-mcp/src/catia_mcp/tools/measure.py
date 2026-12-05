@@ -73,8 +73,9 @@ def _measure_all(s: Session, m: Any) -> dict[str, Any]:
 def catia_measure(s: Session, target: Ref) -> dict:
     """Measure one element: volume, area, length, radius, centre of gravity, end points, plane normal, point xyz.
 
-    Only the quantities that apply to the element are returned. Units: mm, mm2, mm3.
-    For a point the result has 'point': its coordinates [x, y, z] (point coordinates / position).
+    Only the quantities that apply to the element are returned. Result fields: 'volume_mm3', 'area_mm2',
+    'length_mm', 'radius_mm', 'center_of_gravity' [x, y, z]; for a curve 'start', 'mid', 'end' [x, y, z];
+    for a planar face 'planar' and 'normal'; for a point 'point': its coordinates [x, y, z] (point coordinates / position).
     """
     doc, part = s.part_doc()
     r = refs.resolve(s, doc, part, target)
@@ -87,7 +88,10 @@ def catia_measure_body(
     body: Annotated[Optional[str], Field(description="Body name. Default: the in-work body.")] = None,
     density_kg_m3: Annotated[Optional[float], Field(gt=0, description="Density for mass, e.g. 7850 for steel.")] = None,
 ) -> dict:
-    """Volume, surface area, centre of gravity (and mass if a density is given) of a body."""
+    """Volume, surface area, centre of gravity (and mass if a density is given) of a body.
+
+    Returns 'body', 'volume_mm3', 'area_mm2', 'center_of_gravity' [x, y, z] and 'mass_kg' (with a density).
+    """
     doc, part = s.part_doc()
     b = s.find(part, body) if body else s.work_body(part)
     m = s.spa(doc).GetMeasurable(s.ref(part, b))
@@ -168,6 +172,7 @@ def catia_list_edges(s: Session, scope: Scope = None, limit: Limit = 200) -> dic
     """Edges of a body with length, end points and a stable 'token' (edge@midpoint) for other tools.
 
     Use the token (or 'edge#N') in catia_fillet / catia_chamfer / patterns.
+    Returns 'scope', 'total' and 'edges' [{index, token, length_mm, start, mid, end, radius_mm (arcs)}].
     """
     doc, part = s.part_doc()
     all_refs = refs.topology(s, doc, part, "edge", scope, unique=True)
@@ -197,6 +202,7 @@ def catia_list_faces(s: Session, scope: Scope = None, limit: Limit = 200) -> dic
 
     For a proximity token use a point you know lies on the face: 'face@X,Y,Z'.
     The centre of a planar face is a good candidate when the face is convex.
+    Returns 'scope', 'total' and 'faces' [{index, area_mm2, center_of_gravity, planar, normal (planar faces)}].
     """
     doc, part = s.part_doc()
     all_refs = refs.topology(s, doc, part, "face", scope, unique=True)

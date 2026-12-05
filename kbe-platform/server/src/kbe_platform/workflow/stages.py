@@ -974,6 +974,15 @@ async def stage_execute(ctx: StageContext) -> Transition:
         if st.require_review:
             return Transition("review", "waiting_human", "自动测试通过，请评审代码")
         return Transition("publish", "queued")
+    broken = [r for r in results if r.get("error") and not r.get("missing_tool")]
+    if broken and macro.get("ok") and not log.errors and not ctx.get("assertions_fixed"):
+        # the code ran; some assertions are malformed (a wrong field path, a guessed name ...): fix the test once
+        lines = "\n".join(f"- {dumps(r['assertion'])[:300]}\n  {r['detail'][:400]}" for r in broken[:8])
+        ctx.update(
+            assertions_fixed=True,
+            testspec_hint=f"代码运行成功，但下列断言本身无法判断（字段路径、对象名或期望值写错），请按实际返回改正：\n{lines}",
+        )
+        return Transition("testspec", "queued", f"{len(broken)} 条断言写法有误，按实际返回重新设计测试")
     blocker = run_blocker(macro, log.started or dev, results)
     if blocker and blocker.category == "verification":  # only the checks failed to run: no verdict on the code
         return await stop_with(

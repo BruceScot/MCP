@@ -37,6 +37,9 @@
      - 两个值互相比较（如测量值与返回值一致）：expected = "{{result.area_mm2}}"，rel_tolerance = 0.001（相对误差 0.1%）；也可用 tolerance 给绝对误差
    - 字段路径：点分隔（a.b.0.c）；列表中按字段值找某一项写 curves[name=Spline.1].length_mm；列表长度写 curves.# 或 start.#（如“start 是 3 个数值”写 path = start.#，expected = "3"）
    - 严格大于 0 写 min = 一个很小的正数（如 0.000001）
+   - 字段名必须与工具说明中写出的返回字段完全一致（如 catia_measure 返回 area_mm2、length_mm，不是 area、length）；说明里没写出的字段不要猜
+   - 期望为空列表写 expected = "[]" 或 path 加 .# 并 expected = "0"；不要把 expected 写成 "None" / "null"（要求有值用 min / max）
+   - 两个不同计算得到的数值互相比较（工具返回值与 catia_measure 的测量值）时 rel_tolerance 至少 0.001
 5. reopen：一般为 false。
 6. scenarios：在同一个测试模型上依次再调用工具，每个场景有自己的 inputs（只写与主运行不同的参数）和 assertions，可指定 tool 调用模块中的另一个工具。用于多组输入、错误输入（macro_error）、重复调用。重复调用时新对象与已有对象重名会被 CATIA 自动改名（追加 .1 等后缀），不会覆盖同名对象，断言按追加后的实际名称和数量编写。不需要时为空列表。
 7. 一条验收标准包含几个要求时（如“报错，错误信息包含 X，且模型不变”），拆成几条断言（macro_error + text、model_unchanged），criteria 都填这条标准的编号，不要整条放进 manual_checks。

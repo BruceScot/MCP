@@ -341,6 +341,24 @@ async def test_model_unchanged_compares_with_the_model_before_the_run():
     assert blind["error"]
 
 
+async def test_malformed_assertions_are_no_verdict_on_the_code():
+    mcp = TreeMcp(["Blend.1"])
+    run = {"ok": True, "result": {"name": "Blend.1", "area_mm2": 120.0, "warnings": [], "curves": [{"length_mm": 91.8}]}}
+    v = Verifier(mcp, run, MacroLog())
+    path = await v.check(Assertion(type="tool_value", tool="catia_measure", args={"target": "Blend.1"}, path="area", min=0))
+    assert path["error"] and "area_mm2" in path["detail"]  # the fields the tool does return
+    item = await v.check(Assertion(type="tool_value", tool="catia_measure", path="curves[name=Spline.9].start.#"))
+    assert item["error"] and "Spline.1" in item["detail"]
+    assert (await v.check(Assertion(type="result_value", name="warnings", expected="[]")))["ok"]
+    assert (await v.check(Assertion(type="result_value", name="warnings.#", expected="0")))["ok"]
+    none = await v.check(Assertion(type="result_value", name="curves.0.length_mm", expected="None"))
+    assert none["error"] and "min" in none["detail"]
+    # two calculations of the same area: a relative tolerance below 1e-4 is widened to 1e-4
+    near = Assertion(type="tool_value", tool="catia_measure", args={"target": "Blend.1"}, path="area_mm2")
+    assert (await v.check(near.model_copy(update={"expected": "120.04", "rel_tolerance": 1e-6})))["ok"]
+    assert not (await v.check(near.model_copy(update={"expected": "121", "rel_tolerance": 1e-6})))["ok"]
+
+
 def test_failed_assertions_name_the_acceptance_criteria():
     from kbe_platform.workflow.stages import _failed_text
 

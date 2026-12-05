@@ -38,7 +38,10 @@ def _position(s: Session, comp: Any) -> dict[str, list[float]] | None:
 
 @tool("assembly", tier="read")
 def catia_list_components(s: Session) -> dict:
-    """Components of the active product with part numbers, files and positions (mm)."""
+    """Components of the active product with part numbers, files and positions (mm).
+
+    Returns 'product' and 'components' [{instance, part_number, file, position {origin, x_axis, y_axis, z_axis}}].
+    """
     _, product = s.product_doc()
     out = []
     for c in iter_collection(product.Products):
@@ -248,6 +251,7 @@ def catia_measure_components(
     """Assembly: minimum distance (mm) between two components or elements of them; angle when both are planar/linear.
 
     Distance 0 means touching or interfering: use catia_check_interference to tell which.
+    Returns 'a', 'b', 'distance_mm' and 'angle_deg' (when an angle applies).
     """
     doc, product = s.product_doc()
     _load_shapes(product)
@@ -269,7 +273,10 @@ def catia_measure_component(
     s: Session,
     instance: Annotated[str, Field(description="Component instance name, e.g. 'Part1.1'.")],
 ) -> dict:
-    """Assembly: volume, wet area, mass and centre of gravity of one component (product frame)."""
+    """Assembly: volume, wet area, mass and centre of gravity of one component (product frame).
+
+    Returns 'instance', 'position', 'volume_mm3', 'area_mm2', 'mass_kg' and 'center_of_gravity' [x, y, z].
+    """
     _, product = s.product_doc()
     comp = _instance(product, instance)
     try:
@@ -314,6 +321,7 @@ def catia_check_interference(
     Each interfering pair is reported once. By default the temporary clash object and its groups are removed
     afterwards; keep=True leaves them in the product and returns their names.
     Needs a DMU Space Analysis licence.
+    Returns 'total', 'counts', 'conflicts' [{type, value_mm, first, second}] and 'truncated'.
     """
     if bool(group1) != bool(group2):
         raise ValidationError_("Give both group1 and group2, or neither (all components).")

@@ -44,6 +44,9 @@
      - 两个值互相比较（如测量值与返回值一致）：expected = "{{result.area_mm2}}"，rel_tolerance = 0.001（相对误差 0.1%）；也可用 tolerance 给绝对误差
    - 字段路径：点分隔（a.b.0.c）；列表中按字段值找某一项写 curves[name=Spline.1].length_mm；列表长度写 curves.# 或 start.#（如“start 是 3 个数值”写 path = start.#，expected = "3"）
    - 严格大于 0 写 min = 一个很小的正数（如 0.000001）
+   - 字段名必须与工具说明中写出的返回字段完全一致（如 catia_measure 返回 area_mm2、length_mm，不是 area、length）；说明里没写出的字段不要猜
+   - 期望为空列表写 expected = "[]" 或 path 加 .# 并 expected = "0"；不要把 expected 写成 "None" / "null"（要求有值用 min / max）
+   - 两个不同计算得到的数值互相比较（工具返回值与 catia_measure 的测量值）时 rel_tolerance 至少 0.001
 4. reopen：验收标准要求“保存后重新打开仍然正确”时设为 true：主运行后平台会把测试模型保存、关闭、重新打开，再检查 assertions。否则为 false。
 5. scenarios：主运行之后，在**同一个测试模型**上依次再运行工具，每个场景有自己的 inputs（只写与主运行不同的参数）和 assertions。用于：
    - 重复运行（如“重复运行不产生重复元素”“再次运行结果不变”）：inputs 为空，断言检查数量或坐标与第一次相同（期望值按输入算出，写成具体数值）；

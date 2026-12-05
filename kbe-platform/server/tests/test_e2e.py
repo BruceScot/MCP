@@ -453,11 +453,11 @@ async def test_skip_stages_and_restart(server):
             await asyncio.gather(btask, return_exceptions=True)
 
 
-def _add_broken_assertion(db_path, tid: int) -> None:
-    """A test design whose check cannot run (a read tool the node does not have)."""
+def _add_broken_assertion(db_path, tid: int, tool: str = "catia_no_such_tool", path: str = "x") -> None:
+    """A test design whose check cannot run (a read tool the node does not have, a field the tool does not return)."""
     db = sqlite3.connect(db_path)
     ctx = json.loads(db.execute("select context from tasks where id=?", (tid,)).fetchone()[0])
-    ctx["test_spec"]["assertions"].append({"type": "tool_value", "tool": "catia_no_such_tool", "path": "x", "criteria": [1]})
+    ctx["test_spec"]["assertions"].append({"type": "tool_value", "tool": tool, "path": path, "expected": "1", "criteria": [1]})
     db.execute("update tasks set context=? where id=?", (json.dumps(ctx), tid))
     db.commit()
     db.close()
@@ -510,3 +510,37 @@ async def test_assistant_emulated_tools_without_node(server):
         assert r["steps"][0]["tool"] == "kb_api" and "AddNewPointCoord" in r["steps"][0]["result"]
         info = (await c.get("/api/system")).json()
         assert info["embedding"]["provider"] == "none" and info["llm"]["profile"]["name"] == "maas"
+
+
+async def test_a_wrong_field_path_redesigns_the_test_once_instead_of_repairing(server):
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "erin"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        r = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()
+        tid = r["task"]["id"]
+        await wait_status(c, tid, {"waiting_human"})
+        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await wait_status(c, tid, {"waiting_node"})
+        _add_broken_assertion(tmp / "kbe.db", tid, tool="catia_get_tree", path="tree.area")
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work_path",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-path",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review" and t["status"] == "waiting_human", t["message"]
+            first, last = t["test_runs"][0], t["test_runs"][-1]
+            broken = [a for a in first["assertions"] if a.get("error")]
+            assert not first["ok"] and broken and "可用字段" in broken[0]["detail"]
+            assert last["ok"] and t["repair_round"] == 1  # the earlier static repair only: no repair for the test
+            assert t["context"]["assertions_fixed"] and "blocker" not in t["context"]
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
