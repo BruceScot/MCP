@@ -80,6 +80,14 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
   - 验证阶段：失败的断言如果都是验证本身出错（断言类型不对、节点没有该工具、`path` 指向的是对象或列表、无法检查顺序），不算代码失败，任务直接转到**代码评审**（`waiting_human`，`blocker.category = verification`），不进入自动修复、不提交能力需求。评审页的“重新设计测试”（也可以先在讨论窗口说明怎样验证，再“按此说明重新设计测试”）回到测试设计。部分断言出错、部分断言真实失败时，只把真实失败交给修复。
   - 测试模型准备（setup）失败时自动重新设计一次测试；再失败就转到代码评审由人工核对，不再反复回到测试设计。
   - 断言表达力：`tool_value` 增加 `order`（`increasing` / `decreasing` / `non_decreasing` / `non_increasing`），检查数值列表的顺序；catia-mcp 新增只读工具 `catia_list_points`（按几何集或名称前缀一次读出点的名称和坐标，另给出 `x` / `y` / `z` 列表和 `count`），例如“每组点按 X 递增”写成 `tool_value` + `path: "x"` + `order: "increasing"`。比较两次运行的结果（如“同一随机种子结果相同”）目前仍属人工核对。
+  - 断言体系补齐（针对 catia-mcp 新工具测试中“只能人工核对”的验收标准）：
+    - **引用本次返回值**：`expected`、`tool_value` 的 `args`、`object_exists` 的 `name` / `parent` 中可写 `{result.字段路径}`，验证时替换为本次运行实际返回的值。例如测量工具刚创建的元素写 `catia_measure` + `args: {"target": "{result.name}"}` + `path: "area_mm2"`，不再猜 `Blend.1`；“测量面积与返回的 area_mm2 一致”写 `expected: "{result.area_mm2}"` + `rel_tolerance: 0.001`。引用的字段不存在时算“验证本身出错”，不算代码失败。
+    - **相对容差** `rel_tolerance`（与绝对容差 `tolerance` 可同时给出，取较宽者）。
+    - **字段路径**：`curves[name=Spline.1].length_mm` 按字段值取列表项；`start.#` 取列表长度（“start 为 3 个数值”）。`result_value` 也支持 `min` / `max` / `order`，布尔值按 true / false 比较。
+    - **`model_unchanged`**：这次运行前后模型对象完全相同（运行前平台先读一次模型树），用于“报错时模型不变”“重复运行不产生新元素”。
+    - **`parent`**：`object_exists` / `object_count` 检查对象建在指定几何集或实体下；`object_count` 的 `expected` 也可引用返回值。
+    - 一条验收标准含多个要求时拆成多条断言（编号相同），不整条放进人工核对（Prompt 中说明）。
+  - 防止“代码已正确却被反复修复”：修复阶段如果核对后认为代码符合规格、是断言写错了，回答 `TEST_ISSUE: 原因` 并原样给出代码。平台把原因交给测试设计重新设计一次（这一轮不计入修复轮数）；新测试再被判定为断言有误时，任务转**代码评审**（`blocker.category = verification`），不再继续修复。只对断言失败生效，运行报错仍按代码问题修复。
 - **测试场景**（`workflow/schemas.py: TestSpec`）：除主运行外，测试规格可以写 `scenarios`（在同一个测试模型上依次再运行工具，每个场景有自己的输入和断言，例如重复运行、多组输入、错误输入）和 `reopen`（主运行后保存、关闭、重新打开测试模型再检查）。断言类型 `macro_error` 表示期望工具报错。这些情况以前被当作“缺少 catia-mcp 功能”，现在由平台直接验证。
 
 - **规格确认时与 AI 讨论**（`workflow/task_chat.py`、组件 `TaskChat.vue`，与其他阶段的讨论是同一个窗口、同一套操作）：任务停在 `spec_review` 时，大模型能看到原始需求、编辑器中当前的规格，以及检索到的规范、案例和文档，也能自己调用 `kb_search` / `kb_api` 查询知识库（Prompt `spec_chat.md`）。讨论记录和其他阶段一样保存在 `context.task_chat`（按阶段分隔；旧任务的 `spec_chat` 记录在下次讨论时并入）。“生成结论”整理出规格修改意见，设计师修改后点“按此意见修订规格”：大模型按讨论和这段意见输出一份完整的修订版规格（`spec_revise`，结构化输出 + Pydantic 校验）。修订版只以差异对比的形式载入编辑器，**不会直接生效**：设计师核对后点“确认规格”才会采用。

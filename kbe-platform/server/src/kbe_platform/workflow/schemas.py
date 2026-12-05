@@ -56,6 +56,7 @@ AssertionType = Literal[
     "log_contains",
     "result_value",
     "tool_value",
+    "model_unchanged",
 ]
 
 
@@ -63,20 +64,32 @@ class Assertion(BaseModel):
     """一条验证断言。只填写该类型需要的字段。"""
 
     type: AssertionType
-    name: str | None = Field(None, description="对象名/参数名/结果键（object_exists、parameter_value、result_value）")
+    name: str | None = Field(
+        None, description="对象名/参数名/结果字段路径（object_exists、parameter_value、result_value）；可写 {result.字段}"
+    )
+    parent: str | None = Field(None, description="object_exists / object_count：对象所在的几何集或实体名")
     name_prefix: str | None = Field(None, description="object_count：按名称前缀统计")
     type_contains: str | None = Field(None, description="object_count：按类型名包含的字符串统计，如 Point")
     min: float | None = None
     max: float | None = None
-    expected: str | None = Field(None, description="期望值（字符串，数值可带单位）")
-    tolerance: float | None = Field(None, description="数值比较容差")
+    expected: str | None = Field(
+        None, description="期望值（字符串，数值可带单位）；{result.字段} 引用本次运行返回的值，如 {result.area_mm2}"
+    )
+    tolerance: float | None = Field(None, description="数值比较的绝对容差")
+    rel_tolerance: float | None = Field(None, description="数值比较的相对容差，如 0.001 表示 0.1%")
     text: str | None = Field(None, description="log_contains：日志应包含的文字；macro_error：报错中应包含的文字（可选）")
     body: str | None = Field(None, description="volume_between：实体名，默认工作实体")
     tool: str | None = Field(None, description="tool_value：只读 catia-mcp 工具名")
-    args: dict[str, Any] | None = Field(None, description="tool_value：工具参数")
-    path: str | None = Field(None, description="tool_value：结果中的字段路径，用点分隔，如 conflicts.0.value_mm")
+    args: dict[str, Any] | None = Field(
+        None, description='tool_value：工具参数；{result.字段} 引用本次运行返回的值，如 {"name": "{result.name}"}'
+    )
+    path: str | None = Field(
+        None,
+        description="tool_value：结果中的字段路径（result_value 的 name 写法相同），点分隔，如 conflicts.0.value_mm；"
+        "curves[name=Spline.1].length_mm 按字段值找列表项；curves.# 是列表长度",
+    )
     order: Literal["increasing", "decreasing", "non_decreasing", "non_increasing"] | None = Field(
-        None, description="tool_value：path 指向数值列表时，检查列表的顺序（如 catia_list_points 的 x 严格递增）"
+        None, description="tool_value / result_value：指向数值列表时，检查列表的顺序（如 catia_list_points 的 x 严格递增）"
     )
     criteria: list[int] = Field(default_factory=list, description="这条断言验证的验收标准编号（acceptance 中从 1 开始）")
 

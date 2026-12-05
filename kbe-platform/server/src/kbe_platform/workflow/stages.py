@@ -41,7 +41,7 @@ from .context import api_context, doc_context, dumps, expand_query, repair_queri
 from .failures import Blocker, interactive_blocker, no_progress, run_blocker, transient
 from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
-from .verify import MacroLog, Verifier
+from .verify import MacroLog, Verifier, snapshot
 
 MCP_NO_SOURCE = "平台找不到 catia-mcp 源码：请设置 KBE_CATIA_MCP_SRC（含 src/catia_mcp 的目录）"
 
@@ -568,6 +568,9 @@ async def stage_repair(ctx: StageContext) -> Transition:
     code, text = await llm.code(
         [ctx.system(), {"role": "user", "content": user}], purpose="repair", tracer=ctx.trace, fences=ctx.lang.fences, role=role
     )
+    issue = _test_issue(text)
+    if issue and failure.get("kind") == "assertion" and code.strip() == cv.code.strip():
+        return await _test_redesign(ctx, issue)
     if code.strip() == cv.code.strip():
         return await stop_with(
             ctx,
@@ -581,6 +584,37 @@ async def stage_repair(ctx: StageContext) -> Transition:
     explanation = text.split("```")[0].strip()[:1000]
     await ctx.add_code(code, "repair", notes=json.dumps({"failure": failure, "explanation": explanation}, ensure_ascii=False))
     return Transition("check", "queued", f"第 {ctx.task.repair_round} 轮修复")
+
+
+def _test_issue(text: str) -> str:
+    """The repair model's verdict that the code is right and an assertion is wrong (``TEST_ISSUE: reason``)."""
+    m = re.search(r"TEST_ISSUE\s*[:：]\s*(.+)", text)
+    return m.group(1).strip()[:1500] if m else ""
+
+
+async def _test_redesign(ctx: StageContext, issue: str) -> Transition:
+    """The code meets the spec but an assertion does not: design the test again once (the repair round does not
+    count); if the new test is judged wrong as well, the reviewer checks the code instead of repairs going on."""
+    ctx.task.repair_round = max(0, ctx.task.repair_round - 1)
+    await ctx.trace({"kind": "info", "name": "test_issue", "ok": True, "output": issue})
+    if ctx.get("test_redesigns", 0) >= 1:
+        return await stop_with(
+            ctx,
+            "review",
+            Blocker(
+                "verification",
+                f"修复阶段判断代码符合规格、是测试断言有误（重新设计测试后仍然如此）：{issue[:300]}",
+                "这是测试设计的问题，不是代码问题，已转人工评审：请核对失败的断言和代码后评审；"
+                "需要自动验证时，可在对话中说明怎样验证再点“重试”",
+            ),
+            status="waiting_human",
+        )
+    ctx.update(
+        test_redesigns=ctx.get("test_redesigns", 0) + 1,
+        testspec_hint=f"修复阶段核对后认为代码符合需求规格，是上一次测试的断言写错了：\n{issue}\n"
+        "请据此改正断言（对象名、期望值、字段路径以工具实际返回为准，可用 {result.字段} 引用本次运行的返回值）。",
+    )
+    return Transition("testspec", "queued", f"代码符合规格、测试断言有误，重新设计测试：{issue[:200]}")
 
 
 # =================================================================== test spec
@@ -842,6 +876,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                             status="waiting_human",
                         )
                     return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
+            before = await _before(mcp, ts.assertions)
             macro = await _run_once(ctx, mcp, run_tool, target, ts.inputs, f"{run_dir}/run.log")
             created = list(macro.get("created") or [])
             log = MacroLog.parse(macro.get("log"))
@@ -854,15 +889,16 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 await _call(ctx, mcp, "catia_close_document", {})
                 await _call(ctx, mcp, "catia_open_document", {"path": model})
                 saved = True
-            results = [await Verifier(mcp, macro, log).check(a) for a in ts.assertions]
+            results = [await Verifier(mcp, macro, log, before).check(a) for a in ts.assertions]
             for i, sc in enumerate(ts.scenarios, 1):  # further runs on the same model
                 tool = sc.tool or run_tool
+                before = await _before(mcp, sc.assertions)
                 m = await _run_once(ctx, mcp, tool, target, ts.inputs | sc.inputs, f"{run_dir}/run_s{i}.log")
                 created += list(m.get("created") or [])
                 checks = sc.assertions
                 if not any(a.type in ("macro_ok", "macro_error") for a in checks):
                     checks = [Assertion(type="macro_ok"), *checks]
-                v = Verifier(mcp, m, MacroLog.parse(m.get("log")))
+                v = Verifier(mcp, m, MacroLog.parse(m.get("log")), before)
                 results += [await v.check(a) | {"scenario": sc.name} for a in checks]
             if tc and created:  # test data stays out of the test server once verified
                 try:
@@ -981,6 +1017,15 @@ async def stage_execute(ctx: StageContext) -> Transition:
         },
         repaired=cv.source == "repair",
     )
+
+
+async def _before(mcp: McpClient, assertions: list[Assertion]) -> list | None:
+    """The model's objects before a run whose assertions compare with them (model_unchanged)."""
+    if not any(a.type == "model_unchanged" for a in assertions):
+        return None
+    if "catia_get_tree" not in {t["name"] for t in mcp.tools}:
+        return None  # the assertion reports that it could not be checked
+    return await snapshot(mcp)
 
 
 def _failed_text(result: dict, acceptance: list[str]) -> str:

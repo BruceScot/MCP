@@ -281,6 +281,66 @@ async def test_tool_value_order():
     assert (await check("distance_mm", "increasing"))["error"]  # not a list
 
 
+class TreeMcp:
+    """A part with one geometrical set; the tool under test returned ``result``."""
+
+    tools = [{"name": "catia_measure", "_meta": {"catia-mcp/tier": "read"}}, {"name": "catia_get_tree"}]
+
+    def __init__(self, elements):
+        self.elements = elements
+        self.calls = []
+
+    async def call_tool(self, name, args):
+        self.calls.append((name, args))
+        if name == "catia_measure":
+            return {"target": args.get("target"), "area_mm2": 120.05, "curves": [{"name": "Spline.1", "start": [0, 0, 0]}]}
+        sets = [{"name": "NewSet", "elements": [{"name": e, "type": "HybridShapeBlend"} for e in self.elements]}]
+        return {"tree": {"bodies": [{"name": "PartBody"}], "geometrical_sets": sets}}
+
+
+def test_dig_selects_list_items_and_lengths():
+    r = {"curves": [{"name": "Spline.1", "start": [0, 1, 2]}, {"name": "Spline.2", "length_mm": 5}]}
+    assert dig(r, "curves[name=Spline.2].length_mm") == 5
+    assert dig(r, "curves[name=Spline.1].start.#") == 3 and dig(r, "curves.#") == 2
+    assert dig(r, "curves[name=Nope].length_mm") is None
+
+
+async def test_assertions_refer_to_the_run_result():
+    mcp = TreeMcp(["BlendTest"])
+    run = {"ok": True, "result": {"name": "BlendTest", "area_mm2": 120.0, "geoset_created": True, "geoset": "NewSet"}}
+    v = Verifier(mcp, run, MacroLog())
+    a = Assertion(type="tool_value", tool="catia_measure", args={"target": "{result.name}"}, path="area_mm2")
+    near = await v.check(a.model_copy(update={"expected": "{result.area_mm2}", "rel_tolerance": 1e-3}))
+    assert near["ok"] and mcp.calls[-1] == ("catia_measure", {"target": "BlendTest"})
+    far = await v.check(a.model_copy(update={"expected": "{result.area_mm2}", "rel_tolerance": 1e-5}))
+    assert not far["ok"] and "error" not in far
+    item = await v.check(Assertion(type="tool_value", tool="catia_measure", path="curves[name=Spline.1].start.#", expected="3"))
+    assert item["ok"]
+    assert (await v.check(Assertion(type="result_value", name="geoset_created", expected="true")))["ok"]
+    assert (await v.check(Assertion(type="result_value", name="area_mm2", min=0.000001)))["ok"]
+    gone = await v.check(Assertion(type="tool_value", tool="catia_measure", args={"target": "{result.nope}"}, path="area_mm2"))
+    assert gone["error"] and "result.nope" in gone["detail"]  # the reference itself is wrong: no verdict on the code
+    inside = await v.check(Assertion(type="object_exists", name="{result.name}", parent="{result.geoset}"))
+    assert inside["ok"]
+    wrong = await v.check(Assertion(type="object_exists", name="BlendTest", parent="Geometry"))
+    assert not wrong["ok"] and "NewSet" in wrong["detail"]
+    assert (await v.check(Assertion(type="object_count", parent="NewSet", min=1, max=1)))["ok"]
+
+
+async def test_model_unchanged_compares_with_the_model_before_the_run():
+    from kbe_platform.workflow.verify import snapshot
+
+    before = await snapshot(TreeMcp(["Blend.1"]))
+    same = await Verifier(TreeMcp(["Blend.1"]), {"ok": False}, MacroLog(), before).check(Assertion(type="model_unchanged"))
+    assert same["ok"]
+    more = await Verifier(TreeMcp(["Blend.1", "Blend.2"]), {"ok": True}, MacroLog(), before).check(
+        Assertion(type="model_unchanged")
+    )
+    assert not more["ok"] and "Blend.2" in more["detail"] and "error" not in more
+    blind = await Verifier(TreeMcp([]), {"ok": True}, MacroLog()).check(Assertion(type="model_unchanged"))
+    assert blind["error"]
+
+
 def test_failed_assertions_name_the_acceptance_criteria():
     from kbe_platform.workflow.stages import _failed_text
 

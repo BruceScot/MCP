@@ -105,25 +105,27 @@ const range = (min?: number | null, max?: number | null, unit = "") =>
 const ORDER: Record<string, string> = { increasing: "严格递增", decreasing: "严格递减", non_decreasing: "不减", non_increasing: "不增" };
 // One test assertion in words, for the test design and the test results.
 export function assertionText(a: any): string {
-  const tol = a.tolerance != null ? `（±${a.tolerance}）` : "";
+  const tol = a.tolerance != null ? `（±${a.tolerance}）` : a.rel_tolerance != null ? `（相对误差 ${a.rel_tolerance}）` : "";
+  const where = a.parent ? `${a.parent} 中` : "";
+  const want = a.order ? ORDER[a.order] ?? a.order : a.min != null || a.max != null ? `在 ${range(a.min, a.max)}` : `= ${a.expected}${tol}`;
   switch (a.type) {
     case "macro_ok": return "运行完成，没有错误";
     case "macro_error": return `按预期报错${a.text ? `，报错包含“${a.text}”` : ""}`;
     case "update_ok": return "零件更新无错误";
-    case "object_exists": return `存在对象 ${a.name}`;
-    case "object_absent": return `不存在对象 ${a.name}`;
+    case "object_exists": return `${where}存在对象 ${a.name}`;
+    case "object_absent": return `${where}不存在对象 ${a.name}`;
+    case "model_unchanged": return "运行前后模型没有变化（无新增、无删除）";
     case "object_count": {
       const what = [a.name_prefix && `名称以 ${a.name_prefix} 开头`, a.type_contains && `类型含 ${a.type_contains}`].filter(Boolean).join("、");
-      return `${what || "对象"}的数量为 ${range(a.min, a.max) || "任意"}`;
+      return `${where}${what || "对象"}的数量为 ${a.expected != null ? a.expected : range(a.min, a.max) || "任意"}`;
     }
     case "parameter_value": return `参数 ${a.name} = ${a.expected}${tol}`;
-    case "result_value": return `输出结果 ${a.name} = ${a.expected}${tol}`;
+    case "result_value": return `输出结果 ${a.name} ${want}`;
     case "volume_between": return `${a.body ? `实体 ${a.body} 的` : ""}体积在 ${range(a.min, a.max, " mm³")}`;
     case "log_contains": return `日志包含“${a.text}”`;
     case "tool_value": {
       const args = a.args && Object.keys(a.args).length ? `(${Object.entries(a.args).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ")})` : "";
       const target = `${a.tool}${args}${a.path ? ` → ${a.path}` : ""}`;
-      const want = a.order ? ORDER[a.order] ?? a.order : a.min != null || a.max != null ? `在 ${range(a.min, a.max)}` : `= ${a.expected}${tol}`;
       return `${target} ${want}`;
     }
     default: return JSON.stringify(a);
