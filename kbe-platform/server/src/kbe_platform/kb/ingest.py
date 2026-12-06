@@ -113,7 +113,8 @@ async def ingest_paths(
     added = updated = skipped = 0
     errors: list[str] = []
     for i, f in enumerate(files, 1):
-        sha = hashlib.sha256(f.read_bytes()).hexdigest()
+        raw = f.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
         source = str(f.resolve())
         old = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source == source))).scalars().all()
         if any((d.meta or {}).get("sha256") == sha for d in old):
@@ -134,7 +135,7 @@ async def ingest_paths(
             content=text_,
             source=source,
             origin="import",
-            meta={"sha256": sha},
+            meta={"sha256": sha, "size": len(raw)},
             is_code=is_code,
             language=code_language(f.name) if is_code else None,
             stack=stack or ("teamcenter" if is_code and code_language(f.name) == "tcjava" else None),

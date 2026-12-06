@@ -5,17 +5,19 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..kb import files as kb_files
 from ..kb import glossary as kb_glossary
 from ..kb.ingest import SUPPORTED, ingest_paths
 from ..kb.service import KINDS
 from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
 from ..services import Services, start_kb_job
 from . import serializers as ser
-from .deps import get_session, get_svc, require_admin
+from .deps import current_user, get_session, get_svc, is_admin, require_admin
 
 router = APIRouter(prefix="/api/kb", tags=["knowledge"])
 
@@ -65,10 +67,14 @@ async def list_docs(
     kind: str | None = None,
     status: str | None = None,
     stack: str | None = None,
+    file: str | None = None,
     limit: int = 200,
     s: AsyncSession = Depends(get_session),
 ):
+    """file: only the documents of that file (key from /files)."""
     q = select(KnowledgeDoc).order_by(KnowledgeDoc.id.desc()).limit(limit)
+    if file:
+        q = q.where(kb_files.where_file(file))
     if kind:
         q = q.where(KnowledgeDoc.kind == kind)
     if stack == "catia":  # NULL = from before stacks = CATIA
@@ -89,7 +95,7 @@ async def list_docs(
             )
         ).all()
     )
-    return [ser.kdoc(d, counts.get(d.id, 0)) for d in docs]
+    return [ser.kdoc(d, counts.get(d.id, 0)) | {"file": kb_files.file_key(d)} for d in docs]
 
 
 @router.get("/docs/{did}")
@@ -161,6 +167,101 @@ async def upload(
         raise HTTPException(400, "；".join(result["errors"]))
     doc = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source == str(dest.resolve())))).scalars().first()
     return ser.kdoc(doc) if doc else result
+
+
+# ------------------------------------------------------------------ files
+@router.get("/files")
+async def list_files(s: AsyncSession = Depends(get_session)):
+    """The files the knowledge base was built from (uploads, CHM help, API type library, built-in knowledge)."""
+    return await kb_files.list_files(s)
+
+
+async def _file_docs(s: AsyncSession, key: str) -> list[KnowledgeDoc]:
+    docs = await kb_files.file_docs(s, key)
+    if not docs:
+        raise HTTPException(404, "知识库中没有这个文件")
+    return docs
+
+
+class FilePatch(BaseModel):
+    key: str
+    enabled: bool
+
+
+@router.patch("/files")
+async def patch_file(body: FilePatch, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    docs = await _file_docs(s, body.key)
+    for d in docs:
+        d.enabled = body.enabled
+    await s.flush()
+    await svc.kb.sync_docs(s, [d.id for d in docs])
+    await s.commit()
+    return {"ok": True, "docs": len(docs)}
+
+
+@router.delete("/files")
+async def delete_file(
+    key: str, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
+):
+    """Delete everything that came from a file (and the stored upload). The CHM help needs an administrator."""
+    t = kb_files.file_type(key)
+    if t in ("typelib", "builtin"):
+        raise HTTPException(400, "API 类型库只能用新的导出文件替换；内置资料可以停用，不能删除")
+    if t == "chm" and not is_admin(user, svc):
+        raise HTTPException(403, "删除 CHM 帮助需要管理员")
+    docs = await _file_docs(s, key)
+    for d in docs:
+        await svc.kb.delete_document(s, d.id)
+    await s.commit()
+    kb_files.remove_upload(svc.settings.data_dir, key)
+    return {"ok": True, "docs": len(docs)}
+
+
+@router.get("/files/download")
+async def download_file(key: str, s: AsyncSession = Depends(get_session)):
+    """The original of an uploaded / ingested file (only paths the knowledge base holds)."""
+    await _file_docs(s, key)
+    if kb_files.file_type(key) != "upload" or not Path(key).is_file():
+        raise HTTPException(404, "原文件已不在服务器上")
+    return FileResponse(key, filename=Path(key).name)
+
+
+@router.post("/files/replace")
+async def replace_file(key: str, file: UploadFile, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Replace an uploaded file with a new one (a new version, or a file with another name). Type, stack, authority
+    and the enabled switch are kept; the old file's knowledge is removed."""
+    if kb_files.file_type(key) != "upload":
+        raise HTTPException(400, "只能替换上传的文件；CHM 帮助和 API 类型库请重新导入")
+    old = (await _file_docs(s, key))[0]
+    name = Path(file.filename or "upload").name
+    if Path(name).suffix.lower() not in SUPPORTED:
+        raise HTTPException(400, f"不支持的文件类型，支持：{' '.join(sorted(SUPPORTED))}")
+    dest = (Path(svc.settings.data_dir) / "uploads" / name).resolve()
+    if str(dest) != key and await kb_files.file_docs(s, str(dest)):
+        raise HTTPException(409, f"知识库中已有同名文件 {name}，请先删除它或直接替换它")
+    keep = {"enabled": old.enabled, "authority": old.authority, "language": old.language}
+    kind, stack = ("doc" if old.kind == "code" else old.kind), old.stack
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(await file.read())
+    try:
+        result = await ingest_paths(svc, s, [dest], kind, stack=stack)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, str(exc)) from exc
+    if result["errors"]:
+        raise HTTPException(400, "；".join(result["errors"]))
+    if str(dest) != key:
+        for d in await kb_files.file_docs(s, key):
+            await svc.kb.delete_document(s, d.id)
+    new = (await kb_files.file_docs(s, str(dest)))[0]
+    new.enabled, new.authority = keep["enabled"], keep["authority"]
+    if old.kind != "code" or new.kind == "code":
+        new.language = new.language or keep["language"]
+    await s.flush()
+    await svc.kb.sync_docs(s, [new.id])
+    await s.commit()
+    if str(dest) != key:
+        kb_files.remove_upload(svc.settings.data_dir, key)
+    return {"key": str(dest), "unchanged": bool(result["skipped"])}
 
 
 class DocPatch(BaseModel):

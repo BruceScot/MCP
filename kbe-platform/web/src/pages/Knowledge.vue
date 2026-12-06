@@ -81,6 +81,7 @@ function load() {
   api<any[]>(`/api/kb/docs?${params}`).then((r) => (docs.value = r));
   loadRag().catch(() => undefined);
   api("/api/kb/glossary").then((r) => (glossary.value = r)).catch(() => undefined);
+  loadFiles();
 }
 let timer = 0;
 onMounted(() => {
@@ -172,6 +173,90 @@ const failed = (err: any) => {
   try { msg = JSON.parse(err.message).detail ?? msg; } catch { /* keep generic */ }
   ElMessage.error(msg);
 };
+// ---- files: what the knowledge base was built from
+const tab = ref("files");
+const files = ref<any[]>([]);
+const fileQuery = ref("");
+const fileStack = ref("");
+const selected = ref<any[]>([]);
+const FILE_TYPES: Record<string, string> = { upload: "上传文件", chm: "CHM 帮助", typelib: "API 类型库", builtin: "内置" };
+const fileName = computed(() => Object.fromEntries(files.value.map((f) => [f.key, f.name])));
+const shownFiles = computed(() => {
+  const q = fileQuery.value.trim().toLowerCase();
+  return files.value.filter((f) => (!q || f.name.toLowerCase().includes(q)) && (!fileStack.value || f.stack === fileStack.value));
+});
+const uploads = computed(() => files.value.filter((f) => f.type === "upload").length);
+const ext = (name: string) => (name.match(/\.([^.]+)$/)?.[1] ?? "").toUpperCase();
+const fmtSize = (n?: number | null) => (n == null ? "-" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const stackText = (v: string | null) => (v === "mixed" ? "多个" : KB_STACKS.find((s) => s.value === v)?.label ?? "-");
+const loadFiles = () => api<any[]>("/api/kb/files").then((r) => (files.value = r)).catch((e) => ElMessage.error(e.message));
+const fileAction = (f: any) =>
+  f.type === "upload" ? `/api/kb/files/replace?key=${encodeURIComponent(f.key)}` : f.type === "chm" ? "/api/kb/import-chm" : "/api/kb/import-api";
+const fileAccept = (f: any) =>
+  f.type === "upload" ? ".md,.txt,.html,.htm,.docx,.pdf,.bas,.catscript,.catvbs,.cs,.vb,.java" : f.type === "chm" ? ".chm" : ".json";
+const confirmReplace = (f: any) =>
+  ElMessageBox.confirm(
+    f.type === "upload"
+      ? `用新文件替换「${f.name}」？类型、技术栈、权威度和启用状态保持不变，旧文件的内容从知识库中删除。`
+      : `重新导入会替换全部 ${f.docs} 条「${FILE_TYPES[f.type]}」内容。`,
+    "替换文件",
+    { type: "warning", confirmButtonText: "选择文件" },
+  ).then(() => true);
+async function toggleFile(f: any) {
+  try {
+    await api("/api/kb/files", { method: "PATCH", body: JSON.stringify({ key: f.key, enabled: f.enabled !== "all" }) });
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  }
+  load();
+}
+async function deleteFiles(list: any[]) {
+  const names = list.map((f) => `「${f.name}」${f.docs > 1 ? `（${f.docs} 条）` : ""}`).join("、");
+  await ElMessageBox.confirm(`从知识库删除 ${names}？上传保存的原文件也一并删除，不能恢复。`, "删除文件", { type: "warning", confirmButtonText: "删除" });
+  for (const f of list) {
+    try {
+      await api(`/api/kb/files?key=${encodeURIComponent(f.key)}`, { method: "DELETE" });
+    } catch (e: any) {
+      ElMessage.error(`${f.name}：${e.message}`);
+    }
+  }
+  selected.value = [];
+  load();
+}
+async function download(f: any) {
+  const r = await fetch(`/api/kb/files/download?key=${encodeURIComponent(f.key)}`, { headers: authHeaders() });
+  if (!r.ok) return ElMessage.error("原文件已不在服务器上");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = f.name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+// ---- viewer: one file's entries, or one entry's text
+const viewer = reactive({ open: false, title: "", file: null as any, entries: [] as any[], doc: null as any, loading: false });
+async function openDoc(id: number) {
+  viewer.loading = true;
+  try {
+    viewer.doc = await api(`/api/kb/docs/${id}`);
+  } finally {
+    viewer.loading = false;
+  }
+}
+async function viewFile(f: any) {
+  Object.assign(viewer, { open: true, title: f.name, file: f, entries: [], doc: null });
+  if (f.doc_id) return openDoc(f.doc_id);
+  viewer.entries = await api(`/api/kb/docs?file=${encodeURIComponent(f.key)}&limit=5000`);
+}
+function viewDoc(d: any) {
+  Object.assign(viewer, { open: true, title: d.title, file: null, entries: [], doc: null });
+  openDoc(d.id);
+}
+const viewFileByKey = (key: string) => {
+  const f = files.value.find((x) => x.key === key);
+  if (f) viewFile(f);
+};
+
 const pct = (j: any) => (j.total ? Math.round((100 * j.done) / j.total) : j.state === "done" ? 100 : 0);
 const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] : j.result ? Object.entries(j.result).map(([k, v]) => `${k} ${Array.isArray(v) ? v.length : v}`).join(" · ") : "");
 </script>
@@ -180,183 +265,281 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
   <div class="page">
     <PageHeader title="知识库" subtitle="CATIA API、函数库、规范、历史代码和自动沉淀的经验；平台生成代码时从这里检索资料" />
 
-    <el-card v-if="rag">
-      <template #header>
-        <div class="toolbar">
-          <span>检索管道</span>
-          <span style="display: flex; gap: 8px; flex-wrap: wrap">
-            <el-button v-if="rag.embedding.provider !== 'none'" :disabled="running" @click="startJob('embed')">补全向量</el-button>
-            <el-button v-if="rag.embedding.provider !== 'none'" :disabled="running" @click="reembed">重建全部向量</el-button>
-            <el-button v-if="rag.sparse.provider !== 'none'" :disabled="running" @click="startJob('sparse')">补全稀疏向量</el-button>
-            <el-button :disabled="running" @click="enrichOpen = true">离线增强…</el-button>
-            <el-button @click="glossaryOpen = true">术语表…</el-button>
-            <el-upload action="/api/kb/import-chm" name="file" :headers="headers" :show-file-list="false" accept=".chm"
-              :on-success="uploaded('CHM 已上传，正在后台导入')" :on-error="failed">
-              <el-button type="primary" :disabled="running">导入 CHM 帮助</el-button>
-            </el-upload>
-          </span>
-        </div>
-      </template>
-      <div class="grid-tiles rag-tiles">
-        <div class="tile">
-          <div class="label">关键词检索</div>
-          <div class="value">BM25</div>
-          <div class="hint">{{ rag.keyword.engine === "jieba" ? "jieba 中文分词" : "字符二元组" }} · {{ rag.keyword.indexed_chunks }} 片段 · {{ rag.keyword.terms }} 词</div>
-        </div>
-        <div class="tile">
-          <div class="label">向量检索</div>
-          <div class="value">{{ rag.embedding.provider === "none" ? "未启用" : rag.embedding.model }}</div>
-          <div class="hint">
-            <template v-if="rag.embedding.provider === 'none'">在 kbe-local.toml 的 [rag] 中启用</template>
-            <template v-else>{{ rag.embedding.dim }} 维 · 缺少向量 {{ rag.embedding.missing }}<span v-if="rag.embedding.model_changed" style="color: var(--kbe-orange)"> · 模型已变更，需重建</span></template>
-          </div>
-        </div>
-        <div class="tile">
-          <div class="label">重排</div>
-          <div class="value">{{ ({ none: "未启用", openai: "重排模型", llm: "大模型" } as any)[rag.rerank.provider] }}</div>
-          <div class="hint">{{ rag.rerank.provider === "openai" ? rag.rerank.model : "查询扩展：" + rag.query_expansion }}</div>
-        </div>
-        <div class="tile">
-          <div class="label">稀疏向量</div>
-          <div class="value">{{ rag.sparse.provider === "none" ? "未启用" : "BGE-M3" }}</div>
-          <div class="hint">{{ rag.sparse.provider === "none" ? "[rag] sparse = true" : `${rag.sparse.indexed_chunks} 片段` }}</div>
-        </div>
-        <div class="tile">
-          <div class="label">知识审核</div>
-          <div class="value">{{ rag.docs_by_status.pending ?? 0 }} 待审核</div>
-          <div class="hint"><router-link to="/review">去审核</router-link> · 已驳回 {{ rag.docs_by_status.rejected ?? 0 }}</div>
-        </div>
-        <div class="tile">
-          <div class="label">离线增强</div>
-          <div class="value">{{ totalEnriched }} / {{ totalChunks }}</div>
-          <div class="hint">{{ Object.entries(rag.enriched).map(([k, v]) => `${kindLabel(k)} ${v}`).join(" · ") || "尚未增强" }}</div>
-        </div>
-      </div>
-      <div v-if="rag.jobs.length" style="margin-top: 16px">
-        <div v-for="j in rag.jobs.slice(0, 5)" :key="j.id" class="job">
-          <span class="job-name">{{ JOB_NAMES[j.type] ?? j.type }}</span>
-          <el-progress :percentage="pct(j)" :status="j.state === 'failed' ? 'exception' : j.state === 'done' ? 'success' : undefined" :stroke-width="8" style="flex: 1" />
-          <span class="muted job-info">{{ j.total ? `${j.done}/${j.total}` : "" }} {{ jobResult(j) }}</span>
-        </div>
-      </div>
-    </el-card>
+    <div class="grid-tiles overview">
+      <div class="tile"><div class="label">文件</div><div class="value">{{ files.length }}</div><div class="hint">上传 {{ uploads }} · 其余为 CHM / API 库 / 内置</div></div>
+      <div class="tile"><div class="label">条目</div><div class="value">{{ docCount }}</div>
+        <div class="hint">{{ Object.entries(stats?.docs ?? {}).map(([k, v]) => `${kindLabel(k)} ${v}`).join(" · ") }}</div></div>
+      <div class="tile"><div class="label">检索片段</div><div class="value">{{ stats?.chunks ?? "-" }}</div><div class="hint">文件切分后参与检索的片段</div></div>
+      <div class="tile"><div class="label">待审核</div><div class="value">{{ rag?.docs_by_status?.pending ?? 0 }}</div><div class="hint"><router-link to="/review">去审核</router-link> · 审核通过后才参与检索</div></div>
+    </div>
 
-    <el-row :gutter="20">
-      <el-col :xs="24" :lg="14" style="margin-bottom: 20px">
-        <el-card>
-          <template #header>检索测试</template>
-          <div style="display: flex; gap: 8px">
-            <el-input v-model="q" placeholder="例如：在几何集中创建点 / AddNewPointCoord" @keyup.enter="search" />
-            <el-button type="primary" :loading="searching" @click="search">检索</el-button>
+    <el-tabs v-model="tab">
+      <el-tab-pane label="文件" name="files">
+      <el-card>
+        <template #header>
+          <div class="toolbar">
+            <span>文件 <span class="muted">{{ files.length }} · 知识库由这些文件构成；替换或删除文件，它的全部内容随之更新或删除</span></span>
+            <span class="group">
+              <el-input v-model="fileQuery" clearable placeholder="按文件名查找" style="width: 180px" />
+              <el-select v-model="fileStack" clearable placeholder="全部技术栈" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
+            </span>
           </div>
-          <div style="display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 10px">
-            <el-checkbox-group v-model="kinds">
-              <el-checkbox v-for="k in KINDS" :key="k.value" :value="k.value">{{ k.label }}</el-checkbox>
-            </el-checkbox-group>
-            <el-select v-model="searchStack" clearable placeholder="全部技术栈" style="width: 130px">
-              <el-option v-for="s in STACKS" :key="s.value" :value="s.value" :label="s.label" />
-            </el-select>
-            <el-select v-model="searchLang" clearable placeholder="任务语言（可选）" style="width: 150px">
-              <el-option v-for="l in LANGS" :key="l.value" :value="l.value" :label="l.label" />
-            </el-select>
-          </div>
-          <template v-if="hits">
-            <el-empty v-if="!hits.length" description="没有结果" />
-            <div v-for="(h, i) in hits" :key="i" class="hit">
-              <div>
-                <el-tag size="small">{{ kindLabel(h.kind) }}</el-tag>
-                <el-tag v-if="h.language" size="small" type="info" style="margin-left: 4px">{{ langLabel(h.language) }}</el-tag>
-                <el-tag v-if="h.source !== 'kb'" size="small" type="warning" style="margin-left: 4px">企业知识库</el-tag>
-                <b style="margin-left: 6px">{{ h.title }}</b>
-                <span class="muted"> {{ h.score.toFixed(4) }} · {{ AUTHORITY[h.authority] }}<template v-if="h.merged.length"> · 合并 {{ h.merged.length + 1 }} 条</template></span>
-              </div>
-              <pre class="log" style="max-height: 120px">{{ h.text.slice(0, 600) }}</pre>
-            </div>
-          </template>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :lg="10" style="margin-bottom: 20px">
-        <el-card>
-          <template #header>API 查询</template>
-          <div style="display: flex; gap: 8px">
-            <el-input v-model="apiName" placeholder="HybridShapeFactory 或 Part.Update" @keyup.enter="lookup" />
-            <el-button @click="lookup">查询</el-button>
-          </div>
-          <div class="muted" style="margin-top: 10px; font-size: 13px">
-            API 库：{{ stats?.api ? `${stats.api.interfaces} 个接口 / ${stats.api.members} 个成员` : "-" }} ·
-            <span :style="{ color: stats?.api?.complete ? 'var(--kbe-green)' : 'var(--kbe-orange)' }">{{ stats?.api?.complete ? "R34 类型库（完整）" : "内置样例（不完整）" }}</span>
-          </div>
-          <div v-if="apiResult" style="margin-top: 8px; max-height: 360px; overflow: auto">
-            <p v-if="apiResult.interface">接口 <b>{{ apiResult.interface }}</b><span v-if="apiResult.bases?.length">，继承自 {{ apiResult.bases.join(" → ") }}</span></p>
-            <div v-for="m in apiResult.members ?? []" :key="m.signature" style="margin-bottom: 4px">
-              <code>{{ m.signature }}</code><div v-if="m.doc" class="muted" style="font-size: 12px">{{ m.doc }}</div>
-            </div>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <el-card>
-      <template #header>
-        <div class="toolbar">
-          <span>文档 <span class="muted" style="font-weight: 400">{{ docCount }}</span></span>
-          <span class="group">
-            <el-select v-model="kindFilter" clearable placeholder="全部类型" style="width: 120px"><el-option v-for="k in KINDS" :key="k.value" :value="k.value" :label="k.label" /></el-select>
-            <el-select v-model="stackFilter" clearable placeholder="全部技术栈" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
-            <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 110px"><el-option v-for="(v, k) in STATUS" :key="k" :value="k" :label="v.label" /></el-select>
-          </span>
-        </div>
-      </template>
-      <div class="add-bar">
-        <span class="add-label">添加到知识库</span>
-        <el-button @click="adding = true">新增文本</el-button>
-        <span class="upload-group" title="上传的文件归入这里选择的技术栈和类型">
-          <el-select v-model="uploadStack" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
-          <el-select v-model="uploadKind" style="width: 100px"><el-option v-for="k in KINDS.filter((x) => x.value !== 'api')" :key="k.value" :value="k.value" :label="k.label" /></el-select>
+        </template>
+        <div class="add-bar">
+          <span class="add-label">上传到</span>
+          <el-select v-model="uploadStack" style="width: 120px" title="技术栈"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
+          <el-select v-model="uploadKind" style="width: 100px" title="类型"><el-option v-for="k in KINDS.filter((x) => x.value !== 'api')" :key="k.value" :value="k.value" :label="k.label" /></el-select>
           <el-upload :action="`/api/kb/upload?kind=${uploadKind}&stack=${uploadStack}`" name="file" :headers="headers" :show-file-list="false" multiple
             accept=".md,.txt,.html,.htm,.docx,.pdf,.bas,.catscript,.catvbs,.cs,.vb,.java" :on-success="uploaded('已入库')" :on-error="failed">
-            <el-button :icon="Upload">上传文件</el-button>
+            <el-button type="primary" :icon="Upload">上传文件</el-button>
           </el-upload>
-        </span>
-        <el-upload action="/api/kb/import-api" name="file" :headers="headers" :show-file-list="false" accept=".json"
-          :on-success="uploaded('API 已导入')" :on-error="failed">
-          <el-button>导入 API 库</el-button>
-        </el-upload>
+          <span class="muted hint">md / txt / html / docx / pdf / 代码；同名文件会被替换</span>
+          <span class="spacer" />
+          <el-button v-if="selected.length" type="danger" plain @click="deleteFiles(selected)">删除选中的 {{ selected.length }} 个文件</el-button>
+        </div>
+        <el-table :data="shownFiles" size="small" row-key="key" @selection-change="(rows: any[]) => (selected = rows)">
+          <el-table-column type="selection" width="36" :selectable="(row: any) => row.can_delete" />
+          <el-table-column label="文件" min-width="230">
+            <template #default="{ row }">
+              <div class="file">
+                <span class="ext" :class="row.type">{{ row.type === "upload" ? ext(row.name) || "FILE" : row.type === "chm" ? "CHM" : row.type === "typelib" ? "API" : "内置" }}</span>
+                <div class="file-text">
+                  <el-button link class="title-link" @click="viewFile(row)">{{ row.name }}</el-button>
+                  <div class="muted sub">
+                    {{ FILE_TYPES[row.type] }}<template v-if="row.docs > 1"> · {{ row.docs }} 条</template>
+                    <template v-if="row.type === 'typelib' && !row.complete"> · <span style="color: var(--kbe-orange)">样例，不完整</span></template>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="类型" width="110"><template #default="{ row }"><el-tag v-for="k in row.kinds" :key="k" size="small" class="kind-tag">{{ kindLabel(k) }}</el-tag></template></el-table-column>
+          <el-table-column label="技术栈" width="90"><template #default="{ row }">{{ stackText(row.stack) }}</template></el-table-column>
+          <el-table-column label="片段" width="70" prop="chunks" />
+          <el-table-column label="大小" width="86"><template #default="{ row }">{{ fmtSize(row.size) }}</template></el-table-column>
+          <el-table-column label="入库时间" width="150"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
+          <el-table-column label="启用" width="70">
+            <template #default="{ row }">
+              <el-switch :model-value="row.enabled !== 'none'" size="small" :title="row.enabled === 'some' ? '部分条目已停用' : ''" @change="toggleFile(row)" />
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="190">
+            <template #default="{ row }">
+              <div class="ops">
+                <el-button link type="primary" @click="viewFile(row)">查看</el-button>
+                <el-upload v-if="row.type !== 'builtin'" :action="fileAction(row)" name="file" :headers="headers" :show-file-list="false" :accept="fileAccept(row)"
+                  :before-upload="() => confirmReplace(row)" :on-success="uploaded(row.type === 'chm' ? 'CHM 已上传，正在后台导入' : '已替换')" :on-error="failed">
+                  <el-button link type="primary">替换</el-button>
+                </el-upload>
+                <el-button v-if="row.can_download" link type="primary" @click="download(row)">下载</el-button>
+                <el-button v-if="row.can_delete" link type="danger" @click="deleteFiles([row])">删除</el-button>
+              </div>
+            </template>
+          </el-table-column>
+          <template #empty><el-empty description="还没有上传文件" :image-size="60" /></template>
+        </el-table>
+        <p class="muted foot">手工添加的文本和从任务中沉淀的经验不属于任何文件，在“全部条目”中查看。</p>
+      </el-card>
+      </el-tab-pane>
+      <el-tab-pane label="全部条目" name="docs">
+
+      <el-card>
+        <template #header>
+          <div class="toolbar">
+            <span>全部条目 <span class="muted">{{ docCount }} · 包括文件里的内容、手工添加的文本和从任务中沉淀的经验</span></span>
+            <span class="group">
+              <el-select v-model="kindFilter" clearable placeholder="全部类型" style="width: 120px"><el-option v-for="k in KINDS" :key="k.value" :value="k.value" :label="k.label" /></el-select>
+              <el-select v-model="stackFilter" clearable placeholder="全部技术栈" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
+              <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 110px"><el-option v-for="(v, k) in STATUS" :key="k" :value="k" :label="v.label" /></el-select>
+            </span>
+          </div>
+        </template>
+        <div class="add-bar">
+          <el-button @click="adding = true">新增文本</el-button>
+          <span class="muted" style="font-size: 13px">上传文件请到“文件”标签</span>
+        </div>
+        <el-table :data="pagedDocs" size="small">
+          <el-table-column label="类型" width="100"><template #default="{ row }"><el-tag size="small">{{ kindLabel(row.kind) }}</el-tag></template></el-table-column>
+          <el-table-column label="标题" min-width="220">
+            <template #default="{ row }"><el-button link type="primary" class="title-link" @click="viewDoc(row)">{{ row.title }}</el-button></template>
+          </el-table-column>
+          <el-table-column label="所属文件" min-width="150">
+            <template #default="{ row }">
+              <el-button v-if="row.file && fileName[row.file]" link class="title-link" @click="viewFileByKey(row.file)">{{ fileName[row.file] }}</el-button>
+              <span v-else class="muted">{{ row.origin === "auto" ? "任务沉淀" : "手工添加" }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="86"><template #default="{ row }"><el-tag size="small" :type="STATUS[row.status]?.type">{{ STATUS[row.status]?.label ?? row.status }}</el-tag></template></el-table-column>
+          <el-table-column label="技术栈" width="120">
+            <template #default="{ row }">
+              <el-select :model-value="row.stack" size="small" @change="(v: string) => patchDoc(row, { stack: v })">
+                <el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" />
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column label="语言" width="120">
+            <template #default="{ row }">
+              <el-select :model-value="row.language ?? '-'" size="small" @change="(v: string) => patchDoc(row, { language: v === '-' ? '' : v })">
+                <el-option value="-" label="不区分" /><el-option v-for="l in LANGS" :key="l.value" :value="l.value" :label="l.label" />
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column label="权威度" width="150">
+            <template #default="{ row }">
+              <el-select :model-value="row.authority" size="small" @change="(v: number) => patchDoc(row, { authority: v })">
+                <el-option v-for="(a, i) in AUTHORITY" :key="i" :value="i" :label="a" />
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column prop="chunks" label="片段" width="70" />
+          <el-table-column label="启用" width="70"><template #default="{ row }"><el-switch :model-value="row.enabled" size="small" @change="toggle(row)" /></template></el-table-column>
+          <el-table-column label="时间" width="170"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
+          <el-table-column width="80"><template #default="{ row }"><el-button v-if="row.kind !== 'api'" size="small" type="danger" plain @click="del(row)">删除</el-button></template></el-table-column>
+        </el-table>
+        <el-pagination v-if="docs.length > PAGE_SIZE" v-model:current-page="page" :page-size="PAGE_SIZE" :total="docs.length"
+          layout="prev, pager, next" small background style="margin-top: 14px; justify-content: flex-end" />
+      </el-card>
+      </el-tab-pane>
+      <el-tab-pane label="检索测试" name="search">
+      <el-row :gutter="20">
+        <el-col :xs="24" :lg="14" style="margin-bottom: 20px">
+          <el-card>
+            <template #header>检索测试</template>
+            <div style="display: flex; gap: 8px">
+              <el-input v-model="q" placeholder="例如：在几何集中创建点 / AddNewPointCoord" @keyup.enter="search" />
+              <el-button type="primary" :loading="searching" @click="search">检索</el-button>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 10px">
+              <el-checkbox-group v-model="kinds">
+                <el-checkbox v-for="k in KINDS" :key="k.value" :value="k.value">{{ k.label }}</el-checkbox>
+              </el-checkbox-group>
+              <el-select v-model="searchStack" clearable placeholder="全部技术栈" style="width: 130px">
+                <el-option v-for="s in STACKS" :key="s.value" :value="s.value" :label="s.label" />
+              </el-select>
+              <el-select v-model="searchLang" clearable placeholder="任务语言（可选）" style="width: 150px">
+                <el-option v-for="l in LANGS" :key="l.value" :value="l.value" :label="l.label" />
+              </el-select>
+            </div>
+            <template v-if="hits">
+              <el-empty v-if="!hits.length" description="没有结果" />
+              <div v-for="(h, i) in hits" :key="i" class="hit">
+                <div>
+                  <el-tag size="small">{{ kindLabel(h.kind) }}</el-tag>
+                  <el-tag v-if="h.language" size="small" type="info" style="margin-left: 4px">{{ langLabel(h.language) }}</el-tag>
+                  <el-tag v-if="h.source !== 'kb'" size="small" type="warning" style="margin-left: 4px">企业知识库</el-tag>
+                  <b style="margin-left: 6px">{{ h.title }}</b>
+                  <span class="muted"> {{ h.score.toFixed(4) }} · {{ AUTHORITY[h.authority] }}<template v-if="h.merged.length"> · 合并 {{ h.merged.length + 1 }} 条</template></span>
+                </div>
+                <pre class="log" style="max-height: 120px">{{ h.text.slice(0, 600) }}</pre>
+              </div>
+            </template>
+          </el-card>
+        </el-col>
+        <el-col :xs="24" :lg="10" style="margin-bottom: 20px">
+          <el-card>
+            <template #header>API 查询</template>
+            <div style="display: flex; gap: 8px">
+              <el-input v-model="apiName" placeholder="HybridShapeFactory 或 Part.Update" @keyup.enter="lookup" />
+              <el-button @click="lookup">查询</el-button>
+            </div>
+            <div class="muted" style="margin-top: 10px; font-size: 13px">
+              API 库：{{ stats?.api ? `${stats.api.interfaces} 个接口 / ${stats.api.members} 个成员` : "-" }} ·
+              <span :style="{ color: stats?.api?.complete ? 'var(--kbe-green)' : 'var(--kbe-orange)' }">{{ stats?.api?.complete ? "R34 类型库（完整）" : "内置样例（不完整）" }}</span>
+            </div>
+            <div v-if="apiResult" style="margin-top: 8px; max-height: 360px; overflow: auto">
+              <p v-if="apiResult.interface">接口 <b>{{ apiResult.interface }}</b><span v-if="apiResult.bases?.length">，继承自 {{ apiResult.bases.join(" → ") }}</span></p>
+              <div v-for="m in apiResult.members ?? []" :key="m.signature" style="margin-bottom: 4px">
+                <code>{{ m.signature }}</code><div v-if="m.doc" class="muted" style="font-size: 12px">{{ m.doc }}</div>
+              </div>
+            </div>
+          </el-card>
+        </el-col>
+      </el-row>
+      </el-tab-pane>
+      <el-tab-pane label="检索管道" name="rag" lazy>
+        <template v-if="rag">
+        <el-card>
+          <template #header>
+            <div class="toolbar">
+              <span>检索管道</span>
+              <span style="display: flex; gap: 8px; flex-wrap: wrap">
+                <el-button v-if="rag.embedding.provider !== 'none'" :disabled="running" @click="startJob('embed')">补全向量</el-button>
+                <el-button v-if="rag.embedding.provider !== 'none'" :disabled="running" @click="reembed">重建全部向量</el-button>
+                <el-button v-if="rag.sparse.provider !== 'none'" :disabled="running" @click="startJob('sparse')">补全稀疏向量</el-button>
+                <el-button :disabled="running" @click="enrichOpen = true">离线增强…</el-button>
+                <el-button @click="glossaryOpen = true">术语表…</el-button>
+                <el-upload action="/api/kb/import-chm" name="file" :headers="headers" :show-file-list="false" accept=".chm"
+                  :on-success="uploaded('CHM 已上传，正在后台导入')" :on-error="failed">
+                  <el-button type="primary" :disabled="running">导入 CHM 帮助</el-button>
+                </el-upload>
+              </span>
+            </div>
+          </template>
+          <div class="grid-tiles rag-tiles">
+            <div class="tile">
+              <div class="label">关键词检索</div>
+              <div class="value">BM25</div>
+              <div class="hint">{{ rag.keyword.engine === "jieba" ? "jieba 中文分词" : "字符二元组" }} · {{ rag.keyword.indexed_chunks }} 片段 · {{ rag.keyword.terms }} 词</div>
+            </div>
+            <div class="tile">
+              <div class="label">向量检索</div>
+              <div class="value">{{ rag.embedding.provider === "none" ? "未启用" : rag.embedding.model }}</div>
+              <div class="hint">
+                <template v-if="rag.embedding.provider === 'none'">在 kbe-local.toml 的 [rag] 中启用</template>
+                <template v-else>{{ rag.embedding.dim }} 维 · 缺少向量 {{ rag.embedding.missing }}<span v-if="rag.embedding.model_changed" style="color: var(--kbe-orange)"> · 模型已变更，需重建</span></template>
+              </div>
+            </div>
+            <div class="tile">
+              <div class="label">重排</div>
+              <div class="value">{{ ({ none: "未启用", openai: "重排模型", llm: "大模型" } as any)[rag.rerank.provider] }}</div>
+              <div class="hint">{{ rag.rerank.provider === "openai" ? rag.rerank.model : "查询扩展：" + rag.query_expansion }}</div>
+            </div>
+            <div class="tile">
+              <div class="label">稀疏向量</div>
+              <div class="value">{{ rag.sparse.provider === "none" ? "未启用" : "BGE-M3" }}</div>
+              <div class="hint">{{ rag.sparse.provider === "none" ? "[rag] sparse = true" : `${rag.sparse.indexed_chunks} 片段` }}</div>
+            </div>
+            <div class="tile">
+              <div class="label">知识审核</div>
+              <div class="value">{{ rag.docs_by_status.pending ?? 0 }} 待审核</div>
+              <div class="hint"><router-link to="/review">去审核</router-link> · 已驳回 {{ rag.docs_by_status.rejected ?? 0 }}</div>
+            </div>
+            <div class="tile">
+              <div class="label">离线增强</div>
+              <div class="value">{{ totalEnriched }} / {{ totalChunks }}</div>
+              <div class="hint">{{ Object.entries(rag.enriched).map(([k, v]) => `${kindLabel(k)} ${v}`).join(" · ") || "尚未增强" }}</div>
+            </div>
+          </div>
+          <div v-if="rag.jobs.length" style="margin-top: 16px">
+            <div v-for="j in rag.jobs.slice(0, 5)" :key="j.id" class="job">
+              <span class="job-name">{{ JOB_NAMES[j.type] ?? j.type }}</span>
+              <el-progress :percentage="pct(j)" :status="j.state === 'failed' ? 'exception' : j.state === 'done' ? 'success' : undefined" :stroke-width="8" style="flex: 1" />
+              <span class="muted job-info">{{ j.total ? `${j.done}/${j.total}` : "" }} {{ jobResult(j) }}</span>
+            </div>
+          </div>
+        </el-card>
+        </template>
+      </el-tab-pane>
+    </el-tabs>
+
+    <el-drawer v-model="viewer.open" :title="viewer.title" size="min(720px, 100%)">
+      <template v-if="viewer.file && !viewer.file.doc_id">
+        <p class="muted" style="margin-top: 0">{{ FILE_TYPES[viewer.file.type] }} · {{ viewer.entries.length }} 条 · {{ viewer.file.chunks }} 个片段</p>
+        <div v-for="e in viewer.entries" :key="e.id" class="entry" :class="{ active: viewer.doc?.id === e.id }" @click="openDoc(e.id)">
+          <span>{{ e.title }}</span><span class="muted">{{ kindLabel(e.kind) }} · {{ e.chunks }} 片段<template v-if="!e.enabled"> · 已停用</template></span>
+        </div>
+      </template>
+      <div v-loading="viewer.loading">
+        <template v-if="viewer.doc">
+          <h4 v-if="viewer.file && !viewer.file.doc_id">{{ viewer.doc.title }}</h4>
+          <p class="muted" style="margin-top: 0">
+            {{ kindLabel(viewer.doc.kind) }} · {{ stackText(viewer.doc.stack) }}<template v-if="viewer.doc.language"> · {{ langLabel(viewer.doc.language) }}</template>
+            · {{ AUTHORITY[viewer.doc.authority] }} · {{ viewer.doc.chunks }} 个片段<template v-if="!viewer.doc.enabled"> · 已停用</template>
+          </p>
+          <div v-for="(t, i) in viewer.doc.chunks_text" :key="i" class="chunk"><span class="chunk-no">#{{ i + 1 }}</span><pre>{{ t }}</pre></div>
+        </template>
       </div>
-      <el-table :data="pagedDocs" size="small">
-        <el-table-column label="类型" width="100"><template #default="{ row }"><el-tag size="small">{{ kindLabel(row.kind) }}</el-tag></template></el-table-column>
-        <el-table-column prop="title" label="标题" min-width="200" />
-        <el-table-column label="来源" width="90"><template #default="{ row }">{{ ({ auto: "自动沉淀", import: "导入", manual: "手工" } as any)[row.origin] ?? row.origin }}</template></el-table-column>
-        <el-table-column label="状态" width="86"><template #default="{ row }"><el-tag size="small" :type="STATUS[row.status]?.type">{{ STATUS[row.status]?.label ?? row.status }}</el-tag></template></el-table-column>
-        <el-table-column label="技术栈" width="120">
-          <template #default="{ row }">
-            <el-select :model-value="row.stack" size="small" @change="(v: string) => patchDoc(row, { stack: v })">
-              <el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" />
-            </el-select>
-          </template>
-        </el-table-column>
-        <el-table-column label="语言" width="120">
-          <template #default="{ row }">
-            <el-select :model-value="row.language ?? '-'" size="small" @change="(v: string) => patchDoc(row, { language: v === '-' ? '' : v })">
-              <el-option value="-" label="不区分" /><el-option v-for="l in LANGS" :key="l.value" :value="l.value" :label="l.label" />
-            </el-select>
-          </template>
-        </el-table-column>
-        <el-table-column label="权威度" width="150">
-          <template #default="{ row }">
-            <el-select :model-value="row.authority" size="small" @change="(v: number) => patchDoc(row, { authority: v })">
-              <el-option v-for="(a, i) in AUTHORITY" :key="i" :value="i" :label="a" />
-            </el-select>
-          </template>
-        </el-table-column>
-        <el-table-column prop="chunks" label="片段" width="70" />
-        <el-table-column label="启用" width="70"><template #default="{ row }"><el-switch :model-value="row.enabled" size="small" @change="toggle(row)" /></template></el-table-column>
-        <el-table-column label="时间" width="170"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
-        <el-table-column width="80"><template #default="{ row }"><el-button v-if="row.kind !== 'api'" size="small" type="danger" plain @click="del(row)">删除</el-button></template></el-table-column>
-      </el-table>
-      <el-pagination v-if="docs.length > PAGE_SIZE" v-model:current-page="page" :page-size="PAGE_SIZE" :total="docs.length"
-        layout="prev, pager, next" small background style="margin-top: 14px; justify-content: flex-end" />
-    </el-card>
+    </el-drawer>
 
     <el-dialog v-model="enrichOpen" title="离线增强" width="min(560px, 94vw)">
       <p class="muted" style="margin-top: 0">
@@ -433,6 +616,29 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
 .group { display: flex; gap: 8px; flex-wrap: wrap; }
 .add-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; background: var(--kbe-fill-2); }
 .add-label { font-size: 13px; color: var(--kbe-text-2); margin-right: 4px; }
-.upload-group { display: inline-flex; gap: 6px; align-items: center; padding-left: 8px; border-left: 1px solid var(--kbe-sep); }
-@media (max-width: 768px) { .job { flex-wrap: wrap; } .job-info { width: 100%; } .rag-tiles { grid-template-columns: repeat(2, 1fr); } .upload-group { flex-wrap: wrap; border-left: 0; padding-left: 0; } }
+.add-bar .hint { font-size: 12px; }
+.spacer { flex: 1; }
+.overview { margin-bottom: 20px; }
+.file { display: flex; align-items: center; gap: 10px; }
+.file-text { min-width: 0; }
+.file .sub { font-size: 12px; margin-top: 1px; }
+.ext { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0.02em; color: var(--kbe-accent); background: var(--kbe-accent-soft); overflow: hidden; }
+.ext.chm, .ext.typelib { color: var(--kbe-green); background: color-mix(in srgb, var(--kbe-green) 14%, transparent); }
+.ext.builtin { color: var(--kbe-text-2); background: var(--kbe-fill); }
+.title-link { font-weight: 500; height: auto; padding: 0; white-space: normal; text-align: left; justify-content: flex-start; }
+.kind-tag { margin: 0 4px 2px 0; }
+.ops { display: flex; align-items: center; gap: 12px; }
+.ops .el-button + .el-button { margin-left: 0; }
+.foot { font-size: 12.5px; margin: 12px 0 0; }
+.entry { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 10px; cursor: pointer; font-size: 13.5px; }
+.entry:hover, .entry.active { background: var(--kbe-fill-2); }
+.entry .muted { flex: none; font-size: 12px; }
+.chunk { position: relative; margin-bottom: 10px; }
+.chunk pre { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--kbe-fill-2); white-space: pre-wrap; word-break: break-word; font-size: 12.5px; line-height: 1.55; }
+.chunk-no { position: absolute; right: 10px; top: 6px; font-size: 11px; color: var(--kbe-text-3); }
+@media (max-width: 768px) {
+  .job { flex-wrap: wrap; } .job-info { width: 100%; } .rag-tiles { grid-template-columns: repeat(2, 1fr); }
+  .overview { grid-template-columns: repeat(2, 1fr); } .add-bar .hint, .spacer { display: none; }
+}
 </style>

@@ -134,13 +134,19 @@ async def import_chm(svc, s, source: Path, *, work_dir: Path, progress=None) -> 
                 content="",
                 source=f"chm:{rel}",
                 origin="import",
-                meta={"interface": iface, "page": page.title},
+                meta={"interface": iface, "page": page.title, "file": source.name},
                 chunks=chunks,
             )
             members += len(page.members)
         elif len(page.text) > 80:
             await svc.kb.add_document(
-                s, kind="doc", title=f"CATIA 文档：{page.title}", content=page.text, source=f"chm:{rel}", origin="import"
+                s,
+                kind="doc",
+                title=f"CATIA 文档：{page.title}",
+                content=page.text,
+                source=f"chm:{rel}",
+                origin="import",
+                meta={"file": source.name},
             )
             docs += 1
         if i % 50 == 0:
