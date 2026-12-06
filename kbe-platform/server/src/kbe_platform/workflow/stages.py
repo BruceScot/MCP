@@ -1022,6 +1022,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
                         )
                     ctx.update(testspec_attempts=attempts, testspec_feedback=feedback)
                     return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
+            if ts.setup:  # the program works on the active document: make it the test model, whatever setup left active
+                await _activate_test_model(ctx, mcp, setup)
             before = await _before(mcp, ts.assertions)
             macro = await _run_once(ctx, mcp, run_tool, target, ts.inputs, f"{run_dir}/run.log")
             created = list(macro.get("created") or [])
@@ -1226,6 +1228,17 @@ def _malformed(results: list[dict]) -> list[dict]:
 def _fix_assertions_first(ctx: StageContext, results: list[dict]) -> bool:
     """Malformed assertions are corrected (while test-design rounds are left) before anything else is concluded."""
     return bool(_malformed(results)) and ctx.get("test_rounds", 0) < ctx.svc.settings.test_design_rounds
+
+
+async def _activate_test_model(ctx: StageContext, mcp: McpClient, setup: dict[str, Any]) -> None:
+    results = setup.get("results") or [{}]
+    name = ((results[0] or {}).get("result") or {}).get("document")
+    if not name or "catia_activate_document" not in {t["name"] for t in mcp.tools}:
+        return
+    try:
+        await _call(ctx, mcp, "catia_activate_document", {"document": name})
+    except McpError as exc:
+        await ctx.trace({"kind": "error", "name": "activate", "ok": False, "output": str(exc)})
 
 
 async def _open_documents(mcp: McpClient) -> set[str]:

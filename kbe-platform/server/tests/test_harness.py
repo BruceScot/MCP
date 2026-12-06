@@ -139,3 +139,20 @@ async def test_documents_left_by_a_test_are_saved_and_closed(svc):
     closes = [d for tool, d in mcp.calls if tool == "catia_close_document"]
     assert saves == ["P1.CATPart", "P2.CATPart", "Asm.CATProduct"]  # parts before the assembly that uses them
     assert closes == ["Asm.CATProduct"] and mcp.docs == ["Mine.CATPart"]  # the designer's own document stays
+
+
+async def test_the_test_model_is_made_active_before_the_program_runs(svc):
+    class Mcp:
+        tools = [{"name": "catia_activate_document"}]
+        calls: list = []
+
+        async def call_tool(self, tool, args, timeout=120):
+            self.calls.append((tool, args))
+            return {"ok": True}
+
+    mcp = Mcp()
+    setup = {"ok": True, "results": [{"step": 1, "tool": "catia_new_product", "result": {"document": "Asm.CATProduct"}}]}
+    async with svc.sm() as s:
+        t, r = await _task(s, "execute", {})
+        await stages._activate_test_model(StageContext(svc, s, t, r), mcp, setup)
+    assert mcp.calls == [("catia_activate_document", {"document": "Asm.CATProduct"})]

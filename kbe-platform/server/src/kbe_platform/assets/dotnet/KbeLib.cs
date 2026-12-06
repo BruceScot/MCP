@@ -11,9 +11,18 @@ public static partial class Kbe
         try { return catia.ActiveDocument; }
         catch (Exception e)
         {
-            string count = "未知";
-            try { count = Convert.ToString((int)catia.Documents.Count); } catch (Exception) { }
-            throw new KbeException("取不到 CATIA 的活动文档（" + e.Message + "；这个 CATIA 有 " + count + " 个打开的文档）");
+            string count = "未知", names = "", window = "无";
+            try
+            {
+                dynamic docs = catia.Documents;
+                int n = (int)docs.Count;
+                count = Convert.ToString(n);
+                for (int i = 1; i <= n; i++) names += (i > 1 ? "、" : "") + Convert.ToString(docs.Item(i).Name);
+            }
+            catch (Exception) { }
+            try { window = Convert.ToString(catia.ActiveWindow.Name); } catch (Exception) { }
+            throw new KbeException("取不到 CATIA 的活动文档（" + e.Message + "；这个 CATIA 有 " + count + " 个打开的文档"
+                + (names.Length > 0 ? "：" + names : "") + "；活动窗口：" + window + "）");
         }
     }
 
