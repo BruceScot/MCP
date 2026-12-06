@@ -891,7 +891,15 @@ def box_gap(a, b):
 class Products(Coll):
     def AddNewComponent(self, kind, part_number):
         n = sum(1 for c in self._items if c.Name.startswith(part_number + ".")) + 1
-        return self._add(Component(self.Parent, f"{part_number}.{n}", (10.0, 10.0, 10.0)))
+        comp = self._add(Component(self.Parent, f"{part_number}.{n}", (10.0, 10.0, 10.0)))
+        app = getattr(self.Parent, "app", None)
+        if kind == "Part" and app is not None:  # its part document is loaded, not opened in a window
+            docs = app.Documents
+            doc = PartDocument(app, len(docs._items) + 1)
+            doc.Name = doc.FullName = f"{part_number}.CATPart"
+            doc.Product = comp.ReferenceProduct
+            comp.ReferenceProduct.Parent = docs._add(doc)
+        return comp
 
 
 class Group(Obj):
@@ -1012,6 +1020,7 @@ class ProductDocument:
         self.Saved = True
         self.app = app
         self.Product = Product(n)
+        self.Product.app = app
         self.Selection = Selection(self)
 
     def GetWorkbench(self, name):

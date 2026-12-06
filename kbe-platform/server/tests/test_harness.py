@@ -108,3 +108,34 @@ async def test_repair_goes_back_to_the_best_version_and_sees_earlier_attempts(sv
         harness.record_score(ctx, 3, {"kind": "assertion", "version": 3, "summary": "点数为 4", "passed": 1, "total": 2})
         tr = await stages.stage_repair(ctx)
         assert tr.status == "needs_human" and "与第 2 版完全相同" in tr.message
+
+
+class _Docs:
+    """A node's catia-mcp that only tracks open documents."""
+
+    tools = [{"name": n} for n in ("catia_list_documents", "catia_save_as", "catia_close_document")]
+
+    def __init__(self, names):
+        self.docs, self.calls = list(names), []
+
+    async def call_tool(self, tool, args, timeout=120):
+        self.calls.append((tool, args.get("document")))
+        if tool == "catia_list_documents":
+            return {"documents": [{"name": n} for n in self.docs]}
+        if tool == "catia_close_document":
+            self.docs.remove(args["document"])
+            if args["document"].endswith(".CATProduct"):  # closing a product releases its parts
+                self.docs = [n for n in self.docs if n not in ("P1.CATPart", "P2.CATPart")]
+        return {"ok": True}
+
+
+async def test_documents_left_by_a_test_are_saved_and_closed(svc):
+    mcp = _Docs(["Mine.CATPart", "Asm.CATProduct", "P1.CATPart", "P2.CATPart"])
+    async with svc.sm() as s:
+        t, r = await _task(s, "execute", {})
+        ctx = StageContext(svc, s, t, r)
+        await stages._close_test_documents(ctx, mcp, {"Mine.CATPart"}, "C:/runs/x")
+    saves = [d for tool, d in mcp.calls if tool == "catia_save_as"]
+    closes = [d for tool, d in mcp.calls if tool == "catia_close_document"]
+    assert saves == ["P1.CATPart", "P2.CATPart", "Asm.CATProduct"]  # parts before the assembly that uses them
+    assert closes == ["Asm.CATProduct"] and mcp.docs == ["Mine.CATPart"]  # the designer's own document stays

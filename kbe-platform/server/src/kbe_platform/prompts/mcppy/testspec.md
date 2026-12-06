@@ -22,7 +22,7 @@
 {feedback}
 
 要求：
-1. setup：用上面的工具构造一个**全新的**测试模型，第一步必须是 catia_new_part（产品工具用 catia_new_product）。只构造新工具运行所需的前提（几何集、点、草图、参数等）；新工具本身要创建的东西不要放进 setup。
+1. setup：用上面的工具构造一个**全新的**测试模型，第一步必须是 catia_new_part（产品工具用 catia_new_product，再用 catia_add_new_part 加入零件：之后的零件工具建在刚加入的零件里，回到另一个零件用 catia_edit_component，摆放用 catia_set_position）。只构造新工具运行所需的前提（几何集、点、草图、参数等）；新工具本身要创建的东西不要放进 setup。
 2. tool：被测的新工具名（模块中的 catia_ 函数名）。
 3. inputs：新工具的参数 名称 → 值。值一律写成字符串：数字写 "10"，布尔写 "true"，列表或对象写 JSON（如 "[1, 2, 3]"），平台按 JSON 解析后传给工具。
 4. assertions：每条验收标准都要有断言覆盖，criteria 填验收标准编号。第一条必须是 {{"type": "macro_ok"}}（这里表示工具调用成功）。可用类型：

@@ -39,6 +39,8 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
 - [x] `catia_apply_material`：Steel 从 `...\startup\materials\Catalog.CATMaterial` 应用成功（`ApplyMaterialOnPart` 路径）。
 - 另：`catia_save_as` 覆盖已存在文件时 CATIA `SaveAs` 会直接失败（不弹询问框），工具已改为先删除目标文件（`overwrite=true` 语义）；关闭装配中的零件文档要等产品文档关闭后才真正释放。
 - [ ] `catia_sketch_translate`（只用模拟 CATIA 验证过）：`Sketch.GetAbsoluteAxisData`（经 `SystemService.Evaluate` 取 9 元数组）/ `SetAbsoluteAxisData` 移动草图原点后 `Part.Update`，建在草图上的凸台随之移动、其他特征不动；草图支撑面是平面引用（如 xy plane）而非轴系时是否仍可设置；更新失败后恢复原位置是否生效。
+- [ ] **在新装配中建零件几何**（`catia_add_new_part` / `catia_edit_component`，只用模拟 CATIA 验证过）：组件零件通过 `组件.ReferenceProduct.Parent` 取到零件文档，活动文档仍是产品时草图、凸台、GSD 工具直接用这个零件文档的 `Part` 建模。待确认：没有窗口的零件文档上 `ShapeFactory` / `HybridShapeFactory` / `Sketches.Add` / `Part.Update` 是否正常；用到 `Selection` 的工具（删除、搜索）在这种零件上是否可用；建好后干涉分析（需 `ActivateDefaultShape`）是否看得到新几何。
+- [ ] **测试装配的保存和关闭**（平台执行阶段，只用模拟器验证过）：先把新零件逐个 `SaveAs` 到运行目录，再保存产品、关闭产品，零件随产品释放；测试准备失败时同样处理。待确认：未保存零件的产品直接 `SaveAs` 是否弹框；关闭产品后零件文档是否从 `Documents` 中消失（若仍在，再按名称关闭）。
 
 ## 2. 宏执行（最关键）
 

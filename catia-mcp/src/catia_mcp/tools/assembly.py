@@ -75,10 +75,35 @@ def catia_add_components(
 def catia_add_new_part(
     s: Session, part_number: Annotated[str, Field(min_length=1, description="Part number of the new part.")]
 ) -> dict:
-    """Create a new empty part inside the active product."""
-    _, product = s.product_doc()
+    """Create a new empty part inside the active product.
+
+    Part tools (sketch, pad, points ...) then build in this new part until another component is edited
+    (catia_edit_component) or another document is made active.
+    """
+    doc, product = s.product_doc()
     comp = product.Products.AddNewComponent("Part", part_number)
-    return {"ok": True, "instance": str(comp.Name), "part_number": str(comp.PartNumber)}
+    _edit(s, doc, comp)
+    return {"ok": True, "instance": str(comp.Name), "part_number": str(comp.PartNumber), "editing": str(comp.Name)}
+
+
+def _edit(s: Session, product_doc: Any, comp: Any) -> None:
+    part_doc = safe_get(safe_get(comp, "ReferenceProduct"), "Parent")
+    if part_doc is None or s.doc_kind(part_doc) != "part":
+        raise DocumentError(f"Component {comp.Name} is not a part.", hint="Only part components can be edited.")
+    s.editing = (str(product_doc.Name), part_doc)
+
+
+@tool("assembly", tier="write")
+def catia_edit_component(
+    s: Session, instance: Annotated[str, Field(description="Part component instance, e.g. 'Part2.1'.")]
+) -> dict:
+    """Edit a part component of the active product: part tools (sketch, pad, points ...) then build in that part
+    (its own coordinates, before the component's position) until another component is edited or another document
+    is made active."""
+    doc, product = s.product_doc()
+    comp = _instance(product, instance)
+    _edit(s, doc, comp)
+    return {"ok": True, "editing": instance, "document": str(s.editing[1].Name) if s.editing else None}
 
 
 def _unit(v: list[float], label: str) -> list[float]:

@@ -69,6 +69,9 @@ class Session:
         self.app = app
         self.cfg = cfg
         self.policy = policy
+        # (product document name, part document): the component part that part tools work on while that product is
+        # the active document - CATIA's "edit a component in its assembly" (catia_add_new_part, catia_edit_component)
+        self.editing: tuple[str, Any] | None = None
 
     # ------------------------------------------------------------------ connect
     @classmethod
@@ -176,11 +179,16 @@ class Session:
     def require(self, kind: str, doc_name: str | None = None) -> Any:
         doc = self.find_document(doc_name) if doc_name else self.active_document()
         actual = self.doc_kind(doc)
+        if kind == "part" and actual == "product" and not doc_name and self.editing:
+            product, part_doc = self.editing
+            if product == str(doc.Name):
+                return part_doc
         if actual != kind:
             raise DocumentError(
                 f"{'Document ' + repr(doc_name) if doc_name else 'The active document'} "
                 f"({doc.Name}) is a {actual}, this tool needs a {kind}.",
-                hint="Activate the right document with catia_activate_document.",
+                hint="Activate the right document with catia_activate_document"
+                + (", or edit a component part with catia_edit_component." if actual == "product" else "."),
             )
         return doc
 

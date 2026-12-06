@@ -95,9 +95,15 @@ SETUP_TOOLS = [
     "catia_rename",
     "catia_update",
     "catia_add_new_part",
+    "catia_edit_component",
+    "catia_set_position",
 ]
 SETUP_TOOL_HELP = {
     "catia_new_part": "新建零件（无参数）",
+    "catia_new_product": '新建产品（装配） {"part_number": "TestAsm"}',
+    "catia_add_new_part": '在产品中加入新零件，之后的零件工具建在它里面 {"part_number": "Part1"}',
+    "catia_edit_component": '回到产品中的另一个零件建模 {"instance": "Part1.1"}',
+    "catia_set_position": '摆放零件 {"instance": "Part2.1", "origin": [15, 0, 0]}',
     "catia_new_geometrical_set": '新建几何集 {"name": "Inputs"}',
     "catia_create_sketch": (
         '在平面上画草图 {"support": "xy", "name": "Sk", "elements": '
@@ -819,12 +825,14 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         ts.manual_checks.append(ManualCheck(criteria=uncovered, how="对照验收标准在 CATIA 中检查", reason="测试设计没有给出断言"))
     ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []
     ts.reopen = ts.reopen and ctx.stack.key == "catia"
-    if (
-        ctx.stack.key == "catia"
-        and ctx.spec.get("target_document", "part") in ("part", "any")
-        and (not ts.setup or ts.setup[0].tool != "catia_new_part")
-    ):
-        ts.setup.insert(0, SetupStep(tool="catia_new_part"))
+    if ctx.stack.key == "catia":
+        target = ctx.spec.get("target_document", "part")
+        if target == "product":  # a part made before the product is not part of the test assembly
+            while ts.setup and ts.setup[0].tool == "catia_new_part":
+                ts.setup.pop(0)
+        first = {"part": "catia_new_part", "any": "catia_new_part", "product": "catia_new_product"}.get(target)
+        if first and (not ts.setup or ts.setup[0].tool != first):
+            ts.setup.insert(0, SetupStep(tool=first))
     if ctx.lang.is_mcp:  # the tool under test is one the module registers (check stage)
         tools = list(((cv.check if cv else None) or {}).get("stats", {}).get("tools") or [])
         if tools and ts.tool not in tools:
@@ -990,6 +998,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 await ctx.trace({"kind": "tool", "name": "file_put", "input": {"path": target, "chars": len(full)}})
 
             status = await _call(ctx, mcp, ctx.stack.status_tool, {})
+            opened = await _open_documents(mcp) if ts.setup else set()  # what was open before the test
             if ts.setup:
                 setup = await _call(ctx, mcp, "catia_batch", {"steps": [s.model_dump() for s in ts.setup]}, timeout=300)
                 if not setup.get("ok"):
@@ -997,6 +1006,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     feedback = dumps(setup)[:3000] + _setup_params(mcp, ts)
                     run.macro = {"setup": setup}
                     harness.record(ctx.task, ctx.stage, "problem", "测试模型准备失败", feedback)
+                    await _close_test_documents(ctx, mcp, opened, run_dir)  # the next attempt starts clean
                     if not harness.spend_test_round(ctx, f"测试模型准备失败：{feedback[:1200]}"):
                         # the test design keeps failing: hand the code to the reviewer, not back again
                         return await stop_with(
@@ -1021,6 +1031,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 model = f"{run_dir}/test_model.{'CATPart' if ts.setup[0].tool == 'catia_new_part' else 'CATProduct'}"
             saved = False
             if ts.reopen and model and macro.get("ok"):  # check what was saved, not what is in memory
+                await _save_new_parts(ctx, mcp, opened, run_dir, model)
                 await _call(ctx, mcp, "catia_save_as", {"path": model})
                 await _call(ctx, mcp, "catia_close_document", {})
                 await _call(ctx, mcp, "catia_open_document", {"path": model})
@@ -1053,10 +1064,13 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
             if model:
                 try:
+                    if not saved:
+                        await _save_new_parts(ctx, mcp, opened, run_dir, model)
                     await _call(ctx, mcp, "catia_save" if saved else "catia_save_as", {} if saved else {"path": model})
                     await _call(ctx, mcp, "catia_close_document", {})
                 except McpError as exc:
                     await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
+                await _close_test_documents(ctx, mcp, opened, run_dir)
         except (NodeError, McpError) as exc:
             err = str(exc)
             if run is not None:
@@ -1212,6 +1226,41 @@ def _malformed(results: list[dict]) -> list[dict]:
 def _fix_assertions_first(ctx: StageContext, results: list[dict]) -> bool:
     """Malformed assertions are corrected (while test-design rounds are left) before anything else is concluded."""
     return bool(_malformed(results)) and ctx.get("test_rounds", 0) < ctx.svc.settings.test_design_rounds
+
+
+async def _open_documents(mcp: McpClient) -> set[str]:
+    if "catia_list_documents" not in {t["name"] for t in mcp.tools}:
+        return set()
+    out = await mcp.call_tool("catia_list_documents", {})
+    docs = (out if isinstance(out, dict) else {}).get("documents") or []
+    return {str(d.get("name") if isinstance(d, dict) else d) for d in docs}
+
+
+async def _save_new_parts(ctx: StageContext, mcp: McpClient, opened: set[str], run_dir: str, model: str) -> None:
+    """The parts of a test assembly are saved into the run folder before the assembly that uses them."""
+    if not model.endswith(".CATProduct"):
+        return
+    for name in sorted(await _open_documents(mcp) - opened):
+        if name.lower().endswith(".catpart"):
+            await _call(ctx, mcp, "catia_save_as", {"path": f"{run_dir}/{name}", "document": name})
+
+
+async def _close_test_documents(ctx: StageContext, mcp: McpClient, opened: set[str], run_dir: str) -> None:
+    """Close what the test opened and is still open (a failed setup, the parts of a test assembly), so the next run
+    does not meet them (CATIA refuses a part number that is already loaded). Saved into the run folder first:
+    parts, then products; closing a product releases its parts."""
+    try:
+        new = await _open_documents(mcp) - opened
+        if not new:
+            return
+        order = sorted(new, key=lambda n: (not n.lower().endswith(".catpart"), n))
+        for name in order:
+            await _call(ctx, mcp, "catia_save_as", {"path": f"{run_dir}/{name}", "document": name})
+        for name in sorted(new, key=lambda n: (n.lower().endswith(".catpart"), n)):  # products first
+            if name in await _open_documents(mcp):
+                await _call(ctx, mcp, "catia_close_document", {"document": name})
+    except McpError as exc:
+        await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
 
 
 def _setup_params(mcp: McpClient, ts: TestSpec) -> str:

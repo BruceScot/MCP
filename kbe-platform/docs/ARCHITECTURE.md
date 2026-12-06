@@ -158,12 +158,12 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 1. 选择任务所属用户的在线节点，并独占这台机器的 CATIA（`conn.lock`，因为 COM 是单线程的）。
 2. 弹窗请求用户确认（Bridge 的 `consent` 配置项：ask / auto / deny）。
 3. 下发组装好的宏到 `workdir/kbe_runs/task{N}_v{M}_{时间戳}/kbe_test.CATScript`。宏由用户代码、KBE 运行时和函数库组成，文件编码由 `KBE_MACRO_ENCODING` 决定。
-4. 调用 `catia_batch` 新建测试零件，并准备测试前提。
+4. 调用 `catia_batch` 新建测试零件，并准备测试前提。目标文档是产品时新建测试装配：`catia_new_product` → `catia_add_new_part`（之后的零件工具建在这个零件里）→ `catia_edit_component` / `catia_set_position`。准备失败时，把这次新开的文档保存到运行目录后关闭，下一次准备不会遇到同名文档。
 5. 调用 `catia_run_macro`，入口为 `KBE_TestMain(logPath, "k=v;k=v")`。宏把 STEP、RESULT、ERROR、END OK 等记录写入日志。
 6. 测试规格要求 `reopen` 时，先把测试零件另存到运行目录、关闭、重新打开。
 7. 根据日志和 `catia_get_tree`、`catia_list_parameters`、`catia_update`、`catia_measure_body` 的返回结果逐条判断断言。
 8. 依次运行 `scenarios` 中的场景（日志 `run_s1.log`、`run_s2.log`……），每个场景之后检查它自己的断言；结果中带场景名。
-9. 把测试零件保存到运行目录，然后关闭。**不会动用户已经打开的文档。**
+9. 把测试零件保存到运行目录，然后关闭；测试装配先保存其中的新零件，再保存产品。测试中新开、仍未关闭的文档同样保存后关闭。**不会动用户已经打开的文档。**
 
 ## 4.1 目标语言
 

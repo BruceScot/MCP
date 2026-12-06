@@ -2,7 +2,7 @@
 
 import pytest
 
-from catia_mcp.core.errors import ValidationError_
+from catia_mcp.core.errors import DocumentError, ValidationError_
 
 from .conftest import call
 from .test_modeling import _block
@@ -132,3 +132,28 @@ def test_list_points(tools, s):
     assert r["x"] == [5, 1, 9] and r["y"] == [1, 2, 3]
     assert call(tools, s, "catia_list_points", name_prefix="B")["z"] == [7]
     assert call(tools, s, "catia_list_points")["count"] == 4
+
+
+def test_build_parts_inside_a_new_assembly(tools, s, app):
+    """A test assembly built with tools only: part tools work in the component being edited."""
+    from .test_modeling import RECT
+
+    call(tools, s, "catia_new_product", part_number="Asm")
+    product_doc = app.ActiveDocument
+    assert call(tools, s, "catia_add_new_part", part_number="P1")["editing"] == "P1.1"
+    call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="S1")
+    call(tools, s, "catia_pad", sketch="S1", length=20, name="B1")
+    call(tools, s, "catia_add_new_part", part_number="P2")
+    call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="S2")
+    assert app.ActiveDocument is product_doc  # the product stays the active document
+    p1, p2 = (s.find_document(n).Part.MainBody for n in ("P1.CATPart", "P2.CATPart"))
+    assert p1.Sketches.Item("S1") and p1.Shapes.Count == 1 and p2.Sketches.Item("S2")
+
+    call(tools, s, "catia_edit_component", instance="P1.1")
+    call(tools, s, "catia_pad", sketch="S1", length=5, name="B1b")
+    assert p1.Shapes.Count == 2
+    assert [c["instance"] for c in call(tools, s, "catia_list_components")["components"]] == ["P1.1", "P2.1"]
+
+    call(tools, s, "catia_new_product")  # another product: nothing is being edited there
+    with pytest.raises(DocumentError, match="catia_edit_component"):
+        call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="S3")

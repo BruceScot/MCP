@@ -107,3 +107,38 @@ def test_a_missing_result_reference_says_what_was_returned():
     assert v.resolve("{result.first_point}") == "KBE_G1_P1"
     with pytest.raises(Unverifiable, match="实际返回的键：geoset、first_point"):
         v.resolve("{result.Point1}")
+
+
+async def test_an_assembly_test_starts_with_a_new_product(svc):
+    """The interference task: a part made before the test assembly is dropped, the product comes first."""
+    async with svc.sm() as s:
+        u = User(username="alice")
+        s.add(u)
+        await s.flush()
+        r = Requirement(title="t", description="d", language="csharp", created_by=u.id)
+        s.add(r)
+        await s.flush()
+        spec = {"target_document": "product", "acceptance": ["有干涉"]}
+        t = Task(requirement_id=r.id, owner_id=u.id, stage="testspec", status="running", context={"spec": spec})
+        s.add(t)
+        await s.flush()
+        s.add(CodeVersion(task_id=t.id, version=1, source="generate", code='Kbe.Result("v", 1);'))
+        await s.flush()
+        design = {
+            "setup": [
+                {"tool": "catia_new_part", "args": {"part_number": "Dummy"}},
+                {"tool": "catia_new_product", "args": {"part_number": "Asm"}},
+                {"tool": "catia_add_new_part", "args": {"part_number": "Part1"}},
+                {"tool": "catia_edit_component", "args": {"instance": "Part1.1"}},
+            ],
+            "assertions": [{"type": "macro_ok", "criteria": [1]}],
+        }
+
+        async def structured(messages, model, **kw):
+            return TestSpec.model_validate(design)
+
+        svc.llm.structured = structured
+        tr = await stages.stage_testspec(StageContext(svc, s, t, r))
+        assert tr.stage == "execute"
+        steps = [st["tool"] for st in t.context["test_spec"]["setup"]]
+        assert steps == ["catia_new_product", "catia_add_new_part", "catia_edit_component"]
