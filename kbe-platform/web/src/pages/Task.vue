@@ -7,7 +7,7 @@ import CodeEditor from "../components/CodeEditor.vue";
 import TaskChat from "../components/TaskChat.vue";
 import SpecView from "../components/SpecView.vue";
 import TestSpecView from "../components/TestSpecView.vue";
-import { api, assertionText, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES, STATUS } from "../api";
+import { api, assertionText, authHeaders, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES, STATUS } from "../api";
 
 const TERMINAL = new Set(["done", "cancelled", "failed", "needs_human", "waiting_human"]);
 const route = useRoute();
@@ -174,6 +174,15 @@ async function restart() {
 }
 const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始" };
 async function showFull() { fullSource.value = (await api(`/api/tasks/${id}/code/${cv.value.version}/full`)).source; }
+async function exportTask() {
+  const r = await fetch(`/api/tasks/${id}/export`, { headers: authHeaders() });
+  if (!r.ok) return ElMessage.error("导出失败");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = `kbe_task_${id}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/${id}/trace/${row.id}`); }
 </script>
 
@@ -199,6 +208,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-button v-if="!['running', 'queued'].includes(task.status)" @click="restart">重新开始</el-button>
           <el-button v-if="!['done', 'cancelled', 'running'].includes(task.status)" @click="act('cancel')">取消</el-button>
           <el-button v-if="task.status === 'running'" type="danger" plain @click="stop">停止</el-button>
+          <el-button title="下载任务的全部记录（JSON），用于分析卡住的原因" @click="exportTask">导出</el-button>
         </div>
       </div>
       <div class="steps">
@@ -233,8 +243,9 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
       </div>
     </el-card>
 
-    <el-card v-if="canDiscuss" class="chat-card">
-      <TaskChat :task-id="id" :history="chatHistory" :stage="task.stage" :guidance="ctx.user_guidance ?? []" :current-spec="editorSpec" :retest="redoTest" @revised="onRevised" @changed="load" />
+    <el-card class="chat-card">
+      <TaskChat :task-id="id" :history="chatHistory" :stage="task.stage" :guidance="ctx.user_guidance ?? []" :current-spec="editorSpec" :retest="redoTest"
+        :journal="ctx.journal ?? []" :can-chat="canDiscuss" @revised="onRevised" @changed="load" />
     </el-card>
 
     <el-card>

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import io
+import json
+import zipfile
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +17,7 @@ from ..codecheck.runtime import assemble
 from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
 from ..services import Services
 from ..workflow import actions, task_chat
+from ..workflow.export import export_task
 from . import serializers as ser
 from .deps import current_user, get_session, get_svc, is_admin
 
@@ -37,6 +42,39 @@ async def list_tasks(s: AsyncSession = Depends(get_session), status: str | None 
         for r in (await s.execute(select(Requirement).where(Requirement.id.in_({t.requirement_id for t in rows})))).scalars()
     }
     return [ser.task_brief(t) | {"title": reqs[t.requirement_id].title if t.requirement_id in reqs else ""} for t in rows]
+
+
+STUCK = "needs_human,waiting_human,failed"
+
+
+@router.get("/export")
+async def export_tasks(s: AsyncSession = Depends(get_session), status: str = STUCK, limit: int = 50):
+    """Several tasks (by default the ones that stopped) as a zip of exports, plus an index to sort them by."""
+    rows = (
+        (await s.execute(select(Task).where(Task.status.in_(status.split(","))).order_by(Task.updated_at.desc()).limit(limit)))
+        .scalars()
+        .all()
+    )
+    buf = io.BytesIO()
+    index = []
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for t in rows:
+            data = await export_task(s, t)
+            z.writestr(f"task_{t.id}.json", json.dumps(data, ensure_ascii=False, indent=1, default=str))
+            index.append({"task": t.id, "title": data["requirement"]["title"]} | data["summary"])
+        z.writestr("index.json", json.dumps(index, ensure_ascii=False, indent=1))
+    return Response(
+        buf.getvalue(), media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="kbe_tasks.zip"'}
+    )
+
+
+@router.get("/{tid}/export")
+async def export_one(tid: int, s: AsyncSession = Depends(get_session)):
+    """One task as a JSON file (for analysing where and why it stopped)."""
+    data = await export_task(s, await _task(s, tid))
+    body = json.dumps(data, ensure_ascii=False, indent=1, default=str)
+    disposition = f'attachment; filename="kbe_task_{tid}.json"'
+    return Response(body, media_type="application/json", headers={"Content-Disposition": disposition})
 
 
 @router.get("/{tid}")

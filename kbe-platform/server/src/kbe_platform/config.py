@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     worker_concurrency: int = 4
     poll_interval_s: float = 1.0
     max_repair_rounds: int = 4
+    test_design_rounds: int = 4  # corrections of the test design per task before the reviewer takes over
     require_spec_approval: bool = True
     require_review: bool = True
     macro_timeout_s: float = 600.0

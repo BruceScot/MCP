@@ -24,6 +24,7 @@ class RuntimeSettings(BaseModel):
     llm_timeout_s: float | None = Field(None, gt=0, le=3600)
     llm_max_output_tokens: int | None = Field(None, ge=256)
     max_repair_rounds: int | None = Field(None, ge=0, le=20)
+    test_design_rounds: int | None = Field(None, ge=0, le=20)
     require_spec_approval: bool | None = None
     require_review: bool | None = None
     macro_encoding: Literal["ansi", "utf-8", "utf-8-sig", "utf-16"] | None = None
@@ -57,6 +58,7 @@ def view(s: Settings) -> dict[str, Any]:
         },
         "workflow": {
             "max_repair_rounds": s.max_repair_rounds,
+            "test_design_rounds": s.test_design_rounds,
             "require_spec_approval": s.require_spec_approval,
             "require_review": s.require_review,
             "macro_encoding": s.macro_encoding,

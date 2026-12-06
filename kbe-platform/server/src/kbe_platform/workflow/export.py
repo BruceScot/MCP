@@ -1,0 +1,62 @@
+"""A task as one JSON document: everything needed to see where and why it got stuck, and to replay it later.
+
+requirement, task state and context (spec, plan, test design, failures, journal, discussion), every code version,
+test run, approval and trace event (prompts and model answers included), plus a summary to sort many exports by.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..api import serializers as ser
+from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent
+
+FORMAT = "kbe-task-export/1"
+
+
+def summary(task: Task, codes: list[CodeVersion], runs: list[TestRun], events: list[TraceEvent]) -> dict[str, Any]:
+    ctx = task.context or {}
+    llm = [e for e in events if e.kind == "llm"]
+    return {
+        "stage": task.stage,
+        "status": task.status,
+        "message": task.message,
+        "blocker": (ctx.get("blocker") or {}).get("category"),
+        "last_failure": (ctx.get("last_failure") or {}).get("kind"),
+        "repair_rounds": task.repair_round,
+        "test_design_rounds": ctx.get("test_rounds", 0),
+        "code_versions": len(codes),
+        "test_runs": len(runs),
+        "test_runs_passed": sum(1 for r in runs if r.ok),
+        "llm_calls": len(llm),
+        "tokens_in": sum(e.tokens_in or 0 for e in llm),
+        "tokens_out": sum(e.tokens_out or 0 for e in llm),
+        "journal_entries": len(ctx.get("journal") or []),
+    }
+
+
+async def export_task(s: AsyncSession, task: Task) -> dict[str, Any]:
+    req = await s.get(Requirement, task.requirement_id)
+    tid = task.id
+    codes = list((await s.execute(select(CodeVersion).where(CodeVersion.task_id == tid).order_by(CodeVersion.version))).scalars())
+    runs = list((await s.execute(select(TestRun).where(TestRun.task_id == tid).order_by(TestRun.id))).scalars())
+    approvals = list((await s.execute(select(Approval).where(Approval.task_id == tid).order_by(Approval.id))).scalars())
+    events = list((await s.execute(select(TraceEvent).where(TraceEvent.task_id == tid).order_by(TraceEvent.id))).scalars())
+    return {
+        "format": FORMAT,
+        "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "summary": summary(task, codes, runs, events),
+        "requirement": ser.requirement(req),
+        "task": ser.task_brief(task) | {"context": task.context},
+        "code_versions": [ser.code_version(c) for c in codes],
+        "test_runs": [ser.test_run(r) for r in runs],
+        "approvals": [
+            {"stage": a.stage, "decision": a.decision, "comment": a.comment, "created_at": ser.dt(a.created_at)}
+            for a in approvals
+        ],
+        "trace": [ser.trace(e, True) for e in events],
+    }

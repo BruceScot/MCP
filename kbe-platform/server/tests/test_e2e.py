@@ -7,11 +7,13 @@ Covers: requirement -> spec approval -> plan -> generate (static error) -> repai
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import socket
 import sqlite3
 import threading
 import time
+import zipfile
 
 import httpx
 import pytest
@@ -597,6 +599,23 @@ async def test_a_failed_assertion_is_checked_against_the_model_before_repair(ser
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
             looked = [e for e in trace if e["name"] == "catia_get_tree" and e["stage"] == "execute"]
             assert looked and any(e["name"] == "investigate" for e in trace)
+            # the journal tells the story: the run, what looking at the model concluded, the new design, the pass
+            journal = [(e["stage"], e["kind"], e["title"]) for e in t["context"]["journal"]]
+            POINTS = "点按规格建在 KBE_Points 中"  # noqa: N806
+            ex = [(k, title) for st, k, title in journal if st == "execute"]
+            assert ex[1:] == [
+                ("result", "第 2 版测试未通过：断言 7/8 条通过"),
+                ("think", "查看测试模型后的判断：代码符合规格，是断言写错了"),
+                ("action", "重新设计测试（第 1 次修正）：断言与规格不符（代码符合规格）：模型中没有 KBE_WrongName，" + POINTS),
+                ("result", "第 2 版测试通过：断言 7/7 条通过"),
+            ]
+            # export: one task as JSON, the stopped ones as a zip with an index
+            data = (await c.get(f"/api/tasks/{tid}/export")).json()
+            assert data["format"] == "kbe-task-export/1" and data["summary"]["test_runs"] == 2
+            assert data["summary"]["test_design_rounds"] == 1 and data["trace"][0]["input"] is not None
+            z = zipfile.ZipFile(io.BytesIO((await c.get("/api/tasks/export", params={"status": "waiting_human"})).content))
+            index = json.loads(z.read("index.json"))
+            assert [i["task"] for i in index] == [tid] and f"task_{tid}.json" in z.namelist()
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)

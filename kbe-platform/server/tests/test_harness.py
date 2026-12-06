@@ -1,0 +1,110 @@
+"""Harness around the pipeline: journal, test-design budget, version scores, rollback and the repair ledger."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from kbe_platform.config import Settings
+from kbe_platform.db import init_db
+from kbe_platform.models import CodeVersion, Requirement, Task, User
+from kbe_platform.services import Services
+from kbe_platform.workflow import harness, stages
+from kbe_platform.workflow.stages import StageContext
+
+
+@pytest.fixture
+async def svc(tmp_path):
+    svc = Services.build(
+        Settings(
+            database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path, llm_provider="fake", test_design_rounds=2
+        )
+    )
+    await init_db(svc.engine)
+    yield svc
+    await svc.aclose()
+
+
+async def _task(s, stage: str, context: dict) -> tuple[Task, Requirement]:
+    u = User(username="alice")
+    s.add(u)
+    await s.flush()
+    r = Requirement(title="t", description="d", language="catscript", created_by=u.id)
+    s.add(r)
+    await s.flush()
+    t = Task(requirement_id=r.id, owner_id=u.id, stage=stage, status="running", context=context)
+    s.add(t)
+    await s.flush()
+    return t, r
+
+
+def test_scores():
+    assert harness.score({"kind": "static"}) == 0 and harness.score({"kind": "runtime"}) == 1
+    assert harness.score({"kind": "assertion", "passed": 3, "total": 4}) == 2.75 and harness.score(None) == 3
+
+
+async def test_test_design_budget_and_problem_memory(svc):
+    async with svc.sm() as s:
+        t, r = await _task(s, "testspec", {})
+        ctx = StageContext(svc, s, t, r)
+        assert harness.spend_test_round(ctx, "断言 A 写错")
+        assert not harness.spend_test_round(ctx, "断言 A 写错")  # the same problem again: no new round for it
+        assert harness.spend_test_round(ctx, "准备步骤缺少参数")
+        assert not harness.spend_test_round(ctx, "断言 B 写错")  # test_design_rounds = 2
+        assert "1. 断言 A 写错" in harness.test_problems_prompt(t.context)
+        kinds = [(e["kind"], e["title"][:6]) for e in t.context["journal"]]
+        assert kinds == [
+            ("action", "重新设计测试"),
+            ("problem", "重新设计后仍"),
+            ("action", "重新设计测试"),
+            ("problem", "测试设计已修"),
+        ]
+
+
+async def test_repair_goes_back_to_the_best_version_and_sees_earlier_attempts(svc):
+    good = 'Sub CATMain()\n  KBE_Result "n", 3\nEnd Sub'
+    worse = "Sub CATMain()\n  Err.Raise 1\nEnd Sub"
+    async with svc.sm() as s:
+        t, r = await _task(s, "repair", {"spec": {"summary": "建 3 个点"}})
+        s.add(CodeVersion(task_id=t.id, version=1, source="generate", code=good))
+        s.add(
+            CodeVersion(
+                task_id=t.id,
+                version=2,
+                source="repair",
+                code=worse,
+                notes=json.dumps({"explanation": "改用 Err.Raise 报告错误", "base": 1}, ensure_ascii=False),
+            )
+        )
+        await s.flush()
+        ctx = StageContext(svc, s, t, r)
+        harness.record_score(ctx, 1, {"kind": "assertion", "version": 1, "summary": "点数为 2", "passed": 1, "total": 2})
+        failure = {"kind": "runtime", "version": 2, "summary": "运行出错 Err 1"}
+        harness.record_score(ctx, 2, failure)
+        ctx.update(last_failure=failure)
+        assert harness.best_version(ctx, 2) == 1
+
+        prompts_seen: list[str] = []
+
+        async def code(messages, **kw):
+            prompts_seen.append(messages[-1]["content"])
+            if len(prompts_seen) == 1:
+                return good.replace("3", "4"), "点数算错了，改成 4。\n```vb\n...\n```"
+            return worse, "再试 Err.Raise\n```vb\n...\n```"
+
+        svc.llm.code = code
+        tr = await stages.stage_repair(ctx)
+        assert tr.stage == "check"
+        p = prompts_seen[0]
+        assert "## 当前代码（第 1 版）" in p and "点数为 2" in p  # repaired from v1 with v1's failure
+        assert "第 2 版（修复 1 版）：改用 Err.Raise 报告错误；结果：运行出错 Err 1" in p
+        latest = await ctx.latest_code()
+        assert latest.version == 3 and json.loads(latest.notes)["base"] == 1
+        titles = [e["title"] for e in t.context["journal"]]
+        assert titles[0].startswith("第 2 版比第 1 版更差") and titles[-1].endswith("在第 1 版基础上生成第 3 版")
+
+        # a repair that returns a version that already failed stops instead of testing it again
+        harness.record_score(ctx, 3, {"kind": "assertion", "version": 3, "summary": "点数为 4", "passed": 1, "total": 2})
+        tr = await stages.stage_repair(ctx)
+        assert tr.status == "needs_human" and "与第 2 版完全相同" in tr.message

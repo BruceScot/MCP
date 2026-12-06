@@ -24,6 +24,7 @@ from ..codecheck.languages import get_language
 from ..llm.tools import run_agent
 from ..models import CodeVersion, Requirement, Task, TestRun
 from ..services import Services
+from . import harness
 from .actions import STAGE_NAMES, ActionError
 from .context import doc_context, dumps, kb_tools, spec_query
 from .schemas import RequirementSpec
@@ -84,6 +85,8 @@ async def _situation(s: AsyncSession, task: Task) -> str:
         parts.append(f"最新代码 v{cv.version}（{cv.source}）：\n{cv.code[:6000]}")
     if ctx.get("user_guidance"):
         parts.append("设计师之前给出的说明：\n" + "\n".join(f"- {g['text']}" for g in ctx["user_guidance"]))
+    if ctx.get("journal"):
+        parts.append("任务过程记录（最近的在后）：\n" + harness.journal_text(ctx))
     return "\n\n".join(parts)
 
 

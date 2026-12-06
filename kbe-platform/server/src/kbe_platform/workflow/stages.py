@@ -39,6 +39,7 @@ from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
+from . import harness
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
 from .investigate import investigate
@@ -260,6 +261,7 @@ async def stop_with(ctx: StageContext, stage: str, blocker: Blocker, status: str
     if blocker.category == "no_progress" and ctx.stack.key == "catia" and not (await ctx.svc.kb.api_model(ctx.s)).complete:
         blocker = Blocker(blocker.category, blocker.reason, blocker.advice + API_SAMPLE_NOTE)
     ctx.update(blocker=blocker.to_dict() | {"stage": stage})
+    harness.record(ctx.task, ctx.stage, "action", f"停止自动处理：{blocker.reason[:200]}", blocker.advice)
     await ctx.trace({"kind": "info", "name": "blocked", "ok": False, "output": blocker.to_dict()})
     return Transition(stage, status, blocker.message())
 
@@ -296,11 +298,23 @@ async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: 
     """Send a failure to repair, unless rounds are used up or the last repair made no progress."""
     previous = ctx.get("last_failure")
     ctx.update(last_failure=failure)
+    harness.record(
+        ctx.task,
+        ctx.stage,
+        "problem",
+        f"{FAILURE_NAMES.get(failure.get('kind', ''), '检查')}未通过"
+        + (f"（第 {failure['version']} 版）" if failure.get("version") is not None else "")
+        + f"：{str(failure.get('summary', ''))[:150]}",
+        str(failure.get("detail") or failure.get("summary") or ""),
+    )
+    if failure.get("version") is not None:
+        harness.record_score(ctx, failure["version"], failure)
     if repaired and failure.get("version") is not None:
         blocker = no_progress(previous, failure, failure["version"])
         if blocker:
             return await stop_with(ctx, "repair", blocker)
     if ctx.task.repair_round >= ctx.svc.settings.max_repair_rounds:
+        harness.record(ctx.task, ctx.stage, "action", f"已自动修复 {ctx.task.repair_round} 轮（上限），转人工处理")
         return Transition(
             "repair",
             "needs_human",
@@ -585,6 +599,23 @@ async def stage_repair(ctx: StageContext) -> Transition:
     cv = await ctx.latest_code()
     if cv is None:
         return Transition("generate", "queued")
+    versions = list(
+        (await ctx.s.execute(select(CodeVersion).where(CodeVersion.task_id == ctx.task.id).order_by(CodeVersion.version)))
+        .scalars()
+        .all()
+    )
+    best = harness.best_version(ctx, cv.version) if failure.get("kind") != "review" else None
+    if best is not None:  # the last repair made things worse: repair the best version again, differently
+        got = (ctx.get("scores") or {})[str(best)]
+        harness.record(
+            ctx.task,
+            ctx.stage,
+            "action",
+            f"第 {cv.version} 版比第 {best} 版更差，回到第 {best} 版重新修复",
+            f"第 {best} 版：{got['summary']}\n第 {cv.version} 版：{(ctx.get('scores') or {})[str(cv.version)]['summary']}",
+        )
+        cv = next(v for v in versions if v.version == best)
+        failure = got.get("failure") or {"kind": got["kind"], "summary": got["summary"], "version": best}
     q = failure.get("summary", "")
     base, apis = await ctx.query(spec_query(ctx.spec))
     rq = repair_queries(failure, base)  # what to look up depends on what failed
@@ -606,6 +637,7 @@ async def stage_repair(ctx: StageContext) -> Transition:
         api=api,
         errorfix=errorfix,
         test_names="、".join(referenced(ctx.get("test_spec") or {})) or "（无）",
+        attempts=harness.attempts_prompt(ctx, versions),
         **ctx.lang_values(),
     )
     llm = ctx.svc.llm
@@ -621,6 +653,24 @@ async def stage_repair(ctx: StageContext) -> Transition:
     issue = _test_issue(text)
     if issue and failure.get("kind") == "assertion" and code.strip() == cv.code.strip():
         return await _test_redesign(ctx, issue)
+    explanation = text.split("```")[0].strip()[:1000]
+    if explanation:
+        harness.record(ctx.task, ctx.stage, "think", f"修复第 {cv.version} 版：失败原因分析", explanation)
+    scores = ctx.get("scores") or {}
+    failed = [v for v in versions if v.version != cv.version and scores.get(str(v.version), {}).get("kind", "passed") != "passed"]
+    same = next((v for v in failed if v.code.strip() == code.strip()), None)
+    if same is not None:  # back to an earlier version that already failed
+        got = scores[str(same.version)]
+        return await stop_with(
+            ctx,
+            "repair",
+            Blocker(
+                "no_progress",
+                f"第 {ctx.task.repair_round} 轮修复得到的代码与第 {same.version} 版完全相同"
+                + f"（它的结果：{got['summary'][:150]}）",
+                "模型在几种写法之间来回，请在对话中说明正确做法、人工修改代码，或补充相关 API 说明后点“重试”",
+            ),
+        )
     if code.strip() == cv.code.strip():
         return await stop_with(
             ctx,
@@ -631,8 +681,10 @@ async def stage_repair(ctx: StageContext) -> Transition:
                 "请人工修改代码，或补充相关 API 说明、修复经验后点“重试”",
             ),
         )
-    explanation = text.split("```")[0].strip()[:1000]
-    await ctx.add_code(code, "repair", notes=json.dumps({"failure": failure, "explanation": explanation}, ensure_ascii=False))
+    notes = {"failure": failure, "explanation": explanation, "base": cv.version}
+    new = await ctx.add_code(code, "repair", notes=json.dumps(notes, ensure_ascii=False))
+    title = f"第 {ctx.task.repair_round} 轮修复：在第 {cv.version} 版基础上生成第 {new.version} 版"
+    harness.record(ctx.task, ctx.stage, "action", title)
     return Transition("check", "queued", f"第 {ctx.task.repair_round} 轮修复")
 
 
@@ -649,7 +701,9 @@ async def _test_redesign(ctx: StageContext, issue: str, repaired: bool = True) -
     if repaired:
         ctx.task.repair_round = max(0, ctx.task.repair_round - 1)
     await ctx.trace({"kind": "info", "name": "test_issue", "ok": True, "output": issue})
-    if ctx.get("test_redesigns", 0) >= 1:
+    if repaired:  # said by repair (a finding from looking at the model is already in the journal)
+        harness.record(ctx.task, ctx.stage, "think", "修复时判断代码符合规格、是测试断言写错了", issue)
+    if not harness.spend_test_round(ctx, f"断言与规格不符（代码符合规格）：{issue}"):
         return await stop_with(
             ctx,
             "review",
@@ -700,6 +754,9 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     hint = ctx.pop("testspec_hint")
     if hint:
         feedback.append(f"## 上一次测试设计的问题\n{hint}")
+    earlier = harness.test_problems_prompt(ctx.task.context or {})
+    if earlier:
+        feedback.append(earlier)
     query = "\n".join([ctx.spec.get("summary", ""), *acceptance])
     names = code_names(cv.code) if cv and not ctx.lang.is_mcp else None  # a catia-mcp tool returns its own fields
     user = prompts.render(
@@ -726,12 +783,12 @@ async def stage_testspec(ctx: StageContext) -> Transition:
             m = await capabilities.check_existing(ctx.svc.llm, catalog, text, n.reason or n.how, tier="read", tracer=ctx.trace)
             if m:
                 covered.append({"need": text, "tools": m.tools, "how": m.how})
-        if covered:  # the model overlooked existing tools: design again once with the hint
-            ctx.update(
-                capability_rechecked=True,
-                testspec_hint="以下验收标准现有工具能读回需要的量，请用 tool_value 断言验证，不要列入 manual_checks：\n"
-                + "\n".join(f"- “{c['need']}”：可以用 {'、'.join(c['tools'])}。{c['how']}" for c in covered),
-            )
+        hint_ = "以下验收标准现有工具能读回需要的量，请用 tool_value 断言验证，不要列入 manual_checks：\n" + "\n".join(
+            f"- “{c['need']}”：可以用 {'、'.join(c['tools'])}。{c['how']}" for c in covered
+        )
+        ctx.update(capability_rechecked=True)
+        if covered and harness.spend_test_round(ctx, hint_):  # the model overlooked existing tools: design again
+            ctx.update(testspec_hint=hint_)
             await ctx.trace({"kind": "info", "name": "capability_check", "ok": True, "output": covered})
             return Transition("testspec", "queued", "能力检查发现已有工具可以验证，重新设计测试")
     if names:  # names the code does not have: fixed before a run is spent on them
@@ -739,22 +796,24 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         wrong = mismatches(ts.model_dump(exclude_none=True), names, known)
         if wrong:
             await ctx.trace({"kind": "info", "name": "test_names", "ok": False, "output": wrong})
-        if wrong and not ctx.get("names_retried"):
-            ctx.update(
-                names_retried=True,
-                testspec_hint="以下断言用了代码中没有的名字，请对照代码改正（名字由程序输出时用 {result.键}，键名必须是程序"
-                "实际输出的）：\n" + "\n".join(f"- {w}" for w in wrong) + "\n" + names.prompt(),
-            )
+        hint_ = (
+            "以下断言用了代码中没有的名字，请对照代码改正（名字由程序输出时用 {result.键}，键名必须是程序实际输出的）：\n"
+            + "\n".join(f"- {w}" for w in wrong)
+            + "\n"
+            + names.prompt()
+        )
+        if wrong and harness.spend_test_round(ctx, hint_):
+            ctx.update(names_retried=True, testspec_hint=hint_)
             return Transition("testspec", "queued", "断言用了代码中没有的结果键或对象名，重新设计测试")
     done = {c for a in ts.assertions for c in a.criteria} | {c for m in ts.manual_checks for c in m.criteria}
     uncovered = [i for i in range(1, len(acceptance) + 1) if i not in done]
-    if uncovered and not ctx.get("coverage_retried"):  # every acceptance criterion must reach a check
-        missing = "\n".join(f"{i}. {acceptance[i - 1]}" for i in uncovered)
-        ctx.update(
-            coverage_retried=True,
-            testspec_hint=f"以下验收标准没有对应的断言（criteria 中没有它们的编号）：\n{missing}\n"
-            "请为每一条补充断言；确实无法自动验证的，写进 manual_checks。",
-        )
+    missing = "\n".join(f"{i}. {acceptance[i - 1]}" for i in uncovered)
+    hint_ = (
+        f"以下验收标准没有对应的断言（criteria 中没有它们的编号）：\n{missing}\n"
+        "请为每一条补充断言；确实无法自动验证的，写进 manual_checks。"
+    )
+    if uncovered and harness.spend_test_round(ctx, hint_):  # every acceptance criterion must reach a check
+        ctx.update(coverage_retried=True, testspec_hint=hint_)
         return Transition("testspec", "queued", f"测试没有覆盖验收标准 {uncovered}，重新设计测试")
     if uncovered:  # still no check after the retry: the reviewer looks at them
         ts.manual_checks.append(ManualCheck(criteria=uncovered, how="对照验收标准在 CATIA 中检查", reason="测试设计没有给出断言"))
@@ -782,6 +841,14 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     if ts.manual_checks:
         await ctx.trace({"kind": "info", "name": "manual_checks", "ok": True, "output": spec["manual_checks"]})
     ctx.update(test_spec=spec)
+    harness.record(
+        ctx.task,
+        ctx.stage,
+        "result",
+        f"测试设计：{len(ts.assertions)} 条断言、{len(ts.setup)} 步测试模型准备、{len(ts.scenarios)} 个后续场景"
+        + (f"、{len(ts.manual_checks)} 项人工核对" if ts.manual_checks else ""),
+        "\n".join(f"- {dumps(a.model_dump(exclude_none=True))[:240]}" for a in ts.assertions),
+    )
     return Transition("execute", "queued")
 
 
@@ -927,20 +994,23 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 setup = await _call(ctx, mcp, "catia_batch", {"steps": [s.model_dump() for s in ts.setup]}, timeout=300)
                 if not setup.get("ok"):
                     attempts = ctx.get("testspec_attempts", 0) + 1
-                    ctx.update(testspec_attempts=attempts, testspec_feedback=dumps(setup)[:3000])
+                    feedback = dumps(setup)[:3000] + _setup_params(mcp, ts)
                     run.macro = {"setup": setup}
-                    if attempts >= 2:  # the test design keeps failing: hand the code to the reviewer, not back again
+                    harness.record(ctx.task, ctx.stage, "problem", "测试模型准备失败", feedback)
+                    if not harness.spend_test_round(ctx, f"测试模型准备失败：{feedback[:1200]}"):
+                        # the test design keeps failing: hand the code to the reviewer, not back again
                         return await stop_with(
                             ctx,
                             "review",
                             Blocker(
                                 "verification",
-                                f"测试模型准备连续 {attempts} 次失败，自动测试没有运行：{str(setup.get('error') or '')[:200]}",
+                                f"测试模型准备 {attempts} 次失败，自动测试没有运行：{str(setup.get('error') or '')[:200]}",
                                 "这是测试设计的问题，不是代码问题。请在 CATIA 中手动运行代码核对后评审；"
                                 "也可以在对话中说明测试模型应该怎样准备，再点“重试”",
                             ),
                             status="waiting_human",
                         )
+                    ctx.update(testspec_attempts=attempts, testspec_feedback=feedback)
                     return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
             before = await _before(mcp, ts.assertions)
             macro = await _run_once(ctx, mcp, run_tool, target, ts.inputs, f"{run_dir}/run.log")
@@ -966,6 +1036,12 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     checks = [Assertion(type="macro_ok"), *checks]
                 v = Verifier(mcp, m, MacroLog.parse(m.get("log")), before)
                 results += [await v.check(a) | {"scenario": sc.name} for a in checks]
+            after = None
+            if (not macro.get("ok") or log.errors) and not tc and "catia_get_tree" in {t["name"] for t in mcp.tools}:
+                try:  # what the program had built when it failed: helps to see which step went wrong
+                    after = [" / ".join(x for x in o if x) for o in (await snapshot(mcp))[:80]]
+                except McpError as exc:
+                    await ctx.trace({"kind": "error", "name": "snapshot", "ok": False, "output": str(exc)})
             finding = None
             real = [r for r in results if not r["ok"] and not r.get("error")]
             if real and macro.get("ok") and not log.errors and not _fix_assertions_first(ctx, results):
@@ -1042,19 +1118,32 @@ async def stage_execute(ctx: StageContext) -> Transition:
     run.ok = all(r["ok"] for r in results)
     run.duration_s = (datetime.now(UTC) - started).total_seconds()
     ctx.update(testspec_attempts=0, execute_interruptions=0)
+    passed = sum(1 for r in results if r["ok"])
+    harness.record(
+        ctx.task,
+        ctx.stage,
+        "result",
+        f"第 {cv.version} 版测试{'通过' if run.ok else '未通过'}：断言 {passed}/{len(results)} 条通过"
+        + ("" if macro.get("ok") and not log.errors else "，程序运行出错"),
+        "\n".join(f"- {'✓' if r['ok'] else '✗'} {_failed_text(r, ctx.spec.get('acceptance') or [])[:200]}" for r in results),
+    )
+    if finding:
+        verdict = {"code": "代码没有做到规格要求", "test": "代码符合规格，是断言写错了", "unsure": "无法判断"}
+        title = f"查看测试模型后的判断：{verdict.get(finding['verdict'], finding['verdict'])}"
+        harness.record(ctx.task, ctx.stage, "think", title, finding.get("reason", ""))
     if run.ok:
+        harness.record_score(ctx, cv.version, None)
         if st.require_review:
             return Transition("review", "waiting_human", "自动测试通过，请评审代码")
         return Transition("publish", "queued")
     broken = _malformed(results)
     if broken and macro.get("ok") and not log.errors and _fix_assertions_first(ctx, results):
-        # the code ran; some assertions are malformed (a wrong field path, a guessed name ...): fix the test once
+        # the code ran; some assertions are malformed (a wrong field path, a guessed name ...): fix the test
         lines = "\n".join(f"- {dumps(r['assertion'])[:300]}\n  {r['detail'][:400]}" for r in broken[:8])
-        ctx.update(
-            assertions_fixed=True,
-            testspec_hint=f"代码运行成功，但下列断言本身无法判断（字段路径、对象名或期望值写错），请按实际返回改正：\n{lines}",
-        )
-        return Transition("testspec", "queued", f"{len(broken)} 条断言写法有误，按实际返回重新设计测试")
+        hint_ = f"代码运行成功，但下列断言本身无法判断（字段路径、对象名或期望值写错），请按实际返回改正：\n{lines}"
+        if harness.spend_test_round(ctx, hint_):
+            ctx.update(assertions_fixed=True, testspec_hint=hint_)
+            return Transition("testspec", "queued", f"{len(broken)} 条断言写法有误，按实际返回重新设计测试")
     blocker = run_blocker(macro, log.started or dev, results)
     if blocker and blocker.category == "verification":  # only the checks failed to run: no verdict on the code
         return await stop_with(
@@ -1082,6 +1171,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
         "results": log.results,
         "log_tail": log.text[-2000:],
         **({"investigation": finding["reason"]} if finding and finding["verdict"] == "code" else {}),
+        **({"model_after_failure": after} if after else {}),
         **({"stderr": (macro.get("stderr") or "")[-1500:]} if ctx.lang.is_compiled else {}),
     }
     summary = (
@@ -1098,6 +1188,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
             "version": cv.version,
             "summary": str(summary)[:1500],
             "detail": dumps(detail)[:6000],
+            "passed": passed,
+            "total": len(results),
         },
         repaired=cv.source == "repair",
     )
@@ -1118,8 +1210,15 @@ def _malformed(results: list[dict]) -> list[dict]:
 
 
 def _fix_assertions_first(ctx: StageContext, results: list[dict]) -> bool:
-    """Malformed assertions are corrected (once) before anything else is concluded from the run."""
-    return bool(_malformed(results)) and not ctx.get("assertions_fixed")
+    """Malformed assertions are corrected (while test-design rounds are left) before anything else is concluded."""
+    return bool(_malformed(results)) and ctx.get("test_rounds", 0) < ctx.svc.settings.test_design_rounds
+
+
+def _setup_params(mcp: McpClient, ts: TestSpec) -> str:
+    """The parameters of the setup tools the design used, so the next design calls them correctly."""
+    schemas = {t["name"]: t.get("inputSchema", {}).get("properties", {}) for t in mcp.tools}
+    rows = [f"- {st.tool}：{', '.join(schemas[st.tool])}" for st in ts.setup if st.tool in schemas and schemas[st.tool]]
+    return ("\n这些准备工具接受的参数：\n" + "\n".join(dict.fromkeys(rows))) if rows else ""
 
 
 async def _investigate(

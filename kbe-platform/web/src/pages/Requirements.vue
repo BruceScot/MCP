@@ -2,7 +2,7 @@
 import PageHeader from "../components/PageHeader.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { api, fmtTime, langLabel, STACKS, stackLabel, stackTag, STAGES, STATUS } from "../api";
+import { api, authHeaders, fmtTime, langLabel, STACKS, stackLabel, stackTag, STAGES, STATUS } from "../api";
 
 const rows = ref<any[]>([]);
 const loading = ref(true);
@@ -46,11 +46,22 @@ const stageIndex = (k: string) => Math.max(0, STAGES.findIndex((s) => s.key === 
 const stageTitle = (k: string) => STAGES.find((s) => s.key === k)?.title ?? k;
 const progress = (t: any) => (t.status === "done" ? 100 : Math.round((stageIndex(t.stage) / steps) * 100));
 const barColor = (t: any) => (GROUPS.todo.includes(t.status) ? "var(--kbe-orange)" : t.status === "done" ? "var(--kbe-green)" : "var(--kbe-accent)");
+// every task that stopped (needs a person, waits for review, failed) as a zip of exports, for analysis
+async function exportStuck() {
+  const r = await fetch("/api/tasks/export", { headers: authHeaders() });
+  if (!r.ok) return ElMessage.error("导出失败");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = "kbe_tasks.zip";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 </script>
 
 <template>
   <div class="page">
     <PageHeader title="需求工作台" subtitle="提交的 KBE 工具需求，以及每个需求最新一次开发任务的进度">
+      <el-button title="停下（需要人工处理、等待评审、失败）的任务的全部记录，每个任务一个 JSON，另附汇总 index.json" @click="exportStuck">导出停下的任务</el-button>
       <el-button type="primary" @click="$router.push('/new')">提交需求</el-button>
     </PageHeader>
 

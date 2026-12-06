@@ -1,5 +1,7 @@
 <script setup lang="ts">
-// Discussion of a stopped task, the spec awaiting confirmation or the code under review with the model. The conclusion
+// One window for a task: what the pipeline thought, ran into, decided and got (the harness journal) and the discussion
+// with the model, in time order. The discussion is open while the task is stopped, the spec awaits confirmation or the
+// code is under review. The conclusion
 // is edited by the designer and sent with "retry" (every later stage sees it); in code review it is the review
 // comment; in spec review it becomes a revised spec, shown as a diff in the spec editor until the spec is confirmed.
 import { computed, nextTick, ref, watch } from "vue";
@@ -7,6 +9,8 @@ import { ElMessage } from "element-plus";
 import { fmtTime, post, STAGES } from "../api";
 
 type Msg = { role: "user" | "assistant"; content: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[] };
+type Entry = { at: string; stage: string; kind: "think" | "problem" | "action" | "result"; title: string; detail?: string };
+type Item = { type: "msg"; at?: string; stage?: string; msg: Msg } | { type: "entry"; at: string; stage: string; entry: Entry; key: string };
 
 const props = defineProps<{
   taskId: string | number;
@@ -15,6 +19,8 @@ const props = defineProps<{
   guidance: { stage: string; text: string; at: string }[];
   currentSpec?: () => any; // spec review: the spec as it is in the editor
   retest?: boolean; // code review after a verification problem: the conclusion goes to a new test design
+  journal?: Entry[]; // server: workflow/harness.py
+  canChat?: boolean;
 }>();
 const stageName = (key: string) => STAGES.find((s) => s.key === key)?.title ?? key;
 const emit = defineEmits<{ (e: "changed"): void; (e: "revised", spec: any): void }>();
@@ -24,6 +30,24 @@ const input = ref("");
 const busy = ref<"" | "chat" | "conclude" | "send">("");
 const conclusion = ref<string | null>(null);
 const list = ref<HTMLDivElement>();
+const KIND: Record<string, { label: string; cls: string }> = {
+  think: { label: "分析", cls: "think" },
+  problem: { label: "问题", cls: "problem" },
+  action: { label: "决定", cls: "action" },
+  result: { label: "结果", cls: "result" },
+};
+const view = ref<"all" | "process" | "chat">("all");
+const opened = ref<Set<string>>(new Set());
+const toggle = (k: string) => { const s = new Set(opened.value); if (s.has(k)) s.delete(k); else s.add(k); opened.value = s; };
+const time = (at?: string) => (at ? Date.parse(at) || 0 : 0);
+// journal entries and messages in time order (a message without a time stays where the discussion had it)
+const items = computed<Item[]>(() => {
+  const out: Item[] = [];
+  if (view.value !== "chat") (props.journal ?? []).forEach((e, i) => out.push({ type: "entry", at: e.at, stage: e.stage, entry: e, key: `j${i}` }));
+  if (view.value !== "process") msgs.value.forEach((m) => out.push({ type: "msg", at: m.at, stage: m.stage, msg: m }));
+  return out.map((x, i) => ({ x, i })).sort((a, b) => time(a.x.at) - time(b.x.at) || a.i - b.i).map(({ x }) => x);
+});
+const failedResult = (e: Entry) => e.kind === "result" && /未通过|失败|出错/.test(e.title);
 const review = computed(() => props.stage === "review" && !props.retest);
 const onSpec = computed(() => props.stage === "spec_review");
 
@@ -39,7 +63,7 @@ function editorSpec(): { spec?: any } | undefined {
 const hasStageMsgs = computed(() => msgs.value.some((m) => m.stage === props.stage));
 
 watch(() => props.history, (h) => { if (!busy.value && h.length >= msgs.value.length) msgs.value = [...h]; });
-watch(() => msgs.value.length, async () => { await nextTick(); list.value?.scrollTo({ top: list.value.scrollHeight }); });
+watch(() => items.value.length, async () => { await nextTick(); list.value?.scrollTo({ top: list.value.scrollHeight }); }, { immediate: true });
 
 async function send() {
   const text = input.value.trim();
@@ -112,7 +136,9 @@ const EXAMPLES = computed(() =>
         : "例如：为什么停了？ / 是代码的问题还是测试的问题？ / 我该怎么做才能继续？",
 );
 const HINT = computed(() =>
-  onSpec.value
+  !props.canChat
+    ? "平台每一步的分析、遇到的问题、做出的决定和结果都记在这里；任务停下或等待确认时，可以在这里与 AI 讨论"
+    : onSpec.value
     ? "AI 能看到原始需求和编辑器中的规格，可检索设计规范、案例和 API；讨论后生成结论，平台据此修订规格"
     : "AI 能看到停下的原因、失败详情、测试结果和最新代码，可检索知识库；讨论后生成结论交给平台继续",
 );
@@ -127,51 +153,80 @@ const APPLY = computed(() =>
 <template>
   <div class="task-chat">
     <div class="head">
-      <b>与 AI 讨论这一步</b>
-      <span class="muted">{{ HINT }}</span>
+      <b>过程与讨论</b>
+      <el-segmented v-model="view" size="small" :options="[{ label: '全部', value: 'all' }, { label: '过程', value: 'process' }, { label: '讨论', value: 'chat' }]" />
+      <span class="muted hint">{{ HINT }}</span>
     </div>
     <div v-if="guidance.length" class="guidance">
       <div class="muted">已交给平台的说明（之后每个阶段都会看到）：</div>
       <div v-for="(g, i) in guidance" :key="i" class="g">{{ g.text }}</div>
     </div>
     <div ref="list" class="msgs">
-      <div v-if="!msgs.length" class="muted empty">{{ EXAMPLES }}</div>
-      <template v-for="(m, i) in msgs" :key="i">
-        <div v-if="m.stage && m.stage !== msgs[i - 1]?.stage" class="divider">— {{ m.stage === stage ? `当前：${stageName(m.stage)}` : stageName(m.stage) }} —</div>
-        <div :class="['msg', `r-${m.role}`]">
-          <div class="bubble">{{ m.content }}</div>
-          <div v-if="m.steps?.length" class="steps">
-            <span v-for="(st, j) in m.steps" :key="j" :class="['step', { bad: st.ok === false }]">{{ toolText(st) }}</span>
+      <div v-if="!items.length" class="muted empty">{{ canChat ? EXAMPLES : "还没有记录" }}</div>
+      <template v-for="(it, i) in items" :key="it.type === 'entry' ? it.key : `m${i}`">
+        <div v-if="it.stage && it.stage !== items[i - 1]?.stage" class="divider">— {{ stageName(it.stage) }} —</div>
+        <div v-if="it.type === 'entry'" :class="['entry', KIND[it.entry.kind]?.cls, { bad: failedResult(it.entry) }]">
+          <div class="entry-head" :class="{ more: !!it.entry.detail }" @click="it.entry.detail && toggle(it.key)">
+            <span class="kind">{{ KIND[it.entry.kind]?.label ?? it.entry.kind }}</span>
+            <span class="title">{{ it.entry.title }}</span>
+            <span class="time">{{ fmtTime(it.entry.at) }}</span>
+            <span v-if="it.entry.detail" class="chev">{{ opened.has(it.key) ? "收起" : "详情" }}</span>
           </div>
-          <div v-if="m.at" class="time">{{ fmtTime(m.at) }}</div>
+          <pre v-if="it.entry.detail && opened.has(it.key)" class="detail">{{ it.entry.detail }}</pre>
+        </div>
+        <div v-else :class="['msg', `r-${it.msg.role}`]">
+          <div class="bubble">{{ it.msg.content }}</div>
+          <div v-if="it.msg.steps?.length" class="steps">
+            <span v-for="(st, j) in it.msg.steps" :key="j" :class="['step', { bad: st.ok === false }]">{{ toolText(st) }}</span>
+          </div>
+          <div v-if="it.msg.at" class="time">{{ fmtTime(it.msg.at) }}</div>
         </div>
       </template>
       <div v-if="busy === 'chat'" class="msg r-assistant"><div class="bubble muted">正在思考…</div></div>
     </div>
-    <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="输入问题，Enter 发送，Shift+Enter 换行" :disabled="!!busy" @keydown="onKey" />
-    <div class="actions">
-      <el-button link @click="conclusion = conclusion ?? ''">直接写说明</el-button>
-      <el-button :disabled="!hasStageMsgs || busy === 'chat'" :loading="busy === 'conclude'" @click="conclude">生成结论</el-button>
-      <el-button type="primary" :loading="busy === 'chat'" :disabled="busy === 'conclude'" @click="send">发送</el-button>
-    </div>
-    <div v-if="conclusion !== null" class="conclusion">
-      <div class="muted">{{ CONCLUSION }}，可修改：</div>
-      <el-input v-model="conclusion" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }" />
+    <template v-if="canChat">
+      <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="向 AI 提问，Enter 发送，Shift+Enter 换行" :disabled="!!busy" @keydown="onKey" />
       <div class="actions">
-        <el-button @click="conclusion = null">取消</el-button>
-        <el-button :type="review ? 'danger' : 'primary'" :loading="busy === 'send'" @click="apply">{{ APPLY }}</el-button>
+        <el-button link @click="conclusion = conclusion ?? ''">直接写说明</el-button>
+        <el-button :disabled="!hasStageMsgs || busy === 'chat'" :loading="busy === 'conclude'" @click="conclude">生成结论</el-button>
+        <el-button type="primary" :loading="busy === 'chat'" :disabled="busy === 'conclude'" @click="send">发送</el-button>
       </div>
-    </div>
+      <div v-if="conclusion !== null" class="conclusion">
+        <div class="muted">{{ CONCLUSION }}，可修改：</div>
+        <el-input v-model="conclusion" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }" />
+        <div class="actions">
+          <el-button @click="conclusion = null">取消</el-button>
+          <el-button :type="review ? 'danger' : 'primary'" :loading="busy === 'send'" @click="apply">{{ APPLY }}</el-button>
+        </div>
+      </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.task-chat { margin-top: 12px; border: 1px solid var(--kbe-sep); border-radius: 14px; padding: 12px; background: var(--kbe-surface-2); }
-.head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin-bottom: 8px; }
-.head .muted { font-size: 12px; }
+.task-chat { display: flex; flex-direction: column; }
+.head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-bottom: 10px; }
+.head .hint { font-size: 12px; flex: 1 1 260px; }
 .guidance { font-size: 12.5px; margin-bottom: 8px; padding: 8px 10px; border-radius: 10px; background: var(--kbe-fill-2); }
 .guidance .g { white-space: pre-wrap; margin-top: 4px; }
-.msgs { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px 8px; }
+.msgs { max-height: 520px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 2px 10px; }
+.entry { align-self: stretch; border-radius: 10px; padding: 6px 10px; background: var(--kbe-fill-2); border-left: 3px solid var(--kbe-text-3); }
+.entry.think { border-left-color: #af52de; }
+.entry.problem, .entry.bad { border-left-color: var(--kbe-red); }
+.entry.action { border-left-color: var(--kbe-orange); }
+.entry.result { border-left-color: var(--kbe-green); }
+.entry-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; line-height: 1.5; }
+.entry-head.more { cursor: pointer; }
+.entry .kind { flex: none; font-size: 11.5px; font-weight: 600; color: var(--kbe-text-2); }
+.entry.think .kind { color: #af52de; }
+.entry.problem .kind, .entry.bad .kind { color: var(--kbe-red); }
+.entry.action .kind { color: var(--kbe-orange); }
+.entry.result:not(.bad) .kind { color: var(--kbe-green); }
+.entry .title { flex: 1; min-width: 0; word-break: break-word; }
+.entry .time { flex: none; margin: 0; }
+.entry .chev { flex: none; font-size: 11.5px; color: var(--kbe-accent); }
+.detail { margin: 6px 0 2px; padding: 8px 10px; border-radius: 8px; background: var(--kbe-surface); white-space: pre-wrap; word-break: break-word;
+  font-size: 12px; line-height: 1.5; max-height: 280px; overflow: auto; }
 .empty { font-size: 13px; line-height: 1.6; }
 .divider { align-self: center; font-size: 11.5px; color: var(--kbe-text-3); }
 .msg { display: flex; flex-direction: column; max-width: 92%; }
@@ -184,6 +239,7 @@ const APPLY = computed(() =>
 .step { font-size: 11.5px; color: var(--kbe-text-2); background: var(--kbe-fill-2); border-radius: 980px; padding: 1px 8px; }
 .step.bad { color: var(--kbe-red); }
 .time { font-size: 11px; color: var(--kbe-text-3); margin-top: 2px; }
+@media (max-width: 768px) { .entry .time { display: none; } }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
 .conclusion { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
 </style>

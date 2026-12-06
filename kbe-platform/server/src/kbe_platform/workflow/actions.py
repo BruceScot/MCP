@@ -16,7 +16,11 @@ class ActionError(ValueError):
     pass
 
 
-def _requeue(task: Task, stage: str, message: str = "") -> None:
+def _requeue(task: Task, stage: str, message: str = "", detail: str = "") -> None:
+    from .harness import record
+
+    if message:  # the designer's decisions are part of the task's record
+        record(task, task.stage, "action", message, detail)
     task.stage = stage
     task.status = "queued"
     task.message = message
@@ -129,7 +133,9 @@ async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
         task.repair_round = 0
     # a retry starts a fresh attempt: forget why it stopped and the interruption counters
     task.context = {k: v for k, v in (task.context or {}).items() if k not in _STALE}
-    _requeue(task, "testspec" if redo_test else task.stage, "重试")
+    _requeue(
+        task, "testspec" if redo_test else task.stage, "重试", f"设计师的说明：{guidance.strip()}" if guidance.strip() else ""
+    )
 
 
 async def cancel(s: AsyncSession, task: Task) -> None:
@@ -243,9 +249,9 @@ async def restart(s: AsyncSession, task: Task, user: User) -> None:
     if task.status in ("running", "queued"):
         raise ActionError("任务正在运行或排队，请先点“停止”再重新开始")
     s.add(Approval(task_id=task.id, stage=task.stage, decision="restart", comment="从需求规格重新开始", user_id=user.id))
-    task.context = {}
+    task.context = {"journal": (task.context or {}).get("journal") or []}  # the record of what happened stays
     task.repair_round = 0
-    _requeue(task, "spec", "重新开始：从需求规格开始重新运行流水线")
+    _requeue(task, "spec", "重新开始：从需求规格开始重新运行流水线", f"操作人：{user.username}")
 
 
 async def edit_code(s: AsyncSession, task: Task, user: User, code: str, note: str = "") -> CodeVersion:
