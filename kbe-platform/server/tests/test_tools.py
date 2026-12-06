@@ -134,3 +134,43 @@ async def test_confirm_tool_is_returned_as_pending_not_run():
         purpose="assistant",
     )
     assert r.pending == {"tool": "move", "args": {"d": 5}} and r.answer == "移动 5 mm" and calls == []
+
+
+async def test_a_reply_that_only_announces_the_next_step_is_reminded_once():
+    calls = []
+    announce = "当前没有直接移动单个实体的工具。我先查看圆柱草图的内容。\n<analysis>1. 调用 catia_sketch_info</analysis>"
+    tr = Scripted(
+        [
+            announce,
+            '{"action": "call", "tool": "kb_api", "arguments": {"name": "Sketch"}}',
+            "<think>结果已经有了</think>草图在 XY 平面上。接下来我会移动它。",  # announced again: not reminded twice
+        ]
+    )
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    r = await run_agent(gw, [{"role": "user", "content": "圆柱沿 X 移动 10mm"}], [tool(calls)], purpose="assistant")
+    assert calls == [{"name": "Sketch"}]
+    assert "没有调用工具" in tr.bodies[1]["messages"][-1]["content"]
+    assert r.answer == "草图在 XY 平面上。接下来我会移动它。"  # reasoning blocks are not shown
+    # asking the user is a proper answer
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=Scripted(["我先确认一下：要移动多少毫米？"]))
+    r = await run_agent(gw, [{"role": "user", "content": "移动圆柱"}], [tool([])], purpose="assistant")
+    assert r.answer == "我先确认一下：要移动多少毫米？"
+    # native function calling: the same reminder
+    tr = Scripted(
+        [
+            "我先查一下 Part 的方法。",
+            {
+                "content": "",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "kb_api", "arguments": '{"name": "Part"}'}}],
+            },
+            "Part 有 Update 方法",
+        ]
+    )
+    calls = []
+    r = await run_agent(
+        LLMGateway(Settings(), load_profile("medium"), transport=tr),
+        [{"role": "user", "content": "x"}],
+        [tool(calls)],
+        purpose="assistant",
+    )
+    assert calls == [{"name": "Part"}] and r.answer == "Part 有 Update 方法"

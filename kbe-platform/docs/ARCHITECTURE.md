@@ -197,7 +197,7 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 | 缺少的能力 | 平台的做法 | 位置 |
 |---|---|---|
 | guided decoding | 在 Prompt 中附上 JSON Schema，用 Pydantic 校验，不合格时把具体错误反馈给模型重试（`maas` 档案默认重试 3 次） | `llm/gateway.py: structured` |
-| function calling | 平台模拟工具调用：把工具清单和 JSON 回复协议写进 Prompt，平台负责解析、按 Schema 校验参数、执行工具、回传结果；纯文本回复视为最终回答 | `llm/tools.py` |
+| function calling | 平台模拟工具调用：把工具清单和 JSON 回复协议写进 Prompt，平台负责解析、按 Schema 校验参数、执行工具、回传结果；纯文本回复视为最终回答；回复只宣布下一步（“我先查看……”）而没有调用工具时提醒一次再继续；`<think>` / `<analysis>` 等推理块不显示给用户 | `llm/tools.py` |
 | Embedding | 关键词检索，加上 API 标识符精确加权和 API 名称精确查找；**大模型查询扩展**：每个任务调用一次大模型，把中文需求转成中英文检索词和候选 API 名，弥补中文需求与英文文档之间的差异 | `kb/service.py`、`workflow/context.py: expand_query` |
 | Rerank | 可选：由大模型从候选结果中挑选并排序（`KBE_RERANK_PROVIDER=llm`） | `kb/embed.py: Reranker` |
 | 公司 RAG | 以 MCP 工具的形式接入，结果与内置知识库合并 | `nodes/external.py`、`kb/service.py: _remote` |

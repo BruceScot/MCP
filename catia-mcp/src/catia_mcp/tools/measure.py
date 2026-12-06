@@ -75,7 +75,8 @@ def catia_measure(s: Session, target: Ref) -> dict:
 
     Only the quantities that apply to the element are returned. Result fields: 'volume_mm3', 'area_mm2',
     'length_mm', 'radius_mm', 'center_of_gravity' [x, y, z]; for a curve 'start', 'mid', 'end' [x, y, z];
-    for a planar face 'planar' and 'normal'; for a point 'point': its coordinates [x, y, z] (point coordinates / position).
+    for a planar face 'planar' and 'normal'; for a point 'point': its coordinates [x, y, z]
+    (point coordinates / position).
     """
     doc, part = s.part_doc()
     r = refs.resolve(s, doc, part, target)

@@ -211,6 +211,10 @@ class Sketch(Obj):
         self.Constraints = SkConstraints(self)
         self.AbsoluteAxis = Axis2D()
         self.editing = False
+        self.axis_data = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]  # origin, H, V (part coordinates)
+
+    def SetAbsoluteAxisData(self, data):
+        self.axis_data = [float(v) for v in data]
 
     def OpenEdition(self):
         self.editing = True
@@ -627,6 +631,8 @@ class SystemService:
             r = args[0].ref
             x, y, z = r.point
             return (x - 1, y, z, x, y, z, x + 1, y, z)
+        if "GetAbsoluteAxisData" in code:
+            return tuple(args[0].axis_data)
         if "GetCoordinates" in code:
             return tuple(args[0].xy)
         if "GetCOG" in code:

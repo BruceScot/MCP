@@ -13,6 +13,7 @@ servers (catia-mcp through the bridge, company MCP services) or are local Python
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,6 +32,27 @@ EMULATED_PROTOCOL = """\
 ## 可用工具
 {tools}
 """
+
+
+# Reasoning some models write into the answer itself: kept in the trace, not shown to the user.
+_REASONING = re.compile(r"<(analysis|think|thinking|reasoning)>.*?(</\1>|$)", re.S | re.I)
+# A reply that only announces the next step ("我先查看草图……") instead of calling the tool.
+_ANNOUNCE = re.compile(r"我先|我来|让我|接下来|下一步|然后我|我将|我会|先(查看|查询|查找|读取|调用|确认|检查|获取|看一下|列出)")
+_ASKS_USER = re.compile(r"[?？]|吗[。.！!]?$|请(告诉|提供|确认|选择)|是否需要")
+NUDGE = (
+    "你上一条回复只说了接下来要做什么，没有调用工具，用户还在等结果。需要操作就直接调用工具（{how}）；"
+    "只有需要用户补充信息、或者已经全部完成时，才给出最终回答。"
+)
+
+
+def clean_answer(text: str) -> str:
+    return _REASONING.sub("", text or "").strip()
+
+
+def announces_action(text: str) -> bool:
+    """The model said what it will do next but did not do it (and is not asking the user anything)."""
+    tail = clean_answer(text)[-160:]
+    return bool(tail) and bool(_ANNOUNCE.search(tail)) and not _ASKS_USER.search(tail)
 
 
 @dataclass
@@ -164,6 +186,7 @@ async def run_agent(
     by_name = {t.name: t for t in [*(hidden or []), *tools]}
     msgs = list(messages)
     steps: list[dict[str, Any]] = []
+    nudged = False  # one reminder per turn when the model only announces its next step
 
     async def record(name: str, args: dict[str, Any], ok: bool, result: Any) -> str:
         text = _result_text(result)
@@ -178,7 +201,11 @@ async def run_agent(
             calls = msg.get("tool_calls") or []
             msgs.append({"role": "assistant", "content": msg.get("content") or "", **({"tool_calls": calls} if calls else {})})
             if not calls:
-                return AgentResult(msg.get("content") or "", steps)
+                if not nudged and announces_action(msg.get("content") or ""):
+                    nudged = True
+                    msgs.append({"role": "user", "content": NUDGE.format(how="调用函数")})
+                    continue
+                return AgentResult(clean_answer(msg.get("content") or ""), steps)
             for call in calls:
                 fn = call.get("function", {})
                 try:
@@ -187,7 +214,7 @@ async def run_agent(
                     args = {}
                 if _needs_confirm(by_name, fn.get("name", ""), args):
                     pending = {"tool": fn["name"], "args": args}
-                    return AgentResult(msg.get("content") or "", steps, pending=pending)
+                    return AgentResult(clean_answer(msg.get("content") or ""), steps, pending=pending)
                 ok, result = await _run_tool(by_name, fn.get("name", ""), args)
                 text = await record(fn.get("name", ""), args, ok, result)
                 done = _final(by_name, fn.get("name", ""), ok, result, steps)
@@ -208,14 +235,18 @@ async def run_agent(
         content = msg.get("content") or ""
         msgs.append({"role": "assistant", "content": content})
         try:
-            data = extract_json(content)
+            data = extract_json(clean_answer(content))
         except json.JSONDecodeError:
             data = None
         if not isinstance(data, dict) or data.get("action") not in ("call", "final"):
             # A plain-text reply is taken as the final answer (mid-size models often skip the JSON for it),
-            # unless it looks like a broken tool call.
+            # unless it looks like a broken tool call, or only announces the next step (reminded once).
             if data is None and '"action"' not in content and format_errors == 0:
-                return AgentResult(content.strip(), steps)
+                if not nudged and announces_action(content):
+                    nudged = True
+                    msgs.append({"role": "user", "content": NUDGE.format(how='输出 {"action": "call", ...}')})
+                    continue
+                return AgentResult(clean_answer(content), steps)
             format_errors += 1
             msgs.append(
                 {
@@ -226,12 +257,12 @@ async def run_agent(
             )
             continue
         if data["action"] == "final":
-            return AgentResult(str(data.get("answer", "")), steps)
+            return AgentResult(clean_answer(str(data.get("answer", ""))), steps)
         name = str(data.get("tool", ""))
         args = data.get("arguments") or {}
         args = args if isinstance(args, dict) else {}
         if _needs_confirm(by_name, name, args):
-            return AgentResult(str(data.get("reason", "")), steps, pending={"tool": name, "args": args})
+            return AgentResult(clean_answer(str(data.get("reason", ""))), steps, pending={"tool": name, "args": args})
         ok, result = await _run_tool(by_name, name, args)
         text = await record(name, args, ok, result)
         done = _final(by_name, name, ok, result, steps)

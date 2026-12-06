@@ -38,6 +38,7 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
 - [x] `catia_get_properties` / `catia_set_properties`：Revision / Description / 自定义用户属性（`UserRefProperties`）实测读写正确。
 - [x] `catia_apply_material`：Steel 从 `...\startup\materials\Catalog.CATMaterial` 应用成功（`ApplyMaterialOnPart` 路径）。
 - 另：`catia_save_as` 覆盖已存在文件时 CATIA `SaveAs` 会直接失败（不弹询问框），工具已改为先删除目标文件（`overwrite=true` 语义）；关闭装配中的零件文档要等产品文档关闭后才真正释放。
+- [ ] `catia_sketch_translate`（只用模拟 CATIA 验证过）：`Sketch.GetAbsoluteAxisData`（经 `SystemService.Evaluate` 取 9 元数组）/ `SetAbsoluteAxisData` 移动草图原点后 `Part.Update`，建在草图上的凸台随之移动、其他特征不动；草图支撑面是平面引用（如 xy plane）而非轴系时是否仍可设置；更新失败后恢复原位置是否生效。
 
 ## 2. 宏执行（最关键）
 

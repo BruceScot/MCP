@@ -335,6 +335,62 @@ def catia_sketch_project(
     return {"ok": True, "created": [str(g.Name) for g in created], **_report(s, sk, None, 0)}
 
 
+@tool("sketch", tier="write")
+def catia_sketch_translate(
+    s: Session,
+    sketch: SketchName,
+    dx: Annotated[float, Field(description="Move along the part X axis (mm).")] = 0.0,
+    dy: Annotated[float, Field(description="Move along the part Y axis (mm).")] = 0.0,
+    dz: Annotated[float, Field(description="Move along the part Z axis (mm).")] = 0.0,
+) -> dict:
+    """Move a whole sketch in its plane, and with it the features built on it: e.g. move one cylinder (the Pad
+    of 'Sketch_Cylinder') 10 mm along X without moving the rest of the body (catia_translate_body moves the body).
+
+    The sketch's absolute axis (origin) is shifted by (dx, dy, dz) in part coordinates; geometry and
+    constraints keep their sketch coordinates. The vector must lie in the sketch plane. The old position is
+    restored if the part fails to update (e.g. the geometry is constrained to projected 3D elements).
+    """
+    if not any((dx, dy, dz)):
+        raise ValidationError_("Give a non-zero dx, dy or dz (mm).")
+    _, part = s.part_doc()
+    sk = s.find(part, sketch)
+    old = list(s.vbs_array(sk, "GetAbsoluteAxisData", 9))
+    h, v = old[3:6], old[6:9]
+    n = (h[1] * v[2] - h[2] * v[1], h[2] * v[0] - h[0] * v[2], h[0] * v[1] - h[1] * v[0])
+    norm = sum(c * c for c in n) ** 0.5 or 1.0
+    d = (dx, dy, dz)
+    off = sum(a * b for a, b in zip(d, n, strict=True)) / norm
+    if abs(off) > 1e-6:
+        raise ValidationError_(
+            f"The move leaves the plane of {sk.Name} ({off:.4g} mm along its normal).",
+            hint="A sketch only moves in its own plane; to move the solid out of plane use catia_translate_body "
+            "(whole body) or change the sketch support.",
+        )
+    new = [old[0] + dx, old[1] + dy, old[2] + dz, *old[3:]]
+    sk.SetAbsoluteAxisData(new)
+    try:
+        part.Update()
+    except Exception as exc:  # noqa: BLE001
+        sk.SetAbsoluteAxisData(old)
+        try:
+            part.Update()
+        except Exception:  # noqa: BLE001
+            pass
+        raise FeatureError(
+            f"The part failed to update after moving {sk.Name}: {describe_exception(exc)}. Restored its position.",
+            hint="Geometry constrained to projected 3D elements cannot follow the sketch; see catia_sketch_info.",
+        ) from exc
+    hv = [round(sum(a * b for a, b in zip(d, axis, strict=True)), 6) for axis in (h, v)]
+    return {
+        "ok": True,
+        "sketch": str(sk.Name),
+        "moved_mm": [dx, dy, dz],
+        "in_sketch_hv_mm": hv,
+        "origin_before": [round(c, 6) for c in old[:3]],
+        "origin_after": [round(c, 6) for c in new[:3]],
+    }
+
+
 def _element_info(s: Session, e: Any) -> dict[str, Any]:
     t = type_name(e)
     info: dict[str, Any] = {"name": str(e.Name), "type": t}

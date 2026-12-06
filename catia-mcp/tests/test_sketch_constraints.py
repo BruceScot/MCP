@@ -250,3 +250,22 @@ def test_project_and_intersect_3d_geometry(tools, s, app):
     finally:
         Factory2D.fail_3d = False
     assert sk.GeometricElements.Count == before and not sk.editing
+
+
+def test_sketch_translate_moves_one_feature_in_the_sketch_plane(tools, s, app):
+    call(tools, s, "catia_new_part")
+    circle = {"type": "circle", "cx": 0, "cy": 0, "r": 10}
+    call(tools, s, "catia_create_sketch", elements=[circle], name="Sketch_Cylinder")
+    sk = _sketch(app, "Sketch_Cylinder")
+    r = call(tools, s, "catia_sketch_translate", sketch="Sketch_Cylinder", dx=10)
+    assert r["ok"] and r["origin_after"] == [10, 0, 0] and r["in_sketch_hv_mm"] == [10, 0]
+    assert sk.axis_data[:3] == [10, 0, 0] and sk.axis_data[3:] == [1, 0, 0, 0, 1, 0]
+    with pytest.raises(ValidationError_, match="leaves the plane"):  # Z is the normal of an XY sketch
+        call(tools, s, "catia_sketch_translate", sketch="Sketch_Cylinder", dz=5)
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_sketch_translate", sketch="Sketch_Cylinder")
+    # the part fails to update: the old position comes back
+    app.ActiveDocument.Part.fail_update_when = lambda part: sk.axis_data[0] > 15
+    with pytest.raises(FeatureError, match="Restored"):
+        call(tools, s, "catia_sketch_translate", sketch="Sketch_Cylinder", dx=10)
+    assert sk.axis_data[:3] == [10, 0, 0]
