@@ -40,6 +40,9 @@ _ENV_NOT_STARTED = re.compile(
     r"|Could not load file or assembly|BadImageFormat|macro security|宏安全",
     re.I,
 )
+# The program reached a CATIA without documents while the test model was open in catia-mcp's CATIA: another CATIA
+# process (Kbe.ActiveDocument reports the count).
+_OTHER_CATIA = re.compile(r"这个 CATIA 有 0 个打开的文档")
 # Selection / indication calls wait for the user in CATIA: an unattended test hangs until the timeout.
 _INTERACTIVE = re.compile(r"\b(SelectElement[234]|IndicateOrSelectElement[23]D|Indicate[23]D)\b")
 
@@ -68,6 +71,14 @@ def run_blocker(macro: dict[str, Any], log_started: bool, results: list[dict[str
     """A failed run that repairing the code cannot fix, or None (go to repair)."""
     text = " ".join(str(macro.get(k) or "") for k in ("error", "stderr"))
     if not macro.get("ok", True) or text.strip():
+        if _OTHER_CATIA.search(str(macro.get("log") or "")):
+            return Blocker(
+                "environment",
+                "测试程序连接到的 CATIA 中没有打开的文档，而测试模型已在 catia-mcp 连接的 CATIA 中打开："
+                "程序和 catia-mcp 连到了不同的 CATIA 进程",
+                "请在设计师电脑的任务管理器中确认只有一个 CNEXT.exe，并且 CATIA、Bridge 由同一用户、同样的权限"
+                "（都不要“以管理员身份运行”）启动；处理后在任务页点“重试”",
+            )
         if _ENV_ANYWHERE.search(text):
             return Blocker("environment", f"CATIA 或执行节点环境出错：{text.strip()[:300]}", ENV_ADVICE)
         if not log_started and not _COMPILE.search(text) and _ENV_NOT_STARTED.search(text):

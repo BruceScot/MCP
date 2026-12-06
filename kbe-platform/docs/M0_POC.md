@@ -66,6 +66,8 @@ End Sub
 
 - [ ] 在设计师电脑上运行 `kbe-bridge doctor`，确认找到了编译器（Windows 自带的 `Framework64\v4.0.30319\csc.exe`、`vbc.exe`，或 VS 的 Roslyn）。
 - [ ] 提交一个 C# 需求和一个 VB.NET 需求，确认能编译（运行时 `Kbe.Runtime.dll` 按 C# 5 编写），并且 `KbeTool.exe` 能通过 `GetActiveObject("CATIA.Application")` 连接到正在运行的 CATIA。
+  - 2026-12-06 现场（R30 SP0）：任务 5 的 `KbeTool.exe` 连接成功，但 `ActiveDocument` 返回 E_FAIL，而测试装配此时在 catia-mcp 连接的 CATIA 中是打开的。怀疑程序连到了另一个 CATIA 进程（或权限级别不同）。`Kbe.ActiveDocument()` 现在会报出“这个 CATIA 有 N 个打开的文档”，N = 0 时平台按环境问题停下。待确认：任务管理器中 CNEXT.exe 的个数、CATIA 与 Bridge 是否以同一用户、同样的权限启动。
+- [ ] `Kbe.CheckInterference`（.NET 函数库，只用 Mono 编译过）：与 catia-mcp 的 `catia_check_interference` 同一做法（`FirstGroup` / `SecondGroup` + `ComputationType = 3`，先 `ActivateDefaultShape`）。待确认：从外部 exe 调用结果与 catia-mcp 一致，临时 Clash / Group 被删除；`Products.Item("Part1.1")` 按实例名取组件可用。
 - [ ] 确认编译器输出的中文错误信息没有乱码（Bridge 用 `-utf8output` 参数，并对代码页做了兜底）。
 - [ ] 用 `kbe-bridge gen-interop` 生成互操作程序集，配置 `dotnet_interop_dir`，确认强类型代码（如 `MECMOD.Part`）能编译，写错的成员名会被编译器拦下。
 - [ ] 公司安全策略是否允许在工作目录中运行新编译的 exe；如有要求，需要评估代码签名。

@@ -4,14 +4,96 @@ using System;
 
 public static partial class Kbe
 {
-    public static dynamic ActivePart()
+    /// <summary>当前激活的文档；失败时说明这个 CATIA 有几个打开的文档（0 个通常是连到了另一个 CATIA 进程）。</summary>
+    public static dynamic ActiveDocument()
     {
         dynamic catia = Catia;  // 连接失败时抛出真实错误，不当作“没有打开的文档”
-        dynamic doc;
-        try { doc = catia.ActiveDocument; }
-        catch (Exception) { throw new KbeException("CATIA 中没有打开的文档"); }
+        try { return catia.ActiveDocument; }
+        catch (Exception e)
+        {
+            string count = "未知";
+            try { count = Convert.ToString((int)catia.Documents.Count); } catch (Exception) { }
+            throw new KbeException("取不到 CATIA 的活动文档（" + e.Message + "；这个 CATIA 有 " + count + " 个打开的文档）");
+        }
+    }
+
+    public static dynamic ActivePart()
+    {
+        dynamic doc = ActiveDocument();
         try { return doc.Part; }
-        catch (Exception) { throw new KbeException("当前文档不是 CATPart"); }
+        catch (Exception) { throw new KbeException("当前文档不是 CATPart：" + Convert.ToString(doc.Name)); }
+    }
+
+    public static dynamic ActiveProduct()
+    {
+        dynamic doc = ActiveDocument();
+        string name = Convert.ToString(doc.Name);
+        if (!name.EndsWith(".CATProduct", StringComparison.OrdinalIgnoreCase))
+            throw new KbeException("当前文档不是 CATProduct：" + name);
+        return doc.Product;
+    }
+
+    /// <summary>干涉分析的一处冲突。Type：clash 干涉 / contact 接触 / clearance 间隙；ValueMm：干涉为负（DMU 估计的穿透深度），间隙为正。</summary>
+    public sealed class Conflict
+    {
+        public string Type;
+        public double ValueMm;
+        public string First;
+        public string Second;
+    }
+
+    /// <summary>两组组件之间的干涉检查（DMU 空间分析，需要许可证；不需要切换工作台）。临时的干涉和分组对象用完即删。
+    /// 做法与 catia-mcp 的 catia_check_interference 相同（R34 实测）：显式设置两个分组，计算类型 BETWEEN_ALL (3)。</summary>
+    public static System.Collections.Generic.List<Conflict> CheckInterference(
+        dynamic product, string[] group1, string[] group2, double clearanceMm)
+    {
+        dynamic products = product.Products;
+        for (int i = 1; i <= (int)products.Count; i++)
+        {
+            try { products.Item(i).ActivateDefaultShape(); } catch (Exception) { }  // 不激活几何时读数为 0
+        }
+        dynamic clashes = product.GetTechnologicalObject("Clashes");
+        dynamic groups = product.GetTechnologicalObject("Groups");
+        dynamic clash = clashes.Add();
+        dynamic g1 = null, g2 = null;
+        var result = new System.Collections.Generic.List<Conflict>();
+        try
+        {
+            g1 = groups.Add();
+            g2 = groups.Add();
+            foreach (string n in group1) g1.AddExplicit(products.Item(n));
+            foreach (string n in group2) g2.AddExplicit(products.Item(n));
+            clash.FirstGroup = g1;
+            clash.SecondGroup = g2;
+            clash.ComputationType = 3;  // CLASH_BETWEEN_ALL：BETWEEN_TWO 不出结果
+            if (clearanceMm > 0) { clash.InterferenceType = 1; clash.Clearance = clearanceMm; }
+            else clash.InterferenceType = 0;
+            clash.Compute();
+            var seen = new System.Collections.Generic.HashSet<string>();
+            dynamic conflicts = clash.Conflicts;
+            for (int i = 1; i <= (int)conflicts.Count; i++)
+            {
+                dynamic c = conflicts.Item(i);
+                string a = Convert.ToString(c.FirstProduct.Name), b = Convert.ToString(c.SecondProduct.Name);
+                string key = string.CompareOrdinal(a, b) < 0 ? a + "|" + b : b + "|" + a;
+                if (!seen.Add(key)) continue;  // 分组重叠时同一对会出现两次
+                int t = (int)c.Type;
+                result.Add(new Conflict
+                {
+                    Type = t == 0 ? "clash" : t == 1 ? "contact" : t == 2 ? "clearance" : Convert.ToString(t),
+                    ValueMm = Convert.ToDouble(c.Value),
+                    First = a,
+                    Second = b
+                });
+            }
+        }
+        finally
+        {
+            try { clashes.Remove(clash.Name); } catch (Exception) { }
+            if (g1 != null) try { groups.Remove(g1.Name); } catch (Exception) { }
+            if (g2 != null) try { groups.Remove(g2.Name); } catch (Exception) { }
+        }
+        return result;
     }
 
     public static dynamic FindGeoSet(dynamic part, string name)

@@ -30,6 +30,9 @@ def test_run_blocker_environment_vs_code():
     assert run_blocker({"ok": False, "error": "Expected 'Next' not found"}, False, []) is None  # compile error wins
     assert run_blocker({"ok": False, "error": "Item not found: Geometrical Set.2"}, True, []) is None  # ran: code
     assert run_blocker({"ok": True}, True, [{"ok": False, "detail": "PointCount = 3，期望 5"}]) is None
+    log = "ERROR step=[x] KbeException: 取不到 CATIA 的活动文档（E_FAIL；这个 CATIA 有 0 个打开的文档）"
+    other = run_blocker({"ok": False, "error": "exit code 1", "log": log}, True, [])
+    assert other and other.category == "environment" and "不同的 CATIA 进程" in other.reason
 
 
 def test_run_blocker_verification_only_when_every_failure_is_a_tool_error():
