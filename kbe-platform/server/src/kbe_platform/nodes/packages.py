@@ -141,7 +141,7 @@ class PackageRollout:
             await asyncio.sleep(0.2)
 
     async def _install(self, conn: NodeConnection, pkg: McpPackage) -> None:
-        async with conn.lock:
+        async with conn.use(f"更新 catia-mcp 到 {pkg.version}", "update"):
             if self.svc.hub.conns.get(conn.node_id) is not conn:
                 return  # reconnected meanwhile: the new connection gets its own rollout
             conn.updating = True

@@ -114,10 +114,29 @@ async def reject(s: AsyncSession, task: Task, user: User, comment: str, target: 
         task.context = ctx
         _requeue(task, "testspec", "按评审意见重新设计测试")
     else:
-        ctx = {k: v for k, v in ctx.items() if k not in ("last_failure", "plan")}
-        task.context = ctx | {"spec_feedback": comment}
-        task.repair_round = 0
-        _requeue(task, "spec", "按评审意见修改规格")
+        task.context = ctx
+        _back_to_spec(task, comment, "按评审意见修改规格")
+
+
+def _back_to_spec(task: Task, comment: str, message: str) -> None:
+    ctx = {k: v for k, v in (task.context or {}).items() if k not in (*_STALE, *_TEST_STATE, "last_failure", "plan")}
+    task.context = ctx | {"spec_feedback": comment}
+    task.repair_round = 0
+    _requeue(task, "spec", message, comment)
+
+
+async def revise_spec(s: AsyncSession, task: Task, user: User, comment: str) -> None:
+    """The requirement was understood wrongly: write the spec again from the designer's comment, whatever stage
+    the task stopped in; plan, code and test follow from the new spec (earlier versions stay as history)."""
+    if task.status in ("running", "queued", "done"):
+        raise ActionError("任务正在运行、排队或已完成时不能修改规格" + ("，请先点“停止”" if task.status == "running" else ""))
+    if not comment.strip():
+        raise ActionError("请说明规格要怎么改")
+    from .task_chat import add_guidance
+
+    s.add(Approval(task_id=task.id, stage=task.stage, decision="respec", comment=comment, user_id=user.id))
+    add_guidance(task, f"修改规格：{comment}")
+    _back_to_spec(task, comment, "按设计师的意见修改规格")
 
 
 async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:

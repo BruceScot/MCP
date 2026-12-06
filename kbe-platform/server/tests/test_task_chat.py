@@ -67,7 +67,8 @@ async def test_discuss_conclude_and_retry_with_guidance(svc):
     assert "KBE_P1" in testspec["messages"][0]["content"]
 
 
-async def test_only_stopped_tasks_or_code_review_can_be_discussed(svc):
+async def test_only_stopped_tasks_or_code_review_hand_a_conclusion_over(svc):
+    """Asking is always possible (task_chat.chat); a conclusion goes to the platform only where it can be used."""
     tid = await _stopped_task(svc)
     async with svc.sm() as s:
         t = await s.get(Task, tid)
@@ -83,7 +84,5 @@ async def test_only_stopped_tasks_or_code_review_can_be_discussed(svc):
         ]:
             t.status, t.stage = status, stage
             assert task_chat.can_chat(t) is ok
-        with pytest.raises(actions.ActionError):
-            await task_chat.chat(svc, s, t, req, "x")
         with pytest.raises(actions.ActionError, match="规格确认"):
             await task_chat.revise_spec(svc, s, t, req, None, "x")

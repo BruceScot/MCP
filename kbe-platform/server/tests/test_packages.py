@@ -13,6 +13,7 @@ import pytest
 from kbe_platform.config import Settings
 from kbe_platform.db import init_db
 from kbe_platform.models import McpPackage, User
+from kbe_platform.nodes.hub import NodeConnection
 from kbe_platform.nodes.packages import PackageInvalid, PackageRollout, read_manifest
 from kbe_platform.services import Services
 
@@ -48,11 +49,13 @@ class FakeMcp:
 
 class FakeConn:
     node_id = 1
+    use = NodeConnection.use  # the CATIA queue as on a real connection
 
     def __init__(self):
         self.hello = {"info": {"packages": True, "ext_suffix": ".cp313-win_amd64.pyd"}}
         self.package = None
         self.lock = asyncio.Lock()
+        self.holder, self.waiting = None, []
         self.updating = False
         self.mcp = FakeMcp()
         self.mcp_exits: list[str] = []

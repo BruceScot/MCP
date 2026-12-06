@@ -8,9 +8,10 @@ import { computed, nextTick, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { fmtTime, post, STAGES } from "../api";
 
-type Msg = { role: "user" | "assistant"; content: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[] };
+type Action = { name: string; label: string; note?: string; done?: string };
+type Msg = { role: "user" | "assistant"; content: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[]; action?: Action };
 type Entry = { at: string; stage: string; kind: "think" | "problem" | "action" | "result"; title: string; detail?: string };
-type Item = { type: "msg"; at?: string; stage?: string; msg: Msg } | { type: "entry"; at: string; stage: string; entry: Entry; key: string };
+type Item = { type: "msg"; at?: string; stage?: string; msg: Msg; index: number } | { type: "entry"; at: string; stage: string; entry: Entry; key: string };
 
 const props = defineProps<{
   taskId: string | number;
@@ -20,14 +21,14 @@ const props = defineProps<{
   currentSpec?: () => any; // spec review: the spec as it is in the editor
   retest?: boolean; // code review after a verification problem: the conclusion goes to a new test design
   journal?: Entry[]; // server: workflow/harness.py
-  canChat?: boolean;
+  canChat?: boolean; // the discussion can end in a conclusion handed to the platform (the task stopped or waits)
 }>();
 const stageName = (key: string) => STAGES.find((s) => s.key === key)?.title ?? key;
 const emit = defineEmits<{ (e: "changed"): void; (e: "revised", spec: any): void }>();
 
 const msgs = ref<Msg[]>([...props.history]);
 const input = ref("");
-const busy = ref<"" | "chat" | "conclude" | "send">("");
+const busy = ref<"" | "chat" | "conclude" | "send" | "action">("");
 const conclusion = ref<string | null>(null);
 const list = ref<HTMLDivElement>();
 const KIND: Record<string, { label: string; cls: string }> = {
@@ -44,7 +45,7 @@ const time = (at?: string) => (at ? Date.parse(at) || 0 : 0);
 const items = computed<Item[]>(() => {
   const out: Item[] = [];
   if (view.value !== "chat") (props.journal ?? []).forEach((e, i) => out.push({ type: "entry", at: e.at, stage: e.stage, entry: e, key: `j${i}` }));
-  if (view.value !== "process") msgs.value.forEach((m) => out.push({ type: "msg", at: m.at, stage: m.stage, msg: m }));
+  if (view.value !== "process") msgs.value.forEach((m, index) => out.push({ type: "msg", at: m.at, stage: m.stage, msg: m, index }));
   return out.map((x, i) => ({ x, i })).sort((a, b) => time(a.x.at) - time(b.x.at) || a.i - b.i).map(({ x }) => x);
 });
 const failedResult = (e: Entry) => e.kind === "result" && /未通过|失败|出错/.test(e.title);
@@ -70,7 +71,7 @@ async function send() {
   if (!text || busy.value) return;
   const spec = editorSpec();
   if (!spec) return;
-  msgs.value = [...msgs.value, { role: "user", content: text, stage: props.stage }];
+  msgs.value = [...msgs.value, { role: "user", content: text, stage: props.stage, at: new Date().toISOString() }];
   input.value = "";
   busy.value = "chat";
   try {
@@ -121,6 +122,21 @@ async function apply() {
   }
 }
 
+// an operation the designer asked for in the discussion (retry, restart, revise the spec ...): runs once confirmed
+async function runAction(index: number) {
+  busy.value = "action";
+  try {
+    const r = await post(`/api/tasks/${props.taskId}/chat-action`, { index });
+    msgs.value = msgs.value.map((m, i) => (i === index && m.action ? { ...m, action: { ...m.action, done: new Date().toISOString() } } : m));
+    ElMessage.success(r?.message || "已执行");
+    emit("changed");
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    busy.value = "";
+  }
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 }
@@ -137,7 +153,7 @@ const EXAMPLES = computed(() =>
 );
 const HINT = computed(() =>
   !props.canChat
-    ? "平台每一步的分析、遇到的问题、做出的决定和结果都记在这里；任务停下或等待确认时，可以在这里与 AI 讨论"
+    ? "平台每一步的分析、遇到的问题、做出的决定和结果都记在这里；可以随时问 AI 进展，或让它安排重试、重新开始、修改规格、取消"
     : onSpec.value
     ? "AI 能看到原始需求和编辑器中的规格，可检索设计规范、案例和 API；讨论后生成结论，平台据此修订规格"
     : "AI 能看到停下的原因、失败详情、测试结果和最新代码，可检索知识库；讨论后生成结论交给平台继续",
@@ -162,7 +178,7 @@ const APPLY = computed(() =>
       <div v-for="(g, i) in guidance" :key="i" class="g">{{ g.text }}</div>
     </div>
     <div ref="list" class="msgs">
-      <div v-if="!items.length" class="muted empty">{{ canChat ? EXAMPLES : "还没有记录" }}</div>
+      <div v-if="!items.length" class="muted empty">{{ canChat ? EXAMPLES : "还没有记录。可以问：现在进行到哪一步了？ / 重新开始这个任务" }}</div>
       <template v-for="(it, i) in items" :key="it.type === 'entry' ? it.key : `m${i}`">
         <div v-if="it.stage && it.stage !== items[i - 1]?.stage" class="divider">— {{ stageName(it.stage) }} —</div>
         <div v-if="it.type === 'entry'" :class="['entry', KIND[it.entry.kind]?.cls, { bad: failedResult(it.entry) }]">
@@ -179,18 +195,27 @@ const APPLY = computed(() =>
           <div v-if="it.msg.steps?.length" class="steps">
             <span v-for="(st, j) in it.msg.steps" :key="j" :class="['step', { bad: st.ok === false }]">{{ toolText(st) }}</span>
           </div>
+          <div v-if="it.msg.action" class="op">
+            <template v-if="it.msg.action.done"><span class="muted">已执行：{{ it.msg.action.label }}</span></template>
+            <template v-else>
+              <span>{{ it.msg.action.label }}<span v-if="it.msg.action.note" class="muted">：{{ it.msg.action.note }}</span></span>
+              <el-button size="small" type="primary" :loading="busy === 'action'" :disabled="!!busy" @click="runAction(it.index)">确认执行</el-button>
+            </template>
+          </div>
           <div v-if="it.msg.at" class="time">{{ fmtTime(it.msg.at) }}</div>
         </div>
       </template>
       <div v-if="busy === 'chat'" class="msg r-assistant"><div class="bubble muted">正在思考…</div></div>
     </div>
-    <template v-if="canChat">
-      <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="向 AI 提问，Enter 发送，Shift+Enter 换行" :disabled="!!busy" @keydown="onKey" />
-      <div class="actions">
+    <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="向 AI 提问或要求操作（如“重试测试设计”“重新开始”），Enter 发送，Shift+Enter 换行" :disabled="busy === 'chat'" @keydown="onKey" />
+    <div class="actions">
+      <template v-if="canChat">
         <el-button link @click="conclusion = conclusion ?? ''">直接写说明</el-button>
         <el-button :disabled="!hasStageMsgs || busy === 'chat'" :loading="busy === 'conclude'" @click="conclude">生成结论</el-button>
-        <el-button type="primary" :loading="busy === 'chat'" :disabled="busy === 'conclude'" @click="send">发送</el-button>
-      </div>
+      </template>
+      <el-button type="primary" :loading="busy === 'chat'" :disabled="!!busy && busy !== 'chat'" @click="send">发送</el-button>
+    </div>
+    <template v-if="canChat">
       <div v-if="conclusion !== null" class="conclusion">
         <div class="muted">{{ CONCLUSION }}，可修改：</div>
         <el-input v-model="conclusion" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }" />
@@ -241,5 +266,7 @@ const APPLY = computed(() =>
 .time { font-size: 11px; color: var(--kbe-text-3); margin-top: 2px; }
 @media (max-width: 768px) { .entry .time { display: none; } }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
+.op { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 10px; border-radius: 10px; font-size: 12.5px;
+  border: 1px solid var(--kbe-accent); }
 .conclusion { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
 </style>

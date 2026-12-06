@@ -78,6 +78,7 @@ REQUEST_SCHEMA = {
 
 # Listed in every prompt; the others are found by relevance (and with catia_find_tools), so a mid-size model is not
 # handed ~90 tool descriptions at once.
+QUEUE_WAIT_S = 600  # the assistant waits this long for CATIA behind tests before giving up
 CORE_TOOLS = ("catia_status", "catia_get_tree", "catia_list_documents", "catia_screenshot", "catia_batch")
 BATCH = "catia_batch"  # several model changes in one call: the user confirms them once
 _TIER_ORDER = ("read", "write", "macro", "dangerous")
@@ -185,14 +186,22 @@ def _ready(conn: NodeConnection | None) -> bool:
 def _node(conn: NodeConnection | None) -> dict[str, Any]:
     if conn is None:
         return {"connected": False, "ready": False}
-    return {"connected": True, "ready": _ready(conn), "hostname": conn.hostname, "busy_task": conn.busy_task}
+    return {
+        "connected": True,
+        "ready": _ready(conn),
+        "hostname": conn.hostname,
+        "busy_task": conn.busy_task,
+        "queue": conn.queue(),
+    }
 
 
 async def _call(conn: NodeConnection, name: str, args: dict[str, Any], images: list[dict[str, str]] | None = None) -> Any:
-    if conn.lock.locked():
-        raise McpError(f"CATIA {conn.busy_text()}，请稍后")
-    async with conn.lock:
-        return await conn.mcp.call_tool(name, args, timeout=300, images=images)
+    """Queues behind tests and other calls for the same CATIA (a test run can take minutes)."""
+    try:
+        async with conn.use(f"设计助手调用 {name}", "assistant", wait_s=QUEUE_WAIT_S):
+            return await conn.mcp.call_tool(name, args, timeout=300, images=images)
+    except TimeoutError as exc:
+        raise McpError(f"CATIA {conn.busy_text()}，排队超过 {QUEUE_WAIT_S // 60} 分钟，请稍后再试") from exc
 
 
 @router.get("/tools")

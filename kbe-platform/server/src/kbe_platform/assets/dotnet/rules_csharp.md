@@ -23,6 +23,8 @@
 - 集合索引从 1 开始：`for (int i = 1; i <= coll.Count; i++) { dynamic x = coll.Item(i); }`。
 - 几何元素作为输入时，通常先用 `part.CreateReferenceFromObject(obj)` 转成 Reference。
 - 线框/曲面元素创建后要 `geoSet.AppendHybridShape(elem)`，最后 `Kbe.Update(part)`。
+- 对象参数要传“空”（VBA 中的 `Nothing`，如 `loft.AddSectionToLoft(r, 1, Nothing)`）时传 `Kbe.Nothing`，不要传 `null`：`dynamic` 调用会把 `null` 传成空变体，CATIA 报“类型不匹配”（DISP_E_TYPEMISMATCH）。
+- 活动文档用 `Kbe.ActivePart()`（零件）或 `Kbe.ActiveProduct()`（产品 / 装配）取得，不要直接用 `Kbe.Catia.ActiveDocument`。
 - 长度单位 mm，角度单位 度。只使用知识库中给出的 CATIA 接口和成员，**不要编造 API**。
 
 ## 安全

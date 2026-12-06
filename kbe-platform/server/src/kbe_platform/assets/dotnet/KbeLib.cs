@@ -4,6 +4,13 @@ using System;
 
 public static partial class Kbe
 {
+    /// <summary>传给 COM 方法的“空对象”（VBA 的 Nothing）。dynamic / 后期绑定把 null 传成空变体（VT_EMPTY），
+    /// CATIA 要求对象参数时报 DISP_E_TYPEMISMATCH；DispatchWrapper(null) 传的是空的 IDispatch。</summary>
+    public static object Nothing
+    {
+        get { return new System.Runtime.InteropServices.DispatchWrapper(null); }
+    }
+
     /// <summary>当前激活的文档；失败时说明这个 CATIA 有几个打开的文档（0 个通常是连到了另一个 CATIA 进程）。</summary>
     public static dynamic ActiveDocument()
     {

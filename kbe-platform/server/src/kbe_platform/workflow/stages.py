@@ -929,11 +929,9 @@ async def stage_execute(ctx: StageContext) -> Transition:
     else:
         target = f"{run_dir}/kbe_test.CATScript"
     started = datetime.now(UTC)
-    if conn.lock.locked():
-        return Transition("execute", "waiting_node", f"执行节点{conn.busy_text()}，稍后自动重试")
     run: TestRun | None = None
     loaded = False
-    async with conn.lock:
+    async with conn.use(f"运行任务 #{ctx.task.id} 的测试（第 {cv.version} 版）", "task", ctx.task.id):
         conn.busy_task = ctx.task.id
         try:
             mcp = await conn.wait_mcp()

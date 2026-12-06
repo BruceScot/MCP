@@ -53,7 +53,8 @@ const compiler = (n: any) => {
         <el-table-column label="状态" width="130">
           <template #default="{ row }">
             <el-tag :type="row.online ? 'success' : 'info'" size="small">{{ row.online ? "在线" : "离线" }}</el-tag>
-            <div v-if="row.online" class="cell-sub">{{ row.live?.updating ? "正在更新 catia-mcp" : row.live?.busy_task ? `执行任务 #${row.live.busy_task}` : "空闲" }}</div>
+            <div v-if="row.online" class="cell-sub">{{ row.live?.queue?.holder ? `正在${row.live.queue.holder.label}` : row.live?.updating ? "正在更新 catia-mcp" : row.live?.busy_task ? `执行任务 #${row.live.busy_task}` : "空闲" }}</div>
+            <div v-if="row.online && row.live?.queue?.waiting?.length" class="cell-sub" :title="row.live.queue.waiting.map((w: any) => w.label).join('\n')">排队 {{ row.live.queue.waiting.length }} 个：{{ row.live.queue.waiting.map((w: any) => w.label).join("；") }}</div>
           </template>
         </el-table-column>
         <el-table-column label="MCP 服务" min-width="180">

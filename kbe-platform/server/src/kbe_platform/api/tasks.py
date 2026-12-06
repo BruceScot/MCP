@@ -78,7 +78,7 @@ async def export_one(tid: int, s: AsyncSession = Depends(get_session)):
 
 
 @router.get("/{tid}")
-async def get_task(tid: int, s: AsyncSession = Depends(get_session)):
+async def get_task(tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
     t = await _task(s, tid)
     req = await s.get(Requirement, t.requirement_id)
     codes = (await s.execute(select(CodeVersion).where(CodeVersion.task_id == tid).order_by(CodeVersion.version))).scalars().all()
@@ -90,6 +90,7 @@ async def get_task(tid: int, s: AsyncSession = Depends(get_session)):
         "owner_name": names.get(t.owner_id, ""),
         "requirement": ser.requirement(req, names=names),
         "context": t.context,
+        "catia_queue": next((q for c in svc.hub.conns.values() if (q := c.task_queue(t.id))), None),
         "code_versions": [ser.code_version(c) for c in codes],
         "test_runs": [ser.test_run(r) | {"node_name": nodes.get(r.node_id, "")} for r in runs],
         "approvals": [
@@ -260,6 +261,22 @@ async def skip(
     return {"ok": True, "message": note}
 
 
+class RespecIn(BaseModel):
+    comment: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/{tid}/respec")
+async def respec(
+    tid: int,
+    body: RespecIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    """Write the spec again from the designer's comment, from any stage the task stopped in."""
+    return await _act(s, svc, actions.revise_spec, await _task(s, tid), user, body.comment)
+
+
 @router.post("/{tid}/restart")
 async def restart(
     tid: int, s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
@@ -278,6 +295,41 @@ async def task_chat_message(tid: int, body: TaskChatIn, s: AsyncSession = Depend
     """Discuss a stopped task, the spec awaiting confirmation or the code under review; kept in the task."""
     _, out = await _spec_call(s, tid, lambda *a: task_chat.chat(svc, *a), body.message, body.spec)
     await s.commit()
+    return out
+
+
+class ChatActionIn(BaseModel):
+    index: int  # the assistant message in the discussion that proposed the operation
+
+
+@router.post("/{tid}/chat-action")
+async def task_chat_action(
+    tid: int,
+    body: ChatActionIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    """Carry out the operation the designer asked for in the discussion, once they confirm it."""
+    t = await _task(s, tid)
+    try:
+        action = task_chat.mark_action_done(t, body.index)
+    except actions.ActionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    name, note = action["name"], action.get("note") or ""
+    if name == "retry":
+        out = await retry(tid, RetryIn(guidance=note), s, svc)
+    elif name == "restart":
+        out = await restart(tid, s, user, svc)
+    elif name == "respec":
+        if not note:
+            raise HTTPException(409, "没有说明规格要怎么改：请在讨论中说清楚，或用“修改规格”按钮")
+        out = await respec(tid, RespecIn(comment=note), s, user, svc)
+    elif name == "skip":
+        out = await skip(tid, SkipIn(reason=note), s, user, svc)
+    else:
+        out = await cancel(tid, s, svc)
+    await s.commit()  # the operation is marked as done in the discussion
     return out
 
 

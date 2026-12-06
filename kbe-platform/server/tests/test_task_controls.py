@@ -1,0 +1,151 @@
+"""The task window as a control panel (operations asked for in the discussion), revising the spec from any stop,
+and the queue for a designer's CATIA."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from kbe_platform.config import Settings
+from kbe_platform.db import init_db
+from kbe_platform.llm.tools import AgentResult
+from kbe_platform.models import Requirement, Task, User
+from kbe_platform.nodes.hub import NodeConnection
+from kbe_platform.services import Services
+from kbe_platform.workflow import actions, task_chat
+
+
+@pytest.fixture
+async def svc(tmp_path):
+    svc = Services.build(Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path, llm_provider="fake"))
+    await init_db(svc.engine)
+    yield svc
+    await svc.aclose()
+
+
+async def _task(s, stage: str, status: str, context: dict | None = None) -> tuple[Task, Requirement, User]:
+    u = User(username="alice")
+    s.add(u)
+    await s.flush()
+    r = Requirement(title="t", description="d", language="csharp", created_by=u.id)
+    s.add(r)
+    await s.flush()
+    t = Task(requirement_id=r.id, owner_id=u.id, stage=stage, status=status, context=context or {})
+    s.add(t)
+    await s.flush()
+    return t, r, u
+
+
+def test_operations_follow_the_task_state():
+    t = Task(stage="repair", status="needs_human")
+    assert task_chat.allowed_actions(t) == ["retry", "restart", "respec", "skip", "cancel"]
+    t.status = "running"
+    assert task_chat.allowed_actions(t) == ["cancel"]
+    text, action = task_chat.take_action("好的，重新开始。\n【操作】restart", t)
+    assert action is None and "不能执行" in text and "【操作】" not in text
+    t.status = "failed"
+    text, action = task_chat.take_action("可以重试。\n【操作】retry：断言改用 value_mm 比较", t)
+    assert text == "可以重试。" and action == {
+        "name": "retry",
+        "label": task_chat.ACTIONS["retry"],
+        "note": "断言改用 value_mm 比较",
+    }
+    assert task_chat.take_action("没有操作", t) == ("没有操作", None)
+
+
+async def test_an_operation_asked_in_the_discussion_runs_once(svc, monkeypatch):
+    async def agent(llm, messages, tools, **kw):
+        assert "【操作】名称" in messages[0]["content"]  # the model is told what it may ask for
+        return AgentResult("好的，这就按你的说明重试测试设计。\n【操作】retry：断言改用 value_mm 比较", [])
+
+    monkeypatch.setattr(task_chat, "run_agent", agent)
+    async with svc.sm() as s:
+        t, r, _ = await _task(s, "testspec", "needs_human")
+        await s.commit()  # the trace is written in a session of its own
+        out = await task_chat.chat(svc, s, t, r, "帮我重试测试设计")
+        reply = out["history"][-1]
+        assert reply["action"]["name"] == "retry" and "【操作】" not in reply["content"]
+        assert out["history"][-2]["at"] <= reply["at"]  # the question is stamped when it was asked
+        action = task_chat.mark_action_done(t, len(out["history"]) - 1)
+        assert action["note"] == "断言改用 value_mm 比较"
+        with pytest.raises(actions.ActionError, match="已经执行过"):
+            task_chat.mark_action_done(t, len(out["history"]) - 1)
+
+
+async def test_the_spec_can_be_revised_from_any_stop(svc):
+    async with svc.sm() as s:
+        t, _, u = await _task(s, "repair", "needs_human", {"spec": {"summary": "s"}, "test_spec": {"x": 1}, "plan": {}})
+        t.repair_round = 4
+        await actions.revise_spec(s, t, u, "第一条验收标准改为与 value_mm 一致")
+        assert (t.stage, t.status, t.repair_round) == ("spec", "queued", 0)
+        ctx = t.context
+        assert ctx["spec_feedback"].startswith("第一条") and "test_spec" not in ctx and "plan" not in ctx
+        assert "修改规格" in ctx["user_guidance"][-1]["text"] and ctx["journal"][-1]["kind"] == "action"
+        t.status = "running"
+        with pytest.raises(actions.ActionError):
+            await actions.revise_spec(s, t, u, "x")
+
+
+async def test_catia_is_used_in_arrival_order_and_the_queue_is_visible():
+    conn = NodeConnection(None, 1, 1, "alice", "pc", {})
+    order: list[str] = []
+    release = asyncio.Event()
+
+    async def use(label, task_id=None, hold=False):
+        async with conn.use(label, "task" if task_id else "assistant", task_id):
+            order.append(label)
+            if hold:
+                await release.wait()
+
+    first = asyncio.create_task(use("运行任务 #1 的测试", 1, hold=True))
+    await asyncio.sleep(0)
+    second = asyncio.create_task(use("设计助手调用 catia_measure"))
+    third = asyncio.create_task(use("运行任务 #2 的测试", 2))
+    await asyncio.sleep(0.01)
+    assert conn.task_queue(1)["state"] == "running"
+    assert conn.task_queue(2) == conn.task_queue(2) | {"state": "waiting", "ahead": 2}
+    assert [w["label"] for w in conn.queue()["waiting"]] == ["设计助手调用 catia_measure", "运行任务 #2 的测试"]
+    assert conn.busy_text() == "正在运行任务 #1 的测试"
+    with pytest.raises(TimeoutError):
+        async with conn.use("设计助手调用 catia_status", "assistant", wait_s=0.01):
+            pass
+    assert len(conn.queue()["waiting"]) == 2  # the one that gave up left the queue
+    release.set()
+    await asyncio.gather(first, second, third)
+    assert order == ["运行任务 #1 的测试", "设计助手调用 catia_measure", "运行任务 #2 的测试"]
+    assert conn.queue() == {"holder": None, "waiting": []}
+
+
+def test_confirming_an_operation_in_the_window_runs_it(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from kbe_platform.main import create_app
+
+    app = create_app(
+        Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/k.db", data_dir=tmp_path / "d", llm_provider="fake"),
+        start_engine=False,
+    )
+    with TestClient(app) as c:
+        tid = c.post("/api/requirements", json={"title": "t", "description": "d", "language": "csharp"}).json()["task"]["id"]
+        svc = app.state.svc
+
+        async def stop_it():
+            async with svc.sm() as s:
+                t = await s.get(Task, tid)
+                t.status, t.stage = "needs_human", "testspec"
+                action = {"name": "retry", "label": "重试", "note": "改用 value_mm"}
+                t.context = {
+                    "task_chat": [{"role": "user", "content": "重试"}, {"role": "assistant", "content": "好", "action": action}]
+                }
+                await s.commit()
+
+        c.portal.call(stop_it)
+        assert c.post(f"/api/tasks/{tid}/chat-action", json={"index": 0}).status_code == 409  # not an operation
+        r = c.post(f"/api/tasks/{tid}/chat-action", json={"index": 1})
+        assert r.status_code == 200, r.text
+        t = c.get(f"/api/tasks/{tid}").json()
+        assert t["status"] == "queued" and t["context"]["task_chat"][1]["action"]["done"]
+        assert t["context"]["user_guidance"][-1]["text"] == "改用 value_mm" and t["catia_queue"] is None
+        assert c.post(f"/api/tasks/{tid}/chat-action", json={"index": 1}).status_code == 409  # only once
+        assert c.post(f"/api/tasks/{tid}/respec", json={"comment": "x"}).status_code == 409  # queued: not now

@@ -13,6 +13,7 @@ test design and repair. For a code review the instruction becomes the review com
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -25,12 +26,80 @@ from ..llm.tools import run_agent
 from ..models import CodeVersion, Requirement, Task, TestRun
 from ..services import Services
 from . import harness
-from .actions import STAGE_NAMES, ActionError
+from .actions import SKIPPABLE_STATUS, STAGE_NAMES, ActionError
 from .context import doc_context, dumps, kb_tools, spec_query
 from .schemas import RequirementSpec
 
 HISTORY_SENT = 20
 CHAT_STATUSES = ("needs_human", "failed", "cancelled", "waiting_node")
+
+
+# What the designer can ask for in the discussion. The model writes the request as the last line of its answer
+# (no function calling); the platform checks it against the task's state and shows a button: the designer confirms.
+ACTIONS = {
+    "retry": "重试当前阶段（说明交给之后的每个阶段）",
+    "restart": "从需求规格开始重新运行整条流水线",
+    "respec": "按说明修改规格，之后重新生成方案、代码和测试",
+    "skip": "跳过当前阶段",
+    "cancel": "取消任务（正在运行时先停止）",
+}
+_ACTION_LINE = re.compile(r"^[ \t]*【操作】[ \t]*([a-z]+)[ \t]*[:：]?[ \t]*(.*)$", re.M)
+
+
+def allowed_actions(task: Task) -> list[str]:
+    st = task.status
+    out = []
+    if st in ("failed", "needs_human", "cancelled", "waiting_node"):
+        out.append("retry")
+    if st not in ("running", "queued"):
+        out.append("restart")
+    if st not in ("running", "queued", "done"):
+        out.append("respec")
+    if st in SKIPPABLE_STATUS:
+        out.append("skip")
+    if st not in ("done", "cancelled"):
+        out.append("cancel")
+    return out
+
+
+def _actions_prompt(task: Task) -> str:
+    names = allowed_actions(task)
+    if not names:
+        return "（当前状态没有可执行的操作）"
+    lines = "\n".join(f"- {n}：{ACTIONS[n]}" for n in names)
+    return (
+        f"{lines}\n只有设计师明确要求平台执行这些操作时，才在回答最后单独写一行：`【操作】名称：给平台的说明`"
+        "（例如 `【操作】retry：断言改用 value_mm 比较`；restart、cancel 可以不写说明，respec 必须写清规格怎么改）。"
+        "平台会请设计师确认后执行。设计师只是提问时不要写这一行。"
+    )
+
+
+def take_action(answer: str, task: Task) -> tuple[str, dict[str, Any] | None]:
+    """The operation the answer asks for (removed from the text), if the task's state allows it."""
+    found = list(_ACTION_LINE.finditer(answer))
+    if not found:
+        return answer, None
+    m = found[-1]
+    text = _ACTION_LINE.sub("", answer).strip()
+    name, note = m.group(1), m.group(2).strip().strip("`").strip()
+    if name not in ACTIONS:
+        return text, None
+    if name not in allowed_actions(task):
+        return text + f"\n\n（任务当前状态为 {task.status}，不能执行：{ACTIONS[name]}）", None
+    return text, {"name": name, "label": ACTIONS[name], "note": note}
+
+
+def mark_action_done(task: Task, index: int) -> dict[str, Any]:
+    ctx = dict(task.context or {})
+    history = list(ctx.get("task_chat") or [])
+    if not 0 <= index < len(history) or not (history[index].get("action") or {}).get("name"):
+        raise ActionError("这条消息没有可执行的操作")
+    action = dict(history[index]["action"])
+    if action.get("done"):
+        raise ActionError("这个操作已经执行过了")
+    history[index] = history[index] | {"action": action | {"done": _now()}}
+    task.context = ctx | {"task_chat": history}
+    return action
 
 
 def can_chat(task: Task) -> bool:
@@ -93,9 +162,8 @@ async def _situation(s: AsyncSession, task: Task) -> str:
 async def chat(
     svc: Services, s: AsyncSession, task: Task, req: Requirement, message: str, spec: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    if not can_chat(task):
-        raise ActionError("任务停下（失败、需要人工处理、已取消、等待节点）、等待确认规格或等待代码评审时才能在这里讨论")
     ctx = task.context or {}
+    asked = _now()
     history = _history(ctx)
     on_spec = _spec_review(task)
     tracer = svc.tracer(task.id, "spec_review" if on_spec else "discussion")
@@ -120,6 +188,7 @@ async def chat(
             spec=dumps(spec) if spec else "（尚未生成）",
             situation=await _situation(s, task),
             knowledge=knowledge,
+            actions=_actions_prompt(task),
         )
     messages = [{"role": "system", "content": system}]
     messages += [{"role": m["role"], "content": m["content"]} for m in history[-HISTORY_SENT:]]
@@ -127,12 +196,14 @@ async def chat(
     tools = kb_tools(svc.kb, s, svc.llm.profile.rag_doc_k)
     result = await run_agent(svc.llm, messages, tools, purpose="spec_chat" if on_spec else "task_chat", tracer=tracer)
     steps = [{"tool": st["tool"], "args": st.get("args"), "ok": st.get("ok")} for st in result.steps]
+    answer, action = (result.answer, None) if on_spec else take_action(result.answer, task)
+    reply = {"role": "assistant", "content": answer, "at": _now(), "stage": task.stage, "steps": steps}
     history += [
-        {"role": "user", "content": message, "at": _now(), "stage": task.stage},
-        {"role": "assistant", "content": result.answer, "at": _now(), "stage": task.stage, "steps": steps},
+        {"role": "user", "content": message, "at": asked, "stage": task.stage},
+        reply | ({"action": action} if action else {}),
     ]
     task.context = {k: v for k, v in ctx.items() if k != "spec_chat"} | {"task_chat": history}
-    return {"answer": result.answer, "steps": result.steps, "history": history}
+    return {"answer": answer, "steps": result.steps, "history": history}
 
 
 async def conclude(svc: Services, s: AsyncSession, task: Task, req: Requirement) -> str:

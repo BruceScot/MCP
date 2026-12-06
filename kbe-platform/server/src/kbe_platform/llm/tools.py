@@ -52,6 +52,8 @@ def clean_answer(text: str) -> str:
 def announces_action(text: str) -> bool:
     """The model said what it will do next but did not do it (and is not asking the user anything)."""
     tail = clean_answer(text)[-160:]
+    if "【操作】" in tail:  # the task discussion's request for a platform operation (task_chat.take_action)
+        return False
     return bool(tail) and bool(_ANNOUNCE.search(tail)) and not _ASKS_USER.search(tail)
 
 

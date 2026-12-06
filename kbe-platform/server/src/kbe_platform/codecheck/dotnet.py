@@ -228,6 +228,19 @@ def lint(code: str, language: str, api: ApiModel) -> CheckResult:
                 ("相近的函数：" + "、".join(close)) if close else "可用函数见 KBE 函数库",
             )
     known = api.all_member_names()
+    # an empty object argument of a CATIA method: null / Nothing arrives as VT_EMPTY -> DISP_E_TYPEMISMATCH
+    empty = "Nothing" if vb else "null"
+    for m in re.finditer(r"\.\s*([A-Z]\w*)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", clean):
+        name = m.group(1).lower()
+        if (name in known or re.match(r"(add|set)\w", name)) and name not in DOTNET_COMMON:
+            if re.search(rf"(^|,)\s*{empty}\s*(,|$)", m.group(2)):
+                add(
+                    "error",
+                    "com-null",
+                    _line_of(clean, m.start()),
+                    f"CATIA 方法 {m.group(1)} 的参数不能直接传 {empty}",
+                    "对象参数要传空时用 Kbe.Nothing（否则 CATIA 报类型不匹配 DISP_E_TYPEMISMATCH）",
+                )
     seen: set[str] = set()
     for m in re.finditer(r"(?<!Kbe)(?<!Kbe\s)\.\s*([A-Z][A-Za-z0-9_]*)\b", clean):
         name = m.group(1)

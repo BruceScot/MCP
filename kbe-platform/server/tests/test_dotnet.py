@@ -98,3 +98,15 @@ def test_parameter_dialog_uses_the_runtime_form(api):
     assert not r.ok and any("Kbe.ShowForm" in (i.hint or "") for i in r.issues if i.code == "interactive")
     vb = VBNET.replace("Public Sub Run()", "Public Sub Run()\n        Dim f As New Form()")
     assert vb != VBNET and "interactive" in codes(lint(vb, "vbnet", api), "error")
+
+
+def test_an_empty_object_argument_must_be_kbe_nothing(api):
+    loft = "        dynamic loft = factory.AddNewLoft();\n        loft.AddSectionToLoft(r1, 1, null);\n"
+    code = GOOD.replace("public static void Run()\n    {", "public static void Run()\n    {\n" + loft)
+    assert code != GOOD
+    r = lint(code, "csharp", api)
+    assert "com-null" in codes(r, "error") and any("Kbe.Nothing" in (i.hint or "") for i in r.issues)
+    assert "com-null" not in codes(lint(code.replace(", null)", ", Kbe.Nothing)"), "csharp", api))
+    vb = VBNET.replace("Public Sub Run()", "Public Sub Run()\n        loft.AddSectionToLoft(r1, 1, Nothing)")
+    assert "com-null" in codes(lint(vb, "vbnet", api), "error")
+    assert "helper-unknown" not in codes(lint(GOOD.replace("Kbe.Update", "Kbe.ActiveProduct(); Kbe.Update"), "csharp", api))

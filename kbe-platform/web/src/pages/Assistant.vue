@@ -7,6 +7,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
 import { api, post } from "../api";
+import { assistantBusy, assistantMode, assistantMsgs } from "../assistantState";
 
 type Step = { tool: string; args?: any; ok?: boolean; result?: string; confirmed?: boolean };
 type PlanStep = { tool: string; title?: string | null; tier?: string | null; args: Record<string, any> };
@@ -23,7 +24,7 @@ type Msg = { role: "user" | "assistant"; content: string; steps?: Step[]; images
 type ToolInfo = { name: string; title: string; description: string; group: string; tier: string; confirm: boolean };
 type Group = { group: string; label: string; tools: ToolInfo[] };
 
-const msgs = ref<Msg[]>([]);
+const msgs = assistantMsgs as unknown as import("vue").Ref<Msg[]>; // kept across pages (assistantState.ts)
 const router = useRouter();
 const drafting = ref(false);
 
@@ -43,8 +44,8 @@ async function toRequirement() {
   }
 }
 const input = ref("");
-const busy = ref(false);
-const mode = ref("");
+const busy = assistantBusy;
+const mode = assistantMode;
 const node = ref<any>({ connected: false, ready: false });
 const catia = ref<any>(null);
 const groups = ref<Group[]>([]);
@@ -112,6 +113,7 @@ async function poll() {
   }
 }
 onMounted(async () => {
+  nextTick(() => list.value?.scrollTo({ top: list.value.scrollHeight }));
   await loadTools();
   if (node.value.ready && groups.value.length) {
     await refreshStatus();
@@ -181,9 +183,26 @@ function onKey(e: KeyboardEvent) {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 }
 
+// while the assistant waits for an answer, the CATIA queue is checked: its tool calls wait behind running tests
+const busyText = computed(() => {
+  const q = node.value.queue;
+  const mine = q?.waiting?.filter((w: any) => w.kind === "assistant").length;
+  return mine && q.holder ? `正在排队等 CATIA（CATIA 正在${q.holder.label}）…` : "正在处理…";
+});
+let queuePoll: number | undefined;
+watch(busy, (b) => {
+  if (b && queuePoll === undefined) queuePoll = window.setInterval(async () => { try { node.value = (await api("/api/assistant/tools")).node; } catch { /* keep the last state */ } }, 3000);
+  if (!b && queuePoll !== undefined) { window.clearInterval(queuePoll); queuePoll = undefined; }
+}, { immediate: true });
+onUnmounted(() => { if (queuePoll !== undefined) window.clearInterval(queuePoll); queuePoll = undefined; });
 const nodeTag = computed(() => {
   if (!node.value.connected) return { type: "info" as const, text: "未连接执行节点" };
   if (!node.value.ready) return { type: "warning" as const, text: `${node.value.hostname}：CATIA 服务未就绪` };
+  const q = node.value.queue;
+  if (q?.holder) {
+    const more = q.waiting?.length ? `，另有 ${q.waiting.length} 个在排队（你的操作会排在后面）` : "";
+    return { type: "warning" as const, text: `${node.value.hostname}：CATIA 正在${q.holder.label}${more}` };
+  }
   if (node.value.busy_task) return { type: "warning" as const, text: `${node.value.hostname}：正在执行任务 ${node.value.busy_task}` };
   return { type: "success" as const, text: `${node.value.hostname}：已连接` };
 });
@@ -281,7 +300,7 @@ const EXAMPLES = [
               </div>
             </div>
           </div>
-          <div v-if="busy" class="msg r-assistant"><div class="bubble muted">正在处理…</div></div>
+          <div v-if="busy" class="msg r-assistant"><div class="bubble muted">{{ busyText }}</div></div>
         </div>
         <div class="composer">
           <el-input

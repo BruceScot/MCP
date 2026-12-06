@@ -1,7 +1,9 @@
 """Execution-node hub: live WebSocket connections from KBE Bridges, request routing, MCP tunnels.
 
 One bridge connection = one user PC = one CATIA. CATIA (COM, single-threaded) is used by
-one task at a time: callers take ``conn.lock`` for the whole run (setup -> macro -> verify).
+one caller at a time: tasks (for the whole run: setup -> macro -> verify), the design assistant's tool calls and
+catia-mcp updates queue for it in arrival order (``conn.use``); who holds it and who waits is shown on the task,
+assistant and node pages.
 """
 
 from __future__ import annotations
@@ -13,7 +15,9 @@ import json
 import logging
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -49,7 +53,9 @@ class NodeConnection:
         self.hello = hello
         self.workdir: str = hello.get("workdir", "")
         self.stack: str = (hello.get("info") or {}).get("stack") or "catia"
-        self.lock = asyncio.Lock()
+        self.lock = asyncio.Lock()  # FIFO: waiters get CATIA in arrival order
+        self.holder: dict[str, Any] | None = None  # who uses CATIA now
+        self.waiting: list[dict[str, Any]] = []  # who waits for it, in order
         self.busy_task: int | None = None
         self.updating = False  # installing a catia-mcp package (holds the lock)
         self.mcp_exits: list[str] = []  # details of catia-mcp exits on this connection
@@ -139,7 +145,38 @@ class NodeConnection:
             self._init_task.cancel()
 
     def busy_text(self) -> str:
-        return "正在更新 catia-mcp" if self.updating else f"正在运行任务 {self.busy_task}"
+        if self.updating:
+            return "正在更新 catia-mcp"
+        return f"正在{self.holder['label']}" if self.holder else f"正在运行任务 {self.busy_task}"
+
+    @asynccontextmanager
+    async def use(self, label: str, kind: str, task_id: int | None = None, wait_s: float | None = None) -> AsyncIterator[None]:
+        """Use CATIA alone, after everyone who asked before (kind: task | assistant | update). TimeoutError when
+        the turn does not come within ``wait_s``."""
+        me = {"label": label, "kind": kind, "task_id": task_id, "since": datetime.now(UTC).isoformat(timespec="seconds")}
+        self.waiting.append(me)
+        try:
+            await asyncio.wait_for(self.lock.acquire(), wait_s)
+        finally:
+            self.waiting.remove(me)
+        self.holder = me | {"since": datetime.now(UTC).isoformat(timespec="seconds")}
+        try:
+            yield
+        finally:
+            self.holder = None
+            self.lock.release()
+
+    def queue(self) -> dict[str, Any]:
+        return {"holder": self.holder, "waiting": list(self.waiting)}
+
+    def task_queue(self, task_id: int) -> dict[str, Any] | None:
+        """Where a task stands in the CATIA queue: using it, or waiting behind ``ahead`` callers."""
+        if self.holder and self.holder.get("task_id") == task_id:
+            return {"state": "running", "since": self.holder["since"]}
+        for i, w in enumerate(self.waiting):
+            if w.get("task_id") == task_id:
+                return {"state": "waiting", "ahead": i + (1 if self.holder else 0), "holder": self.holder, "since": w["since"]}
+        return None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -155,6 +192,7 @@ class NodeConnection:
             "bridge_version": self.hello.get("bridge_version"),
             "mcp_package": self.package,
             "updating": self.updating,
+            "queue": self.queue(),
         }
 
 

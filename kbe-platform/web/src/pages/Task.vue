@@ -29,6 +29,15 @@ const REJECT_TARGETS = [
   { value: "spec", label: "修改规格", hint: "需求理解错了：按意见重新整理规格，之后重新生成方案、代码和测试" },
 ];
 const rejectTarget = ref("code");
+const respecing = ref(false); // "修改规格" from any stage the task stopped in (server: actions.revise_spec)
+const canRespec = computed(() => task.value && !["running", "queued", "done"].includes(task.value.status));
+// where the task stands in the queue for the designer's CATIA (server: NodeConnection.task_queue)
+const queueText = computed(() => {
+  const q = task.value?.catia_queue;
+  if (!q) return "";
+  if (q.state === "running") return `正在使用 CATIA（${fmtTime(q.since)} 开始）`;
+  return `排队等待 CATIA：前面还有 ${q.ahead} 个${q.holder ? `，正在${q.holder.label}` : ""}`;
+});
 function openReject() {
   // stopped because the checks could not run: the test is the usual suspect
   rejectTarget.value = task.value?.context?.blocker?.category === "verification" ? "test" : "code";
@@ -89,6 +98,7 @@ async function act(path: string, body: any = {}) {
     await post(`/api/tasks/${id}/${path}`, body);
     ElMessage.success("已提交");
     rejecting.value = false;
+    respecing.value = false;
     comment.value = "";
     specText.value = null;
     specBefore.value = null;
@@ -172,7 +182,7 @@ async function restart() {
   }
   act("restart");
 }
-const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始" };
+const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始", respec: "修改规格" };
 async function showFull() { fullSource.value = (await api(`/api/tasks/${id}/code/${cv.value.version}/full`)).source; }
 async function exportTask() {
   const r = await fetch(`/api/tasks/${id}/export`, { headers: authHeaders() });
@@ -204,6 +214,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
             <el-button type="danger" plain @click="openReject">驳回</el-button>
           </template>
           <el-button v-if="['failed', 'needs_human', 'cancelled', 'waiting_node'].includes(task.status) || redoTest" @click="act('retry')">{{ redoTest ? "重新设计测试" : "重试" }}</el-button>
+          <el-button v-if="canRespec && task.stage !== 'spec_review'" @click="comment = ''; respecing = true">修改规格</el-button>
           <el-button v-if="canSkip" @click="skip">跳过此阶段</el-button>
           <el-button v-if="!['running', 'queued'].includes(task.status)" @click="restart">重新开始</el-button>
           <el-button v-if="!['done', 'cancelled', 'running'].includes(task.status)" @click="act('cancel')">取消</el-button>
@@ -221,6 +232,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
         </template>
       </el-alert>
+      <el-alert v-if="queueText" :title="queueText" :type="task.catia_queue.state === 'running' ? 'success' : 'info'" show-icon :closable="false" class="gap" />
       <el-alert v-if="ctx.test_spec?.manual_checks?.length" type="warning" :closable="false" class="gap" title="以下验收标准没有自动验证，评审时请人工核对">
         <ul style="margin: 4px 0 0; padding-left: 18px">
           <li v-for="(m, i) in ctx.test_spec.manual_checks" :key="i">
@@ -418,6 +430,11 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
       </template>
       <el-input v-model="comment" type="textarea" :rows="5" :placeholder="task.stage === 'spec_review' ? '说明规格哪里不对，平台会重新整理' : '具体说明要怎么改；这段意见之后每个阶段都会看到'" />
       <template #footer><el-button @click="rejecting = false">取消</el-button><el-button type="danger" @click="act('reject', { comment, target: rejectTarget })">驳回</el-button></template>
+    </el-dialog>
+    <el-dialog v-model="respecing" title="修改规格" width="min(560px, 92vw)">
+      <p class="muted" style="margin: 0 0 10px; font-size: 13px">按你的意见重新整理需求规格（之后照常确认规格），方案、代码和测试随后重新生成；已有的代码版本和测试记录保留。</p>
+      <el-input v-model="comment" type="textarea" :rows="5" placeholder="说明规格要怎么改，例如：第一条验收标准改为“参数值与 catia_check_interference 返回的 value_mm 一致（公差 0.01）”" />
+      <template #footer><el-button @click="respecing = false">取消</el-button><el-button type="primary" :disabled="!comment.trim()" @click="act('respec', { comment })">修改规格</el-button></template>
     </el-dialog>
     <el-dialog :model-value="!!traceDetail" :title="traceDetail ? `${traceDetail.kind} · ${traceDetail.name}` : ''" width="min(1000px, 95vw)" @close="traceDetail = null">
       <el-tabs v-if="traceDetail">

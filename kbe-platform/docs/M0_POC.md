@@ -67,6 +67,8 @@ End Sub
 - [ ] 在设计师电脑上运行 `kbe-bridge doctor`，确认找到了编译器（Windows 自带的 `Framework64\v4.0.30319\csc.exe`、`vbc.exe`，或 VS 的 Roslyn）。
 - [ ] 提交一个 C# 需求和一个 VB.NET 需求，确认能编译（运行时 `Kbe.Runtime.dll` 按 C# 5 编写），并且 `KbeTool.exe` 能通过 `GetActiveObject("CATIA.Application")` 连接到正在运行的 CATIA。
   - 2026-12-06 现场（R30 SP0）：任务 5 的 `KbeTool.exe` 连接成功，但 `ActiveDocument` 返回 E_FAIL，而测试装配此时在 catia-mcp 连接的 CATIA 中是打开的。怀疑程序连到了另一个 CATIA 进程（或权限级别不同）。`Kbe.ActiveDocument()` 现在会报出“这个 CATIA 有 N 个打开的文档”，N = 0 时平台按环境问题停下。现场确认只有一个 CATIA 进程，另一个可能是测试装配不是活动窗口：平台现在在运行程序前用 `catia_activate_document` 激活测试模型（setup 第一步建的文档），报错中也列出打开的文档和活动窗口。待确认：激活后 `ActiveDocument` 是否正常；若仍失败，按报错中的文档和窗口判断原因。
+- [ ] **C# / VB.NET 传空对象参数**（任务 1“生成随机曲面”：`loft.AddSectionToLoft(r, 1, null)` 在 R30 上连续报 DISP_E_TYPEMISMATCH，修复 7 版没有改对）：推测 `dynamic` / 后期绑定把 `null` 传成 VT_EMPTY，CATIA 需要空的 IDispatch。函数库新增 `Kbe.Nothing`（`DispatchWrapper(null)`），检查阶段对 CATIA 方法参数中的 `null` / `Nothing` 报错（`com-null`）。待确认：`Kbe.Nothing` 在 R30 上可用于 `AddSectionToLoft` 的第 3 个参数，以及“方法 Update 失败”是否由随机点退化引起。
+- [ ] `ActiveDocument` 偶发 E_FAIL（任务 1：06:28、06:38 两次失败，09:12 以后同样的 `Kbe.ActivePart()` 正常；任务 5 在 14:21–14:31 失败）：同一 CATIA 进程中时好时坏，说明与 CATIA 当时的状态（活动窗口）有关。平台已在运行前激活测试模型；报错会列出打开的文档和活动窗口，再次出现时据此判断。
 - [ ] `Kbe.CheckInterference`（.NET 函数库，只用 Mono 编译过）：与 catia-mcp 的 `catia_check_interference` 同一做法（`FirstGroup` / `SecondGroup` + `ComputationType = 3`，先 `ActivateDefaultShape`）。待确认：从外部 exe 调用结果与 catia-mcp 一致，临时 Clash / Group 被删除；`Products.Item("Part1.1")` 按实例名取组件可用。
 - [ ] 确认编译器输出的中文错误信息没有乱码（Bridge 用 `-utf8output` 参数，并对代码页做了兜底）。
 - [ ] 用 `kbe-bridge gen-interop` 生成互操作程序集，配置 `dotnet_interop_dir`，确认强类型代码（如 `MECMOD.Part`）能编译，写错的成员名会被编译器拦下。
