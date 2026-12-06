@@ -144,6 +144,43 @@ async def test_embedding_service_and_model_change(tmp_path, embed_service):
         await svc.aclose()
 
 
+async def test_vector_service_down_falls_back_to_keywords(tmp_path, embed_service):
+    from kbe_platform.kb.embed import Embedder
+
+    down = {"embed_provider": "openai", "embed_base_url": "http://127.0.0.1:9", "sparse_provider": "openai"}
+    svc = await build(tmp_path, **down)  # seeding stores the knowledge without vectors
+    try:
+        async with svc.sm() as s:
+            calls = []
+            real = svc.kb.embedder.embed
+
+            async def counted(texts, timeout=None):
+                calls.append(timeout)
+                return await real(texts, timeout=timeout)
+
+            svc.kb.embedder.embed = counted
+            svc.kb.vector_down.clear()
+            hits = await svc.kb.search(s, "AddNewPointCoord", kinds=["api"], k=3)
+            assert hits and "AddNewPointCoord" in hits[0].text  # keyword search only
+            assert calls == [10]  # the query waits 10 s at most, not the bulk timeout
+            await svc.kb.search(s, "AddNewLinePtPt", kinds=["api"], k=3)
+            assert len(calls) == 1  # skipped for a while after the failure
+            doc = await svc.kb.add_document(s, kind="rule", title="孔位规范", content="安装孔直径 8.5mm")
+            await s.commit()
+            assert doc.id and (await svc.kb.search(s, "安装孔直径", kinds=["rule"]))[0].title == "孔位规范"
+            status = await svc.kb.rag_status(s)
+            assert set(status["degraded"]) == {"embedding", "sparse"} and status["embedding"]["missing"] > 50
+            # the service is back: "补全向量" fills the gaps and clears the warning
+            up = settings(tmp_path, embed_provider="openai", embed_base_url=embed_service, embed_model="m1")
+            await svc.kb.embedder.aclose()
+            svc.kb.embedder = Embedder(up)
+            assert await svc.kb.embed_missing(s) == status["embedding"]["missing"]
+            status = await svc.kb.rag_status(s)
+            assert status["embedding"]["missing"] == 0 and set(status["degraded"]) == {"sparse"}
+    finally:
+        await svc.aclose()
+
+
 async def test_enrichment_bridges_chinese_queries(tmp_path):
     svc = await build(tmp_path)
     try:

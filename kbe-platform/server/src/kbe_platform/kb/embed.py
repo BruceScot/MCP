@@ -76,7 +76,7 @@ class Embedder:
     def enabled(self) -> bool:
         return self.s.embed_provider != "none"
 
-    async def embed(self, texts: list[str]) -> list[list[float]]:
+    async def embed(self, texts: list[str], timeout: float | None = None) -> list[list[float]]:
         if not texts:
             return []
         if not self.enabled:
@@ -85,7 +85,9 @@ class Embedder:
             return [hash_embed(t, self.dim) for t in texts]
         out: list[list[float]] = []
         for i in range(0, len(texts), 32):
-            r = await self._client.post("/embeddings", json={"model": self.s.embed_model, "input": texts[i : i + 32]})
+            r = await self._client.post(
+                "/embeddings", json={"model": self.s.embed_model, "input": texts[i : i + 32]}, timeout=timeout or 120
+            )
             _checked(r)
             data = sorted(r.json()["data"], key=lambda d: d["index"])
             for d in data:
@@ -121,7 +123,7 @@ class SparseEncoder:
     def enabled(self) -> bool:
         return self.s.sparse_provider != "none"
 
-    async def encode(self, texts: list[str]) -> list[dict[str, float]]:
+    async def encode(self, texts: list[str], timeout: float | None = None) -> list[dict[str, float]]:
         if not texts:
             return []
         if self._client is None:
@@ -136,7 +138,9 @@ class SparseEncoder:
             return out
         res: list[dict[str, float]] = []
         for i in range(0, len(texts), 32):
-            r = await self._client.post("/sparse", json={"model": self.s.embed_model, "input": texts[i : i + 32]})
+            r = await self._client.post(
+                "/sparse", json={"model": self.s.embed_model, "input": texts[i : i + 32]}, timeout=timeout or 120
+            )
             _checked(r)
             res += [d["weights"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
         return res

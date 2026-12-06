@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +37,12 @@ from .chunking import split_code, split_text
 from .embed import Embedder, Reranker, SparseEncoder, cosine
 from .textindex import SparseIndex, TextIndex, index_terms
 from .textindex import engine as textindex_engine
+
+log = logging.getLogger(__name__)
+# After the vector service failed, searches and new knowledge skip it for this long (keyword search only, vectors
+# filled in later with "补全向量"), so an unreachable service does not make every request wait for a timeout.
+VECTOR_RETRY_S = 60
+QUERY_TIMEOUT_S = 10
 
 KINDS = ("api", "doc", "funclib", "case", "errorfix", "rule", "code")
 LANGUAGES = ("catscript", "vba", "csharp", "vbnet", "tcjava")
@@ -166,6 +174,48 @@ class KnowledgeService:
         self.sparse_index = SparseIndex()
         self.version = 0  # bumped on bulk knowledge changes; the indexes then rebuild lazily
         self._index_lock = asyncio.Lock()
+        self.vector_down: dict[str, dict[str, Any]] = {}  # "embedding" / "sparse" -> {error, at, until}
+
+    # ---------------------------------------------------------------- vector service failures
+    def _skip(self, what: str) -> bool:
+        down = self.vector_down.get(what)
+        return bool(down) and time.monotonic() < down["until"]
+
+    def _failed(self, what: str, exc: Exception) -> None:
+        if what not in self.vector_down:
+            log.warning("%s service unavailable, keyword search only: %s", what, exc)
+        self.vector_down[what] = {
+            "error": str(exc)[:300] or type(exc).__name__,
+            "at": datetime.now(UTC).isoformat(),
+            "until": time.monotonic() + VECTOR_RETRY_S,
+        }
+
+    def _recovered(self, what: str) -> None:
+        if self.vector_down.pop(what, None):
+            log.info("%s service is back", what)
+
+    async def _vectors(self, texts: list[str], timeout: float | None = None) -> list[list[float] | None]:
+        """Embeddings of new chunks; None when the service is down (filled in later by the embed job)."""
+        if not self.embedder.enabled or not texts or self._skip("embedding"):
+            return [None] * len(texts)
+        try:
+            out: list[list[float] | None] = list(await self.embedder.embed(texts, timeout=timeout))
+        except Exception as exc:  # noqa: BLE001 - the knowledge is stored anyway, keyword search still finds it
+            self._failed("embedding", exc)
+            return [None] * len(texts)
+        self._recovered("embedding")
+        return out
+
+    async def _sparse_weights(self, texts: list[str], timeout: float | None = None) -> list[dict[str, float] | None]:
+        if not self.sparse.enabled or not texts or self._skip("sparse"):
+            return [None] * len(texts)
+        try:
+            out: list[dict[str, float] | None] = list(await self.sparse.encode(texts, timeout=timeout))
+        except Exception as exc:  # noqa: BLE001
+            self._failed("sparse", exc)
+            return [None] * len(texts)
+        self._recovered("sparse")
+        return out
 
     def invalidate(self) -> None:
         """Call after bulk changes (import, re-tokenise); single documents update the index incrementally."""
@@ -229,8 +279,8 @@ class KnowledgeService:
         s.add(doc)
         await s.flush()
         texts = [p if p.startswith(title) else f"{title}\n{p}" for p in pieces]
-        vectors = await self.embedder.embed(texts) if self.embedder.enabled else [None] * len(texts)
-        sparse = await self.sparse.encode(texts) if self.sparse.enabled else [None] * len(texts)
+        vectors = await self._vectors(texts)
+        sparse = await self._sparse_weights(texts)
         for i, (t, v, sp) in enumerate(zip(texts, vectors, sparse, strict=True)):
             s.add(KnowledgeChunk(doc_id=doc.id, kind=kind, seq=i, text=t, embedding=v, sparse=sp, terms=index_terms(kind, t)))
         await s.flush()
@@ -253,8 +303,8 @@ class KnowledgeService:
             self.sparse_index.remove(cid)
         await s.execute(delete(KnowledgeChunk).where(KnowledgeChunk.doc_id == doc.id))
         texts = [p if p.startswith(doc.title) else f"{doc.title}\n{p}" for p in pieces if p.strip()]
-        vectors = await self.embedder.embed(texts) if self.embedder.enabled else [None] * len(texts)
-        sparse = await self.sparse.encode(texts) if self.sparse.enabled else [None] * len(texts)
+        vectors = await self._vectors(texts)
+        sparse = await self._sparse_weights(texts)
         for i, (t, v, sp) in enumerate(zip(texts, vectors, sparse, strict=True)):
             terms = index_terms(doc.kind, t)
             s.add(KnowledgeChunk(doc_id=doc.id, kind=doc.kind, seq=i, text=t, embedding=v, sparse=sp, terms=terms))
@@ -326,14 +376,14 @@ class KnowledgeService:
         return self.index.search(query, kinds, limit)
 
     async def _vector(self, s: AsyncSession, query: str, kinds: list[str] | None, limit: int) -> list[tuple[int, float]]:
-        if not self.embedder.enabled:
+        qv = (await self._vectors([query], timeout=QUERY_TIMEOUT_S))[0]
+        if qv is None:
             return []
-        qv = (await self.embedder.embed([query]))[0]
         if self.is_pg:
             kind_sql = "AND c.kind = ANY(:kinds)" if kinds else ""
             sql = text(
                 f"SELECT c.id, 1 - (c.embedding <=> CAST(:q AS vector)) AS score FROM knowledge_chunks c "
-                f"JOIN knowledge_docs d ON d.id = c.doc_id WHERE d.enabled "
+                f"JOIN knowledge_docs d ON d.id = c.doc_id WHERE d.enabled AND c.embedding IS NOT NULL "
                 f"AND (d.status IS NULL OR d.status = 'approved') {kind_sql} "
                 f"ORDER BY c.embedding <=> CAST(:q AS vector) LIMIT :n"
             )
@@ -351,7 +401,9 @@ class KnowledgeService:
     async def _sparse(self, query: str, kinds: list[str] | None, limit: int) -> list[tuple[int, float]]:
         if not self.sparse.enabled or not self.sparse_index.size:
             return []
-        qw = (await self.sparse.encode([query]))[0]
+        qw = (await self._sparse_weights([query], timeout=QUERY_TIMEOUT_S))[0]
+        if qw is None:
+            return []
         wanted = set(kinds) if kinds else None
 
         def allow(cid: int) -> bool:
@@ -637,6 +689,7 @@ class KnowledgeService:
                 await progress(done, total)
         await self._set_embedding_meta(s)
         await s.commit()
+        self._recovered("embedding")
         return done
 
     async def reembed(self, s: AsyncSession, batch: int = 32, progress=None) -> int:
@@ -705,6 +758,7 @@ class KnowledgeService:
             if progress:
                 await progress(done, total)
         self.invalidate()
+        self._recovered("sparse")
         return done
 
     async def apply_enrichment(self, s: AsyncSession, chunk: KnowledgeChunk, enrichment: dict[str, Any]) -> None:
@@ -712,9 +766,9 @@ class KnowledgeService:
         st = self.search_text(chunk.text, enrichment)
         chunk.terms = index_terms(chunk.kind, st)
         if self.embedder.enabled:
-            chunk.embedding = (await self.embedder.embed([st]))[0]
+            chunk.embedding = (await self._vectors([st]))[0]  # None (filled in later) when the service is down
         if self.sparse.enabled:
-            chunk.sparse = (await self.sparse.encode([st]))[0]
+            chunk.sparse = (await self._sparse_weights([st]))[0]
         await s.flush()
         await self.sync_docs(s, [chunk.doc_id])
 
@@ -753,6 +807,8 @@ class KnowledgeService:
                 "stored_with": meta.value if meta else None,
             },
             "rerank": {"provider": self.settings.rerank_provider, "model": self.settings.rerank_model},
+            # vector service failing right now: searches use keywords only
+            "degraded": {k: {"error": v["error"], "at": v["at"]} for k, v in self.vector_down.items()},
             "query_expansion": self.settings.rag_query_expansion,
         }
 

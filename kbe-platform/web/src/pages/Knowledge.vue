@@ -66,6 +66,8 @@ const headers = authHeaders();
 
 const totalChunks = computed(() => (rag.value ? Object.values(rag.value.chunks as Record<string, number>).reduce((a, b) => a + b, 0) : 0));
 const totalEnriched = computed(() => (rag.value ? Object.values(rag.value.enriched as Record<string, number>).reduce((a, b) => a + b, 0) : 0));
+const degraded = computed(() => Object.keys(rag.value?.degraded ?? {}).map((k) => (k === "sparse" ? "稀疏向量服务" : "向量服务")).join("、"));
+const degradedError = computed(() => Object.values(rag.value?.degraded ?? {}).map((v: any) => v.error).join("；"));
 const running = computed(() => (rag.value?.jobs ?? []).some((j: any) => j.state === "running"));
 const docCount = computed(() => (stats.value ? Object.values(stats.value.docs as Record<string, number>).reduce((a, b) => a + b, 0) : 0));
 
@@ -272,6 +274,10 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
       <div class="tile"><div class="label">检索片段</div><div class="value">{{ stats?.chunks ?? "-" }}</div><div class="hint">文件切分后参与检索的片段</div></div>
       <div class="tile"><div class="label">待审核</div><div class="value">{{ rag?.docs_by_status?.pending ?? 0 }}</div><div class="hint"><router-link to="/review">去审核</router-link> · 审核通过后才参与检索</div></div>
     </div>
+
+    <el-alert v-if="degraded" type="warning" show-icon :closable="false" class="degraded"
+      :title="`${degraded}暂时连不上，检索只用关键词；新入库的资料先不带向量`"
+      :description="`服务恢复后会自动重新使用（每分钟重试一次）；之后在“检索管道”中点“补全向量”（稀疏向量点“补全稀疏向量”）补上缺的向量。原因：${degradedError}`" />
 
     <el-tabs v-model="tab">
       <el-tab-pane label="文件" name="files">
@@ -619,6 +625,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
 .add-bar .hint { font-size: 12px; }
 .spacer { flex: 1; }
 .overview { margin-bottom: 20px; }
+.degraded { margin-bottom: 20px; border-radius: 12px; }
 .file { display: flex; align-items: center; gap: 10px; }
 .file-text { min-width: 0; }
 .file .sub { font-size: 12px; margin-top: 1px; }
