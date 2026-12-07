@@ -29,7 +29,17 @@ def main(argv: list[str] | None = None) -> None:
             if torch.cuda.is_available():
                 for i in range(torch.cuda.device_count()):
                     p = torch.cuda.get_device_properties(i)
-                    print(f"  cuda:{i} {p.name} {p.total_memory / 2**30:.1f} GB")
+                    cap = f"sm_{p.major}{p.minor}"
+                    built = cap in torch.cuda.get_arch_list()
+                    fp16 = "yes" if p.major >= 7 else "no (FP32)"
+                    print(f"  cuda:{i} {p.name} {p.total_memory / 2**30:.1f} GB, {cap}, FP16: {fp16}")
+                    try:
+                        torch.ones(8, device=f"cuda:{i}").sum().item()  # a kernel really runs on this GPU
+                        print("    GPU test: OK")
+                    except Exception as exc:  # noqa: BLE001 - shown to the person installing
+                        print(f"    GPU test FAILED: {exc}")
+                        if not built:
+                            print(f"    this torch build has no {cap} kernels: install one that has (docs/RAG.md 4.1)")
         except ImportError:
             print("torch not installed (see docs/RAG.md)")
         try:

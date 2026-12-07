@@ -66,6 +66,20 @@ def pick_device(device: str) -> str:
         return "cpu"
 
 
+def use_fp16(dev: str, fp16: bool) -> bool:
+    """FP16 only where the GPU computes it fast: Volta (7.0) and newer. Pascal cards (Quadro P4000, GTX 10xx: 6.x)
+    run FP16 far slower than FP32, so they get FP32 (twice the memory: about 5 GB for both models)."""
+    if not (fp16 and dev.startswith("cuda")):
+        return False
+    import torch
+
+    cap = torch.cuda.get_device_capability(dev)
+    if cap < (7, 0):
+        log.info("GPU compute capability %d.%d: FP16 is slow on it, using FP32", *cap)
+        return False
+    return True
+
+
 class StEmbedder:  # pragma: no cover - needs torch + model files (verified on the GPU machine)
     def __init__(self, model: str, device: str = "auto", max_length: int = 8192, fp16: bool = True):
         from sentence_transformers import SentenceTransformer
@@ -74,7 +88,7 @@ class StEmbedder:  # pragma: no cover - needs torch + model files (verified on t
         log.info("loading embedding model %s on %s", model, dev)
         self.model = SentenceTransformer(model, device=dev)
         self.model.max_seq_length = max_length
-        if dev.startswith("cuda") and fp16:
+        if use_fp16(dev, fp16):
             self.model.half()
         self.name = model
         self.dim = int(self.model.get_sentence_embedding_dimension())
@@ -95,7 +109,7 @@ class StReranker:  # pragma: no cover - needs torch + model files
         dev = pick_device(device)
         log.info("loading rerank model %s on %s", model, dev)
         self.model = CrossEncoder(model, device=dev, max_length=max_length)
-        if dev.startswith("cuda") and fp16:
+        if use_fp16(dev, fp16):
             self.model.model.half()
         self.name = model
         self._lock = threading.Lock()
@@ -127,14 +141,14 @@ class HashSparse:
 
 class M3Sparse:  # pragma: no cover - needs FlagEmbedding + the BGE-M3 model files
     """BGE-M3 lexical (sparse) weights via FlagEmbedding: {token: weight}. Loads the model a second time next to
-    the dense one (about 1.1 GB more GPU memory in fp16)."""
+    the dense one (about 1.1 GB more GPU memory in fp16, 2.2 GB in fp32)."""
 
     def __init__(self, model: str, device: str = "auto", fp16: bool = True):
         from FlagEmbedding import BGEM3FlagModel
 
         dev = pick_device(device)
         log.info("loading BGE-M3 sparse head %s on %s", model, dev)
-        self.model = BGEM3FlagModel(model, use_fp16=fp16 and dev.startswith("cuda"), devices=[dev])
+        self.model = BGEM3FlagModel(model, use_fp16=use_fp16(dev, fp16), devices=[dev])
         self.name = model
         self._lock = threading.Lock()
 

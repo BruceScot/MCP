@@ -178,6 +178,16 @@ venv\Scripts\pip install -e "kbe-platform\embed[models]"
 venv\Scripts\kbe-embed check
 ```
 
+**Pascal 显卡（Quadro P4000、GTX 10xx 等，计算能力 6.x）**：PyTorch 的 CUDA 12.8 及以后的版本（包括 CUDA 13）已经不带 Pascal 的 GPU 代码，装了能 import，但一用显卡就报 “no kernel image is available”。这类显卡要装 **CUDA 12.6 版本、且低于 2.15** 的 PyTorch（2.15 起不再发布 CUDA 12.6 版本）：
+
+```powershell
+venv\Scripts\pip install "torch<2.15" --index-url https://download.pytorch.org/whl/cu126
+```
+
+`nvidia-smi` 显示的 “CUDA Version”（例如 13.0）是驱动最高支持的版本，驱动向下兼容，可以运行 CUDA 12.6 版本的 PyTorch，不用降级驱动。
+
+`kbe-embed check` 会列出显卡的计算能力（P4000 为 `sm_61`），并在显卡上实际跑一次运算，看到 `GPU test: OK` 才算装好。计算能力低于 7.0 的显卡做 FP16 运算很慢，kbe-embed 会自动改用 FP32（两个模型约占 5 GB 显存，8 GB 显卡够用）。
+
 ### 4.2 准备模型（内网环境）
 在能联网的电脑上下载以下两个模型目录，然后拷贝到演示机，例如 `D:\models\bge-m3`、`D:\models\bge-reranker-v2-m3`：
 - `BAAI/bge-m3`（约 2.3 GB）
@@ -205,7 +215,7 @@ sparse = false                                   # true：同时启用 BGE-M3 �
 
 | 项目 | 估算 |
 |---|---|
-| 显存 | BGE-M3 加重排模型，FP16 约 3～5 GB（8 GB 显卡即可） |
+| 显存 | BGE-M3 加重排模型，FP16 约 3～5 GB（8 GB 显卡即可）；Pascal 显卡用 FP32，约 5～6 GB |
 | 内存 | 约 4 GB（服务和模型） |
 | 全量向量化 | 10 万个片段：GPU 约 10～20 分钟 |
 | 在线检索 | 向量化查询 10～50 ms，重排 30 个候选约 50～100 ms（GPU） |
@@ -303,6 +313,7 @@ python eval\rag_eval.py ... --baseline eval\rag_r0.json      # 修改后与基�
 
 ## 8. 待办与已知限制
 
+- [ ] **在 Quadro P4000（Pascal，sm_61，8 GB）上验证**：CUDA 12.6 版本的 PyTorch 能否运行、FP32 下两个模型的显存占用和全量向量化耗时（上表的耗时按较新的显卡估算，P4000 可能慢数倍）。
 - [ ] **在 GPU 机器上验证** `kbe-embed`：模型加载、FP16、显存占用、吞吐量。这里只用替身模型测试了接口和链路。
 - [ ] **CHM 解析规则**：`o Func/Sub/Property` 是按 V5 Automation 帮助的常见格式写的，需要用实际的 CHM 验证。
 - [ ] 用真实任务挖掘评测用例（`eval/mine_cases.py`），并记录 GPU 配置下的基线。
