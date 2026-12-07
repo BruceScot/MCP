@@ -89,7 +89,7 @@ def test_the_knowledge_folder_is_the_knowledge_base(tmp_path):
         f = next(x for x in c.get("/api/kb/files").json() if x["type"] == "upload")
         assert f["folder_path"] == "规范/圆角规范.md" and f["path"] == str((folder / "规范" / "圆角规范.md").resolve())
         doc = c.get("/api/kb/docs", params={"file": f["key"]}).json()[0]
-        c.patch(f"/api/kb/docs/{doc['id']}", json={"kind": "rule", "stack": "common", "authority": 3})
+        c.patch(f"/api/kb/docs/{doc['id']}", json={"language": "vba", "authority": 3})
         assert _sync(c)["skipped"] == 1  # unchanged: size and time
 
         # a new version saved over the file: new content, the settings made on the page stay
@@ -98,7 +98,7 @@ def test_the_knowledge_folder_is_the_knowledge_base(tmp_path):
         os.utime(p, (p.stat().st_atime, p.stat().st_mtime + 5))
         assert _sync(c)["updated"] == 1
         d = c.get("/api/kb/docs", params={"file": f["key"]}).json()[0]
-        assert (d["stack"], d["authority"]) == ("common", 3)
+        assert (d["language"], d["authority"]) == ("vba", 3)
         assert "R5" in c.get(f"/api/kb/docs/{d['id']}").json()["chunks_text"][0]
 
         # the page shows where the file is; outside the local edition it is copied instead of opened
@@ -188,3 +188,32 @@ def test_folder_names_give_type_and_stack(tmp_path):
         assert (folder / "Teamcenter" / "修复经验" / "登录失败.md").is_file()
         lib = c.get("/api/kb/library").json()
         assert lib["kind_folders"]["rule"] == "规范" and lib["stack_folders"]["teamcenter"] == "Teamcenter"
+
+
+def test_changing_type_or_stack_on_the_page_moves_the_file(tmp_path):
+    """The folder keeps saying what the page says: a changed type / stack moves the file, own subfolders stay."""
+    with TestClient(_app(tmp_path)) as c:
+        folder = tmp_path / "data" / "uploads"
+        _sync(c)
+        (folder / "文档" / "项目A").mkdir(parents=True)
+        (folder / "文档" / "项目A" / "孔.md").write_text("安装孔直径 8.5mm", encoding="utf-8")
+        _sync(c)
+        doc = next(d for d in c.get("/api/kb/docs").json() if d["title"].startswith("孔"))
+        r = c.patch(f"/api/kb/docs/{doc['id']}", json={"kind": "rule", "stack": "teamcenter"})
+        assert r.status_code == 200 and r.json()["kind"] == "rule"
+        moved = folder / "Teamcenter" / "规范" / "项目A" / "孔.md"
+        assert moved.is_file() and not (folder / "文档" / "项目A" / "孔.md").exists()
+        assert r.json()["source"] == str(moved.resolve())
+        # the scan sees the same file, not a new one; the type stays
+        assert _sync(c)["added"] == 0
+        files = {f["folder_path"]: f["kinds"] for f in c.get("/api/kb/files").json() if f["type"] == "upload"}
+        assert files == {"Teamcenter/规范/项目A/孔.md": ["rule"]}
+        hits = c.get("/api/kb/search", params={"q": "安装孔直径", "kinds": "rule"}).json()
+        assert any("8.5mm" in h["text"] for h in hits)
+        # another file already there: refused, nothing changed
+        (folder / "规范" / "项目A").mkdir(parents=True)
+        (folder / "规范" / "项目A" / "孔.md").write_text("另一个", encoding="utf-8")
+        r = c.patch(f"/api/kb/docs/{doc['id']}", json={"stack": "catia"})
+        assert r.status_code == 409 and moved.is_file()
+        # changing only the switch never moves anything
+        assert c.patch(f"/api/kb/docs/{doc['id']}", json={"enabled": False}).status_code == 200 and moved.is_file()

@@ -16,6 +16,7 @@ from ..kb import glossary as kb_glossary
 from ..kb import library
 from ..kb.ingest import SUPPORTED, code_language, ingest_paths
 from ..kb.service import KINDS
+from ..kb.textindex import index_terms
 from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
 from ..services import Services, start_kb_job
 from . import serializers as ser
@@ -327,6 +328,7 @@ async def replace_file(key: str, file: UploadFile, s: AsyncSession = Depends(get
 class DocPatch(BaseModel):
     enabled: bool | None = None
     title: str | None = None
+    kind: Literal["doc", "funclib", "case", "errorfix", "rule", "code"] | None = None
     language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", ""] | None = None  # "" = language neutral
     stack: Literal["catia", "teamcenter", "common"] | None = None
     authority: int | None = Field(None, ge=-1, le=3)  # -1 = back to the default for the kind / origin
@@ -334,23 +336,46 @@ class DocPatch(BaseModel):
 
 @router.patch("/docs/{did}")
 async def patch_doc(did: int, body: DocPatch, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    d = await s.get(KnowledgeDoc, did)
-    if d is None:
-        raise HTTPException(404)
-    if body.enabled is not None:
-        d.enabled = body.enabled
-    if body.title:
-        d.title = body.title
-    if body.language is not None:
-        d.language = body.language or None
-    if body.stack is not None:
-        d.stack = body.stack
-    if body.authority is not None:
-        d.authority = None if body.authority < 0 else body.authority
-    await s.flush()
-    await svc.kb.sync_docs(s, [d.id])
-    await s.commit()
-    return ser.kdoc(d)
+    async with library.lock(svc):  # the file may move; the folder scan must not see it half way
+        d = await s.get(KnowledgeDoc, did)
+        if d is None:
+            raise HTTPException(404)
+        if body.kind is not None and d.kind == "api":
+            raise HTTPException(400, "API docs keep their type")
+        # A file of the knowledge-base folder follows its type / stack into the matching folder
+        src = Path(d.source or "")
+        move_to = None
+        changed = (body.kind and body.kind != d.kind) or (body.stack and body.stack != (d.stack or "catia"))
+        if changed and d.origin == "import" and library.inside(src, library.root(svc)) and src.is_file():
+            target = library.placed_path(svc, src, body.kind or d.kind, body.stack or d.stack)
+            if target.resolve() != src.resolve():
+                if target.exists():
+                    raise HTTPException(409, f"目标位置已有同名文件：{target}")
+                move_to = target
+        if body.enabled is not None:
+            d.enabled = body.enabled
+        if body.title:
+            d.title = body.title
+        if body.kind is not None and body.kind != d.kind:
+            d.kind = body.kind
+            for c in (await s.execute(select(KnowledgeChunk).where(KnowledgeChunk.doc_id == d.id))).scalars():
+                c.kind = d.kind
+                c.terms = index_terms(d.kind, svc.kb.search_text(c.text, c.enrichment))
+            svc.kb.invalidate()
+        if body.language is not None:
+            d.language = body.language or None
+        if body.stack is not None:
+            d.stack = body.stack
+        if body.authority is not None:
+            d.authority = None if body.authority < 0 else body.authority
+        if move_to is not None:
+            move_to.parent.mkdir(parents=True, exist_ok=True)
+            src.replace(move_to)
+            d.source = str(move_to.resolve())
+        await s.flush()
+        await svc.kb.sync_docs(s, [d.id])
+        await s.commit()
+        return ser.kdoc(d)
 
 
 @router.delete("/docs/{did}")

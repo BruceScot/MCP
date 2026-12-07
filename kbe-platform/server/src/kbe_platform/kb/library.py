@@ -8,6 +8,7 @@ delete it - in Explorer or on the Knowledge page); the platform keeps the knowle
                        otherwise type "doc" (code files "code"), stack CATIA
 * changed file      -> re-ingested; the type, stack, language, authority and switch it had stay
 * deleted file      -> its knowledge is removed (moving a file to another folder = delete + new file)
+* type / stack changed on the page -> the file moves to the matching folder (``placed_path``)
 
 The folder is ``<data dir>/uploads`` (page uploads land there too). It is scanned at start-up, every
 ``SYNC_INTERVAL_S`` and on demand; unchanged files are recognised by size and modification time.
@@ -80,6 +81,15 @@ def upload_folder(svc, kind: str, stack: str | None) -> Path:
     if stack in STACK_FOLDER:
         folder = folder / STACK_FOLDER[stack]
     return folder / KIND_FOLDER[kind] if kind in KIND_FOLDER else folder
+
+
+def placed_path(svc, path: Path, kind: str, stack: str | None) -> Path:
+    """Where a file of the folder belongs after its type / stack changed on the page: the convention folders are
+    replaced, the person's own subfolders kept (``文档/项目A/x.md`` as a rule -> ``规范/项目A/x.md``)."""
+    folder = root(svc)
+    own = [p for p in path.resolve().relative_to(folder).parts[:-1] if p.strip().lower() not in FOLDER_KINDS]
+    own = [p for p in own if p.strip().lower() not in FOLDER_STACKS]
+    return upload_folder(svc, kind, stack).joinpath(*own, path.name)
 
 
 def root(svc) -> Path:

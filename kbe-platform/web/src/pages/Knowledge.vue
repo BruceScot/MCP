@@ -137,6 +137,18 @@ async function patchDoc(d: any, body: any) {
   load();
 }
 const toggle = (d: any) => patchDoc(d, { enabled: !d.enabled });
+// A file of the knowledge folder: changing its type / stack moves it into the matching folder
+const FILE_KINDS = KINDS.filter((k) => k.value !== "api");
+const movable = (row: any) => row.type === "upload" && row.doc_id && row.folder_path;
+async function moveFile(row: any, body: any) {
+  try {
+    const d = await api(`/api/kb/docs/${row.doc_id}`, { method: "PATCH", body: JSON.stringify(body) });
+    if (d.source !== row.path) ElMessage.success(`已移到 ${d.source}`);
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  }
+  load();
+}
 async function saveTerm(zh: string, en: string[]) {
   try {
     glossary.value = await api("/api/kb/glossary/terms", { method: "PUT", body: JSON.stringify({ zh, en }) });
@@ -379,8 +391,22 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="类型" width="110"><template #default="{ row }"><el-tag v-for="k in row.kinds" :key="k" size="small" class="kind-tag">{{ kindLabel(k) }}</el-tag></template></el-table-column>
-          <el-table-column label="技术栈" width="90"><template #default="{ row }">{{ stackText(row.stack) }}</template></el-table-column>
+          <el-table-column label="类型" width="110">
+            <template #default="{ row }">
+              <el-select v-if="movable(row)" :model-value="row.kinds[0]" size="small" title="改类型会把文件移到对应文件夹" @change="(v: string) => moveFile(row, { kind: v })">
+                <el-option v-for="k in FILE_KINDS" :key="k.value" :value="k.value" :label="k.label" />
+              </el-select>
+              <el-tag v-else v-for="k in row.kinds" :key="k" size="small" class="kind-tag">{{ kindLabel(k) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="技术栈" width="128">
+            <template #default="{ row }">
+              <el-select v-if="movable(row)" :model-value="row.stack" size="small" title="改技术栈会把文件移到对应文件夹" @change="(v: string) => moveFile(row, { stack: v })">
+                <el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" />
+              </el-select>
+              <template v-else>{{ stackText(row.stack) }}</template>
+            </template>
+          </el-table-column>
           <el-table-column label="片段" width="70" prop="chunks" />
           <el-table-column label="大小" width="86"><template #default="{ row }">{{ fmtSize(row.size) }}</template></el-table-column>
           <el-table-column label="入库时间" width="150"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
