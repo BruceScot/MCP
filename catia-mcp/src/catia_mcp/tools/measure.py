@@ -13,6 +13,7 @@ from pydantic import Field
 
 from ..core import refs
 from ..core.com import describe_exception
+from ..core.errors import FeatureError
 from ..core.session import Session, safe_get, type_name
 from ..registry import tool
 from ._types import Ref
@@ -80,7 +81,15 @@ def catia_measure(s: Session, target: Ref) -> dict:
     """
     doc, part = s.part_doc()
     r = refs.resolve(s, doc, part, target)
-    return {"target": target, **_measure_all(s, s.spa(doc).GetMeasurable(r))}
+    out = _measure_all(s, s.spa(doc).GetMeasurable(r))
+    # a centre of gravity alone says nothing: CATIA could not evaluate the element
+    if not {"volume_mm3", "area_mm2", "length_mm", "radius_mm", "point"} & out.keys():
+        raise FeatureError(
+            f"Nothing measurable on {target!r}: it is empty, not updated (e.g. the macro stopped before Update), "
+            "or not a geometric element.",
+            hint="Call catia_update, then measure again; catia_get_tree shows the element's type.",
+        )
+    return {"target": target, **out}
 
 
 @tool("measure", tier="read")

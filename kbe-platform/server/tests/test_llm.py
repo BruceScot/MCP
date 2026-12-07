@@ -44,3 +44,35 @@ async def test_structured_gives_up_and_guided_json_profile():
     with pytest.raises(LLMError):
         await gw.structured([{"role": "user", "content": "x"}], RequirementSpec, purpose="spec")
     assert "guided_json" in tr.bodies[0] and "response_format" not in tr.bodies[0]
+
+
+async def test_a_model_that_refuses_the_temperature_gets_none():
+    """kimi-k3 answers 400 "Parameter 'temperature'=0.1 is not supported": resend without it, and keep leaving it out."""
+
+    class FixedTemperature(httpx.AsyncBaseTransport):
+        def __init__(self):
+            self.bodies = []
+
+        async def handle_async_request(self, request):
+            body = json.loads(request.content)
+            self.bodies.append(body)
+            if "temperature" in body:
+                msg = f"Parameter 'temperature'={body['temperature']} is not supported for kimi-k3 model."
+                return httpx.Response(400, json={"error": {"message": msg, "type": "invalid_request_error"}})
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    tr = FixedTemperature()
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    assert (await gw.chat([{"role": "user", "content": "x"}], purpose="repair", temperature=0.1))["content"] == "ok"
+    assert (await gw.chat([{"role": "user", "content": "y"}], purpose="repair"))["content"] == "ok"
+    assert ["temperature" in b for b in tr.bodies] == [True, False, False]  # learned once, not asked again
+
+
+async def test_other_bad_requests_still_fail():
+    class Bad(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            return httpx.Response(400, json={"error": {"message": "context length exceeded"}})
+
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=Bad())
+    with pytest.raises(LLMError, match="context length"):
+        await gw.chat([{"role": "user", "content": "x"}], purpose="repair")

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -25,6 +26,8 @@ from ..netutil import client_kwargs
 from . import models_file
 from .models_file import ModelsFile
 from .profiles import ModelProfile, load_profile
+
+log = logging.getLogger("kbe.llm")
 
 Message = dict[str, Any]
 T = TypeVar("T", bound=BaseModel)
@@ -90,6 +93,7 @@ def extract_code(text: str, prefer: tuple[str, ...] = ("vba", "vb", "vbscript", 
 
 class LLMGateway:
     models_file: ModelsFile | None = None  # set on RoutedGateway
+    _no_temperature = False  # the model refused a temperature: requests carry none
 
     def __init__(self, settings: Settings, profile: ModelProfile, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
@@ -133,6 +137,12 @@ class LLMGateway:
                     raise
                 await self._reset_client()
                 await asyncio.sleep(_RETRY_DELAYS[attempt])
+        if r.status_code == 400 and "temperature" in body and "temperature" in r.text.lower():
+            # Some models only take their fixed temperature (kimi-k3: "Parameter 'temperature'=0.1 is not
+            # supported"): resend without it, and leave it out for this model from now on
+            log.warning("model %s refuses the temperature parameter; sending none from now on", body.get("model"))
+            self._no_temperature = True
+            return await self._complete({k: v for k, v in body.items() if k != "temperature"}, purpose)
         if r.status_code >= 400:
             raise LLMError(f"LLM HTTP {r.status_code}: {r.text[:500]}")
         return r.json()
@@ -149,11 +159,9 @@ class LLMGateway:
         temperature: float | None = None,
         role: str | None = None,
     ) -> Message:
-        body: dict[str, Any] = {
-            "model": self.settings.llm_model,
-            "messages": messages,
-            "temperature": self.profile.temperature if temperature is None else temperature,
-        }
+        body: dict[str, Any] = {"model": self.settings.llm_model, "messages": messages}
+        if not self._no_temperature:
+            body["temperature"] = self.profile.temperature if temperature is None else temperature
         if self.profile.max_output_tokens:  # only when configured: no limit of our own otherwise
             body["max_tokens"] = self.profile.max_output_tokens
         if tools:

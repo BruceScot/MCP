@@ -157,3 +157,12 @@ def test_build_parts_inside_a_new_assembly(tools, s, app):
     call(tools, s, "catia_new_product")  # another product: nothing is being edited there
     with pytest.raises(DocumentError, match="catia_edit_component"):
         call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="S3")
+
+
+def test_measure_says_when_nothing_could_be_measured(tools, s, app):
+    """An element CATIA cannot measure (empty, not updated after a failed macro) is an error, not a bare result."""
+    from catia_mcp.core.errors import FeatureError
+
+    call(tools, s, "catia_new_part")
+    with pytest.raises(FeatureError, match="not updated"):
+        call(tools, s, "catia_measure", target="PartBody")
