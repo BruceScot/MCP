@@ -315,3 +315,5 @@ python eval\rag_eval.py ... --baseline eval\rag_r0.json      # 修改后与基�
 - [ ] **术语表还没有按技术栈分开**：目前 Teamcenter 共用 CATIA 的术语表（加了少量 PLM 词）。导入 Teamcenter 资料、积累用例后再拆分。
 - [ ] Teamcenter 知识资料：用现场导出的 `tc_soa_api.json`（`TcSoaInventory`）替换样例；用真实需求建立 Teamcenter 评测集（当前 4 条偏乐观）。
 - [ ] 设计助手、catia-mcp 工具需求和智能体里的知识库工具（`kb_tools`）暂时只按 CATIA 检索。
+- [ ] **知识库文件夹与 CHM**（2026-12-07）：CHM 用 `hh.exe -decompile` 解压，失败时用 7-Zip。待确认：路径带空格或中文时 hh.exe 是否能解压；企业 CHM 手册的编码（GBK / UTF-8）是否都能正确识别；本地版点击路径时资源管理器能否正常打开并选中文件；资源管理器中复制大文件时，同步会不会读到写了一半的文件（按大小和修改时间判断，下一轮同步会补上）。
+

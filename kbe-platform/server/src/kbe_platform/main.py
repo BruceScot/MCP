@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ from .api import capabilities as capabilities_api
 from .config import Settings, get_settings
 from .db import init_db
 from .kb import glossary as kb_glossary
+from .kb import library
 from .models import SystemMeta
 from .nodes import catalog
 from .nodes.packages import PackageRollout
@@ -71,6 +73,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         svc.hub.ready_listeners.append(rollout.ensure)
         if start_engine:
             await engine.start()
+            svc.extras["library_loop"] = asyncio.create_task(library.run_forever(svc), name="kb-library")
         log.info(
             "KBE platform %s started (db=%s, llm=%s/%s)",
             __version__,
@@ -81,6 +84,9 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         try:
             yield
         finally:
+            if loop := svc.extras.get("library_loop"):
+                loop.cancel()
+                await asyncio.gather(loop, return_exceptions=True)
             await engine.stop()
             await svc.aclose()
 

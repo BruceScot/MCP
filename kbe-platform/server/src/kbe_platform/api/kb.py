@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..kb import files as kb_files
 from ..kb import glossary as kb_glossary
+from ..kb import library
 from ..kb.ingest import SUPPORTED, ingest_paths
 from ..kb.service import KINDS
 from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
@@ -148,32 +150,36 @@ async def upload(
     stack: Literal["catia", "teamcenter", "common"] | None = None,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
+    user: User = Depends(current_user),
 ):
-    """Upload md / txt / html / docx / pdf / bas / CATScript / cs / vb (code -> kind 'code'); re-uploading
-    a file with the same name replaces it."""
+    """Upload md / txt / html / docx / pdf / chm / bas / CATScript / cs / vb (code -> kind 'code') into the
+    knowledge-base folder; re-uploading a file with the same name replaces it."""
     name = Path(file.filename or "upload").name
     if Path(name).suffix.lower() not in SUPPORTED:
         raise HTTPException(400, f"不支持的文件类型，支持：{' '.join(sorted(SUPPORTED))}")
     if kind not in KINDS or kind == "api":
         raise HTTPException(400, "invalid kind")
-    dest = Path(svc.settings.data_dir) / "uploads" / name
+    dest = library.root(svc) / name
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(await file.read())
-    try:
-        result = await ingest_paths(svc, s, [dest], kind, stack=stack)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(400, str(exc)) from exc
-    if result["errors"]:
-        raise HTTPException(400, "；".join(result["errors"]))
+    content = await file.read()
+    async with library.lock(svc):
+        dest.write_bytes(content)
+        try:
+            result = await ingest_paths(svc, s, [dest], kind, stack=stack, allow_api_help=is_admin(user, svc))
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, str(exc)) from exc
+        if result["errors"]:
+            dest.unlink(missing_ok=True)  # not knowledge: do not leave it in the folder for the scan
+            raise HTTPException(400, "；".join(result["errors"]))
     doc = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source == str(dest.resolve())))).scalars().first()
     return ser.kdoc(doc) if doc else result
 
 
 # ------------------------------------------------------------------ files
 @router.get("/files")
-async def list_files(s: AsyncSession = Depends(get_session)):
-    """The files the knowledge base was built from (uploads, CHM help, API type library, built-in knowledge)."""
-    return await kb_files.list_files(s)
+async def list_files(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """The files the knowledge base was built from (knowledge folder, CHM help, API type library, built-in knowledge)."""
+    return await kb_files.list_files(s, library.root(svc))
 
 
 async def _file_docs(s: AsyncSession, key: str) -> list[KnowledgeDoc]:
@@ -209,21 +215,67 @@ async def delete_file(
         raise HTTPException(400, "API 类型库只能用新的导出文件替换；内置资料可以停用，不能删除")
     if t == "chm" and not is_admin(user, svc):
         raise HTTPException(403, "删除 CHM 帮助需要管理员")
-    docs = await _file_docs(s, key)
-    for d in docs:
-        await svc.kb.delete_document(s, d.id)
-    await s.commit()
-    kb_files.remove_upload(svc.settings.data_dir, key)
+    async with library.lock(svc):
+        docs = await _file_docs(s, key)
+        path = kb_files.file_path(key, docs)
+        for d in docs:
+            await svc.kb.delete_document(s, d.id)
+        await s.commit()
+        kb_files.remove_upload(svc.settings.data_dir, path)
     return {"ok": True, "docs": len(docs)}
 
 
 @router.get("/files/download")
 async def download_file(key: str, s: AsyncSession = Depends(get_session)):
     """The original of an uploaded / ingested file (only paths the knowledge base holds)."""
-    await _file_docs(s, key)
-    if kb_files.file_type(key) != "upload" or not Path(key).is_file():
+    path = kb_files.file_path(key, await _file_docs(s, key))
+    if not path or not Path(path).is_file():
         raise HTTPException(404, "原文件已不在服务器上")
-    return FileResponse(key, filename=Path(key).name)
+    return FileResponse(path, filename=Path(path).name)
+
+
+class RevealIn(BaseModel):
+    key: str = ""  # "" = the knowledge-base folder itself
+
+
+@router.post("/files/reveal")
+async def reveal_file(body: RevealIn, request: Request, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """Open the file's folder in Explorer (local edition, browser on the server PC); elsewhere returns the path
+    for the page to copy."""
+    if body.key:
+        path = kb_files.file_path(body.key, await _file_docs(s, body.key))
+        if not path or not Path(path).exists():
+            raise HTTPException(404, "原文件已不在服务器上")
+        target = Path(path)
+    else:
+        target = library.root(svc)
+        target.mkdir(parents=True, exist_ok=True)
+    opened = library.can_open(svc, request.client.host if request.client else None)
+    if opened:
+        library.open_in_explorer(target)
+    return {"opened": opened, "path": str(target)}
+
+
+@router.get("/library")
+async def library_status(request: Request, svc: Services = Depends(get_svc)):
+    """The knowledge-base folder: where it is, whether this browser can open it, the last scan."""
+    return {
+        "path": str(library.root(svc)),
+        "can_open": library.can_open(svc, request.client.host if request.client else None),
+        "interval_s": library.SYNC_INTERVAL_S,
+        "formats": sorted(SUPPORTED),
+        **library.status(svc),
+    }
+
+
+@router.post("/library/sync")
+async def library_sync(svc: Services = Depends(get_svc)):
+    """Scan the folder now (in the background; GET /library shows the result)."""
+    if not library.status(svc)["running"]:
+        task = asyncio.create_task(library.sync(svc), name="kb-library-sync")
+        svc.extras.setdefault("library_tasks", set()).add(task)
+        task.add_done_callback(svc.extras["library_tasks"].discard)
+    return library.status(svc) | {"running": True}
 
 
 @router.post("/files/replace")
@@ -236,31 +288,36 @@ async def replace_file(key: str, file: UploadFile, s: AsyncSession = Depends(get
     name = Path(file.filename or "upload").name
     if Path(name).suffix.lower() not in SUPPORTED:
         raise HTTPException(400, f"不支持的文件类型，支持：{' '.join(sorted(SUPPORTED))}")
-    dest = (Path(svc.settings.data_dir) / "uploads" / name).resolve()
+    folder = Path(key).parent if library.inside(key, library.root(svc)) else library.root(svc)  # same subfolder
+    dest = (folder / name).resolve()
     if str(dest) != key and await kb_files.file_docs(s, str(dest)):
         raise HTTPException(409, f"知识库中已有同名文件 {name}，请先删除它或直接替换它")
     keep = {"enabled": old.enabled, "authority": old.authority, "language": old.language}
     kind, stack = ("doc" if old.kind == "code" else old.kind), old.stack
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(await file.read())
-    try:
-        result = await ingest_paths(svc, s, [dest], kind, stack=stack)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(400, str(exc)) from exc
-    if result["errors"]:
-        raise HTTPException(400, "；".join(result["errors"]))
-    if str(dest) != key:
-        for d in await kb_files.file_docs(s, key):
-            await svc.kb.delete_document(s, d.id)
-    new = (await kb_files.file_docs(s, str(dest)))[0]
-    new.enabled, new.authority = keep["enabled"], keep["authority"]
-    if old.kind != "code" or new.kind == "code":
-        new.language = new.language or keep["language"]
-    await s.flush()
-    await svc.kb.sync_docs(s, [new.id])
-    await s.commit()
-    if str(dest) != key:
-        kb_files.remove_upload(svc.settings.data_dir, key)
+    content = await file.read()
+    async with library.lock(svc):
+        dest.write_bytes(content)
+        try:
+            result = await ingest_paths(svc, s, [dest], kind, stack=stack)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, str(exc)) from exc
+        if result["errors"]:
+            if str(dest) != key:
+                dest.unlink(missing_ok=True)
+            raise HTTPException(400, "；".join(result["errors"]))
+        if str(dest) != key:
+            for d in await kb_files.file_docs(s, key):
+                await svc.kb.delete_document(s, d.id)
+        new = (await kb_files.file_docs(s, str(dest)))[0]
+        new.enabled, new.authority = keep["enabled"], keep["authority"]
+        if old.kind != "code" or new.kind == "code":
+            new.language = new.language or keep["language"]
+        await s.flush()
+        await svc.kb.sync_docs(s, [new.id])
+        await s.commit()
+        if str(dest) != key:
+            kb_files.remove_upload(svc.settings.data_dir, key)
     return {"key": str(dest), "unchanged": bool(result["skipped"])}
 
 
@@ -354,18 +411,17 @@ async def list_jobs(svc: Services = Depends(get_svc)):
 
 @router.post("/import-chm")
 async def import_chm_upload(file: UploadFile, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
-    """Upload the CATIA V5 Automation help (.chm); decompiled with hh.exe and imported in the background."""
+    """Upload the CATIA V5 Automation help (.chm) into the knowledge-base folder; the folder scan (started now,
+    in the background) recognises it and imports it as API help."""
     name = Path(file.filename or "help.chm").name
     if not name.lower().endswith(".chm"):
         raise HTTPException(400, "需要 .chm 文件")
-    dest = Path(svc.settings.data_dir) / "uploads" / name
+    dest = library.root(svc) / name
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(await file.read())
-    try:
-        job = start_kb_job(svc, "chm", {"path": str(dest)})
-    except RuntimeError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return job.to_dict()
+    content = await file.read()
+    async with library.lock(svc):
+        dest.write_bytes(content)
+    return await library_sync(svc)
 
 
 # ------------------------------------------------------------------ review of learned knowledge

@@ -1,7 +1,8 @@
-"""File ingestion: text/Markdown/HTML, KBE code, Word (.docx, stdlib only), PDF (if pypdf is installed).
+"""File ingestion: text/Markdown/HTML, KBE code, Word (.docx, stdlib only), PDF (if pypdf is installed),
+compiled help (.chm: every page becomes a section; the CATIA Automation help goes to the API import).
 
-Incremental: a file already imported from the same path with the same SHA-256 is skipped; a changed
-file replaces its previous version.
+Incremental: a file already imported from the same path with the same size and modification time, or the
+same SHA-256, is skipped; a changed file replaces its previous version.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ def code_language(name: str) -> str | None:
 
 
 TEXT_EXT = {".md", ".txt", ".html", ".htm"} | CODE_EXT
-DOC_EXT = {".docx", ".pdf"}
+DOC_EXT = {".docx", ".pdf", ".chm"}
 SUPPORTED = TEXT_EXT | DOC_EXT
 
 
@@ -103,43 +104,92 @@ def read_file(path: Path) -> tuple[str, bool]:
     return text_, ext in CODE_EXT
 
 
+async def _chm_help_meta(s) -> dict[str, Any]:
+    """meta of the current CATIA Automation help import (path / sha256 of its .chm), if any."""
+    row = (await s.execute(select(KnowledgeDoc.meta).where(KnowledgeDoc.source.like("chm:%")).limit(1))).first()
+    return (row[0] or {}) if row else {}
+
+
 async def ingest_paths(
-    svc, s, paths: list[str | Path], kind: str = "doc", progress=None, stack: str | None = None
+    svc,
+    s,
+    paths: list[str | Path],
+    kind: str = "doc",
+    progress=None,
+    stack: str | None = None,
+    *,
+    keep: bool = False,
+    allow_api_help: bool = True,
 ) -> dict[str, Any]:
-    """stack: catia | teamcenter | common (None: Java code -> teamcenter, everything else -> catia)."""
+    """stack: catia | teamcenter | common (None: Java code -> teamcenter, everything else -> catia).
+    keep: a changed file keeps the type, stack, language, authority and enabled switch of its previous version
+    (the knowledge-base folder: people edit files, the settings made on the page stay).
+    allow_api_help: a .chm that turns out to be the CATIA Automation help may replace the API help import."""
+    from .chm import chm_text, decompile, import_chm, is_api_help
+
     files: list[Path] = []
     for p in map(Path, paths):
         files += sorted(f for f in p.rglob("*") if f.suffix.lower() in SUPPORTED) if p.is_dir() else [p]
     added = updated = skipped = 0
     errors: list[str] = []
+    work = Path(svc.settings.data_dir) / "chm"
     for i, f in enumerate(files, 1):
+        source = str(f.resolve())
+        st = f.stat()
+        old = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source == source))).scalars().all()
+        help_meta = await _chm_help_meta(s) if f.suffix.lower() == ".chm" else {}
+        stamps = [d.meta or {} for d in old] + ([help_meta] if help_meta.get("path") == source else [])
+        if any(m.get("size") == st.st_size and m.get("mtime") == st.st_mtime for m in stamps):
+            skipped += 1
+            continue
         raw = f.read_bytes()
         sha = hashlib.sha256(raw).hexdigest()
-        source = str(f.resolve())
-        old = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source == source))).scalars().all()
-        if any((d.meta or {}).get("sha256") == sha for d in old):
+        if any(m.get("sha256") == sha for m in stamps):
+            for d in old:  # same content, touched file: remember the new time so the next scan is quick
+                d.meta = (d.meta or {}) | {"mtime": st.st_mtime, "size": len(raw)}
             skipped += 1
             continue
         try:
-            text_, is_code = read_file(f)
+            if f.suffix.lower() == ".chm":
+                folder = decompile(f, work / f"{f.stem}_{sha[:8]}")
+                if is_api_help(folder):
+                    if not allow_api_help:
+                        raise PermissionError("这是 CATIA 自动化帮助（API 说明），需要管理员导入")
+                    for d in old:
+                        await svc.kb.delete_document(s, d.id)
+                    await import_chm(svc, s, f, work_dir=work, folder=folder, sha256=sha)
+                    updated += bool(help_meta)
+                    added += not help_meta
+                    continue
+                text_, is_code = chm_text(folder), False
+                if not text_:
+                    raise ValueError("CHM 中没有可读的页面")
+            else:
+                text_, is_code = read_file(f)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{f.name}: {exc}")
             continue
+        prev = old[0] if old and keep else None
         for d in old:
             await svc.kb.delete_document(s, d.id)
-        k = "code" if is_code and kind == "doc" else kind
-        await svc.kb.add_document(
+        k = prev.kind if prev else ("code" if is_code and kind == "doc" else kind)
+        lang = code_language(f.name) if is_code else None
+        doc = await svc.kb.add_document(
             s,
             kind=k,
             title=f.name,
             content=text_,
             source=source,
             origin="import",
-            meta={"sha256": sha, "size": len(raw)},
+            meta={"sha256": sha, "size": len(raw), "mtime": st.st_mtime},
             is_code=is_code,
-            language=code_language(f.name) if is_code else None,
-            stack=stack or ("teamcenter" if is_code and code_language(f.name) == "tcjava" else None),
+            language=(prev.language if prev else lang),
+            stack=(prev.stack if prev else stack or ("teamcenter" if is_code and lang == "tcjava" else None)),
         )
+        if prev is not None and doc is not None and (doc.enabled, doc.authority) != (prev.enabled, prev.authority):
+            doc.enabled, doc.authority = prev.enabled, prev.authority
+            await s.flush()
+            await svc.kb.sync_docs(s, [doc.id])
         updated += bool(old)
         added += not old
         if i % 20 == 0:

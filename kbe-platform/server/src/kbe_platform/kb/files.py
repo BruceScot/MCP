@@ -61,7 +61,24 @@ def _one(values: set[Any]) -> Any:
     return next(iter(values)) if len(values) == 1 else ("mixed" if values else None)
 
 
-async def list_files(s: AsyncSession) -> list[dict[str, Any]]:
+def file_path(key: str, docs: list[KnowledgeDoc]) -> str:
+    """The file on disk a knowledge file came from ("" when there is none: type library, built-in)."""
+    t = file_type(key)
+    if t == "upload":
+        return key
+    if t == "chm":
+        return next(((d.meta or {}).get("path") for d in docs if (d.meta or {}).get("path")), "") or ""
+    return ""
+
+
+def _relative(path: str, folder: Path) -> str | None:
+    try:
+        return Path(path).resolve().relative_to(folder).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
+async def list_files(s: AsyncSession, folder: Path | None = None) -> list[dict[str, Any]]:
     counts = dict((await s.execute(select(KnowledgeChunk.doc_id, func.count()).group_by(KnowledgeChunk.doc_id))).all())
     groups: dict[str, list[KnowledgeDoc]] = {}
     for d in (await s.execute(select(KnowledgeDoc).order_by(KnowledgeDoc.id))).scalars():
@@ -76,7 +93,8 @@ async def list_files(s: AsyncSession) -> list[dict[str, Any]]:
         first = docs[0]
         meta = first.meta or {}
         size = meta.get("size")
-        exists = t == "upload" and Path(key).is_file()
+        path = file_path(key, docs)
+        exists = bool(path) and Path(path).is_file()
         if t == "upload":
             name = Path(key).name
             size = size if size is not None else (Path(key).stat().st_size if exists else None)
@@ -93,7 +111,9 @@ async def list_files(s: AsyncSession) -> list[dict[str, Any]]:
                 "key": key,
                 "type": t,
                 "name": name,
-                "path": key if t == "upload" else "",
+                "path": path,  # where the file is (shown on the page; click opens the folder)
+                "folder_path": _relative(path, folder) if path and folder else None,  # inside the knowledge folder
+                "exists": exists,
                 "kinds": sorted({d.kind for d in docs}),
                 "stack": _one({d.stack or "catia" for d in docs}),
                 "language": _one({d.language for d in docs if d.language}),
@@ -122,8 +142,9 @@ def upload_dir(data_dir: str | Path) -> Path:
     return (Path(data_dir) / "uploads").resolve()
 
 
-def remove_upload(data_dir: str | Path, key: str) -> None:
-    """Delete the stored copy of an uploaded file (files ingested from elsewhere stay where they are)."""
-    p = Path(key)
-    if file_type(key) == "upload" and p.is_file() and p.resolve().parent == upload_dir(data_dir):
+def remove_upload(data_dir: str | Path, path: str) -> None:
+    """Delete a file of the knowledge-base folder (files ingested from elsewhere stay where they are);
+    otherwise the next scan of the folder would bring its knowledge back."""
+    p = Path(path) if path else None
+    if p is not None and p.is_file() and p.resolve().is_relative_to(upload_dir(data_dir)):
         p.unlink()

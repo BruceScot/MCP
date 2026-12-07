@@ -48,18 +48,53 @@ class Page:
     members: list[MemberDoc] = field(default_factory=list)
 
 
+def _seven_zip() -> str | None:
+    found = shutil.which("7z") or shutil.which("7z.exe")
+    if not found and sys.platform == "win32":  # pragma: no cover - Windows only
+        default = Path(r"C:\Program Files\7-Zip\7z.exe")
+        found = str(default) if default.is_file() else None
+    return found
+
+
 def decompile(chm: Path, out: Path) -> Path:
-    """Extract a CHM with hh.exe (Windows) or 7-Zip; returns the folder with the HTML files."""
+    """Extract a CHM with hh.exe (Windows), falling back to 7-Zip; returns the folder with the HTML files."""
     out.mkdir(parents=True, exist_ok=True)
+    if any(out.rglob("*.htm*")):  # extracted before (the folder name carries the file's hash)
+        return out
     if sys.platform == "win32":  # pragma: no cover - Windows only
         subprocess.run(["hh.exe", "-decompile", str(out), str(chm)], check=False, timeout=600)
-    elif shutil.which("7z"):
-        subprocess.run(["7z", "x", "-y", f"-o{out}", str(chm)], check=True, capture_output=True, timeout=600)
-    else:
-        raise RuntimeError("cannot extract CHM here: run on Windows (hh.exe) or install 7-Zip, or pass the extracted folder")
+    seven = _seven_zip()
+    if not any(out.rglob("*.htm*")) and seven:
+        subprocess.run([seven, "x", "-y", f"-o{out}", str(chm)], check=False, capture_output=True, timeout=600)
     if not any(out.rglob("*.htm*")):
-        raise RuntimeError(f"no HTML pages extracted from {chm}")
+        if sys.platform != "win32" and not seven:
+            raise RuntimeError("这里无法解开 CHM：需要 Windows（hh.exe）或 7-Zip，或者给出已解开的文件夹")
+        raise RuntimeError(f"没能从 {chm.name} 中解出 HTML 页面（hh.exe / 7-Zip 都失败，文件可能损坏或被系统锁定）")
     return out
+
+
+def is_api_help(folder: Path, min_pages: int = 20) -> bool:
+    """The CATIA V5 Automation help: many pages list object members ("o Func AddNewPad(...)")."""
+    pages = 0
+    for path in folder.rglob("*.htm*"):
+        if _MEMBER.search(html_to_text(_decode(path.read_bytes()))):
+            pages += 1
+            if pages >= min_pages:
+                return True
+    return False
+
+
+def chm_text(folder: Path) -> str:
+    """An ordinary help file as one Markdown-like text: every page becomes a '# title' section."""
+    parts = []
+    for path in sorted(folder.rglob("*.htm*")):
+        html = _decode(path.read_bytes())
+        m = _TITLE.search(html)
+        title = re.sub(r"\s+", " ", m.group(1)).strip() if m else path.stem
+        text = html_to_text(html).strip()
+        if len(text) >= 10:  # skip empty / navigation-only pages
+            parts.append(f"# {title or path.stem}\n\n{text}")
+    return "\n\n".join(parts)
 
 
 def _decode(raw: bytes) -> str:
@@ -97,14 +132,25 @@ def parse_page(path: Path, known: set[str]) -> Page:
     return page
 
 
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def first_sentence(body: str, limit: int = 240) -> str:
     body = re.sub(r"\s+", " ", body).strip()
     m = re.search(r"^(.+?[.。])(\s|$)", body)
     return (m.group(1) if m else body)[:limit]
 
 
-async def import_chm(svc, s, source: Path, *, work_dir: Path, progress=None) -> dict[str, Any]:
-    folder = source if source.is_dir() else decompile(source, work_dir / f"chm_{source.stem}")
+async def import_chm(
+    svc, s, source: Path, *, work_dir: Path, progress=None, folder: Path | None = None, sha256: str | None = None
+) -> dict[str, Any]:
+    """source: the .chm file (or an extracted folder); folder: already extracted pages of that file."""
+    origin = {} if source.is_dir() else {"path": str(source.resolve()), "sha256": sha256 or _sha256(source)}
+    if folder is None:
+        folder = source if source.is_dir() else decompile(source, work_dir / f"chm_{source.stem}_{origin['sha256'][:8]}")
     model = await svc.kb.api_model(s)
     known = {name.lower() for name in model.interfaces}
     old = (await s.execute(select(KnowledgeDoc.id).where(KnowledgeDoc.source.like("chm:%")))).scalars().all()
@@ -134,7 +180,7 @@ async def import_chm(svc, s, source: Path, *, work_dir: Path, progress=None) -> 
                 content="",
                 source=f"chm:{rel}",
                 origin="import",
-                meta={"interface": iface, "page": page.title, "file": source.name},
+                meta={"interface": iface, "page": page.title, "file": source.name, **origin},
                 chunks=chunks,
             )
             members += len(page.members)
@@ -146,7 +192,7 @@ async def import_chm(svc, s, source: Path, *, work_dir: Path, progress=None) -> 
                 content=page.text,
                 source=f"chm:{rel}",
                 origin="import",
-                meta={"file": source.name},
+                meta={"file": source.name, **origin},
             )
             docs += 1
         if i % 50 == 0:

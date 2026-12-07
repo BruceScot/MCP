@@ -90,10 +90,10 @@ kbe-admin %CFG% import-api D:\KBE\corpus\official\api_v5r34.json
 kbe-admin %CFG% ingest-chm "C:\Program Files\Dassault Systemes\B34\win_b64\code\bin\V5Automation.chm"
 ```
 
-也可以在网页“知识库 → 导入 CHM”中操作。
+也可以直接把 CHM 放进知识库文件夹（或在网页“知识库 → 文件”中上传）：平台识别出这是自动化帮助后按 API 说明导入。普通的 CHM 手册（企业规范、培训资料）按文档入库，每一页成为一节。
 
 - 找不到文件时，在安装目录中搜索 `*.chm`。有些安装方式没有带这个文件，可以从同版本的其他电脑复制。
-- 平台在 Windows 上用 `hh.exe -decompile` 解压；也可以先手工解压，再把解压出的文件夹传给 `ingest-chm`。
+- 平台在 Windows 上用 `hh.exe -decompile` 解压，失败时改用 7-Zip（装在默认位置即可）；也可以先手工解压，再把解压出的文件夹传给 `ingest-chm`。
 - 重新导入会替换上一次的 CHM 内容。
 - **检查输出中的 `members`**：为 0 说明 CHM 的页面结构和解析规则不一致，需要按实际页面调整 `server/src/kbe_platform/kb/chm.py` 中的 `_MEMBER` 规则。这一项尚未用真实的 R34 CHM 验证（见 [RAG.md](RAG.md) 第 8 节）。
 

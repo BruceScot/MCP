@@ -84,11 +84,15 @@ function load() {
   loadRag().catch(() => undefined);
   api("/api/kb/glossary").then((r) => (glossary.value = r)).catch(() => undefined);
   loadFiles();
+  loadLibrary();
 }
 let timer = 0;
 onMounted(() => {
   load();
-  timer = window.setInterval(() => { if (running.value) { loadRag(); } }, 2000);
+  timer = window.setInterval(() => {
+    if (running.value) loadRag();
+    if (library.value?.running) loadLibrary();
+  }, 2000);
 });
 onBeforeUnmount(() => clearInterval(timer));
 watch([kindFilter, statusFilter, stackFilter], () => { page.value = 1; load(); });
@@ -181,7 +185,7 @@ const files = ref<any[]>([]);
 const fileQuery = ref("");
 const fileStack = ref("");
 const selected = ref<any[]>([]);
-const FILE_TYPES: Record<string, string> = { upload: "上传文件", chm: "CHM 帮助", typelib: "API 类型库", builtin: "内置" };
+const FILE_TYPES: Record<string, string> = { upload: "文件", chm: "CATIA 自动化帮助", typelib: "API 类型库", builtin: "内置" };
 const fileName = computed(() => Object.fromEntries(files.value.map((f) => [f.key, f.name])));
 const shownFiles = computed(() => {
   const q = fileQuery.value.trim().toLowerCase();
@@ -192,10 +196,49 @@ const ext = (name: string) => (name.match(/\.([^.]+)$/)?.[1] ?? "").toUpperCase(
 const fmtSize = (n?: number | null) => (n == null ? "-" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const stackText = (v: string | null) => (v === "mixed" ? "多个" : KB_STACKS.find((s) => s.value === v)?.label ?? "-");
 const loadFiles = () => api<any[]>("/api/kb/files").then((r) => (files.value = r)).catch((e) => ElMessage.error(e.message));
+// ---- the knowledge-base folder: files people put there are the knowledge base
+const library = ref<any>(null);
+const loadLibrary = () => api("/api/kb/library").then((r) => (library.value = r)).catch(() => undefined);
+watch(() => library.value?.running, (now, before) => { if (before && !now) load(); });
+const syncText = computed(() => {
+  const l = library.value;
+  if (!l) return "";
+  if (l.running) return "正在同步…";
+  if (l.error) return `上次同步出错：${l.error}`;
+  if (!l.at) return "尚未同步";
+  const r = l.result ?? {};
+  const changes = [r.added && `新增 ${r.added}`, r.updated && `更新 ${r.updated}`, r.removed && `移除 ${r.removed}`].filter(Boolean).join("，");
+  return `${fmtTime(l.at)} 已同步${changes ? `：${changes}` : "，没有变化"}${r.errors?.length ? `；${r.errors.length} 个文件没能入库：${r.errors.join("；")}` : ""}`;
+});
+async function syncNow() {
+  library.value = await post("/api/kb/library/sync", {});
+}
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const t = document.createElement("textarea");
+    t.value = text;
+    document.body.appendChild(t);
+    t.select();
+    document.execCommand("copy");
+    t.remove();
+  }
+}
+async function reveal(key = "") {
+  try {
+    const r = await post<any>("/api/kb/files/reveal", { key });
+    if (r.opened) return ElMessage.success("已在资源管理器中打开");
+    await copyText(r.path);
+    ElMessage.info({ message: `已复制路径：${r.path}（浏览器不在平台所在的电脑上，不能直接打开文件夹）`, duration: 5000 });
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  }
+}
 const fileAction = (f: any) =>
   f.type === "upload" ? `/api/kb/files/replace?key=${encodeURIComponent(f.key)}` : f.type === "chm" ? "/api/kb/import-chm" : "/api/kb/import-api";
 const fileAccept = (f: any) =>
-  f.type === "upload" ? ".md,.txt,.html,.htm,.docx,.pdf,.bas,.catscript,.catvbs,.cs,.vb,.java" : f.type === "chm" ? ".chm" : ".json";
+  f.type === "upload" ? ".md,.txt,.html,.htm,.docx,.pdf,.chm,.bas,.catscript,.catvbs,.cs,.vb,.java" : f.type === "chm" ? ".chm" : ".json";
 const confirmReplace = (f: any) =>
   ElMessageBox.confirm(
     f.type === "upload"
@@ -291,15 +334,26 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             </span>
           </div>
         </template>
+        <div class="folder-bar">
+          <div class="folder-main">
+            <span class="add-label">知识库文件夹</span>
+            <el-button link type="primary" class="path-link" :title="library?.can_open ? '在资源管理器中打开' : '复制路径'" @click="reveal()">{{ library?.path ?? "-" }}</el-button>
+            <el-button size="small" :loading="library?.running" @click="syncNow">立即同步</el-button>
+          </div>
+          <div class="muted hint">
+            在资源管理器中把文件放进这个文件夹（可以建子文件夹）、用新版本覆盖或删除文件，平台每 {{ library?.interval_s ?? 60 }} 秒自动同步知识。
+            <span :class="{ warn: library?.error || library?.result?.errors?.length }">{{ syncText }}</span>
+          </div>
+        </div>
         <div class="add-bar">
           <span class="add-label">上传到</span>
           <el-select v-model="uploadStack" style="width: 120px" title="技术栈"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
           <el-select v-model="uploadKind" style="width: 100px" title="类型"><el-option v-for="k in KINDS.filter((x) => x.value !== 'api')" :key="k.value" :value="k.value" :label="k.label" /></el-select>
           <el-upload :action="`/api/kb/upload?kind=${uploadKind}&stack=${uploadStack}`" name="file" :headers="headers" :show-file-list="false" multiple
-            accept=".md,.txt,.html,.htm,.docx,.pdf,.bas,.catscript,.catvbs,.cs,.vb,.java" :on-success="uploaded('已入库')" :on-error="failed">
+            accept=".md,.txt,.html,.htm,.docx,.pdf,.chm,.bas,.catscript,.catvbs,.cs,.vb,.java" :on-success="uploaded('已入库')" :on-error="failed">
             <el-button type="primary" :icon="Upload">上传文件</el-button>
           </el-upload>
-          <span class="muted hint">md / txt / html / docx / pdf / 代码；同名文件会被替换</span>
+          <span class="muted hint">md / txt / html / docx / pdf / chm / 代码；同名文件会被替换</span>
           <span class="spacer" />
           <el-button v-if="selected.length" type="danger" plain @click="deleteFiles(selected)">删除选中的 {{ selected.length }} 个文件</el-button>
         </div>
@@ -311,6 +365,10 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
                 <span class="ext" :class="row.type">{{ row.type === "upload" ? ext(row.name) || "FILE" : row.type === "chm" ? "CHM" : row.type === "typelib" ? "API" : "内置" }}</span>
                 <div class="file-text">
                   <el-button link class="title-link" @click="viewFile(row)">{{ row.name }}</el-button>
+                  <el-button v-if="row.path" link class="path-link sub" :class="{ missing: !row.exists }"
+                    :title="row.exists ? (library?.can_open ? '在资源管理器中显示' : '复制路径') : '文件已不在这个位置'" @click="reveal(row.key)">
+                    {{ row.folder_path ?? row.path }}
+                  </el-button>
                   <div class="muted sub">
                     {{ FILE_TYPES[row.type] }}<template v-if="row.docs > 1"> · {{ row.docs }} 条</template>
                     <template v-if="row.type === 'typelib' && !row.complete"> · <span style="color: var(--kbe-orange)">样例，不完整</span></template>
@@ -334,7 +392,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
               <div class="ops">
                 <el-button link type="primary" @click="viewFile(row)">查看</el-button>
                 <el-upload v-if="row.type !== 'builtin'" :action="fileAction(row)" name="file" :headers="headers" :show-file-list="false" :accept="fileAccept(row)"
-                  :before-upload="() => confirmReplace(row)" :on-success="uploaded(row.type === 'chm' ? 'CHM 已上传，正在后台导入' : '已替换')" :on-error="failed">
+                  :before-upload="() => confirmReplace(row)" :on-success="uploaded(row.type === 'chm' ? 'CHM 已放入知识库文件夹，正在后台导入' : '已替换')" :on-error="failed">
                   <el-button link type="primary">替换</el-button>
                 </el-upload>
                 <el-button v-if="row.can_download" link type="primary" @click="download(row)">下载</el-button>
@@ -622,6 +680,13 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
 .group { display: flex; gap: 8px; flex-wrap: wrap; }
 .add-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 12px; border-radius: 12px; background: var(--kbe-fill-2); }
 .add-label { font-size: 13px; color: var(--kbe-text-2); margin-right: 4px; }
+.folder-bar { padding: 10px 12px; margin-bottom: 10px; border-radius: 12px; border: 1px dashed var(--kbe-separator, var(--el-border-color)); }
+.folder-main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.folder-bar .hint { font-size: 12px; margin-top: 4px; line-height: 1.6; }
+.folder-bar .warn { color: var(--kbe-orange); }
+.path-link { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; max-width: 100%; height: auto; padding: 0; white-space: normal; word-break: break-all; text-align: left; }
+.path-link.missing { color: var(--kbe-text-3, var(--el-text-color-secondary)); text-decoration: line-through; }
+.file-text .path-link.sub { display: block; margin: 1px 0 0; }
 .add-bar .hint { font-size: 12px; }
 .spacer { flex: 1; }
 .overview { margin-bottom: 20px; }

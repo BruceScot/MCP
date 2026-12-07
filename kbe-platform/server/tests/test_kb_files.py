@@ -50,3 +50,113 @@ def test_files_can_be_listed_replaced_and_deleted(tmp_path):
         assert new["key"] not in [x["key"] for x in c.get("/api/kb/files").json()]
         assert c.get("/api/kb/files/download", params={"key": new["key"]}).status_code == 404
         assert c.delete("/api/kb/files", params={"key": "typelib"}).status_code == 400
+
+
+def _app(tmp_path, **kw):
+    return create_app(
+        Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/k.db", data_dir=tmp_path / "data", llm_provider="fake", **kw),
+        start_engine=False,
+    )
+
+
+def _sync(c):
+    import time
+
+    before = c.get("/api/kb/library").json()["at"]
+    c.post("/api/kb/library/sync")
+    for _ in range(200):
+        st = c.get("/api/kb/library").json()
+        if not st["running"] and st["at"] != before:
+            assert st["error"] is None, st["error"]
+            return st["result"]
+        time.sleep(0.05)
+    raise AssertionError("sync did not finish")
+
+
+def test_the_knowledge_folder_is_the_knowledge_base(tmp_path):
+    """Files put into, changed in or removed from the folder (Explorer) become, update or leave the knowledge."""
+    import os
+
+    with TestClient(_app(tmp_path)) as c:
+        lib = c.get("/api/kb/library").json()
+        folder = tmp_path / "data" / "uploads"
+        assert lib["path"] == str(folder.resolve()) and lib["can_open"] is False and ".chm" in lib["formats"]
+        (folder / "规范").mkdir(parents=True)
+        (folder / "规范" / "圆角规范.md").write_text("外观件圆角不小于 R3", encoding="utf-8")
+        (folder / "~$圆角规范.docx").write_bytes(b"lock file")  # Office lock file: not a document
+        r = _sync(c)
+        assert (r["added"], r["removed"], r["errors"]) == (1, 0, [])
+        f = next(x for x in c.get("/api/kb/files").json() if x["type"] == "upload")
+        assert f["folder_path"] == "规范/圆角规范.md" and f["path"] == str((folder / "规范" / "圆角规范.md").resolve())
+        doc = c.get("/api/kb/docs", params={"file": f["key"]}).json()[0]
+        c.patch(f"/api/kb/docs/{doc['id']}", json={"kind": "rule", "stack": "common", "authority": 3})
+        assert _sync(c)["skipped"] == 1  # unchanged: size and time
+
+        # a new version saved over the file: new content, the settings made on the page stay
+        p = folder / "规范" / "圆角规范.md"
+        p.write_text("外观件圆角不小于 R5", encoding="utf-8")
+        os.utime(p, (p.stat().st_atime, p.stat().st_mtime + 5))
+        assert _sync(c)["updated"] == 1
+        d = c.get("/api/kb/docs", params={"file": f["key"]}).json()[0]
+        assert (d["stack"], d["authority"]) == ("common", 3)
+        assert "R5" in c.get(f"/api/kb/docs/{d['id']}").json()["chunks_text"][0]
+
+        # the page shows where the file is; outside the local edition it is copied instead of opened
+        rv = c.post("/api/kb/files/reveal", json={"key": f["key"]}).json()
+        assert rv == {"opened": False, "path": f["path"]}
+        assert c.post("/api/kb/files/reveal", json={"key": ""}).json()["path"] == lib["path"]
+
+        p.unlink()  # deleted in Explorer
+        assert _sync(c)["removed"] == 1
+        assert not [x for x in c.get("/api/kb/files").json() if x["type"] == "upload"]
+
+        # deleting on the page removes the file from the folder too (the scan would bring it back otherwise)
+        c.post("/api/kb/upload?kind=doc", files={"file": ("a.md", "说明 A".encode())})
+        key = next(x["key"] for x in c.get("/api/kb/files").json() if x["type"] == "upload")
+        c.delete("/api/kb/files", params={"key": key})
+        assert not (folder / "a.md").exists() and _sync(c)["added"] == 0
+
+
+def _fake_chm(pages):
+    def decompile(chm, out):
+        out.mkdir(parents=True, exist_ok=True)
+        for name, html in pages.items():
+            (out / name).write_text(html, encoding="utf-8")
+        return out
+
+    return decompile
+
+
+def test_chm_files_are_documents_and_the_catia_help_is_api_help(tmp_path, monkeypatch):
+    from kbe_platform.kb import chm
+
+    manual = {
+        "a.htm": "<html><title>孔位标准</title><body><p>安装孔直径 8.5 mm，孔边距不小于 2 倍孔径。</p></body></html>",
+        "b.htm": "<html><title>圆角标准</title><body><p>外观件圆角不小于 R3，内部加强筋根部圆角 R1。</p></body></html>",
+    }
+    monkeypatch.setattr(chm, "decompile", _fake_chm(manual))
+    with TestClient(_app(tmp_path)) as c:
+        up = c.post("/api/kb/upload?kind=rule", files={"file": ("设计标准.chm", b"ITSF-manual")})
+        assert up.status_code == 200, up.text
+        f = next(x for x in c.get("/api/kb/files").json() if x["type"] == "upload")
+        assert f["name"] == "设计标准.chm" and f["kinds"] == ["rule"] and f["chunks"] >= 1
+        text = " ".join(c.get(f"/api/kb/docs/{f['doc_id']}").json()["chunks_text"])
+        assert "孔位标准" in text and "R3" in text
+
+        member = (
+            "<html><title>Shape{i} (Object)</title><body><dl>"
+            "<dt>o Func AddNewThing{i}( double iValue) As Shape</dt><dd>Creates a thing.</dd></dl></body></html>"
+        )
+        monkeypatch.setattr(chm, "decompile", _fake_chm({f"p{i}.htm": member.format(i=i) for i in range(25)}))
+        refused = c.post("/api/kb/upload", files={"file": ("V5Automation.chm", b"ITSF-help")}, headers={"X-KBE-User": "erin"})
+        assert refused.status_code == 400 and "管理员" in refused.text
+        assert not (tmp_path / "data" / "uploads" / "V5Automation.chm").exists()
+
+        (tmp_path / "data" / "uploads" / "V5Automation.chm").write_bytes(b"ITSF-help")  # put into the folder
+        assert _sync(c)["added"] == 1
+        help_ = next(x for x in c.get("/api/kb/files").json() if x["type"] == "chm")
+        assert help_["name"] == "V5Automation.chm" and help_["folder_path"] == "V5Automation.chm" and help_["docs"] == 25
+        assert _sync(c)["skipped"] == 2  # both files known
+        (tmp_path / "data" / "uploads" / "V5Automation.chm").unlink()
+        assert _sync(c)["removed"] == 25
+        assert not [x for x in c.get("/api/kb/files").json() if x["type"] == "chm"]
