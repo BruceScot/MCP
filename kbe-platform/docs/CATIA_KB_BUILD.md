@@ -101,7 +101,7 @@ kbe-admin %CFG% ingest-chm "C:\Program Files\Dassault Systemes\B34\win_b64\code\
 
 ## 5. 导入企业资料
 
-这一步决定生成的代码是否“像公司的人写的”。分类和写法要求详见 [KB_GUIDE.md](KB_GUIDE.md) 第 3、4 节，这里只列命令：
+这一步决定生成的代码是否“像公司的人写的”。分类和写法要求详见 [KB_GUIDE.md](KB_GUIDE.md) 第 2 节，这里只列命令：
 
 ```bat
 kbe-admin %CFG% ingest D:\KBE\corpus\rules --kind rule
