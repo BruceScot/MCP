@@ -21,3 +21,5 @@ models.toml
 /work/
 /logs/
 /interop/
+# self-hosted embedding / rerank models (docs/RAG.md 4.2)
+/models/
