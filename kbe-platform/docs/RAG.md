@@ -189,19 +189,28 @@ venv\Scripts\pip install "torch<2.15" --index-url https://download.pytorch.org/w
 `kbe-embed check` 会列出显卡的计算能力（P4000 为 `sm_61`），并在显卡上实际跑一次运算，看到 `GPU test: OK` 才算装好。计算能力低于 7.0 的显卡做 FP16 运算很慢，kbe-embed 会自动改用 FP32（两个模型约占 5 GB 显存，8 GB 显卡够用）。
 
 ### 4.2 准备模型（内网环境）
-在能联网的电脑上下载以下两个模型目录，然后拷贝到演示机，例如 `D:\models\bge-m3`、`D:\models\bge-reranker-v2-m3`：
-- `BAAI/bge-m3`（约 2.3 GB）
-- `BAAI/bge-reranker-v2-m3`（约 2.3 GB）
+在能联网的电脑上下载以下两个模型目录，然后拷贝到演示机。建议放在项目文件夹的 `models` 子文件夹（已在 `.gitignore` 中，不会被提交），例如项目文件夹是 `G:\work\MCP` 时：
+- `BAAI/bge-m3`（约 2.3 GB）→ `G:\work\MCP\models\bge-m3`
+- `BAAI/bge-reranker-v2-m3`（约 2.3 GB）→ `G:\work\MCP\models\bge-reranker-v2-m3`
 
-下载方式：`huggingface-cli download BAAI/bge-m3 --local-dir D:\models\bge-m3`。国内网络可以从 ModelScope 下载同名模型。
+下载方式（`pip install -U huggingface_hub` 之后）：
+
+```powershell
+hf download BAAI/bge-m3 --local-dir G:\work\MCP\models\bge-m3 --exclude "onnx/*" "imgs/*"
+hf download BAAI/bge-reranker-v2-m3 --local-dir G:\work\MCP\models\bge-reranker-v2-m3
+```
+
+旧版 huggingface_hub 用 `huggingface-cli download`，参数相同。`onnx`、`imgs` 两个目录本平台用不到，可以不下载。国内网络可以从 ModelScope 下载同名模型。
+
+下载后，模型目录里应该有 `config.json`、`tokenizer.json` 和权重文件（`model.safetensors` 或 `pytorch_model.bin`）。
 
 ### 4.3 配置 `kbe-local.toml`
 
 ```toml
 [rag]
 embed_service = "start"                          # kbe-local 启动时自动拉起向量服务，并等待模型加载完成
-embed_model = "D:/models/bge-m3"
-rerank_model = "D:/models/bge-reranker-v2-m3"
+embed_model = "G:/work/MCP/models/bge-m3"      # 路径用 / 或 \\，不要用单个 \
+rerank_model = "G:/work/MCP/models/bge-reranker-v2-m3"
 device = "cuda"
 embed_port = 8002
 sparse = false                                   # true：同时启用 BGE-M3 稀疏向量（见 3.11）
@@ -209,7 +218,7 @@ sparse = false                                   # true：同时启用 BGE-M3 �
 
 启动后，"知识库 → 检索管道"面板会显示向量模型和"缺少向量"的数量。首次启动时，平台在后台为已有片段生成向量，期间检索照常可用。
 
-也可以单独运行服务：`kbe-embed serve --embed-model D:/models/bge-m3 --rerank-model D:/models/bge-reranker-v2-m3 --device cuda`，然后把 `[rag]` 改为 `embed_service = "url"` 并填写 `embed_url`。
+也可以单独运行服务：`kbe-embed serve --embed-model G:/work/MCP/models/bge-m3 --rerank-model G:/work/MCP/models/bge-reranker-v2-m3 --device cuda`，然后把 `[rag]` 改为 `embed_service = "url"` 并填写 `embed_url`。
 
 ### 4.4 资源估算
 
