@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -18,9 +19,12 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--port", type=int, default=8002)
     s.add_argument("--sparse", action="store_true", help="also serve BGE-M3 sparse weights at /v1/sparse (FlagEmbedding)")
     c = sub.add_parser("check", help="print CUDA / library status")
-    c.set_defaults()
+    c.add_argument("--embed-model", default="", help="also encode a batch with this model, on the main and a worker thread")
+    c.add_argument("--device", default="auto")
     args = ap.parse_args(argv)
     logging.basicConfig(level="INFO", format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # transformers loads weights on several threads; that crashed at the P4000 site (see MainThreadRunner)
+    os.environ.setdefault("HF_DEACTIVATE_ASYNC_LOAD", "1")
     if args.cmd == "check":
         try:
             import torch
@@ -54,21 +58,53 @@ def main(argv: list[str] | None = None) -> None:
             print("FlagEmbedding installed (--sparse available)")
         except ImportError:
             print("FlagEmbedding not installed: --sparse needs pip install -e .[sparse]")
+        if args.embed_model:
+            check_threads(args.embed_model, args.device)
         return
     import faulthandler
     import sys
+    import threading
 
     import uvicorn
 
     from .app import create_app
-    from .backends import load
+    from .backends import MainThreadRunner, load
 
     # A crash inside torch / CUDA kills the process without a Python traceback: write one to the log instead
     faulthandler.enable(file=sys.stderr, all_threads=True)
     log_versions()
 
     models = load(args.embed_model or None, args.rerank_model or None, args.device, fp16=not args.no_fp16, sparse=args.sparse)
-    uvicorn.run(create_app(models), host=args.host, port=args.port, log_level="warning")
+    # The models are used on the main thread only (see MainThreadRunner); the HTTP server runs on a thread
+    runner = MainThreadRunner()
+    runner.adopt(models)
+    server = uvicorn.Server(uvicorn.Config(create_app(models), host=args.host, port=args.port, log_level="warning"))
+    http = threading.Thread(target=server.run, name="http", daemon=True)
+    http.start()
+    try:
+        runner.run_while(http.is_alive)
+    except KeyboardInterrupt:
+        server.should_exit = True
+        http.join(10)
+
+
+def check_threads(model: str, device: str) -> None:
+    """Encode a realistic batch on the main thread, then on a worker thread (where torch crashed at one site)."""
+    import faulthandler
+    import sys
+    import threading
+
+    from .backends import StEmbedder
+
+    faulthandler.enable(file=sys.stderr, all_threads=True)
+    emb = StEmbedder(model, device)
+    batch = [("安装孔直径 8.5mm，圆角不小于 R3。HybridShapeFactory.AddNewPointCoord " * 40)[: 600 + 100 * i] for i in range(16)]
+    emb.embed(batch)
+    print("  encode on the main thread: OK", flush=True)
+    worker = threading.Thread(target=emb.embed, args=(batch,))
+    worker.start()
+    worker.join()
+    print("  encode on a worker thread: OK (kbe-embed serve uses the main thread either way)", flush=True)
 
 
 def log_versions() -> None:

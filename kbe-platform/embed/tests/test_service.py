@@ -46,3 +46,69 @@ def test_sparse_endpoint():
         assert c.get("/health").json()["sparse"]["model"] == "hash-sparse"
     with client() as c:  # not started with --sparse
         assert c.post("/v1/sparse", json={"input": ["x"]}).status_code == 404
+
+
+def test_model_calls_run_on_the_main_thread():
+    """torch crashed on worker threads at the P4000 site: every model call is handed to the main thread."""
+    import threading
+
+    from kbe_embed.backends import MainThreadRunner, Models
+
+    seen = []
+
+    class Probe:
+        name, dim = "probe", 2
+
+        def embed(self, texts):
+            seen.append(threading.current_thread() is threading.main_thread())
+            if texts == ["boom"]:
+                raise ValueError("bad input")
+            return [[1.0, 0.0] for _ in texts]
+
+    models = Models(Probe(), None)
+    runner = MainThreadRunner()
+    runner.adopt(models)
+    out = {}
+
+    def request():
+        out["ok"] = models.embedder.embed(["a", "b"])
+        try:
+            models.embedder.embed(["boom"])
+        except ValueError as exc:
+            out["error"] = str(exc)
+
+    worker = threading.Thread(target=request)
+    worker.start()
+    runner.run_while(worker.is_alive)
+    assert out == {"ok": [[1.0, 0.0], [1.0, 0.0]], "error": "bad input"} and seen == [True, True]
+
+
+def test_serve_answers_requests(tmp_path):
+    """The real entry point: HTTP on a thread, the models on the main thread."""
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    import httpx
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    cmd = [sys.executable, "-m", "kbe_embed", "serve", "--embed-model", "hash", "--rerank-model", "hash", "--port", str(port)]
+    proc = subprocess.Popen(cmd, env={**__import__("os").environ, "PYTHONPATH": "src"})
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as c:
+            for _ in range(100):
+                try:
+                    c.get("/health")
+                    break
+                except httpx.HTTPError:
+                    time.sleep(0.1)
+            vecs = c.post("/v1/embeddings", json={"input": ["孔 hole", "point"]}).json()["data"]
+            assert len(vecs) == 2 and len(vecs[0]["embedding"]) == 1024
+            res = c.post("/v1/rerank", json={"query": "hole", "documents": ["point", "hole"]}).json()["results"]
+            assert res[0]["index"] == 1
+    finally:
+        proc.terminate()
+        proc.wait(10)

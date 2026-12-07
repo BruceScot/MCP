@@ -5,10 +5,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import queue
 import re
 import threading
+from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 log = logging.getLogger("kbe.embed")
 
@@ -91,7 +94,8 @@ class StEmbedder:  # pragma: no cover - needs torch + model files (verified on t
         if use_fp16(dev, fp16):
             self.model.half()
         self.name = model
-        self.dim = int(self.model.get_sentence_embedding_dimension())
+        dim = getattr(self.model, "get_embedding_dimension", None) or self.model.get_sentence_embedding_dimension
+        self.dim = int(dim())  # renamed in sentence-transformers 6
         self._lock = threading.Lock()  # one GPU, one batch at a time
 
     def embed(self, texts: list[str]) -> list[list[float]]:
@@ -180,3 +184,42 @@ def load(
     if sparse and embed_model:
         sp = HashSparse() if embed_model == "hash" else M3Sparse(embed_model, device, fp16=fp16)
     return Models(emb, rer, sp)
+
+
+class MainThreadRunner:
+    """Runs every model call on the thread that loaded the models: the main thread.
+
+    On the P4000 site machine (Windows, Python 3.15, torch 2.14) torch crashed with an access violation when the
+    BGE-M3 forward pass ran on a worker thread, while the same call on the main thread worked; transformers'
+    threaded weight loading crashed the same way. One thread also means one batch at a time on the one GPU.
+    """
+
+    def __init__(self) -> None:
+        self._jobs: queue.Queue[tuple[Callable[..., Any], tuple[Any, ...], Future]] = queue.Queue()
+
+    def call(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """From any thread: run fn(*args) on the model thread and wait for the result."""
+        fut: Future = Future()
+        self._jobs.put((fn, args, fut))
+        return fut.result()
+
+    def adopt(self, models: Models) -> None:
+        """Route the models' work through this runner."""
+        for obj, name in ((models.embedder, "embed"), (models.reranker, "score"), (models.sparse, "encode")):
+            if obj is not None:
+                fn = getattr(obj, name)
+                setattr(obj, name, lambda *a, _fn=fn: self.call(_fn, *a))
+
+    def run_while(self, alive: Callable[[], bool]) -> None:
+        """On the main thread: do the queued model calls while alive() (the HTTP server thread runs)."""
+        while alive():
+            try:
+                fn, args, fut = self._jobs.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if not fut.set_running_or_notify_cancel():
+                continue
+            try:
+                fut.set_result(fn(*args))
+            except BaseException as exc:  # noqa: BLE001 - handed to the waiting request (HTTP 500 there)
+                fut.set_exception(exc)
