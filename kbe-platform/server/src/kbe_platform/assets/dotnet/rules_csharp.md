@@ -29,3 +29,4 @@
 
 ## 安全
 禁止：Process.Start、删除文件或目录、注册表、网络访问、DllImport、Environment.Exit。
+不要自己连接 CATIA（GetActiveObject / CreateObject）或调用 ReleaseComObject：运行时在工具开始前已连接并自检 CATIA，用 `Kbe.Catia`。

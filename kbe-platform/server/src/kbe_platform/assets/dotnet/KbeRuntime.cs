@@ -18,6 +18,144 @@ public class KbeException : Exception
     public KbeException(string message) : base(message) { }
 }
 
+/// <summary>CATIA / 电脑环境的问题（不是代码问题）：平台据此停下请人处理，不做代码修复。</summary>
+public class KbeEnvironmentException : KbeException
+{
+    public KbeEnvironmentException(string message) : base(message) { }
+}
+
+[ComImport, Guid("00020400-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDispatchInfo
+{
+    [PreserveSig] int GetTypeInfoCount(out uint count);
+    [PreserveSig] int GetTypeInfo(uint index, int lcid, out IntPtr info);
+}
+
+/// <summary>只用 IDispatch（GetIDsOfNames + Invoke）调用 CATIA 对象，不需要类型信息，与 CATScript / VBA 的后期绑定相同。
+/// 属性、方法、Item 索引、foreach、传数组由 CATIA 填写（GetCoordinates 等）都可用；可转换为互操作接口类型。</summary>
+public sealed class ComDispatch : System.Dynamic.DynamicObject, System.Collections.IEnumerable
+{
+    readonly object _raw;
+
+    ComDispatch(object raw) { _raw = raw; }
+
+    /// <summary>包装一个 COM 对象（同一对象返回同一包装）。</summary>
+    public static ComDispatch For(object raw) { return (ComDispatch)Wrap(raw); }
+
+    /// <summary>原始 COM 对象（需要传给只认 COM 对象的 .NET API 时用）。</summary>
+    public object Raw { get { return _raw; } }
+
+    internal static object Wrap(object v)
+    {
+        if (v == null || v is ComDispatch || v is string || v is decimal || v is DateTime || v is DBNull) return v;
+        Type t = v.GetType();
+        if (t.IsPrimitive || t.IsEnum || v is DispatchWrapper) return v;
+        Array a = v as Array;
+        if (a != null)
+        {
+            if (a.Rank != 1 || t.GetElementType() != typeof(object)) return v;
+            Array w = Array.CreateInstance(typeof(object), new int[] { a.Length }, new int[] { a.GetLowerBound(0) });
+            for (int i = a.GetLowerBound(0); i <= a.GetUpperBound(0); i++) w.SetValue(Wrap(a.GetValue(i)), i);
+            return w;
+        }
+        return Wrappers.GetValue(v, delegate(object o) { return new ComDispatch(o); });
+    }
+
+    // 同一个 CATIA 对象总是同一个包装：a == b 按对象比较（与 VBA 的 Is 相同）
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ComDispatch> Wrappers =
+        new System.Runtime.CompilerServices.ConditionalWeakTable<object, ComDispatch>();
+
+    internal static object Unwrap(object v)
+    {
+        ComDispatch d = v as ComDispatch;
+        if (d != null) return d._raw;
+        object[] a = v as object[];
+        if (a == null) return v;
+        bool any = false;
+        foreach (object x in a) if (x is ComDispatch) any = true;
+        if (!any) return v;
+        object[] r = new object[a.Length];
+        for (int i = 0; i < a.Length; i++) r[i] = Unwrap(a[i]);
+        return r;
+    }
+
+    object Call(string name, BindingFlags flags, object[] args)
+    {
+        object[] raw = new object[args.Length];
+        for (int i = 0; i < args.Length; i++) raw[i] = Unwrap(args[i]);
+        ParameterModifier[] mods = null;
+        if (raw.Length > 0)
+        {
+            ParameterModifier m = new ParameterModifier(raw.Length);
+            bool any = false;
+            for (int i = 0; i < raw.Length; i++) if (raw[i] is Array) { m[i] = true; any = true; }
+            if (any) mods = new ParameterModifier[] { m };
+        }
+        object r;
+        try { r = _raw.GetType().InvokeMember(name, flags, null, _raw, raw, mods, null, null); }
+        catch (TargetInvocationException e)
+        {
+            if (e.InnerException == null) throw;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw();
+            throw;
+        }
+        // 数组参数按引用传：CATIA 填写的值（GetCoordinates、GetComponents ...）写回调用者的数组
+        for (int i = 0; i < raw.Length; i++)
+        {
+            Array src = raw[i] as Array, dst = args[i] as Array;
+            if (src == null || dst == null || ReferenceEquals(src, dst) || src.Length != dst.Length) continue;
+            for (int k = 0; k < src.Length; k++)
+            {
+                object v = src.GetValue(src.GetLowerBound(0) + k);
+                dst.SetValue(dst.GetType().GetElementType() == typeof(object) ? Wrap(v) : v, dst.GetLowerBound(0) + k);
+            }
+        }
+        return Wrap(r);
+    }
+
+    public override bool TryGetMember(System.Dynamic.GetMemberBinder binder, out object result)
+    {
+        result = Call(binder.Name, BindingFlags.GetProperty, new object[0]);
+        return true;
+    }
+
+    public override bool TrySetMember(System.Dynamic.SetMemberBinder binder, object value)
+    {
+        object v = Unwrap(value);
+        bool obj = v != null && Marshal.IsComObject(v);
+        Call(binder.Name, obj ? BindingFlags.PutRefDispProperty : BindingFlags.SetProperty, new object[] { value });
+        return true;
+    }
+
+    public override bool TryInvokeMember(System.Dynamic.InvokeMemberBinder binder, object[] args, out object result)
+    {
+        result = Call(binder.Name, BindingFlags.InvokeMethod | BindingFlags.GetProperty, args);
+        return true;
+    }
+
+    public override bool TryGetIndex(System.Dynamic.GetIndexBinder binder, object[] indexes, out object result)
+    {
+        result = Call("Item", BindingFlags.InvokeMethod | BindingFlags.GetProperty, indexes);
+        return true;
+    }
+
+    public override bool TryConvert(System.Dynamic.ConvertBinder binder, out object result)
+    {
+        if (binder.Type.IsInstanceOfType(this)) { result = this; return true; }
+        if (binder.Type.IsInstanceOfType(_raw)) { result = _raw; return true; }
+        result = null;
+        return false;
+    }
+
+    public System.Collections.IEnumerator GetEnumerator()
+    {
+        int n = Convert.ToInt32(Call("Count", BindingFlags.GetProperty, new object[0]));
+        for (int i = 1; i <= n; i++) yield return Call("Item", BindingFlags.InvokeMethod | BindingFlags.GetProperty, new object[] { i });
+    }
+
+    public override string ToString() { return "ComDispatch(" + _raw.GetType().Name + ")"; }
+}
+
 public static partial class Kbe
 {
     static string _logPath = "";
@@ -27,23 +165,104 @@ public static partial class Kbe
     static readonly Dictionary<string, string> _args = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     static readonly List<string[]> _fields = new List<string[]>();
 
-    /// <summary>运行中的 CATIA.Application（后期绑定）。</summary>
+    /// <summary>运行中的 CATIA.Application（后期绑定）。第一次使用时连接并自检，见 Connect。</summary>
     public static dynamic Catia
     {
         get
         {
-            if (_catia == null)
-            {
-                try { _catia = Marshal.GetActiveObject("CATIA.Application"); }
-                catch (COMException e)
-                {
-                    throw new KbeException(
-                        "无法连接正在运行的 CATIA（COM 0x" + e.ErrorCode.ToString("X8") + "：" + e.Message + "）。"
-                        + "请先启动 CATIA；若已启动，检查程序与 CATIA 的权限级别是否一致（程序文件所在目录不能带 Medium/Low 完整性标签）");
-                }
-            }
+            if (_catia == null) _catia = Connect(_interactive ? 3 : 20);
             return _catia;
         }
+    }
+
+    /// <summary>连接正在运行的 CATIA 并试读 Documents.Count。
+    /// 先用 IDispatch 直接调用（不需要类型信息，与 CATScript、catia-mcp 相同），再试 C# dynamic；
+    /// dynamic 不可用时（它先向 CATIA 取类型信息，类型库注册异常时报 E_FAIL）改用 ComDispatch。
+    /// CATIA 忙或刚打开文档时重试到 waitSeconds；仍失败抛 KbeEnvironmentException（附 CNEXT 进程等诊断）。</summary>
+    static object Connect(int waitSeconds)
+    {
+        string step = _step;
+        Step("连接 CATIA");
+        DateTime until = DateTime.Now.AddSeconds(waitSeconds);
+        Exception last = null;
+        int attempts = 0;
+        while (true)
+        {
+            attempts++;
+            object app = null;
+            try
+            {
+                app = Marshal.GetActiveObject("CATIA.Application");
+                object docs = app.GetType().InvokeMember("Documents", BindingFlags.GetProperty, null, app, null);
+                int count = Convert.ToInt32(docs.GetType().InvokeMember("Count", BindingFlags.GetProperty, null, docs, null));
+                string viaDynamic = null;
+                try
+                {
+                    dynamic d = app;
+                    int n = (int)d.Documents.Count;
+                    if (n < 0) viaDynamic = "Count < 0";
+                }
+                catch (Exception e) { viaDynamic = Describe(e); }
+                object result = app;
+                string binding = "dynamic";
+                if (viaDynamic != null)
+                {
+                    result = ComDispatch.For(app);
+                    binding = "IDispatch（C# dynamic 不可用：" + viaDynamic + "；" + TypeInfoState(app) + "）";
+                }
+                Log("CATIA 已连接：打开的文档 " + count + " 个，调用方式 " + binding + (attempts > 1 ? "，第 " + attempts + " 次尝试" : ""));
+                _step = step;
+                return result;
+            }
+            catch (Exception e)
+            {
+                last = e;
+                if (DateTime.Now >= until) break;
+                Thread.Sleep(500);
+            }
+        }
+        throw new KbeEnvironmentException("程序无法使用 CATIA（尝试 " + attempts + " 次，" + waitSeconds + " 秒）：" + Describe(last).TrimEnd('.', '。')
+            + "。" + Diagnostics() + "。catia-mcp 能操作 CATIA 而本程序不能时，通常是有多个 CNEXT 进程，"
+            + "或程序与 CATIA 的权限级别不同（程序文件所在目录不能带 Medium/Low 完整性标签）");
+    }
+
+    internal static string Describe(Exception e)
+    {
+        while (e is TargetInvocationException && e.InnerException != null) e = e.InnerException;
+        if (e == null) return "";
+        COMException c = e as COMException;
+        return e.GetType().Name + (c != null ? " 0x" + c.ErrorCode.ToString("X8") : "") + " " + e.Message;
+    }
+
+    static string TypeInfoState(object app)
+    {
+        try
+        {
+            IntPtr info;
+            int hr = ((IDispatchInfo)app).GetTypeInfo(0, 0, out info);
+            if (info != IntPtr.Zero) Marshal.Release(info);
+            return "GetTypeInfo 0x" + hr.ToString("X8");
+        }
+        catch (Exception e) { return "GetTypeInfo " + Describe(e); }
+    }
+
+    static string Diagnostics()
+    {
+        StringBuilder sb = new StringBuilder("诊断：本程序 " + (IntPtr.Size == 8 ? "64" : "32") + " 位");
+        try
+        {
+            System.Diagnostics.Process[] ps = System.Diagnostics.Process.GetProcessesByName("CNEXT");
+            sb.Append("；CNEXT 进程 " + ps.Length + " 个");
+            foreach (System.Diagnostics.Process p in ps)
+            {
+                sb.Append("（PID " + p.Id);
+                try { sb.Append("，启动于 " + p.StartTime.ToString("HH:mm:ss")); } catch (Exception) { }
+                try { sb.Append("，窗口“" + p.MainWindowTitle + "”，" + (p.Responding ? "有响应" : "无响应")); } catch (Exception) { }
+                sb.Append("）");
+            }
+        }
+        catch (Exception e) { sb.Append("；读不到进程列表：" + e.Message); }
+        return sb.ToString();
     }
 
     public static bool Interactive { get { return _interactive; } }
@@ -138,8 +357,10 @@ public static class KbeHost
         bool interactive = argv == null || argv.Length == 0;
         Kbe.Init(interactive ? "" : argv[0], argv != null && argv.Length > 1 ? argv[1] : "", interactive);
         Kbe.Log("START");
+        IDisposable filter = RetryFilter.Register();
         try
         {
+            object connect = Kbe.Catia;  // 先连接并自检：连不上是环境问题，不进入工具代码
             body();
             Kbe.Log("END OK");
             return 0;
@@ -153,7 +374,57 @@ public static class KbeHost
             if (interactive) NativeUi.MessageBox(msg, 0x10);
             return 1;
         }
+        finally
+        {
+            filter.Dispose();
+        }
     }
+}
+
+[ComImport, Guid("00000016-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IOleMessageFilter
+{
+    [PreserveSig] int HandleInComingCall(int callType, IntPtr caller, int tickCount, IntPtr interfaceInfo);
+    [PreserveSig] int RetryRejectedCall(IntPtr callee, int tickCount, int rejectType);
+    [PreserveSig] int MessagePending(IntPtr callee, int tickCount, int pendingType);
+}
+
+/// <summary>CATIA 忙（正在更新、刚打开文档）时拒绝调用（RPC_E_CALL_REJECTED）：60 秒内自动重试，而不是让工具报错。</summary>
+internal sealed class RetryFilter : IOleMessageFilter, IDisposable
+{
+    [DllImport("ole32.dll")]
+    static extern int CoRegisterMessageFilter(IOleMessageFilter newFilter, out IOleMessageFilter oldFilter);
+
+    bool _registered;
+
+    internal static IDisposable Register()
+    {
+        RetryFilter f = new RetryFilter();
+        try
+        {
+            IOleMessageFilter old;
+            if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+                f._registered = CoRegisterMessageFilter(f, out old) == 0;
+        }
+        catch (Exception) { }  // 非 Windows（开发机上的 Mono）没有 ole32
+        return f;
+    }
+
+    public void Dispose()
+    {
+        if (!_registered) return;
+        _registered = false;
+        try { IOleMessageFilter old; CoRegisterMessageFilter(null, out old); } catch (Exception) { }
+    }
+
+    public int HandleInComingCall(int callType, IntPtr caller, int tickCount, IntPtr interfaceInfo) { return 0; }
+
+    public int RetryRejectedCall(IntPtr callee, int tickCount, int rejectType)
+    {
+        return rejectType == 2 && tickCount < 60000 ? 200 : -1;  // SERVERCALL_RETRYLATER：200 ms 后重试
+    }
+
+    public int MessagePending(IntPtr callee, int tickCount, int pendingType) { return 2; }  // PENDINGMSG_WAITDEFPROCESS
 }
 
 internal static class NativeUi

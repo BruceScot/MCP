@@ -43,6 +43,11 @@ _ENV_NOT_STARTED = re.compile(
 # The program reached a CATIA without documents while the test model was open in catia-mcp's CATIA: another CATIA
 # process (Kbe.ActiveDocument reports the count).
 _OTHER_CATIA = re.compile(r"这个 CATIA 有 0 个打开的文档")
+# The .NET runtime could not use CATIA at all (connection self-check, or the older runtime's ActiveDocument
+# diagnostics where even Documents.Count failed): no code version can get past this.
+_CATIA_UNUSABLE = re.compile(
+    r"KbeEnvironmentException: ([^\n]*)|(取不到 CATIA 的活动文档[^\n]*这个 CATIA 有 未知 个打开的文档[^\n]*)"
+)
 # Selection / indication calls wait for the user in CATIA: an unattended test hangs until the timeout.
 _INTERACTIVE = re.compile(r"\b(SelectElement[234]|IndicateOrSelectElement[23]D|Indicate[23]D)\b")
 
@@ -78,6 +83,15 @@ def run_blocker(macro: dict[str, Any], log_started: bool, results: list[dict[str
                 "程序和 catia-mcp 连到了不同的 CATIA 进程",
                 "请在设计师电脑的任务管理器中确认只有一个 CNEXT.exe，并且 CATIA、Bridge 由同一用户、同样的权限"
                 "（都不要“以管理员身份运行”）启动；处理后在任务页点“重试”",
+            )
+        unusable = _CATIA_UNUSABLE.search(str(macro.get("log") or ""))
+        if unusable:
+            return Blocker(
+                "environment",
+                f"测试程序无法使用 CATIA，而 catia-mcp 可以：{(unusable.group(1) or unusable.group(2))[:600]}",
+                "这是设计师电脑上的环境问题，修改代码解决不了。请检查：任务管理器中是否只有一个 CNEXT.exe；"
+                "CATIA 和 KBE Bridge 是否由同一用户、同样的权限启动（都不要“以管理员身份运行”）；"
+                "如果刚更换过 Bridge 的安装目录，确认新目录没有特殊权限设置。处理后在任务页点“重试”",
             )
         if _ENV_ANYWHERE.search(text):
             return Blocker("environment", f"CATIA 或执行节点环境出错：{text.strip()[:300]}", ENV_ADVICE)

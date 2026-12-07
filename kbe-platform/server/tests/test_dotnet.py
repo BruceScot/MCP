@@ -110,3 +110,65 @@ def test_an_empty_object_argument_must_be_kbe_nothing(api):
     vb = VBNET.replace("Public Sub Run()", "Public Sub Run()\n        loft.AddSectionToLoft(r1, 1, Nothing)")
     assert "com-null" in codes(lint(vb, "vbnet", api), "error")
     assert "helper-unknown" not in codes(lint(GOOD.replace("Kbe.Update", "Kbe.ActiveProduct(); Kbe.Update"), "csharp", api))
+
+
+WRAPPER_TEST = """
+using System; using System.Collections.Generic;
+public class FakeDoc { public string Name { get { return "A.CATPart"; } } public FakeDoc Self() { return this; }
+  public void GetCoordinates(object[] c) { c[0] = 1.0; c[1] = 2.0; c[2] = 3.0; }
+  public double Value { get; set; } }
+public class FakeDocs { public List<FakeDoc> L = new List<FakeDoc> { new FakeDoc(), new FakeDoc() };
+  public int Count { get { return L.Count; } }
+  public FakeDoc Item(object i) { return L[Convert.ToInt32(i) - 1]; }
+  public object[] All() { return new object[] { L[0], 5 }; }
+  public bool Same(object a, object b) { return ReferenceEquals(a, b); } }
+public static class T { public static int Main() {
+  dynamic docs = ComDispatch.For(new FakeDocs());
+  if ((int)docs.Count != 2) return 1;
+  dynamic d = docs.Item(1); if ((string)d.Name != "A.CATPart") return 2;
+  dynamic d2 = docs[2]; if (d2 == null || d == d2) return 3;
+  if (!(d == docs.Item(1)) || !(d.Self() == d)) return 4;
+  object[] c = new object[3]; d.GetCoordinates(c); if ((double)c[2] != 3.0) return 5;
+  d.Value = 4.5; if ((double)d.Value != 4.5) return 6;
+  int k = 0; foreach (dynamic x in docs) { k++; if ((string)x.Name != "A.CATPart") return 7; } if (k != 2) return 7;
+  object[] all = docs.All(); if (!(all[0] is ComDispatch) || (int)all[1] != 5) return 8;
+  if (!(bool)docs.Same(d, docs.Item(1))) return 9;
+  FakeDoc raw = d; if (raw.Name != "A.CATPart") return 10;
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_idispatch_wrapper_behaves_like_late_binding(tmp_path):
+    """ComDispatch (used when C# dynamic cannot talk to CATIA) supports what generated code does with CATIA objects."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(WRAPPER_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
+
+
+def test_tools_use_the_runtime_connection(api):
+    own = GOOD.replace(
+        "public static void Run()\n    {",
+        'public static void Run()\n    {\n        dynamic app = Marshal.GetActiveObject("CATIA.Application");',
+    )
+    assert own != GOOD and "forbidden" in codes(lint(own, "csharp", api), "error")
+    for line in ('Dim app = GetObject(, "CATIA.Application")', 'Dim app = CreateObject("CATIA.Application")'):
+        vb = VBNET.replace("Public Sub Run()", "Public Sub Run()\n        " + line)
+        assert "forbidden" in codes(lint(vb, "vbnet", api), "error"), line
+    # fields of the runtime's result classes are not "unknown API" (task 5: Kbe.Conflict.ValueMm)
+    conflicts = GOOD.replace(
+        "public static void Run()\n    {",
+        "public static void Run()\n    {\n        foreach (Kbe.Conflict c in "
+        "Kbe.CheckInterference(null, new string[0], new string[0], 0))"
+        " Kbe.Result(c.First.ToLowerInvariant(), c.ValueMm);",
+    )
+    assert "api-unknown-name" not in codes(lint(conflicts, "csharp", api))

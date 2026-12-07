@@ -178,6 +178,8 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 
 .NET 程序由三部分组成：运行时 `Kbe.Runtime.dll`（静态类 `Kbe`，提供日志、参数、结果、CATIA 连接和函数库，按 C# 5 编写，Windows 自带的编译器就能编译）、平台生成的入口 `KbeEntry`，以及模型编写的 `KbeTool.Run()`。
 
+**连接 CATIA**：运行时在执行工具代码之前连接 CATIA 并自检（日志步骤“连接 CATIA”），工具代码不能自己 `GetActiveObject` / `CreateObject`（预检查拦下）。自检先用 IDispatch 读 `Documents.Count`，再试 C# `dynamic`；`dynamic` 不可用时整次运行改用 `ComDispatch`（只用 IDispatch，与 CATScript、catia-mcp 相同，工具代码不用改）。CATIA 忙时拒绝的调用由 COM 消息过滤器自动重试 60 秒；20 秒内都用不了 CATIA 时报 `KbeEnvironmentException`（附 CNEXT 进程和程序位数），平台按环境问题停下，不做代码修复。
+
 **参数对话框**：需求要求“启动后在对话框中输入全部参数，确定执行、取消退出”时，代码先用 `Kbe.Field("名称", "说明", "默认值")` 声明每个输入，再 `if (!Kbe.ShowForm("标题")) return;`，之后照常用 `Kbe.Arg` 读取。设计师双击运行时，运行时（Windows Forms，在单独的 STA 线程中）弹出一个列出全部输入项的对话框；点“取消”时日志记 `CANCELLED`，工具直接返回、不修改模型。自动测试时不弹框，输入取测试给的值；测试输入 `KBE_Cancel=1` 模拟取消（测试设计 Prompt 中说明了写法）。代码自己写 `Form` / `ShowDialog` / `Application.Run` 会被预检查拦下。运行时因此多引用 `System.Windows.Forms.dll`、`System.Drawing.dll`（Bridge 编译和 `build.cmd` 同步）。CATScript / VBA 没有窗体，仍用 `KBE_Arg` 逐个输入。
 
 编译器的错误会精确到行，并附上 API 库给出的“相近成员”提示，再交给修复阶段。生成互操作程序集（`kbe-bridge gen-interop`）之后，CATIA 对象可以使用强类型，编译器会检查接口和成员是否存在。

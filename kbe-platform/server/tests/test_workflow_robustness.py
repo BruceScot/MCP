@@ -33,6 +33,16 @@ def test_run_blocker_environment_vs_code():
     log = "ERROR step=[x] KbeException: 取不到 CATIA 的活动文档（E_FAIL；这个 CATIA 有 0 个打开的文档）"
     other = run_blocker({"ok": False, "error": "exit code 1", "log": log}, True, [])
     assert other and other.category == "environment" and "不同的 CATIA 进程" in other.reason
+    # the program cannot use CATIA at all (task 1 / task 5 logs): environment, no code repair
+    for log in (
+        "STEP 连接 CATIA\nERROR step=[连接 CATIA] KbeEnvironmentException: 程序无法使用 CATIA：COMException 0x80004005；"
+        "诊断：本程序 64 位；CNEXT 进程 2 个\n",
+        "ERROR step=[获取活动零件] KbeException: 取不到 CATIA 的活动文档（对 COM 组件的调用返回了错误 HRESULT E_FAIL。；"
+        "这个 CATIA 有 未知 个打开的文档；活动窗口：无）\n",
+    ):
+        b = run_blocker({"ok": False, "error": "exit code 1", "log": log}, True, [])
+        assert b and b.category == "environment" and "CNEXT.exe" in b.advice, log
+        assert ("CNEXT 进程 2 个" in b.reason) == ("KbeEnvironmentException" in log)  # the diagnostics reach the designer
 
 
 def test_run_blocker_verification_only_when_every_failure_is_a_tool_error():

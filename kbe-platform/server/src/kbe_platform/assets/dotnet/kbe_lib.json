@@ -22,8 +22,8 @@
     "SetReal": {"params": ["dynamic part", "string name", "double value"], "returns": "dynamic (RealParam)", "doc": "设置实数参数，不存在则创建。"},
     "AddPoint": {"params": ["dynamic part", "dynamic geoSet", "double x", "double y", "double z", "string name"], "returns": "dynamic (HybridShapePointCoord)", "doc": "在几何集中创建坐标点（mm），name 为空则用默认名。"},
     "AddLine": {"params": ["dynamic part", "dynamic geoSet", "dynamic p1", "dynamic p2", "string name"], "returns": "dynamic (HybridShapeLinePtPt)", "doc": "在几何集中用两个点对象创建直线。"},
-    "Update": {"params": ["dynamic part"], "returns": "void", "doc": "更新零件（失败时抛出异常，错误会带上当前步骤名）。"},
+    "Update": {"params": ["dynamic part"], "returns": "void", "doc": "更新零件（失败时抛出异常，错误会带上当前步骤名和没能更新的元素名）。"},
     "CheckInterference": {"params": ["dynamic product", "string[] group1", "string[] group2", "double clearanceMm"], "returns": "List<Kbe.Conflict>（Type: clash/contact/clearance，ValueMm，First，Second）", "doc": "两组组件（实例名，如 \"Part1.1\"）之间的干涉检查（DMU 空间分析，需要许可证，不需要切换工作台），每对组件只报一次，临时对象用完即删。ValueMm 干涉为负（DMU 网格估计的穿透深度，不是精确值），间隙为正；clearanceMm = 0 只查干涉和接触。与 catia_check_interference 结果一致。不要自己调用 GetTechnologicalObject(\"Clashes\")。"},
-    "Conflict": {"params": null, "returns": "class", "doc": "CheckInterference 返回的冲突记录（Kbe.Conflict）：Type（clash / contact / clearance）、ValueMm、First、Second。"}
+    "Conflict": {"params": null, "returns": "class", "fields": ["Type", "ValueMm", "First", "Second"], "doc": "CheckInterference 返回的冲突记录（Kbe.Conflict）：Type（clash / contact / clearance）、ValueMm、First、Second。"}
   }
 }

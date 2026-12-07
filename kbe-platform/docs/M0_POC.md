@@ -69,6 +69,12 @@ End Sub
   - 2026-12-06 现场（R30 SP0）：任务 5 的 `KbeTool.exe` 连接成功，但 `ActiveDocument` 返回 E_FAIL，而测试装配此时在 catia-mcp 连接的 CATIA 中是打开的。怀疑程序连到了另一个 CATIA 进程（或权限级别不同）。`Kbe.ActiveDocument()` 现在会报出“这个 CATIA 有 N 个打开的文档”，N = 0 时平台按环境问题停下。现场确认只有一个 CATIA 进程，另一个可能是测试装配不是活动窗口：平台现在在运行程序前用 `catia_activate_document` 激活测试模型（setup 第一步建的文档），报错中也列出打开的文档和活动窗口。待确认：激活后 `ActiveDocument` 是否正常；若仍失败，按报错中的文档和窗口判断原因。
 - [ ] **C# / VB.NET 传空对象参数**（任务 1“生成随机曲面”：`loft.AddSectionToLoft(r, 1, null)` 在 R30 上连续报 DISP_E_TYPEMISMATCH，修复 7 版没有改对）：推测 `dynamic` / 后期绑定把 `null` 传成 VT_EMPTY，CATIA 需要空的 IDispatch。函数库新增 `Kbe.Nothing`（`DispatchWrapper(null)`），检查阶段对 CATIA 方法参数中的 `null` / `Nothing` 报错（`com-null`）。待确认：`Kbe.Nothing` 在 R30 上可用于 `AddSectionToLoft` 的第 3 个参数，以及“方法 Update 失败”是否由随机点退化引起。
 - [ ] `ActiveDocument` 偶发 E_FAIL（任务 1：06:28、06:38 两次失败，09:12 以后同样的 `Kbe.ActivePart()` 正常；任务 5 在 14:21–14:31 失败）：同一 CATIA 进程中时好时坏，说明与 CATIA 当时的状态（活动窗口）有关。平台已在运行前激活测试模型；报错会列出打开的文档和活动窗口，再次出现时据此判断。
+- [ ] **.NET 程序完全无法使用 CATIA**（2026-12-07，任务 1 和任务 5 各 3 版代码）：激活测试模型后，`KbeTool.exe` 读 `ActiveDocument`、`Documents.Count`、`ActiveWindow` 全部 E_FAIL；同一时刻 catia-mcp（Python 后期绑定）正常操作同一个 CATIA。Bridge 工作目录从 `E:\tools\MCP` 换到 `E:\MCP` 之后的每一次运行都这样，旧目录下 09:12–11:57 的运行能正常访问 CATIA。原因未确认，推测：C# `dynamic` 会先向 CATIA 取类型信息（GetTypeInfo / 类型库），catia-mcp 只用 IDispatch 调用、不需要类型信息；也可能是有多个 CNEXT 进程，或权限级别不同。处理：
+  - 运行时在工具代码之前连接并自检（步骤“连接 CATIA”）：先用 IDispatch 读 `Documents.Count`，再试 `dynamic`；`dynamic` 不行就改用 `ComDispatch`（只用 IDispatch，与 CATScript 相同），日志写“调用方式 IDispatch（C# dynamic 不可用：…；GetTypeInfo 0x…）”。
+  - 两种方式都不行：重试 20 秒后报 `KbeEnvironmentException`，附 CNEXT 进程数量、启动时间、是否响应和程序位数；平台按环境问题停下，不再做代码修复。
+  - 注册 COM 消息过滤器：CATIA 忙时拒绝的调用（RPC_E_CALL_REJECTED）在 60 秒内自动重试。
+  - 待确认：日志中的“调用方式”和 GetTypeInfo 结果；`ComDispatch` 下数组参数按引用传（`GetCoordinates` 等由 CATIA 填写的数组）在 R30 上是否正常。
+- [ ] `Kbe.Update` 失败时用 `Part.IsUpToDate` 列出没能更新的元素（任务 1 的“方法 Update 失败”）。待确认：R30 上 `IsUpToDate` 对更新失败的曲面返回 False。
 - [ ] `Kbe.CheckInterference`（.NET 函数库，只用 Mono 编译过）：与 catia-mcp 的 `catia_check_interference` 同一做法（`FirstGroup` / `SecondGroup` + `ComputationType = 3`，先 `ActivateDefaultShape`）。待确认：从外部 exe 调用结果与 catia-mcp 一致，临时 Clash / Group 被删除；`Products.Item("Part1.1")` 按实例名取组件可用。
 - [ ] 确认编译器输出的中文错误信息没有乱码（Bridge 用 `-utf8output` 参数，并对代码页做了兜底）。
 - [ ] 用 `kbe-bridge gen-interop` 生成互操作程序集，配置 `dotnet_interop_dir`，确认强类型代码（如 `MECMOD.Part`）能编译，写错的成员名会被编译器拦下。

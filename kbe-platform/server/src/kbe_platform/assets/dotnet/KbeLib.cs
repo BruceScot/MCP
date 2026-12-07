@@ -182,8 +182,42 @@ public static partial class Kbe
         return ln;
     }
 
+    /// <summary>更新零件；失败时说明哪些元素没能更新（Part.IsUpToDate），便于定位是哪一个特征的输入有问题。</summary>
     public static void Update(dynamic part)
     {
-        part.Update();
+        try { part.Update(); }
+        catch (Exception e)
+        {
+            var broken = new System.Collections.Generic.List<string>();
+            try
+            {
+                dynamic bodies = part.HybridBodies;
+                for (int i = 1; i <= (int)bodies.Count; i++) CollectNotUpToDate(part, bodies.Item(i), broken);
+                dynamic solids = part.Bodies;
+                for (int i = 1; i <= (int)solids.Count; i++)
+                {
+                    dynamic shapes = solids.Item(i).Shapes;
+                    for (int k = 1; k <= (int)shapes.Count; k++) AddIfNotUpToDate(part, shapes.Item(k), broken);
+                }
+            }
+            catch (Exception) { }
+            throw new KbeException("零件更新失败（" + e.Message + "）" + (broken.Count > 0
+                ? "；没能更新的元素：" + string.Join("、", broken.ToArray()) + "（检查这些元素的输入，例如点是否重合、曲线是否退化）"
+                : ""));
+        }
+    }
+
+    static void CollectNotUpToDate(dynamic part, dynamic body, System.Collections.Generic.List<string> broken)
+    {
+        dynamic shapes = body.HybridShapes;
+        for (int k = 1; k <= (int)shapes.Count; k++) AddIfNotUpToDate(part, shapes.Item(k), broken);
+        dynamic children = body.HybridBodies;
+        for (int k = 1; k <= (int)children.Count; k++) CollectNotUpToDate(part, children.Item(k), broken);
+    }
+
+    static void AddIfNotUpToDate(dynamic part, dynamic shape, System.Collections.Generic.List<string> broken)
+    {
+        if (broken.Count >= 10) return;
+        try { if (!(bool)part.IsUpToDate(shape)) broken.Add(Convert.ToString(shape.Name)); } catch (Exception) { }
     }
 }

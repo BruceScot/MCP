@@ -28,6 +28,10 @@ FORBIDDEN = [
     (r"\bEnvironment\s*\.\s*Exit\b|\bApplication\s*\.\s*Exit\b|\bEnd\s*$", "禁止直接退出进程"),
     (r"\bDllImport\b|\bDeclare\s+(Function|Sub|Auto|Ansi|Unicode)\b", "禁止调用本机 API（DllImport / Declare）"),
     (r"\bSendKeys\b", "禁止 SendKeys"),
+    (
+        r"\bGetActiveObject\b|\b(GetObject|CreateObject)\s*\(|\bReleaseComObject\b",
+        "不要自己连接或释放 CATIA 对象：用 Kbe.Catia / Kbe.ActivePart() 等（运行时负责连接、自检和重试）",
+    ),
 ]
 INTERACTIVE = [
     (r"\bMessageBox\s*\.\s*Show\b|\bMsgBox\s*\(", "测试运行时会阻塞：请用 Kbe.Message"),
@@ -63,6 +67,8 @@ DOTNET_COMMON = {
     "endswith",
     "toupper",
     "tolower",
+    "toupperinvariant",
+    "tolowerinvariant",
     "join",
     "concat",
     "isnullorempty",
@@ -216,6 +222,7 @@ def lint(code: str, language: str, api: ApiModel) -> CheckResult:
     # --- Kbe library calls (exact) and API names (heuristic) ------------------------------
     lib = helpers()
     lib_lower = {k.lower(): k for k in lib}
+    lib_fields = {f.lower() for v in lib.values() for f in v.get("fields") or []}  # Kbe.Conflict.ValueMm ...
     for m in re.finditer(r"\bKbe\s*\.\s*([A-Za-z_]\w*)", clean):
         name = m.group(1)
         if name.lower() not in lib_lower:
@@ -245,7 +252,7 @@ def lint(code: str, language: str, api: ApiModel) -> CheckResult:
     for m in re.finditer(r"(?<!Kbe)(?<!Kbe\s)\.\s*([A-Z][A-Za-z0-9_]*)\b", clean):
         name = m.group(1)
         low = name.lower()
-        if low in seen or low in known or low in DOTNET_COMMON or low in lib_lower:
+        if low in seen or low in known or low in DOTNET_COMMON or low in lib_lower or low in lib_fields:
             continue
         seen.add(low)
         prev = clean[max(0, m.start() - 4) : m.start()]
