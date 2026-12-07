@@ -55,13 +55,43 @@ def main(argv: list[str] | None = None) -> None:
         except ImportError:
             print("FlagEmbedding not installed: --sparse needs pip install -e .[sparse]")
         return
+    import faulthandler
+    import sys
+
     import uvicorn
 
     from .app import create_app
     from .backends import load
 
+    # A crash inside torch / CUDA kills the process without a Python traceback: write one to the log instead
+    faulthandler.enable(file=sys.stderr, all_threads=True)
+    log_versions()
+
     models = load(args.embed_model or None, args.rerank_model or None, args.device, fp16=not args.no_fp16, sparse=args.sparse)
     uvicorn.run(create_app(models), host=args.host, port=args.port, log_level="warning")
+
+
+def log_versions() -> None:
+    """What the service runs on: the first thing to compare when it crashes on one machine and not on another."""
+    import platform
+
+    log = logging.getLogger("kbe_embed")
+    parts = [f"Python {platform.python_version()}"]
+    for mod in ("torch", "transformers", "sentence_transformers"):
+        try:
+            parts.append(f"{mod} {__import__(mod).__version__}")
+        except ImportError:
+            pass
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            p = torch.cuda.get_device_properties(0)
+            parts.append(f"CUDA {torch.version.cuda}, {p.name} sm_{p.major}{p.minor} {p.total_memory / 2**30:.1f} GB")
+            parts.append(f"built for {' '.join(torch.cuda.get_arch_list())}")
+    except ImportError:
+        pass
+    log.info("kbe-embed on %s", ", ".join(parts))
 
 
 if __name__ == "__main__":

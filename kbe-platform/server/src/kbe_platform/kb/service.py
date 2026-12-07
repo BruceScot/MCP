@@ -494,13 +494,25 @@ class KnowledgeService:
             )
         if not hits:
             return []
-        scores = await self.reranker.rerank(query, [h.text for h in hits], k, tracer) if self.reranker.enabled else None
+        scores = await self._rerank(query, hits, k, tracer)
         if scores:
             for h, sc in zip(hits, scores, strict=True):
                 h.score = sc
             # a chunk containing an API name the query spells out stays ahead of fuzzy matches after reranking
             hits.sort(key=lambda h: (h.chunk_id not in exact, -h.score))
         return hits[:k]
+
+    async def _rerank(self, query: str, hits: list[Hit], k: int, tracer) -> list[float] | None:
+        """Rerank scores; None (keep the fused order) when the rerank service is down - a search never fails on it."""
+        if not self.reranker.enabled or self._skip("rerank"):
+            return None
+        try:
+            scores = await self.reranker.rerank(query, [h.text for h in hits], k, tracer)
+        except Exception as exc:  # noqa: BLE001 - reranking is an optimisation, the fused order is a fine answer
+            self._failed("rerank", exc)
+            return None
+        self._recovered("rerank")
+        return scores
 
     async def _remote(self, query: str, kinds: list[str] | None, k: int, tracer) -> list[Hit]:
         st = self.settings

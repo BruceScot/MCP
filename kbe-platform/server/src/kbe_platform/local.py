@@ -321,6 +321,27 @@ async def start_embed_service(rag: dict[str, Any], logs: Path | None = None):
     raise SystemExit("kbe-embed did not become ready within 10 minutes")
 
 
+# Windows exit codes of a process killed by a native fault (the log then has no Python traceback, see faulthandler)
+_EXIT_CODES = {
+    0xC0000005: "访问冲突（原生代码崩溃，常见于 PyTorch / CUDA 与显卡或 Python 版本不匹配）",
+    0xC0000409: "原生代码主动中止（CUDA / C++ 库检测到错误）",
+    0xC00000FD: "栈溢出",
+    0xC0000374: "堆损坏（原生代码崩溃）",
+}
+
+
+async def watch_embed_service(proc, logs: Path | None) -> None:
+    """Say when kbe-embed stops while the platform runs: searches then use keywords only, and the reason is in its log."""
+    code = await proc.wait()
+    unsigned = code & 0xFFFFFFFF
+    reason = _EXIT_CODES.get(unsigned, "")
+    where = logs / "kbe-embed.log" if logs else "上面的输出"
+    print(
+        f"向量服务已退出：退出码 {code}（0x{unsigned:08X}）{('，' + reason) if reason else ''}。"
+        f"检索暂时只用关键词，平台照常运行；原因见 {where}，修好后重启平台"
+    )
+
+
 async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bool) -> None:
     import uvicorn
 
@@ -331,6 +352,7 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
         raise SystemExit("kbe-bridge is not installed: pip install -e kbe-platform/bridge") from exc
     meta = apply_env(cfg, fake_catia)  # before anything reads (and caches) the settings
     embed_proc = await start_embed_service(cfg.get("rag", {}), log_dir(cfg))
+    embed_watch = asyncio.create_task(watch_embed_service(embed_proc, log_dir(cfg))) if embed_proc else None
     from .config import get_settings
 
     get_settings.cache_clear()
@@ -383,6 +405,8 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     finally:
         bridge_task.cancel()
         await asyncio.gather(bridge_task, return_exceptions=True)
+        if embed_watch:
+            embed_watch.cancel()
         if embed_proc and embed_proc.returncode is None:
             embed_proc.terminate()
 

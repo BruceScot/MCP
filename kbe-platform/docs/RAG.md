@@ -230,6 +230,14 @@ sparse = false                                   # true：同时启用 BGE-M3 �
 | 在线检索 | 向量化查询 10～50 ms，重排 30 个候选约 50～100 ms（GPU） |
 | 离线增强 | 每个片段一次大模型调用，耗时取决于所用模型 |
 
+### 4.4.1 向量服务崩溃时
+
+- 平台不受影响：检索自动退回关键词（加大模型查询扩展），重排服务连不上时保留融合后的顺序，任务阶段不会因此失败。“检索管道”面板显示哪一项不可用。
+- 本地版命令行会提示“向量服务已退出：退出码 …”。退出码 `0xC0000005`、`0xC0000409` 表示原生代码（PyTorch / CUDA）崩溃，通常是 PyTorch 与显卡或 Python 版本不匹配。
+- 原因看 `logs\kbe-embed.log`：开头一行列出 Python、torch、transformers、sentence-transformers、CUDA 版本，显卡型号、计算能力，以及这个 torch 带了哪些显卡的代码（`built for …`，Pascal 显卡要包含 `sm_61` 或 `sm_60`）；原生崩溃时日志末尾有 “Fatal Python error” 和当时的调用栈。
+- 先单独运行 `kbe-embed check`；再单独运行 `kbe-embed serve …`（参数见 4.3），用 `curl` 或浏览器打开 `http://127.0.0.1:8002/health`，确认能否稳定处理请求。
+- 现场遇到过：新版 transformers 并行加载权重时崩溃，设置环境变量 `HF_DEACTIVATE_ASYNC_LOAD=1` 后能启动（原因未确认，见第 8 节）。
+
 ### 4.5 导入资料
 
 完整步骤和官方资料下载地址见 [CATIA_KB_BUILD.md](CATIA_KB_BUILD.md)。
@@ -322,6 +330,7 @@ python eval\rag_eval.py ... --baseline eval\rag_r0.json      # 修改后与基�
 
 ## 8. 待办与已知限制
 
+- [ ] **P4000 现场：kbe-embed 启动后第一次向量化时进程退出**（平台记录为连接被重置）。现场环境：Python 3.15、驱动 582.78；需要 `HF_DEACTIVATE_ASYNC_LOAD=1` 才能启动。待 `logs\kbe-embed.log` 的版本行和崩溃调用栈确认原因；怀疑方向：torch 是否带 `sm_61` 代码、Python 3.15 与 torch / transformers 的兼容性、FP32 下长片段的显存。
 - [ ] **在 Quadro P4000（Pascal，sm_61，8 GB）上验证**：CUDA 12.6 版本的 PyTorch 能否运行、FP32 下两个模型的显存占用和全量向量化耗时（上表的耗时按较新的显卡估算，P4000 可能慢数倍）。
 - [ ] **在 GPU 机器上验证** `kbe-embed`：模型加载、FP16、显存占用、吞吐量。这里只用替身模型测试了接口和链路。
 - [ ] **CHM 解析规则**：`o Func/Sub/Property` 是按 V5 Automation 帮助的常见格式写的，需要用实际的 CHM 验证。

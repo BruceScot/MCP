@@ -84,3 +84,16 @@ def test_project_folder_layout(tmp_path, clean_env):
             if h not in before:
                 logging.getLogger().removeHandler(h)
                 h.close()
+
+
+async def test_a_crashed_embedding_service_is_reported(tmp_path, capsys):
+    """kbe-embed dying under the platform (native crash in torch / CUDA) is said once, with its exit code and log."""
+    import asyncio
+    import sys
+
+    from kbe_platform.local import watch_embed_service
+
+    proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "raise SystemExit(3)")
+    await watch_embed_service(proc, tmp_path)
+    out = capsys.readouterr().out
+    assert "向量服务已退出：退出码 3（0x00000003）" in out and str(tmp_path / "kbe-embed.log") in out

@@ -147,7 +147,13 @@ async def test_embedding_service_and_model_change(tmp_path, embed_service):
 async def test_vector_service_down_falls_back_to_keywords(tmp_path, embed_service):
     from kbe_platform.kb.embed import Embedder
 
-    down = {"embed_provider": "openai", "embed_base_url": "http://127.0.0.1:9", "sparse_provider": "openai"}
+    down = {
+        "embed_provider": "openai",
+        "embed_base_url": "http://127.0.0.1:9",
+        "sparse_provider": "openai",
+        "rerank_provider": "openai",
+        "rerank_base_url": "http://127.0.0.1:9",
+    }
     svc = await build(tmp_path, **down)  # seeding stores the knowledge without vectors
     try:
         async with svc.sm() as s:
@@ -169,14 +175,15 @@ async def test_vector_service_down_falls_back_to_keywords(tmp_path, embed_servic
             await s.commit()
             assert doc.id and (await svc.kb.search(s, "安装孔直径", kinds=["rule"]))[0].title == "孔位规范"
             status = await svc.kb.rag_status(s)
-            assert set(status["degraded"]) == {"embedding", "sparse"} and status["embedding"]["missing"] > 50
+            # the rerank service is down too (kbe-embed crashed): the fused order is kept, the search never fails
+            assert set(status["degraded"]) == {"embedding", "sparse", "rerank"} and status["embedding"]["missing"] > 50
             # the service is back: "补全向量" fills the gaps and clears the warning
             up = settings(tmp_path, embed_provider="openai", embed_base_url=embed_service, embed_model="m1")
             await svc.kb.embedder.aclose()
             svc.kb.embedder = Embedder(up)
             assert await svc.kb.embed_missing(s) == status["embedding"]["missing"]
             status = await svc.kb.rag_status(s)
-            assert status["embedding"]["missing"] == 0 and set(status["degraded"]) == {"sparse"}
+            assert status["embedding"]["missing"] == 0 and set(status["degraded"]) == {"sparse", "rerank"}
     finally:
         await svc.aclose()
 
