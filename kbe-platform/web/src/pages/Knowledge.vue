@@ -341,7 +341,9 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             <el-button size="small" :loading="library?.running" @click="syncNow">立即同步</el-button>
           </div>
           <div class="muted hint">
-            在资源管理器中把文件放进这个文件夹（可以建子文件夹）、用新版本覆盖或删除文件，平台每 {{ library?.interval_s ?? 60 }} 秒自动同步知识。
+            在资源管理器中把文件放进这个文件夹、用新版本覆盖或删除文件，平台每 {{ library?.interval_s ?? 60 }} 秒自动同步知识。
+            子文件夹的名字决定类型和技术栈：<b>{{ Object.values(library?.kind_folders ?? {}).join("、") }}</b>；
+            <b>{{ Object.values(library?.stack_folders ?? {}).join("、") }}</b>（不在这两个文件夹里的算 CATIA），可以嵌套，例如 Teamcenter/规范/。
             <span :class="{ warn: library?.error || library?.result?.errors?.length }">{{ syncText }}</span>
           </div>
         </div>
@@ -353,7 +355,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             accept=".md,.txt,.html,.htm,.docx,.pdf,.chm,.bas,.catscript,.catvbs,.cs,.vb,.java" :on-success="uploaded('已入库')" :on-error="failed">
             <el-button type="primary" :icon="Upload">上传文件</el-button>
           </el-upload>
-          <span class="muted hint">md / txt / html / docx / pdf / chm / 代码；同名文件会被替换</span>
+          <span class="muted hint">md / txt / html / docx / pdf / chm / 代码；存入所选类型和技术栈的子文件夹，同名文件会被替换</span>
           <span class="spacer" />
           <el-button v-if="selected.length" type="danger" plain @click="deleteFiles(selected)">删除选中的 {{ selected.length }} 个文件</el-button>
         </div>

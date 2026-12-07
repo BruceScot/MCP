@@ -3,9 +3,11 @@
 People work with documents (copy a file into the folder or a subfolder, overwrite it with a new version,
 delete it - in Explorer or on the Knowledge page); the platform keeps the knowledge in line:
 
-* new file          -> ingested (type "doc", code files "code"; change type / stack on the page)
-* changed file      -> re-ingested; the type, stack, language, authority and switch set on the page stay
-* deleted file      -> its knowledge is removed
+* new file          -> ingested; type and stack follow from the folder names on its path (``FOLDER_KINDS`` /
+                       ``FOLDER_STACKS``, the innermost one wins: ``Teamcenter/规范/x.md`` = Teamcenter rule);
+                       otherwise type "doc" (code files "code"), stack CATIA
+* changed file      -> re-ingested; the type, stack, language, authority and switch it had stay
+* deleted file      -> its knowledge is removed (moving a file to another folder = delete + new file)
 
 The folder is ``<data dir>/uploads`` (page uploads land there too). It is scanned at start-up, every
 ``SYNC_INTERVAL_S`` and on demand; unchanged files are recognised by size and modification time.
@@ -33,6 +35,51 @@ log = logging.getLogger("kbe.library")
 SYNC_INTERVAL_S = 60
 # Office lock files, editor / browser temporaries: not documents
 _TEMP = re.compile(r"^(~\$|\.~|~)|\.(tmp|part|crdownload|bak)$", re.I)
+
+
+# Folder name -> type / stack (case-insensitive). Page uploads are stored in these folders too.
+FOLDER_KINDS = {
+    "规范": "rule",
+    "rule": "rule",
+    "rules": "rule",
+    "案例": "case",
+    "case": "case",
+    "cases": "case",
+    "文档": "doc",
+    "doc": "doc",
+    "docs": "doc",
+    "代码": "code",
+    "code": "code",
+    "函数库": "funclib",
+    "funclib": "funclib",
+    "修复经验": "errorfix",
+    "errorfix": "errorfix",
+}
+FOLDER_STACKS = {"catia": "catia", "teamcenter": "teamcenter", "tc": "teamcenter", "通用": "common", "common": "common"}
+KIND_FOLDER = {"rule": "规范", "case": "案例", "doc": "文档", "code": "代码", "funclib": "函数库", "errorfix": "修复经验"}
+STACK_FOLDER = {"teamcenter": "Teamcenter", "common": "通用"}  # CATIA (the default) needs no folder
+
+
+def classify(path: Path, folder: Path) -> tuple[str | None, str | None]:
+    """(type, stack) given by the folder names between the knowledge-base folder and the file."""
+    kind = stack = None
+    try:
+        parts = path.resolve().relative_to(folder).parts[:-1]
+    except ValueError:
+        return None, None
+    for part in parts:
+        low = part.strip().lower()
+        kind = FOLDER_KINDS.get(low, kind)
+        stack = FOLDER_STACKS.get(low, stack)
+    return kind, stack
+
+
+def upload_folder(svc, kind: str, stack: str | None) -> Path:
+    """Where a page upload of this type / stack is stored, so that the folder says what the page chose."""
+    folder = root(svc)
+    if stack in STACK_FOLDER:
+        folder = folder / STACK_FOLDER[stack]
+    return folder / KIND_FOLDER[kind] if kind in KIND_FOLDER else folder
 
 
 def root(svc) -> Path:
@@ -71,13 +118,15 @@ def status(svc) -> dict[str, Any]:
 async def sync(svc) -> dict[str, Any]:
     """One scan of the folder. Returns {files, added, updated, skipped, removed, errors}."""
     folder = root(svc)
-    folder.mkdir(parents=True, exist_ok=True)
+    if not folder.is_dir() or not any(folder.iterdir()):  # a new folder shows its convention in Explorer
+        for name in ("规范", "案例", "文档", "代码"):
+            (folder / name).mkdir(parents=True, exist_ok=True)
     st = status(svc)
     async with lock(svc):
         st["running"] = True
         try:
             async with svc.sm() as s:
-                result = await ingest_paths(svc, s, documents(folder), keep=True)
+                result = await ingest_paths(svc, s, documents(folder), keep=True, classify=lambda f: classify(f, folder))
                 removed = 0
                 rows = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.origin == "import"))).scalars().all()
                 for d in rows:

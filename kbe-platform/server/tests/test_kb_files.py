@@ -41,8 +41,8 @@ def test_files_can_be_listed_replaced_and_deleted(tmp_path):
         d = c.get("/api/kb/docs", params={"file": new["key"]}).json()[0]
         assert d["kind"] == "rule" and d["authority"] == 3
         assert "9mm" in c.get(f"/api/kb/docs/{d['id']}").json()["chunks_text"][0]
-        # the name of another file in the knowledge base is refused
-        c.post("/api/kb/upload?kind=doc", files={"file": ("other.md", b"other")})
+        # the name of another file in the same folder is refused (other folders may hold the same name)
+        c.post("/api/kb/upload?kind=rule&stack=common", files={"file": ("other.md", b"other")})
         clash = c.post("/api/kb/files/replace", params={"key": new["key"]}, files={"file": ("other.md", b"x")})
         assert clash.status_code == 409
 
@@ -113,8 +113,9 @@ def test_the_knowledge_folder_is_the_knowledge_base(tmp_path):
         # deleting on the page removes the file from the folder too (the scan would bring it back otherwise)
         c.post("/api/kb/upload?kind=doc", files={"file": ("a.md", "说明 A".encode())})
         key = next(x["key"] for x in c.get("/api/kb/files").json() if x["type"] == "upload")
+        assert key == str((folder / "文档" / "a.md").resolve())  # stored in the folder of its type
         c.delete("/api/kb/files", params={"key": key})
-        assert not (folder / "a.md").exists() and _sync(c)["added"] == 0
+        assert not (folder / "文档" / "a.md").exists() and _sync(c)["added"] == 0
 
 
 def _fake_chm(pages):
@@ -160,3 +161,30 @@ def test_chm_files_are_documents_and_the_catia_help_is_api_help(tmp_path, monkey
         (tmp_path / "data" / "uploads" / "V5Automation.chm").unlink()
         assert _sync(c)["removed"] == 25
         assert not [x for x in c.get("/api/kb/files").json() if x["type"] == "chm"]
+
+
+def test_folder_names_give_type_and_stack(tmp_path):
+    """规范 / 案例 / 代码 ... and CATIA / Teamcenter / 通用 folders classify what is put into them."""
+    with TestClient(_app(tmp_path)) as c:
+        folder = tmp_path / "data" / "uploads"
+        _sync(c)  # a new folder gets the convention's folders
+        assert {p.name for p in folder.iterdir()} >= {"规范", "案例", "文档", "代码"}
+        (folder / "Teamcenter" / "规范").mkdir(parents=True)
+        (folder / "Teamcenter" / "规范" / "BOM 规范.md").write_text("BOM 行必须带物料号", encoding="utf-8")
+        (folder / "规范" / "圆角.md").write_text("圆角不小于 R3", encoding="utf-8")
+        (folder / "案例" / "建点.CATScript").write_text("Sub CATMain()\nEnd Sub", encoding="utf-8")
+        (folder / "通用").mkdir()
+        (folder / "通用" / "术语.txt").write_text("孔 = hole", encoding="utf-8")
+        assert _sync(c)["added"] == 4
+        got = {f["folder_path"]: (f["kinds"], f["stack"]) for f in c.get("/api/kb/files").json() if f["type"] == "upload"}
+        assert got == {
+            "Teamcenter/规范/BOM 规范.md": (["rule"], "teamcenter"),
+            "规范/圆角.md": (["rule"], "catia"),
+            "案例/建点.CATScript": (["case"], "catia"),
+            "通用/术语.txt": (["doc"], "common"),
+        }
+        # a page upload lands in the folder of what was chosen
+        c.post("/api/kb/upload?kind=errorfix&stack=teamcenter", files={"file": ("登录失败.md", "重新登录".encode())})
+        assert (folder / "Teamcenter" / "修复经验" / "登录失败.md").is_file()
+        lib = c.get("/api/kb/library").json()
+        assert lib["kind_folders"]["rule"] == "规范" and lib["stack_folders"]["teamcenter"] == "Teamcenter"

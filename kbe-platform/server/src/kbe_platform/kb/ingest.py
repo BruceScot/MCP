@@ -120,11 +120,13 @@ async def ingest_paths(
     *,
     keep: bool = False,
     allow_api_help: bool = True,
+    classify=None,
 ) -> dict[str, Any]:
     """stack: catia | teamcenter | common (None: Java code -> teamcenter, everything else -> catia).
     keep: a changed file keeps the type, stack, language, authority and enabled switch of its previous version
     (the knowledge-base folder: people edit files, the settings made on the page stay).
-    allow_api_help: a .chm that turns out to be the CATIA Automation help may replace the API help import."""
+    allow_api_help: a .chm that turns out to be the CATIA Automation help may replace the API help import.
+    classify: file -> (type, stack) or None each, overriding kind / stack for new files (knowledge-base folder names)."""
     from .chm import chm_text, decompile, import_chm, is_api_help
 
     files: list[Path] = []
@@ -172,7 +174,9 @@ async def ingest_paths(
         prev = old[0] if old and keep else None
         for d in old:
             await svc.kb.delete_document(s, d.id)
-        k = prev.kind if prev else ("code" if is_code and kind == "doc" else kind)
+        f_kind, f_stack = classify(f) if classify else (None, None)
+        base = f_kind or kind
+        k = prev.kind if prev else ("code" if is_code and base == "doc" else base)
         lang = code_language(f.name) if is_code else None
         doc = await svc.kb.add_document(
             s,
@@ -184,7 +188,7 @@ async def ingest_paths(
             meta={"sha256": sha, "size": len(raw), "mtime": st.st_mtime},
             is_code=is_code,
             language=(prev.language if prev else lang),
-            stack=(prev.stack if prev else stack or ("teamcenter" if is_code and lang == "tcjava" else None)),
+            stack=(prev.stack if prev else f_stack or stack or ("teamcenter" if is_code and lang == "tcjava" else None)),
         )
         if prev is not None and doc is not None and (doc.enabled, doc.authority) != (prev.enabled, prev.authority):
             doc.enabled, doc.authority = prev.enabled, prev.authority

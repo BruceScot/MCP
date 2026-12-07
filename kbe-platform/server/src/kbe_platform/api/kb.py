@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..kb import files as kb_files
 from ..kb import glossary as kb_glossary
 from ..kb import library
-from ..kb.ingest import SUPPORTED, ingest_paths
+from ..kb.ingest import SUPPORTED, code_language, ingest_paths
 from ..kb.service import KINDS
 from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
 from ..services import Services, start_kb_job
@@ -159,7 +159,8 @@ async def upload(
         raise HTTPException(400, f"不支持的文件类型，支持：{' '.join(sorted(SUPPORTED))}")
     if kind not in KINDS or kind == "api":
         raise HTTPException(400, "invalid kind")
-    dest = library.root(svc) / name
+    folder_kind = "code" if kind == "doc" and code_language(name) else kind
+    dest = library.upload_folder(svc, folder_kind, stack) / name  # the folder says what was chosen here
     dest.parent.mkdir(parents=True, exist_ok=True)
     content = await file.read()
     async with library.lock(svc):
@@ -264,6 +265,8 @@ async def library_status(request: Request, svc: Services = Depends(get_svc)):
         "can_open": library.can_open(svc, request.client.host if request.client else None),
         "interval_s": library.SYNC_INTERVAL_S,
         "formats": sorted(SUPPORTED),
+        "kind_folders": library.KIND_FOLDER,
+        "stack_folders": library.STACK_FOLDER,
         **library.status(svc),
     }
 
