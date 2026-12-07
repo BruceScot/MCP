@@ -178,6 +178,8 @@ venv\Scripts\pip install -e "kbe-platform\embed[models]"
 venv\Scripts\kbe-embed check
 ```
 
+**Python 版本**：建议 3.12 或 3.13。刚发布的 Python 版本（例如 3.15）上，PyTorch / transformers 的支持可能还不成熟，现场在 3.15 上遇到过 torch 在工作线程里崩溃（见 4.4.1）。
+
 **Pascal 显卡（Quadro P4000、GTX 10xx 等，计算能力 6.x）**：PyTorch 的 CUDA 12.8 及以后的版本（包括 CUDA 13）已经不带 Pascal 的 GPU 代码，装了能 import，但一用显卡就报 “no kernel image is available”。这类显卡要装 **CUDA 12.6 版本、且低于 2.15** 的 PyTorch（2.15 起不再发布 CUDA 12.6 版本）：
 
 ```powershell
