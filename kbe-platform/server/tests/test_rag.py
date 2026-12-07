@@ -241,6 +241,62 @@ async def test_chm_import(tmp_path):
         await svc.aclose()
 
 
+# The layout of the real V5Automation.chm pages (mihGene): no "o Func" lines; members are <dt class='dtmethod'>
+# entries whose parameter / return types are written by activateLink(...) scripts. Hand-made, same structure.
+CHM_REAL_PAGE = """<!doctype html ><html><head>
+ <meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">
+ <title>CATGSMIDLItf HybridShapeBlend (Object)</title></head><body>
+<script type="text/javascript" > function getCurrentObjectName() { return "HybridShapeBlend"; } </script>
+<h1 class='title1'> HybridShapeBlend<font style='font-size:small;'> (Object)</font> </h1>
+<section id='idxsum'><table><tr><th colspan = '2' >Property Index</th></tr>
+<tr><td id='tdleft'><a href="#Coupling"><b>Coupling</b></a></td><td>Returns or sets the coupling.</td></tr></table></section>
+<section id='objdesc'><article id='propdef' class='defblock'><h2 class='title2'>Properties</h2><dl>
+<a id="Coupling"></a><dt class='dtmethod'>
+<span class='property'>Property <span class='objname'>Coupling</span><span class='signature'>()</span> As
+ <script type="text/javascript"> activateLink('long','long')</script> </span></dt>
+  <dd class='ddmethod'> Returns or sets the type of coupling between the limits of the blend.</dd>
+<br></dl></article><article id='fctdef' class='defblock'><h2 class='title2'>Methods</h2><dl>
+<a id="SetCurve"></a><dt class='dtmethod'>
+<span class='property'>Sub <span class='objname'>SetCurve</span><span class='signature'>(
+<script type="text/javascript"> activateLink('long','long')</script> <span class='param'>iBlendLimit</span>,
+<script type="text/javascript"> activateLink('Reference','Reference')</script>
+ <span class='param'>iCurve</span>)</span></span></dt>
+  <dd class='ddmethod'> Sets a curve to the blend.
+ <dl class='paramlist'><dt><span class='paramitem'> iCurve</span></dt><dd> The curve. Sub-element(s) supported (see
+ <script type="text/javascript"> activateLinkAnchor('Boundary','','Boundary') </script> object).</dd></dl>
+ <pre> ShpBlend.<font color="red">SetCurve</font> 2, CurveForBlend</pre></dd>
+<a id="GetCurve"></a><dt class='dtmethod'>
+<span class='property'>Func <span class='objname'>GetCurve</span><span class='signature'>(
+<script type="text/javascript"> activateLink('long','long')</script> <span class='param'>iBlendLimit</span>)</span> As
+ <script type="text/javascript"> activateLink('Reference','Reference')</script> </span></dt>
+  <dd class='ddmethod'> Returns a curve from the blend.</dd>
+<br></dl></article></section></body></html>"""
+
+
+def test_chm_pages_of_the_real_help_layout(tmp_path):
+    """V5Automation.chm (R30 site): the member list is HTML, not "o Func" text; types come from scripts."""
+    from kbe_platform.kb.chm import is_api_help
+
+    path = tmp_path / "interface_HybridShapeBlend_21292.htm"
+    path.write_text(CHM_REAL_PAGE, encoding="latin-1")
+    page = parse_page(path, {"hybridshapeblend"})
+    assert page.interface == "HybridShapeBlend"
+    got = {m.name: (m.kind, m.signature) for m in page.members}
+    assert got == {
+        "Coupling": ("Property", "Coupling() As long"),
+        "SetCurve": ("Sub", "SetCurve(long iBlendLimit, Reference iCurve)"),
+        "GetCurve": ("Func", "GetCurve(long iBlendLimit) As Reference"),
+    }
+    set_curve = next(m for m in page.members if m.name == "SetCurve")
+    assert "Sets a curve to the blend." in set_curve.body and "Boundary" in set_curve.body and "SetCurve 2" in set_curve.body
+    assert "Methods" not in next(m for m in page.members if m.name == "Coupling").body  # stops at its article
+    # an unknown interface (no type library entry yet) still counts: the page says which object it describes
+    assert parse_page(path, set()).interface == "HybridShapeBlend"
+    for i in range(20):
+        (tmp_path / f"p{i}.htm").write_text(CHM_REAL_PAGE, encoding="latin-1")
+    assert is_api_help(tmp_path)
+
+
 def make_docx(path: Path, heading: str, para: str) -> None:
     w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
     xml = (

@@ -1,7 +1,9 @@
 """Import the CATIA V5 Automation help (CHM) into the knowledge base.
 
 1. Decompile: Windows ``hh.exe -decompile <out> <file.chm>`` (or give an already extracted folder).
-2. Each HTML page -> text. Pages describing an object list their members as
+2. Each HTML page -> text. Pages describing an object list their members, either as HTML entries
+       <dt class='dtmethod'>Func <span class='objname'>AddNewPad</span>(...) As ...</dt><dd>...</dd>
+   (V5Automation.chm, types written by activateLink('Pad','Pad') scripts) or, in older help, as text
        o Func AddNewPad( Sketch iSketch, double iHeight) As Pad
        Creates and returns a new pad ...
    Every member becomes one 'api' chunk "CATIA 文档 Interface.Member" (signature + description +
@@ -29,6 +31,11 @@ from .chunking import html_to_text
 _MEMBER = re.compile(r"^\s*o\s+(Func|Sub|Property|Function)\s+([A-Za-z_]\w*)\b(.*)$", re.M)
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _CHARSET = re.compile(rb"charset=[\"']?([\w-]+)", re.I)
+# V5Automation.chm: one <dt class='dtmethod'> per member; type names are written by scripts
+_DT = re.compile(r"<dt\s+class=['\"]dtmethod['\"][^>]*>", re.I)
+_LINK_SCRIPT = re.compile(r"<script[^>]*>\s*activateLink(?:Anchor)?\(\s*'([^']*)'.*?</script>", re.I | re.S)
+_OBJNAME = re.compile(r"class=['\"]objname['\"][^>]*>\s*([A-Za-z_]\w*)", re.I)
+_OBJECT = re.compile(r"getCurrentObjectName\(\)\s*\{\s*return\s*\"(\w+)\"")
 
 
 @dataclass
@@ -74,10 +81,11 @@ def decompile(chm: Path, out: Path) -> Path:
 
 
 def is_api_help(folder: Path, min_pages: int = 20) -> bool:
-    """The CATIA V5 Automation help: many pages list object members ("o Func AddNewPad(...)")."""
+    """The CATIA V5 Automation help: many pages list object members (dtmethod entries or "o Func ...")."""
     pages = 0
     for path in folder.rglob("*.htm*"):
-        if _MEMBER.search(html_to_text(_decode(path.read_bytes()))):
+        html = _decode(path.read_bytes())
+        if _DT.search(html) or _MEMBER.search(html_to_text(html)):
             pages += 1
             if pages >= min_pages:
                 return True
@@ -110,10 +118,33 @@ def _decode(raw: bytes) -> str:
 def _interface_from_title(title: str, known: set[str]) -> str | None:
     t = re.sub(r"\s*\((Object|Collection|Interface|Enumeration)\)\s*$", "", title.strip(), flags=re.I)
     t = re.sub(r"^(Object|Interface|Collection)\s+", "", t, flags=re.I).strip()
-    for cand in (t, t.split()[0] if t else ""):
+    words = t.split()
+    for cand in (t, words[0] if words else "", words[-1] if words else ""):  # "CATGSMIDLItf HybridShapeBlend"
         if cand.lower() in known:
             return cand
     return None
+
+
+def _html_members(html: str) -> list[MemberDoc]:
+    """<dt class='dtmethod'>Kind <span class='objname'>Name</span>(...) As T</dt><dd>description</dd> entries."""
+    html = _LINK_SCRIPT.sub(lambda m: m.group(1), html)
+    starts = [m.start() for m in _DT.finditer(html)]
+    out = []
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(html)
+        block = html[start:end]
+        closed = re.search(r"</article>", block, re.I)  # the last property / method of a section
+        block = block[: closed.start()] if closed else block
+        name = _OBJNAME.search(block)
+        head, *rest = re.split(r"</dt>", block, maxsplit=1, flags=re.I)
+        body = rest[0] if rest else ""
+        words = re.sub(r"\s+", " ", html_to_text(head)).strip().split(" ", 1)
+        if not name or len(words) < 2:
+            continue
+        sig = re.sub(rf"^{name.group(1)}\s*\(", f"{name.group(1)}(", words[1])
+        sig = re.sub(r"\s*,\s*", ", ", re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", sig)))
+        out.append(MemberDoc(name.group(1), words[0], sig, html_to_text(body).strip()))
+    return out
 
 
 def parse_page(path: Path, known: set[str]) -> Page:
@@ -123,6 +154,12 @@ def parse_page(path: Path, known: set[str]) -> Page:
     text = html_to_text(html)
     iface = _interface_from_title(title, known) or (path.stem if path.stem.lower() in known else None)
     page = Page(str(path), title, iface, text)
+    if _DT.search(html):
+        page.members = _html_members(html)
+        obj = _OBJECT.search(html)
+        if not page.interface and page.members and obj:  # not in the type library (yet): the page names it
+            page.interface = obj.group(1)
+        return page
     hits = list(_MEMBER.finditer(text))
     for i, h in enumerate(hits):
         end = hits[i + 1].start() if i + 1 < len(hits) else len(text)
