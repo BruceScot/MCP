@@ -696,3 +696,64 @@ async def test_review_rejection_goes_where_the_reviewer_says(server):
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)
+
+
+async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(server):
+    """The platform builds the test model and starts the program interactively; the designer gives the verdict."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "hana"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        cfg = BridgeConfig(
+            server_url=base.replace("http", "ws") + "/ws/bridge",
+            token=token,
+            workdir=tmp / "work_designer",
+            consent="auto",
+            fake_catia=True,
+            hostname="pc-designer",
+        )
+        btask = asyncio.create_task(Bridge(cfg).run_forever())
+        try:
+            body = {"title": "批量创建坐标点", "description": "沿X方向创建N个点", "language": "csharp"}
+            tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
+            t = await wait_status(c, tid, {"waiting_human"})
+            assert t["context"]["test_mode"] == "auto"  # no dialog in the spec
+            assert (await c.post(f"/api/tasks/{tid}/test-mode", json={"mode": "semi"})).status_code == 200
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "execute" and t["status"] == "waiting_human", t["message"]
+            pending = t["context"]["pending_verdict"]
+            run = t["test_runs"][-1]
+            assert pending["mode"] == "semi" and run["macro"]["mode"] == "semi" and not run["ok"]
+            assert run["assertions"] and all(r["ok"] for r in run["assertions"])  # the checks ran on the test model
+            assert "--interactive" in json.dumps(await _trace_input(c, tid, "catia_run_program"))
+            assert t["context"]["test_spec"]["scenarios"] == []  # the designer operates one run
+            # a failed verdict needs a note; with one, the code is repaired and tested with the designer again
+            assert (await c.post(f"/api/tasks/{tid}/verdict", json={"ok": False})).status_code == 409
+            note = "对话框中点的间距不对"
+            assert (await c.post(f"/api/tasks/{tid}/verdict", json={"ok": False, "comment": note})).status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["context"]["last_failure"]["kind"] == "designer" and note in t["context"]["last_failure"]["detail"]
+            assert t["test_runs"][-1]["macro"]["verdict"]["comment"] == note
+            assert note in json.dumps(await _trace_input(c, tid, "repair"), ensure_ascii=False)  # repair got the note
+            # (the simulated model cannot change the code: the repair stops; go on with the code as it is)
+            assert t["stage"] == "repair" and t["status"] == "needs_human", t["message"]
+            # manual: the test is designed again (only the test model), nothing is checked automatically
+            assert (await c.post(f"/api/tasks/{tid}/test-mode", json={"mode": "manual"})).status_code == 200
+            assert (await c.post(f"/api/tasks/{tid}/skip", json={})).status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "execute" and t["context"]["pending_verdict"]["mode"] == "manual", t["message"]
+            assert t["test_runs"][-1]["assertions"] == [] and t["context"]["test_spec"]["setup"]
+            assert (await c.post(f"/api/tasks/{tid}/verdict", json={"ok": True})).status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review" and t["test_runs"][-1]["ok"], t["message"]
+            closed = await _trace_input(c, tid, "catia_close_document")  # the kept test model is closed afterwards
+            assert closed is not None
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
+async def _trace_input(c: httpx.AsyncClient, tid: int, name: str):
+    trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
+    found = [e for e in trace if e["name"] == name]
+    return found[-1]["input"] if found else None

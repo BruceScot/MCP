@@ -50,3 +50,13 @@ def test_an_estimated_interference_depth_must_not_be_predicted():
     compared = tool.model_copy(update={"expected": "{result.max_penetration_mm}", "rel_tolerance": 0.01})
     counted = Assertion(type="tool_value", tool="catia_check_interference", args={}, path="total", expected="1")
     assert problems(_spec(assertions=[compared, counted]), SCHEMAS, catia=True, mcp_tool=False) == []
+
+
+def test_dialogs_and_picking_default_to_a_semi_automatic_test():
+    from kbe_platform.codecheck.languages import get_language
+    from kbe_platform.workflow.designer_test import default_mode
+
+    asks = "弹出对话框D，用户分别在catia中选择两个零件"
+    assert default_mode(asks, get_language("csharp"), "catia") == "semi"
+    assert default_mode("沿X方向创建N个点", get_language("csharp"), "catia") == "auto"
+    assert default_mode(asks, get_language("catscript"), "catia") == "auto"  # no interactive runtime

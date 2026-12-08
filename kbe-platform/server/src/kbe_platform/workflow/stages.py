@@ -40,7 +40,7 @@ from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
-from . import harness, testcheck
+from . import designer_test, harness, testcheck
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
 from .investigate import investigate
@@ -124,6 +124,7 @@ FAILURE_NAMES = {
     "runtime": "运行测试",
     "assertion": "自动验证",
     "review": "人工评审",
+    "designer": "设计师测试",
 }
 
 
@@ -354,6 +355,8 @@ async def stage_spec(ctx: StageContext) -> Transition:
         [ctx.system(), {"role": "user", "content": user}], RequirementSpec, purpose="spec", tracer=ctx.trace
     )
     ctx.update(spec=spec.model_dump())
+    if "test_mode" not in ctx.task.context:  # dialogs / picking in CATIA: the designer takes part in the test
+        ctx.update(test_mode=designer_test.default_mode(dumps(ctx.spec), ctx.lang, ctx.stack.key))
     if ctx.svc.settings.require_spec_approval or spec.open_questions:
         q = "；".join(spec.open_questions)
         return Transition("spec_review", "waiting_human", "请确认需求规格" + (f"，待确认问题：{q}" if q else ""))
@@ -827,6 +830,9 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     earlier = harness.test_problems_prompt(ctx.task.context or {})
     if earlier:
         feedback.append(earlier)
+    mode = designer_test.mode_of(ctx)
+    if mode != "auto":
+        feedback.append(prompts.render(f"testspec_{mode}"))
     query = "\n".join([ctx.spec.get("summary", ""), *acceptance])
     names = code_names(cv.code) if cv and not ctx.lang.is_mcp else None  # a catia-mcp tool returns its own fields
     user = prompts.render(
@@ -846,7 +852,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         [ctx.system(), {"role": "user", "content": user}], TestSpec, purpose="testspec", tracer=ctx.trace
     )
     # Criteria the model could not turn into assertions never stop the task: they go to the reviewer as manual checks.
-    if ts.manual_checks and catalog and not ctx.get("capability_rechecked"):
+    if ts.manual_checks and catalog and mode == "auto" and not ctx.get("capability_rechecked"):
         covered = []
         for n in ts.manual_checks:
             text = "；".join(acceptance[i - 1] for i in n.criteria if 0 < i <= len(acceptance)) or n.how
@@ -883,13 +889,13 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     def check(spec: TestSpec) -> list[str]:
         return testcheck.problems(spec, schemas, catia=catia, mcp_tool=ctx.lang.is_mcp)
 
-    found, uncovered = check(ts), _untested(ts, acceptance)
+    found, uncovered = check(ts), (_untested(ts, acceptance) if mode == "auto" else [])
     if found or uncovered:
         missing = "\n".join(f"{i}. {acceptance[i - 1]}" for i in uncovered)
         asks = found + ([f"以下验收标准没有对应的断言（criteria 中没有它们的编号）：\n{missing}"] if uncovered else [])
         await ctx.trace({"kind": "info", "name": "testspec_check", "ok": False, "output": asks})
         ts = await _fix_test_spec(ctx, ts, asks, acceptance)
-        found, uncovered = check(ts), _untested(ts, acceptance)
+        found, uncovered = check(ts), (_untested(ts, acceptance) if mode == "auto" else [])
         if found:
             hint_ = "测试设计检查出以下问题（修正一次后仍存在）：\n" + "\n".join(f"- {p}" for p in found)
             await ctx.trace({"kind": "info", "name": "testspec_check", "ok": False, "output": found})
@@ -910,7 +916,13 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         sc.setup = [st for st in sc.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []
         if not ctx.lang.is_mcp:
             sc.tool = None  # the program under test runs in every scenario
-    ts.reopen = ts.reopen and ctx.stack.key == "catia"
+    ts.reopen = ts.reopen and ctx.stack.key == "catia" and mode == "auto"
+    if mode != "auto":  # the designer operates every run: one run on the test model
+        ts.scenarios = []
+    if mode == "manual":  # the designer's verdict decides: only the test model and the dialog's inputs are used
+        ts.assertions = [Assertion(type="macro_ok")]
+        ts.manual_checks = []
+        uncovered = []
     if ctx.stack.key == "catia":
         target = ctx.spec.get("target_document", "part")
         if target == "product":  # a part made before the product is not part of the test assembly
@@ -947,15 +959,59 @@ async def stage_testspec(ctx: StageContext) -> Transition:
 
 
 # =================================================================== execute
+async def compile_failure(ctx: StageContext, cv: CodeVersion, build: dict[str, Any]) -> Transition:
+    api = await ctx.svc.kb.api_model(ctx.s)
+    issues = compile_issues(build, ctx.lang, api)
+    return await failure_or_stop(
+        ctx,
+        {
+            "kind": "compile",
+            "version": cv.version,
+            "summary": CheckResult(ok=False, issues=issues).summary(30),
+            "members": _members_in_issues({"issues": [i.__dict__ for i in issues]}),
+        },
+        repaired=cv.source == "repair",
+    )
+
+
+async def setup_failure(ctx: StageContext, mcp: McpClient, ts: TestSpec, setup: dict[str, Any]) -> Transition:
+    """The test model could not be built: design the test again (a few times), then hand over to the reviewer."""
+    attempts = ctx.get("testspec_attempts", 0) + 1
+    feedback = dumps(setup)[:3000] + _setup_params(mcp, ts)
+    harness.record(ctx.task, ctx.stage, "problem", "测试模型准备失败", feedback)
+    if not harness.spend_test_round(ctx, f"测试模型准备失败：{feedback[:1200]}"):
+        # the test design keeps failing: hand the code to the reviewer, not back again
+        return await stop_with(
+            ctx,
+            "review",
+            Blocker(
+                "verification",
+                f"测试模型准备 {attempts} 次失败，自动测试没有运行：{str(setup.get('error') or '')[:200]}",
+                "这是测试设计的问题，不是代码问题。请在 CATIA 中手动运行代码核对后评审；"
+                "也可以在对话中说明测试模型应该怎样准备，再点“重试”",
+            ),
+            status="waiting_human",
+        )
+    ctx.update(testspec_attempts=attempts, testspec_feedback=feedback)
+    return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
+
+
 async def stage_execute(ctx: StageContext) -> Transition:
     st = ctx.svc.settings
     conn = ctx.node()
+    verdict = ctx.pop("verdict")
+    if verdict:  # the designer's verdict on a semi-automatic / manual test
+        return await designer_test.apply_verdict(ctx, conn, verdict)
     tc = ctx.stack.key == "teamcenter"
     if conn is None or not conn.mcp.ready.is_set():
         where = "请启动 Teamcenter 执行节点（KBE Bridge + teamcenter-mcp）" if tc else "请在本机启动 CATIA 和 KBE Bridge"
         return Transition("execute", "waiting_node", f"等待执行节点：{where}")
     if ctx.lang.is_compiled and not ctx.build_caps().get(ctx.lang.key):
         return await stop_with(ctx, "execute", _no_compiler(ctx))
+    if not ctx.get("test_spec"):
+        return Transition("testspec", "queued")
+    if designer_test.mode_of(ctx) != "auto":
+        return await designer_test.run(ctx, conn)
     dev = ctx.lang.is_mcp  # a catia-mcp tool module: loaded into the node's catia-mcp for the test, then removed
     if dev and not (conn.hello.get("info") or {}).get("mcp_dev"):
         return await stop_with(
@@ -1045,20 +1101,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
             if ctx.lang.is_compiled:
                 build = await _build(ctx, conn, cv.code, run_dir)
                 if not build.get("ok"):
-                    api = await ctx.svc.kb.api_model(ctx.s)
-                    issues = compile_issues(build, ctx.lang, api)
                     run.macro = {"build": {k: v for k, v in build.items() if k != "files"}}
-                    summary_ = CheckResult(ok=False, issues=issues).summary(30)
-                    return await failure_or_stop(
-                        ctx,
-                        {
-                            "kind": "compile",
-                            "version": cv.version,
-                            "summary": summary_,
-                            "members": _members_in_issues({"issues": [i.__dict__ for i in issues]}),
-                        },
-                        repaired=cv.source == "repair",
-                    )
+                    return await compile_failure(ctx, cv, build)
             elif dev:
                 loaded = True
                 await conn.request("mcp_dev", {"modules": {target: cv.code}}, timeout=60)
@@ -1088,26 +1132,9 @@ async def stage_execute(ctx: StageContext) -> Transition:
             if ts.setup:
                 setup = await _call(ctx, mcp, "catia_batch", {"steps": [s.model_dump() for s in ts.setup]}, timeout=300)
                 if not setup.get("ok"):
-                    attempts = ctx.get("testspec_attempts", 0) + 1
-                    feedback = dumps(setup)[:3000] + _setup_params(mcp, ts)
                     run.macro = {"setup": setup}
-                    harness.record(ctx.task, ctx.stage, "problem", "测试模型准备失败", feedback)
                     await _close_test_documents(ctx, mcp, opened, run_dir)  # the next attempt starts clean
-                    if not harness.spend_test_round(ctx, f"测试模型准备失败：{feedback[:1200]}"):
-                        # the test design keeps failing: hand the code to the reviewer, not back again
-                        return await stop_with(
-                            ctx,
-                            "review",
-                            Blocker(
-                                "verification",
-                                f"测试模型准备 {attempts} 次失败，自动测试没有运行：{str(setup.get('error') or '')[:200]}",
-                                "这是测试设计的问题，不是代码问题。请在 CATIA 中手动运行代码核对后评审；"
-                                "也可以在对话中说明测试模型应该怎样准备，再点“重试”",
-                            ),
-                            status="waiting_human",
-                        )
-                    ctx.update(testspec_attempts=attempts, testspec_feedback=feedback)
-                    return Transition("testspec", "queued", "测试模型准备失败，重新生成测试规格")
+                    return await setup_failure(ctx, mcp, ts, setup)
             if ts.setup:  # the program works on the active document: make it the test model, whatever setup left active
                 await _activate_test_model(ctx, mcp, setup)
             before = await _before(mcp, ts.assertions)

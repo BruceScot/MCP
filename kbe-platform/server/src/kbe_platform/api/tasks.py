@@ -230,6 +230,32 @@ async def retry(tid: int, body: RetryIn | None = None, s: AsyncSession = Depends
     return await _act(s, svc, actions.retry, await _task(s, tid), body.guidance if body else "")
 
 
+class TestModeIn(BaseModel):
+    mode: str = Field(pattern="^(auto|semi|manual)$")
+
+
+@router.post("/{tid}/test-mode")
+async def set_test_mode(tid: int, body: TestModeIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    t = await _task(s, tid)
+    return await _act(s, svc, actions.set_test_mode, t, await s.get(Requirement, t.requirement_id), body.mode)
+
+
+class VerdictIn(BaseModel):
+    ok: bool
+    comment: str = Field("", max_length=4000)
+
+
+@router.post("/{tid}/verdict")
+async def verdict(
+    tid: int,
+    body: VerdictIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    return await _act(s, svc, actions.verdict, await _task(s, tid), user, body.ok, body.comment)
+
+
 class SkipIn(BaseModel):
     reason: str = Field("", max_length=2000)
 

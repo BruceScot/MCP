@@ -73,7 +73,7 @@ const prev = computed(() => (cv.value ? versions.value.find((v) => v.version ===
 const current = computed(() => Math.max(0, STAGES.findIndex((s) => s.key === task.value?.stage)));
 const stepStatus = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "finish" : "process"));
 // stopped, or waiting for spec confirmation / code review: the designer can discuss it with the model
-const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node"].includes(task.value?.status) || (task.value?.status === "waiting_human" && ["spec_review", "review"].includes(task.value?.stage)));
+const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node"].includes(task.value?.status) || (task.value?.status === "waiting_human" && ["spec_review", "review", "execute"].includes(task.value?.stage)));
 // at review after a verification problem, retry designs the test again
 const redoTest = computed(() => task.value?.status === "waiting_human" && ctx.value.blocker?.category === "verification");
 const acceptanceText = (n: number) => ctx.value.spec?.acceptance?.[n - 1] ?? `验收标准 ${n}`;
@@ -85,6 +85,25 @@ const specShown = computed(() => {
   try { return JSON.parse(specText.value); } catch { return ctx.value.spec; }
 });
 const lastRun = computed(() => task.value?.test_runs?.[task.value.test_runs.length - 1]);
+// semi-automatic / manual tests (C# / VB.NET on CATIA): the platform builds the test model, the designer operates
+const TEST_MODES: Record<string, string> = { auto: "自动", semi: "半自动", manual: "手动" };
+const modeSupported = computed(() => ["csharp", "vbnet"].includes(lang.value));
+const runMode = computed(() => (modeSupported.value ? ctx.value.test_mode : null) || "auto");
+const pendingVerdict = computed(() => (task.value?.stage === "execute" && task.value?.status === "waiting_human" ? ctx.value.pending_verdict : null));
+const verdictNote = ref("");
+const verdictRun = computed(() => (pendingVerdict.value ? lastRun.value : null));
+const verdictFailed = computed(() => (verdictRun.value?.assertions ?? []).filter((r: any) => !r.ok));
+async function setTestMode(mode: string) {
+  await act("test-mode", { mode });
+}
+async function giveVerdict(ok: boolean) {
+  if (!ok && !verdictNote.value.trim()) {
+    ElMessage.warning("请写明哪里不符合需求：修复代码时要用到");
+    return;
+  }
+  await act("verdict", { ok, comment: verdictNote.value });
+  verdictNote.value = "";
+}
 const alertType = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "success" : task.value?.status === "waiting_human" ? "warning" : "info"));
 const repairNote = computed(() => {
   if (!cv.value?.notes || cv.value.source !== "repair") return null;
@@ -258,6 +277,29 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
         </template>
       </el-alert>
+      <el-alert v-if="task.stage === 'execute' && ['running', 'queued'].includes(task.status) && runMode !== 'auto'" type="warning" show-icon :closable="false" class="gap"
+        :title="`${TEST_MODES[runMode]}测试：程序会在您的 CATIA 中启动`">
+        平台先新建测试模型，再以交互方式启动程序：对话框已按测试输入预填，请在 CATIA 中操作（需要时点“选择…”点选测试模型中的对象），完成后关闭程序，再回到本页给出结论。
+      </el-alert>
+      <el-card v-if="pendingVerdict" shadow="never" class="gap verdict">
+        <div class="verdict-head">
+          <b>请给出测试结论</b>
+          <span class="muted">{{ TEST_MODES[pendingVerdict.mode] }}测试 · 第 {{ pendingVerdict.version }} 版 · 测试模型仍在 CATIA 中打开，给出结论后关闭</span>
+        </div>
+        <div v-if="verdictRun" class="verdict-facts">
+          <span>程序：<b :class="verdictRun.macro?.ok === false ? 'bad' : 'ok'">{{ verdictRun.macro?.ok === false ? "运行出错" : "正常结束" }}</b></span>
+          <span v-if="verdictRun.assertions?.length">自动检查：<b :class="verdictFailed.length ? 'bad' : 'ok'">{{ verdictRun.assertions.length - verdictFailed.length }}/{{ verdictRun.assertions.length }} 通过</b></span>
+          <span v-else>自动检查：无（手动测试）</span>
+        </div>
+        <ul v-if="verdictFailed.length" class="verdict-failed">
+          <li v-for="(r, i) in verdictFailed" :key="i">{{ r.assertion?.type }}：{{ r.detail }}</li>
+        </ul>
+        <el-input v-model="verdictNote" type="textarea" :rows="2" maxlength="4000" placeholder="说明（不通过时必填：哪里不符合需求、看到了什么）" />
+        <div class="verdict-actions">
+          <el-button type="success" @click="giveVerdict(true)">通过</el-button>
+          <el-button type="danger" plain @click="giveVerdict(false)">不通过</el-button>
+        </div>
+      </el-card>
       <el-alert v-if="queueText" :title="queueText" :type="task.catia_queue.state === 'running' ? 'success' : 'info'" show-icon :closable="false" class="gap" />
       <el-alert v-if="ctx.test_spec?.manual_checks?.length" type="warning" :closable="false" class="gap" title="以下验收标准没有自动验证，评审时请人工核对">
         <ul style="margin: 4px 0 0; padding-left: 18px">
@@ -273,8 +315,17 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         <div><span>自动修复</span><b>{{ task.repair_round }} 轮</b></div>
         <div>
           <span>最近测试</span>
-          <b v-if="lastRun" :class="lastRun.ok ? 'ok' : 'bad'">{{ lastRun.ok ? "通过" : "未通过" }}<small>{{ lastRun.node_name ? ` · ${lastRun.node_name}` : "" }}</small></b>
+          <b v-if="lastRun && pendingVerdict">待设计师结论</b>
+          <b v-else-if="lastRun" :class="lastRun.ok ? 'ok' : 'bad'">{{ lastRun.ok ? "通过" : "未通过" }}<small>{{ lastRun.node_name ? ` · ${lastRun.node_name}` : "" }}</small></b>
           <b v-else>未运行</b>
+        </div>
+        <div>
+          <span>测试方式</span>
+          <el-select v-if="modeSupported" :model-value="runMode" size="small" style="max-width: 110px" :disabled="['running', 'queued', 'done'].includes(task.status)"
+            title="半自动：平台建测试模型并启动程序，您在 CATIA 中操作，平台自动检查后由您给出结论；手动：只建模型和启动程序，由您判断" @change="setTestMode">
+            <el-option v-for="(label, key) in TEST_MODES" :key="key" :value="key" :label="label" />
+          </el-select>
+          <b v-else>自动</b>
         </div>
         <div><span>创建</span><b>{{ fmtTime(task.created_at) }}</b></div>
         <div><span>更新</span><b>{{ fmtTime(task.updated_at) }}</b></div>
@@ -498,8 +549,15 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .manual-log { max-height: 240px; overflow: auto; font-size: 12px; white-space: pre-wrap; margin: 6px 0 0; }
 .steps { overflow-x: auto; padding-bottom: 4px; }
 .gap { margin-top: 12px; }
+.verdict { border-color: var(--el-color-warning-light-5); }
+.verdict-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 8px; }
+.verdict-facts { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 13px; margin-bottom: 6px; }
+.verdict-facts .ok { color: var(--kbe-green); }
+.verdict-facts .bad { color: var(--kbe-red); }
+.verdict-failed { margin: 0 0 8px; padding-left: 18px; font-size: 12.5px; color: var(--kbe-text-2); word-break: break-all; }
+.verdict-actions { display: flex; gap: 8px; margin-top: 8px; }
 .facts {
-  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 12px; margin-top: 16px; padding-top: 14px;
+  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px; margin-top: 16px; padding-top: 14px;
   border-top: 1px solid var(--kbe-sep);
 }
 .facts div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

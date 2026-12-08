@@ -103,7 +103,7 @@ def mark_action_done(task: Task, index: int) -> dict[str, Any]:
 
 
 def can_chat(task: Task) -> bool:
-    return task.status in CHAT_STATUSES or (task.status == "waiting_human" and task.stage in ("review", "spec_review"))
+    return task.status in CHAT_STATUSES or (task.status == "waiting_human" and task.stage in ("review", "spec_review", "execute"))
 
 
 def _spec_review(task: Task) -> bool:

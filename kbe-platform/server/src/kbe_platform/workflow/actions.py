@@ -157,6 +157,37 @@ async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
     )
 
 
+async def set_test_mode(s: AsyncSession, task: Task, req: Requirement, mode: str) -> None:
+    """auto / semi / manual (C# / VB.NET programs on CATIA). A test designed for another mode is designed again."""
+    from .designer_test import MODES, supported
+
+    if mode not in MODES:
+        raise ActionError(f"没有测试方式 {mode}")
+    if mode != "auto" and not supported(get_language(req.language), get_language(req.language).stack):
+        raise ActionError("半自动 / 手动测试只支持 CATIA 上的 C# / VB.NET 程序")
+    if task.status in ("running", "queued"):
+        raise ActionError("任务正在自动处理，请等它停下后再修改测试方式")
+    ctx = dict(task.context or {})
+    if ctx.get("test_mode", "auto") == mode:
+        return
+    ctx = {k: v for k, v in ctx.items() if k not in (*_TEST_STATE, "pending_verdict")} | {"test_mode": mode}
+    task.context = ctx
+    if task.stage in ("testspec", "execute") and task.status != "done":
+        _requeue(task, "testspec", f"测试方式改为{MODES[mode]}，重新设计测试")
+
+
+async def verdict(s: AsyncSession, task: Task, user: User, ok: bool, comment: str = "") -> None:
+    """The designer's overall verdict on a semi-automatic / manual test run."""
+    ctx = task.context or {}
+    if not (task.stage == "execute" and task.status == "waiting_human" and ctx.get("pending_verdict")):
+        raise ActionError("现在不需要给出测试结论")
+    if not ok and not comment.strip():
+        raise ActionError("请说明哪里不符合需求：修复代码时要用到")
+    s.add(Approval(task_id=task.id, stage="execute", decision="pass" if ok else "fail", comment=comment, user_id=user.id))
+    task.context = ctx | {"verdict": {"ok": ok, "comment": comment.strip(), "by": user.display_name or user.username}}
+    _requeue(task, "execute", f"设计师测试结论：{'通过' if ok else '不通过'}", comment.strip())
+
+
 async def cancel(s: AsyncSession, task: Task) -> None:
     if task.status in ("done", "cancelled"):
         raise ActionError("任务已结束")
