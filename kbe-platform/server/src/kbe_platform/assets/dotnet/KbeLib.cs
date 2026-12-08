@@ -241,7 +241,11 @@ public static partial class Kbe
         dynamic joint;
         try { joint = mechanism.AddJoint("CATKinRevoluteJoint", connectors); }
         catch (Exception e) { throw new KbeException("建旋转副失败（检查直线和平面的名称）：" + e.Message); }
-        mechanism.AddCommand(joint, "CATKinAngleCmd");
+        // late binding through the dynamic binder cannot convert the joint to the typed Joint parameter
+        // ("未能将调用的参数 1 转换为 AddCommand"): call through IDispatch with the joint as a plain object
+        dynamic byDispatch = ComDispatch.For((object)mechanism);
+        try { byDispatch.AddCommand((object)joint, "CATKinAngleCmd"); }
+        catch (Exception e) { throw new KbeException("给旋转副加角度命令失败：" + e.Message); }
         return joint;
     }
 
@@ -259,7 +263,11 @@ public static partial class Kbe
         dynamic m = ComDispatch.For((object)Spa(product).GetMeasurable(ComponentRef(product, instance, element)));
         object[] p = new object[9];
         try { m.GetPointsOnCurve(p); }
-        catch (Exception e) { throw new KbeException(instance + " 中的 " + element + " 不是直线或边：" + e.Message); }
+        catch (Exception e)
+        {
+            throw new KbeException(instance + " 中的 " + element + " 读不出直线（名称要能在组件中找到；草图构造线、无限长直线读不出端点，"
+                + "请改用 3D 直线、实体直边或给出轴上一点和方向）：" + e.Message);
+        }
         double[] d = Doubles(p);
         double dx = d[6] - d[0], dy = d[7] - d[1], dz = d[8] - d[2], n = Math.Sqrt(dx * dx + dy * dy + dz * dz);
         if (n < 1e-9) throw new KbeException(element + " 长度为 0");

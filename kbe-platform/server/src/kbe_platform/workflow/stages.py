@@ -42,6 +42,7 @@ from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
 from . import designer_test, harness, testcheck
+from .code_review import review_code
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
 from .investigate import investigate
@@ -523,7 +524,12 @@ async def stage_generate(ctx: StageContext) -> Transition:
     code, _ = await ctx.svc.llm.code(
         [ctx.system(), {"role": "user", "content": user}], purpose="generate", tracer=ctx.trace, fences=ctx.lang.fences
     )
-    await ctx.add_code(code, "generate")
+    notes = ""
+    reviewed = await review_code(ctx, code, source="生成", api=api)
+    if reviewed is not None:
+        code, text = reviewed
+        notes = json.dumps({"review": _review_problems(text)}, ensure_ascii=False)
+    await ctx.add_code(code, "generate", notes=notes)
     return Transition("check", "queued")
 
 
@@ -829,6 +835,10 @@ async def stage_repair(ctx: StageContext) -> Transition:
             ),
         )
     notes = {"failure": failure, "explanation": explanation, "base": cv.version}
+    reviewed = await review_code(ctx, code, source="修复", api=api, failure=failure.get("detail") or q)
+    if reviewed is not None and not any(v.code.strip() == reviewed[0].strip() for v in versions):
+        code, text = reviewed
+        notes["review"] = _review_problems(text)
     new = await ctx.add_code(code, "repair", notes=json.dumps(notes, ensure_ascii=False))
     title = f"第 {ctx.task.repair_round} 轮修复：在第 {cv.version} 版基础上生成第 {new.version} 版"
     harness.record(ctx.task, ctx.stage, "action", title)
@@ -882,6 +892,11 @@ def _node_schemas(ctx: StageContext) -> dict[str, dict[str, Any]]:
     conn = ctx.node()
     tools = conn.mcp.tools if conn and conn.mcp.ready.is_set() else []
     return {t["name"]: t for t in tools}
+
+
+def _review_problems(text: str) -> str:
+    """The problems a code review listed (kept in the version's notes)."""
+    return text.split("```")[0].replace("结论：需要修改", "").strip()[:2000]
 
 
 async def _fix_test_spec(ctx: StageContext, ts: TestSpec, found: list[str], acceptance: list[str]) -> TestSpec:

@@ -54,6 +54,7 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "plan": ("实现方案：拆解步骤、选择 API", "reasoning"),
     "generate": ("生成代码", "reasoning"),
     "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),
+    "code_review": ("代码复查：生成和修复后、运行前再读一遍代码", "reasoning"),
     "testspec": ("测试设计：把验收标准变成 CATIA 中的检查", "reasoning"),
     "investigate": ("断言失败时查看实际模型：判断是代码还是断言的问题", "reasoning"),
     "learn_fix": ("发布时总结人工修复：从代码改动写出修复经验（待知识审核）", "reasoning"),
