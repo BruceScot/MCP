@@ -9,7 +9,7 @@ const inputs = (o: any) => Object.entries(o ?? {}).map(([k, v]) => `${k} = ${v}`
 
 <template>
   <div class="ts-view">
-    <el-alert v-if="ts.skipped" type="info" :closable="false" title="测试设计已跳过：只检查程序能正常运行" class="gap" />
+    <el-alert v-if="ts.skipped" type="info" :closable="false" title="测试已简化：只检查程序能正常运行" class="gap" />
     <p v-if="ts.description" class="desc">{{ ts.description }}</p>
     <section v-if="ts.setup?.length">
       <h5>准备测试模型</h5>

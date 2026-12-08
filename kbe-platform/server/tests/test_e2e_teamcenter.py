@@ -112,8 +112,8 @@ async def test_teamcenter_pipeline(server):  # noqa: F811 - pytest fixture
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
             tools = [e["name"] for e in trace if e["kind"] == "tool"]
             assert {"build", "tc_status", "tc_run_program", "tc_delete_objects"} <= set(tools), tools
-            query = next(a for a in run["assertions"] if a["assertion"]["type"] == "tool_value")
-            assert query["ok"] and "tc_query.count = 1" in query["detail"], query
+            checks = next(a for a in run["assertions"] if a["assertion"]["type"] == "self_checks")
+            assert checks["ok"] and "CHECK OK " in run["log"], (checks, run["log"])
 
             nodes = (await c.get("/api/nodes")).json()
             assert nodes[0]["stack"] == "teamcenter" and nodes[0]["live"]["stack"] == "teamcenter"

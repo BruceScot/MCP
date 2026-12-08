@@ -31,7 +31,7 @@ Role = Literal["reasoning", "general", "vision", "premium"]
 ROLE_INFO = {
     "reasoning": (
         "推理模型",
-        "必填。逻辑推理强的文本模型：需求理解、计划、代码生成与修复、测试设计、设计助手。决定任务成功率，用最好的文本模型。",
+        "必填。逻辑推理强的文本模型：需求理解、计划、代码（含自检）生成与修复、设计助手。决定任务成功率，用最好的文本模型。",
     ),
     "general": (
         "普通模型",
@@ -54,8 +54,6 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "plan": ("实现方案：拆解步骤、选择 API", "reasoning"),
     "generate": ("生成代码", "reasoning"),
     "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),
-    "testspec": ("测试设计：把验收标准变成 CATIA 中的检查", "reasoning"),
-    "investigate": ("断言失败时查看实际模型：判断是代码还是断言的问题", "reasoning"),
     "learn_fix": ("发布时总结人工修复：从代码改动写出修复经验（待知识审核）", "reasoning"),
     "capability_check": ("能力判断：现有 catia-mcp 工具能否满足某项需要", "reasoning"),
     "assistant": ("设计助手：对话操作 CATIA", "reasoning"),
@@ -116,7 +114,7 @@ class ModelsFile(BaseModel):
             if not NAME.match(name):
                 raise ValueError(f"名称 {name!r} 只能用英文字母、数字、下划线和减号")
         if "reasoning" not in self.models:
-            raise ValueError("[models.reasoning] 是必填的（需求理解、代码生成、修复、测试设计都用它）")
+            raise ValueError("[models.reasoning] 是必填的（需求理解、代码生成、修复都用它）")
         used = [(f"models.{r}", m.provider) for r, m in self.models.items()]
         used += [(s, x.provider) for s, x in (("embedding", self.embedding), ("rerank", self.rerank)) if x]
         for section, name in used:

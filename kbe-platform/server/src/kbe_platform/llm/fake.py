@@ -81,33 +81,11 @@ CODE = """Sub KBEMain()
 
     KBE_Step "更新零件"
     KBE_Update part
+    KBE_Check "PointCount", geoSet.HybridShapes.Count = n, "几何集中的点数 " & geoSet.HybridShapes.Count
     KBE_Result "PointCount", n
 End Sub
 """
-TESTSPEC = {
-    "description": "新建零件，创建 3 个间距 20mm 的点",
-    "setup": [{"tool": "catia_new_part", "args": {}}],
-    "inputs": {"Count": "3", "Spacing": "20"},
-    "assertions": [
-        {"type": "macro_ok", "criteria": [1]},
-        {"type": "object_exists", "name": "KBE_Points", "criteria": [2]},
-        {"type": "object_count", "name_prefix": "KBE_P", "type_contains": "Point", "min": 3, "max": 3, "criteria": [3, 5]},
-        {"type": "result_value", "name": "PointCount", "expected": "3", "criteria": [3]},
-        {"type": "update_ok", "criteria": [4]},
-    ],
-    "reopen": True,
-    "scenarios": [
-        {
-            "name": "数量为 0 时报错",
-            "setup": [{"tool": "catia_new_geometrical_set", "args": {"name": "KBE_Other"}}],
-            "inputs": {"Count": "0"},
-            "assertions": [
-                {"type": "macro_error", "text": "Count", "criteria": [1]},
-                {"type": "object_count", "name_prefix": "KBE_P", "type_contains": "Point", "min": 3, "max": 3, "criteria": [5]},
-            ],
-        }
-    ],
-}
+QUICK = {"setup": [{"tool": "catia_new_part", "args": {}}], "inputs": {"Count": "3", "Spacing": "20"}}
 
 
 # Teamcenter (stack teamcenter, language tcjava): copy an Item under a new name.
@@ -165,26 +143,11 @@ public class KbeTool {
         Kbe.step("create item");
         DataManagement.CreateItemsOutput out = Kbe.createItem("", name + Kbe.arg("suffix", " KBE_TEST copy"), "Item", "");
         Kbe.result("new_item_id", Kbe.prop(out.item, "item_id"));
+        Kbe.check("new_item", out.item != null, "新 Item " + Kbe.prop(out.item, "item_id"));
     }
 }
 """
-TC_TESTSPEC = {
-    "description": "复制 000002（Housing），检查结果与新 Item",
-    "setup": [],
-    "inputs": {"source": "000002", "suffix": " KBE_TEST copy"},
-    "assertions": [
-        {"type": "macro_ok", "criteria": [1]},
-        {"type": "result_value", "name": "source_name", "expected": "Housing", "criteria": [2]},
-        {
-            "type": "tool_value",
-            "tool": "tc_query",
-            "args": {"query": "Item Name", "entries": {"Name": "Housing KBE_TEST copy"}},
-            "path": "count",
-            "expected": "1",
-            "criteria": [3],
-        },
-    ],
-}
+TC_QUICK = {"setup": [], "inputs": {"source": "000002", "suffix": " KBE_TEST copy"}}
 
 
 FAKE_TOOL = '''"""Generated on the KBE platform: elements of a geometrical set."""
@@ -235,7 +198,7 @@ MCP_PLAN = {
     ],
     "risks": [],
 }
-MCP_TESTSPEC = {
+MCP_QUICK = {
     "setup": [
         {"tool": "catia_new_part", "args": {}},
         {"tool": "catia_new_geometrical_set", "args": {"name": "KBE_Test"}},
@@ -243,20 +206,13 @@ MCP_TESTSPEC = {
     ],
     "tool": "catia_count_geoset_elements",
     "inputs": {"geoset": "KBE_Test"},
-    "assertions": [
-        {"type": "macro_ok", "criteria": [1]},
-        {"type": "result_value", "name": "count", "expected": "3", "criteria": [2]},
-    ],
-    "reopen": False,
-    "scenarios": [
-        {
-            "name": "几何集不存在时报错",
-            "inputs": {"geoset": "NoSuchSet"},
-            "assertions": [{"type": "macro_error", "text": "not found", "criteria": [3]}],
-        }
-    ],
-    "manual_checks": [],
 }
+
+
+def _block(quick: dict[str, Any]) -> str:
+    """The test model and inputs given after the code (quick verification)."""
+    return "\n测试模型和输入：\n```json\n" + json.dumps(quick, ensure_ascii=False) + "\n```\n"
+
 
 CSHARP = """using System;
 
@@ -281,6 +237,7 @@ public static class KbeTool
 
         Kbe.Step("更新零件");
         Kbe.Update(part);
+        Kbe.Check("PointCount", (int)geoSet.HybridShapes.Count == n, "几何集中的点数 " + geoSet.HybridShapes.Count);
         Kbe.Result("PointCount", n);
     }
 }
@@ -303,6 +260,7 @@ VBNET = """Public Module KbeTool
 
         Kbe.Step("更新零件")
         Kbe.Update(part)
+        Kbe.Check("PointCount", CInt(geoSet.HybridShapes.Count) = n, "几何集中的点数 " & geoSet.HybridShapes.Count)
         Kbe.Result("PointCount", n)
     End Sub
 End Module
@@ -314,19 +272,25 @@ def _code_answer(user: str, repair: bool) -> str:
         # first version: a missing import, found only by javac
         imp = "import com.teamcenter.services.strong.core._2006_03.DataManagement;\n" if repair else ""
         note = "缺少 DataManagement 的 import，已补上。\n" if repair else ""
-        return note + "```java\n" + JAVA.replace("{IMPORT}", imp) + "```"
+        return note + "```java\n" + JAVA.replace("{IMPORT}", imp) + "```" + _block(TC_QUICK)
     if "```csharp" in user:
         # first version: implicit double -> int (CS0266), found only by the compiler
         code = CSHARP.replace("{INT}", "int ").replace("{CAST}", "(int)" if repair else "")
         note = "double 不能隐式转换为 int，已加显式转换。\n" if repair else ""
-        return note + "```csharp\n" + code + "```"
+        return note + "```csharp\n" + code + "```" + _block(QUICK)
     if "```vbnet" in user:
-        return "```vbnet\n" + VBNET + "```"
+        return "```vbnet\n" + VBNET + "```" + _block(QUICK)
+    # "自检失败" in the requirement: the self-check is off by one until a repair sees it fail
+    n = "n + 1" if "自检失败" in user and "项未通过" not in user else "n"
+    code = CODE.replace("HybridShapes.Count = n,", f"HybridShapes.Count = {n},")
     if repair and "评审意见：" in user:  # a rejected review: change what the reviewer asked for
-        return "按评审意见修改。\n```vba\n' reviewed\n" + CODE.replace("{SET}", "Set ") + "```"
+        said = re.search(r"评审意见：([^\n]*)", user).group(1).strip()[:40]
+        return f"按评审意见修改。\n```vba\n' reviewed: {said}\n" + code.replace("{SET}", "Set ") + "```" + _block(QUICK)
+    if repair and n == "n" and "自检失败" in user:
+        return "自检把期望点数多算了 1，已改为 n。\n```vba\n" + code.replace("{SET}", "Set ") + "```"
     if repair:
-        return "对象赋值缺少 Set，已修正。\n```vba\n" + CODE.replace("{SET}", "Set ") + "```"
-    return "```vba\n" + CODE.replace("{SET}", "") + "```"
+        return "对象赋值缺少 Set，已修正。\n```vba\n" + code.replace("{SET}", "Set ") + "```"
+    return "```vba\n" + code.replace("{SET}", "") + "```" + _block(QUICK)
 
 
 # "画一条样条曲线": three points and the spline through them, confirmed once
@@ -455,7 +419,7 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": "```json\n" + json.dumps(plan, ensure_ascii=False) + "\n```"}
     if purpose in ("generate", "repair"):
         if mcp:
-            return {"content": "```python\n" + FAKE_TOOL + "```"}
+            return {"content": "```python\n" + FAKE_TOOL + "```" + _block(MCP_QUICK)}
         return {"content": _code_answer(user, purpose == "repair")}
     if purpose == "capability_check":  # existing tools cover coordinates (catia_measure returns point xyz)
         need = user.split("## 需求", 1)[-1].split("##", 1)[0]
@@ -463,8 +427,6 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         how = "catia_measure target=点名，取结果 point（[x, y, z]）" if covered else ""
         tools = ["catia_measure"] if covered else []
         return {"content": json.dumps({"covered": covered, "tools": tools, "how": how}, ensure_ascii=False)}
-    if purpose == "testspec":
-        return {"content": json.dumps(MCP_TESTSPEC if mcp else TC_TESTSPEC if tc else TESTSPEC, ensure_ascii=False)}
     if purpose == "expand":
         return {
             "content": json.dumps(
@@ -487,16 +449,6 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return _assistant(body)
     if purpose == "learn_fix":
         return {"content": "原因：两条边界曲线走向不一致。修复：生成点后按 X 升序排序再建样条。"}
-    if purpose == "investigate":  # look at the tree once, then blame the code (the usual case)
-        looked = msgs[-1]["role"] == "tool" or str(msgs[-1].get("content", "")).startswith("【工具结果】")
-        if not looked and "catia_get_tree" in user + system:
-            call = {"action": "call", "tool": "catia_get_tree", "arguments": {}}
-        else:
-            wrong = any("KBE_WrongName" in str(m.get("content")) for m in msgs)  # tests: a guessed name
-            reason = "模型中没有 KBE_WrongName，点按规格建在 KBE_Points 中" if wrong else "模型中的实际状态与规格要求不一致"
-            verdict = "test" if wrong else "code"
-            call = {"action": "call", "tool": "report_verdict", "arguments": {"verdict": verdict, "reason": reason}}
-        return {"content": "```json\n" + json.dumps(call, ensure_ascii=False) + "\n```"}
     if purpose == "requirement_draft":
         moved = "catia_move_component" in user
         draft = {

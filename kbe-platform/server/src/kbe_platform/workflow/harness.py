@@ -4,8 +4,6 @@
               it together with the discussion in one window; the discussion model reads its tail; exports carry it.
               kinds: think (a model's analysis / hypothesis), problem (a failure, analysed), action (what the platform
               decided: design the test again, roll back, stop ...), result (a test outcome, a new design).
-* test design budget - corrections of the test design (wrong names, uncovered criteria, failed setup, malformed or
-              wrong assertions) share ``settings.test_design_rounds``; every new design sees all problems found so far.
 * version scores - each code version gets a score from how far it got (check / compile < runtime error < ran, plus
               the share of assertions passed). Repair starts from the best version, so a repair that made things
               worse is rolled back instead of repaired further; and it sees what earlier repairs tried.
@@ -20,7 +18,6 @@ from ..models import Task
 
 JOURNAL_MAX = 300
 KINDS = ("think", "problem", "action", "result")
-TEST_PROBLEMS_KEPT = 8
 
 
 def _now() -> str:
@@ -49,34 +46,6 @@ def journal_text(ctx: dict[str, Any], n: int = 30) -> str:
         detail = (e.get("detail") or "").replace("\n", " ")[:300]
         lines.append(f"- [{e['stage']}·{names.get(e['kind'], e['kind'])}] {e['title']}" + (f"：{detail}" if detail else ""))
     return "\n".join(lines)
-
-
-# ---------------------------------------------------------------- test design
-def spend_test_round(ctx, problem: str) -> bool:
-    """Spend a test-design correction on ``problem`` (``ctx``: StageContext). False when the budget is used up:
-    the caller then stops (the reviewer checks the code) instead of designing again."""
-    used = ctx.get("test_rounds", 0)
-    earlier = ctx.get("test_problems") or []
-    if earlier and earlier[-1]["problem"] == problem[:1500]:  # the correction changed nothing: do not loop on it
-        record(ctx.task, ctx.stage, "problem", "重新设计后仍是同样的问题，不再为它重新设计", problem)
-        return False
-    if used >= ctx.svc.settings.test_design_rounds:
-        record(ctx.task, ctx.stage, "problem", f"测试设计已修正 {used} 次（上限），不再自动重新设计", problem)
-        return False
-    problems = [*earlier, {"round": used + 1, "at": _now(), "problem": problem[:1500]}]
-    ctx.update(test_rounds=used + 1, test_problems=problems[-TEST_PROBLEMS_KEPT:])
-    first = problem.strip().splitlines()[0][:120] if problem.strip() else ""
-    record(ctx.task, ctx.stage, "action", f"重新设计测试（第 {used + 1} 次修正）：{first}", problem)
-    return True
-
-
-def test_problems_prompt(ctx: dict[str, Any]) -> str:
-    """Every problem earlier test designs of this task ran into (the latest one is also in the feedback)."""
-    problems = ctx.get("test_problems") or []
-    if len(problems) < 2:
-        return ""
-    lines = "\n".join(f"{p['round']}. {p['problem'][:600]}" for p in problems[:-1])
-    return f"## 之前几次测试设计出现过的问题（不要再犯）\n{lines}"
 
 
 # ---------------------------------------------------------------- code versions

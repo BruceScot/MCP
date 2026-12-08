@@ -33,7 +33,7 @@ async def _stopped_task(svc) -> int:
             "blocker": {"category": "verification", "reason": "断言字段路径不存在"},
             "last_failure": {"kind": "assertion", "summary": "tool_value: point 不存在"},
         }
-        t = Task(requirement_id=r.id, owner_id=u.id, stage="testspec", status="needs_human", context=ctx, message="测试设计有误")
+        t = Task(requirement_id=r.id, owner_id=u.id, stage="generate", status="needs_human", context=ctx, message="代码有误")
         s.add(t)
         await s.flush()
         s.add(CodeVersion(task_id=t.id, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
@@ -57,14 +57,14 @@ async def test_discuss_conclude_and_retry_with_guidance(svc):
         assert text.startswith("- 点的名称统一用 KBE_P1")
         await actions.retry(s, t, text)
         await s.commit()
-        assert t.status == "queued" and t.context["user_guidance"][0]["stage"] == "testspec"
+        assert t.status == "queued" and t.context["user_guidance"][0]["stage"] == "generate"
         assert "blocker" not in t.context and t.context["task_chat"]  # the discussion is kept
 
     calls.clear()
     await WorkflowEngine(svc).run_stage(tid)
-    testspec = next(b for p, b in calls if p == "testspec")
-    assert "设计师在任务中途给出的说明" in testspec["messages"][0]["content"]
-    assert "KBE_P1" in testspec["messages"][0]["content"]
+    generate = next(b for p, b in calls if p == "generate")
+    assert "设计师在任务中途给出的说明" in generate["messages"][0]["content"]
+    assert "KBE_P1" in generate["messages"][0]["content"]
 
 
 async def test_only_stopped_tasks_or_code_review_hand_a_conclusion_over(svc):
@@ -76,7 +76,7 @@ async def test_only_stopped_tasks_or_code_review_hand_a_conclusion_over(svc):
         with pytest.raises(actions.ActionError, match="还没有讨论"):
             await task_chat.conclude(svc, s, t, req)
         for status, stage, ok in [
-            ("queued", "testspec", False),
+            ("queued", "generate", False),
             ("running", "execute", False),
             ("waiting_human", "review", True),
             ("waiting_human", "spec_review", True),

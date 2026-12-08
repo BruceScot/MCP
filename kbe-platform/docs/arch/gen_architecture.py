@@ -59,11 +59,10 @@ STAGES = [
     ("spec", "需求规格", "大模型", "需求 + 检索（规范 / 案例 / 文档）→ RequirementSpec（输入、前提、功能、输出、验收、待确认问题）"),
     ("spec_review", "规格确认", "设计师", "确认、编辑或驳回；可与 AI 讨论规格（AI 检索知识库），并生成修订版供核对；有待确认问题时必停"),
     ("plan", "实现方案", "大模型", "规格 + API（精确 + 检索）+ 案例 → Plan（步骤、每步用到的 API、风险）"),
-    ("generate", "生成代码", "大模型", "方案 + API 签名 + KBE 函数库 + 编码约定 → 业务代码（KBEMain / KbeTool.Run）"),
+    ("generate", "生成代码", "大模型", "方案 + API 签名 + KBE 函数库 + 编码约定 → 业务代码（KBEMain / KbeTool.Run，含 Kbe.Check 自检）+ 测试模型和输入（json 块）"),
     ("check", "检查 / 编译", "平台 / 节点", "VBA：静态检查；C# / VB.NET：预检查 + 在执行节点上编译"),
     ("repair", "自动修复", "大模型", "按失败类型检索 API 与修复经验 → 新版本代码；最多 max_repair_rounds 轮（默认 4）"),
-    ("testspec", "测试设计", "大模型", "TestSpec：准备步骤（catia-mcp 工具）、输入参数、断言（result_value 等）"),
-    ("execute", "CATIA 验证", "执行节点", "设计师确认后，在本机 CATIA 中准备模型、运行宏 / 程序、读取日志并校验断言"),
+    ("execute", "CATIA 验证", "执行节点", "设计师确认后，在本机 CATIA 中按 json 块准备模型、运行宏 / 程序，读取日志：运行无错误且自检全部通过"),
     ("review", "人工评审", "设计师", "查看代码、测试和追踪；通过或退回修改（require_review）"),
     ("publish", "发布", "平台", "写入工具库（源码、README、测试规格、.NET 二进制）；沉淀案例和修复经验（待审核）"),
     ("done", "完成", "—", "使用反馈记入被检索的知识片段"),
@@ -131,7 +130,7 @@ profiles = table(["档案", "上下文", "输出", "结构化输出", "原生工
     [code("maas") + "（默认）", "32k", "4096", "prompt", "否", "3", "12", "6", "24000", "12"],
     [code("large"), "128k", "8192", "json_schema", "是", "1", "30", "12", "80000", "30"],
 ]) + '<p class="note">KBE_LLM_PROFILE 可以是内置名称，也可以是 JSON 文件路径。默认 maas 档案对应“只有 /chat/completions”的模型。</p>'
-purposes = chips(["spec", "spec_chat", "spec_revise", "plan", "generate", "repair", "testspec", "expand", "enrich", "rerank", "assistant"])
+purposes = chips(["spec", "spec_chat", "spec_revise", "plan", "generate", "repair", "expand", "enrich", "rerank", "assistant"])
 
 ops = table(["操作 op", "方向", "说明"], [
     [code("mcp"), "<span class='nw'>平台 → 节点</span>", "JSON-RPC 透传给 catia-mcp（tools/list、tools/call）"],
@@ -151,7 +150,7 @@ modules = table(["目录", "职责", "关键文件"], [
     [code("server/…/codecheck"), "VBA 静态检查、.NET 预检查与交付物、API 模型、语言注册表", "vba.py, checker.py, dotnet.py, apimodel.py, runtime.py, languages.py"],
     [code("server/…/nodes"), "Bridge 连接管理、MCP 客户端、外部 MCP", "hub.py, mcp_client.py, protocol.py, external.py"],
     [code("server/…/mcp_servers"), "对外 MCP：知识库检索、代码检查", "kb.py, code.py"],
-    [code("server/…/prompts"), "Prompt 模板（Markdown）", "spec, spec_chat, spec_revise, plan, generate, repair, testspec, expand, enrich, assistant, system"],
+    [code("server/…/prompts"), "Prompt 模板（Markdown）", "spec, spec_chat, spec_revise, plan, generate, repair, quick_test, expand, enrich, assistant, system"],
     [code("server/…/assets"), "运行时、函数库、编码约定、术语表、API 样例", "kbe_runtime.bas, kbe_lib.bas/json, coding_rules.md, glossary.json, sample_api_v5r34.json, dotnet/*"],
     [code("server/…/local.py"), "本地版：读 toml、拉起 catia-mcp / kbe-embed、内置 Bridge", "kbe-local init / check / run"],
     [code("bridge/"), "执行节点：relay、确认弹窗、编译、模拟 CATIA", "kbe_bridge/relay.py, fake-mcp"],

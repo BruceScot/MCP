@@ -58,6 +58,14 @@ Sub KBE_Result(key, value)
     KBE_Log "RESULT " & key & "=" & value
 End Sub
 
+Sub KBE_Check(checkName, ok, detail)
+    If ok Then
+        KBE_Log "CHECK OK " & checkName & ": " & detail
+    Else
+        KBE_Log "CHECK FAIL " & checkName & ": " & detail
+    End If
+End Sub
+
 Sub KBE_Message(msg)
     KBE_Log "MESSAGE " & msg
     If KBE_Interactive Then MsgBox msg, 64, "KBE"

@@ -293,6 +293,10 @@ class Sim:
                 m = re.search(r'"(\w+)"\s*[&+]\s*i\b', user)
                 prefix = m.group(1) if m else "Point."
                 part["sets"].setdefault(set_name, []).extend(f"{prefix}{i}" for i in range(1, count + 1))
+                points = len(part["sets"][set_name])
+                for name, cond in re.findall(r'(?:KBE_|Kbe\.)Check\s*\(?\s*"(\w+)"\s*,([^\n]*)', user):
+                    expected = count + 1 if re.search(r"\bn\s*\+\s*1\b", cond) else count  # a self-check off by one
+                    lines.append(f"CHECK {'OK' if points == expected else 'FAIL'} {name}: 点数 {points}")
                 for k in re.findall(r'(?:KBE_|Kbe\.)Result\s*\(?\s*"(\w+)"\s*,\s*n\b', user):
                     lines.append(f"RESULT {k}={count}")
             lines.append("END OK")

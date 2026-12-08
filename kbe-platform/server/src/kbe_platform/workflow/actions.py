@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..codecheck.languages import get_language
 from ..models import Approval, CodeVersion, Requirement, Task, User, utcnow
-from .schemas import Assertion, Plan, RequirementSpec, SetupStep, TestSpec
+from .schemas import Plan, RequirementSpec
 
 
 class ActionError(ValueError):
@@ -51,7 +51,6 @@ async def approve(
     user: User,
     comment: str = "",
     spec: dict[str, Any] | None = None,
-    test_spec: dict[str, Any] | None = None,
 ) -> None:
     if task.status != "waiting_human":
         raise ActionError(f"任务当前状态为 {task.status}，不需要审批")
@@ -60,8 +59,6 @@ async def approve(
         ctx = dict(task.context or {})
         if spec is not None:
             ctx["spec"] = RequirementSpec.model_validate(spec).model_dump()
-        if test_spec is not None:
-            ctx["test_spec"] = TestSpec.model_validate(test_spec).model_dump()
         task.context = ctx
         _requeue(task, "approach", "规格已确认")
     elif task.stage == "review":
@@ -70,23 +67,15 @@ async def approve(
         raise ActionError(f"阶段 {task.stage} 不支持审批")
 
 
-REJECT_TARGETS = {"code": "修改代码", "test": "重新设计测试", "spec": "修改规格"}
-# the test design and the counters of its automatic corrections: a new design starts with all of them again
-_TEST_STATE = (
-    "test_spec",
-    "testspec_hint",
-    "assertions_fixed",
-    "test_redesigns",
-    "coverage_retried",
-    "capability_rechecked",
-    "names_retried",
-)
+REJECT_TARGETS = {"code": "修改代码", "test": "修改自检和测试模型", "spec": "修改规格"}
+# the test of the last run (rebuilt at every run from the test model and inputs given with the code)
+_TEST_STATE = ("test_spec",)
 
 
 async def reject(s: AsyncSession, task: Task, user: User, comment: str, target: str = "code") -> None:
     """Send the task back with the reviewer's comment. At code review ``target`` says where the problem is:
-    the code (repair it, then check the test against the comment), the test (design it again, code unchanged) or
-    the spec (write it again from the comment). The comment is kept for every later stage (user_guidance)."""
+    the code (repair it), the test (repair the self-checks and the test model given with the code) or the spec
+    (write it again from the comment). The comment is kept for every later stage (user_guidance)."""
     if task.status != "waiting_human":
         raise ActionError(f"任务当前状态为 {task.status}，不能驳回")
     if not comment.strip():
@@ -104,22 +93,22 @@ async def reject(s: AsyncSession, task: Task, user: User, comment: str, target: 
 
     add_guidance(task, f"评审驳回（{REJECT_TARGETS[target]}）：{comment}")
     ctx = {k: v for k, v in (task.context or {}).items() if k not in _STALE and k not in _TEST_STATE}
-    hint = f"评审人驳回了上一版，意见：{comment}\n请按意见设计测试：断言要检查评审要求的结果，不再检查被意见否定的旧要求。"
-    if target == "code":  # the test is designed again after the repair, so it checks what the reviewer asked for
-        ctx |= {"last_failure": {"kind": "review", "summary": comment, "detail": f"评审意见：{comment}"}, "testspec_hint": hint}
+    if target in ("code", "test"):  # self-checks and test model are written with the code: repair changes both
+        what = "按意见修改代码，自检随之调整"
+        if target == "test":
+            what = "只改自检（Kbe.Check / KBE_Check）和测试模型、输入，不改功能"
+        detail = f"评审意见：{comment}\n{what}"
+        ctx |= {"last_failure": {"kind": "review", "summary": comment, "detail": detail}}
         task.context = ctx
-        _requeue(task, "repair", "按评审意见修改代码")
-    elif target == "test":
-        ctx |= {"testspec_hint": hint}
-        task.context = ctx
-        _requeue(task, "testspec", "按评审意见重新设计测试")
+        _requeue(task, "repair", f"按评审意见{REJECT_TARGETS[target]}")
     else:
         task.context = ctx
         _back_to_spec(task, comment, "按评审意见修改规格")
 
 
 def _back_to_spec(task: Task, comment: str, message: str) -> None:
-    ctx = {k: v for k, v in (task.context or {}).items() if k not in (*_STALE, *_TEST_STATE, "last_failure", "plan")}
+    drop = (*_STALE, *_TEST_STATE, "quick_test", "last_failure", "plan")
+    ctx = {k: v for k, v in (task.context or {}).items() if k not in drop}
     task.context = ctx | {"spec_feedback": comment}
     task.repair_round = 0
     _requeue(task, "spec", message, comment)
@@ -140,7 +129,7 @@ async def revise_spec(s: AsyncSession, task: Task, user: User, comment: str) -> 
 
 
 async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
-    # at review after a verification problem, retry means "design the test again"
+    # at review after a verification problem, retry means "run the test again"
     redo_test = task.status == "waiting_human" and ((task.context or {}).get("blocker") or {}).get("category") == "verification"
     if task.status not in ("failed", "needs_human", "cancelled", "waiting_node") and not redo_test:
         raise ActionError(f"任务当前状态为 {task.status}，不能重试")
@@ -153,7 +142,7 @@ async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
     # a retry starts a fresh attempt: forget why it stopped and the interruption counters
     task.context = {k: v for k, v in (task.context or {}).items() if k not in _STALE}
     _requeue(
-        task, "testspec" if redo_test else task.stage, "重试", f"设计师的说明：{guidance.strip()}" if guidance.strip() else ""
+        task, "execute" if redo_test else task.stage, "重试", f"设计师的说明：{guidance.strip()}" if guidance.strip() else ""
     )
 
 
@@ -172,8 +161,8 @@ async def set_test_mode(s: AsyncSession, task: Task, req: Requirement, mode: str
         return
     ctx = {k: v for k, v in ctx.items() if k not in (*_TEST_STATE, "pending_verdict")} | {"test_mode": mode}
     task.context = ctx
-    if task.stage in ("testspec", "execute") and task.status != "done":
-        _requeue(task, "testspec", f"测试方式改为{MODES[mode]}，重新设计测试")
+    if task.stage == "execute" and task.status != "done":
+        _requeue(task, "execute", f"测试方式改为{MODES[mode]}，重新运行测试")
 
 
 APPROACH_MODES = {"auto": "自动", "manual": "手动"}
@@ -250,10 +239,6 @@ _STALE = (
     "blocker",
     "interrupted",
     "execute_interruptions",
-    "testspec_attempts",
-    "capability_rechecked",
-    "coverage_retried",
-    "names_retried",
 )
 SKIPPABLE_STATUS = ("waiting_human", "waiting_node", "needs_human", "failed", "cancelled")
 STAGE_NAMES = {  # the same titles as STAGES in web/src/api.ts
@@ -264,7 +249,6 @@ STAGE_NAMES = {  # the same titles as STAGES in web/src/api.ts
     "generate": "生成代码",
     "check": "检查/编译",
     "repair": "自动修复",
-    "testspec": "测试设计",
     "execute": "运行验证",
     "review": "人工评审",
     "publish": "发布",
@@ -276,18 +260,6 @@ async def _latest_code(s: AsyncSession, task: Task) -> CodeVersion | None:
 
     q = select(CodeVersion).where(CodeVersion.task_id == task.id).order_by(CodeVersion.version.desc()).limit(1)
     return (await s.execute(q)).scalar_one_or_none()
-
-
-def minimal_test_spec(req: Requirement, ctx: dict[str, Any], tools: list[str]) -> TestSpec:
-    """Used when test design is skipped: run the code once on a fresh model and only check that it runs."""
-    lang = get_language(req.language)
-    setup: list[SetupStep] = []
-    if lang.stack == "catia" and (ctx.get("spec") or {}).get("target_document", "part") in ("part", "any"):
-        setup = [SetupStep(tool="catia_new_part")]
-    params = (ctx.get("spec") or {}).get("inputs", [])
-    defaults = {p["name"]: str(p["default"]) for p in params if p.get("default") not in (None, "")}
-    tool = tools[0] if lang.is_mcp and tools else None
-    return TestSpec(setup=setup, inputs=defaults, tool=tool, assertions=[Assertion(type="macro_ok")])
 
 
 async def skip(
@@ -320,13 +292,6 @@ async def skip(
     elif stage in ("check", "repair"):
         if await _latest_code(s, task) is None:
             raise ActionError("还没有代码，不能跳过")
-        nxt = ("execute", "queued") if stage == "repair" and ctx.get("test_spec") else ("testspec", "queued")
-    elif stage == "testspec":
-        cv = await _latest_code(s, task)
-        tools = list((((cv.check if cv else None) or {}).get("stats") or {}).get("tools") or [])
-        if get_language(req.language).is_mcp and not tools:
-            raise ActionError("检查阶段没有找到模块中的工具，不能跳过测试设计")
-        ctx["test_spec"] = minimal_test_spec(req, ctx, tools).model_dump(exclude_none=True) | {"skipped": True}
         nxt = ("execute", "queued")
     elif stage == "execute":
         nxt = ("review", "waiting_human") if require_review else ("publish", "queued")
@@ -339,8 +304,6 @@ async def skip(
     ctx["skipped"] = [*ctx.get("skipped", []), stage]
     task.context = ctx
     note = f"已跳过{STAGE_NAMES.get(stage, stage)}" + (f"：{reason}" if reason.strip() else "")
-    if stage == "testspec":
-        note += "（测试只检查代码能运行）"
     if stage == "publish":
         note += "，没有发布工具"
     s.add(Approval(task_id=task.id, stage=stage, decision="skip", comment=reason or note, user_id=user.id))

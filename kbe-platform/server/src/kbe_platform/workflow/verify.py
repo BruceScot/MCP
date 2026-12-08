@@ -21,6 +21,7 @@ class MacroLog:
     errors: list[str] = field(default_factory=list)
     results: dict[str, str] = field(default_factory=dict)
     messages: list[str] = field(default_factory=list)
+    checks: list[tuple[bool, str]] = field(default_factory=list)  # Kbe.Check / KBE_Check: (ok, "name: detail")
     ended_ok: bool = False
     started: bool = False
 
@@ -38,6 +39,9 @@ class MacroLog:
             elif line.startswith("RESULT "):
                 k, _, v = line[7:].partition("=")
                 log.results[k.strip()] = v.strip()
+            elif line.startswith("CHECK OK ") or line.startswith("CHECK FAIL "):
+                ok = line.startswith("CHECK OK ")
+                log.checks.append((ok, line[9:] if ok else line[11:]))
             elif line.startswith("MESSAGE "):
                 log.messages.append(line[8:])
             elif line == "END OK":
@@ -297,6 +301,13 @@ class Verifier:
             if a.text and not any(a.text in e for e in errors):
                 return False, f"工具报错了，但报错中没有 {a.text!r}：{next(e for e in errors if e)[:200]}"
             return True, f"工具按预期报错：{next(e for e in errors if e)[:200]}"
+        if t == "self_checks":  # the program's own checks (Kbe.Check / KBE_Check) decide
+            if not self.log.checks:
+                return False, "程序没有输出自检结果（Kbe.Check / KBE_Check），无法判断是否符合需求"
+            failed = [c for ok, c in self.log.checks if not ok]
+            if failed:
+                return False, f"自检 {len(failed)}/{len(self.log.checks)} 项未通过：" + "；".join(failed[:10])
+            return True, f"自检 {len(self.log.checks)} 项全部通过：" + "；".join(c for _, c in self.log.checks[:10])
         if t == "log_contains":
             return (a.text or "") in self.log.text, f"日志{'包含' if (a.text or '') in self.log.text else '不包含'} {a.text!r}"
         if t == "result_value":

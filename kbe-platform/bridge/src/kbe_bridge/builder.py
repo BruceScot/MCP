@@ -219,6 +219,7 @@ _FAKE_LIB = {
     "CurrentStep",
     "Field",
     "ShowForm",
+    "Check",
 }
 
 

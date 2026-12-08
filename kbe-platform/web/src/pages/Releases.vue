@@ -15,7 +15,7 @@ onMounted(() =>
 );
 const shown = computed(() => (stack.value ? rows.value.filter((r) => r.stack === stack.value) : rows.value));
 // what each file is for, so the designer knows which one to take
-const KIND: Record<string, string> = { CATScript: "宏", bas: "VBA 模块", exe: "程序", dll: "运行库", md: "说明", json: "测试设计", cmd: "脚本", cs: "源码", vb: "源码", java: "源码", py: "源码" };
+const KIND: Record<string, string> = { CATScript: "宏", bas: "VBA 模块", exe: "程序", dll: "运行库", md: "说明", json: "测试", cmd: "脚本", cs: "源码", vb: "源码", java: "源码", py: "源码" };
 const kind = (f: string) => KIND[f.split(".").pop() ?? ""] ?? "文件";
 </script>
 

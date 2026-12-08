@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class InputParam(BaseModel):
@@ -93,6 +93,7 @@ AssertionType = Literal[
     "result_value",
     "tool_value",
     "model_unchanged",
+    "self_checks",
 ]
 
 
@@ -173,6 +174,19 @@ class TestSpec(BaseModel):
     manual_checks: list[ManualCheck] = Field(
         default_factory=list, description="无法自动验证、留给评审人人工核对的验收标准；没有则为空"
     )
+
+
+class QuickTest(BaseModel):
+    """The test model and the inputs given with the code (quick verification)."""
+
+    setup: list[SetupStep] = Field(default_factory=list)
+    inputs: dict[str, str] = Field(default_factory=dict)
+    tool: str | None = None
+
+    @field_validator("inputs", mode="before")
+    @classmethod
+    def _text_values(cls, v: Any) -> Any:
+        return {str(k): ("" if x is None else str(x)) for k, x in v.items()} if isinstance(v, dict) else v
 
 
 class QueryExpansion(BaseModel):

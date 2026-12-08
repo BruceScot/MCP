@@ -292,6 +292,13 @@ public static partial class Kbe
             _shown[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
     }
 
+    /// <summary>Self-check written into the program: one log line CHECK OK / CHECK FAIL; never stops the program.</summary>
+    public static bool Check(string name, bool ok, string detail)
+    {
+        Log("CHECK " + (ok ? "OK " : "FAIL ") + name + ": " + (detail ?? ""));
+        return ok;
+    }
+
     public static void Message(string message)
     {
         Log("MESSAGE " + message);

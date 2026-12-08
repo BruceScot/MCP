@@ -4,6 +4,7 @@
     "KBE_Step": {"params": ["stepName"], "returns": null, "doc": "标记当前步骤（写日志；出错时报告此步骤名）。每个业务步骤开始时调用。"},
     "KBE_Log": {"params": ["msg"], "returns": null, "doc": "写一行日志（测试时写入日志文件，交互运行时忽略）。"},
     "KBE_Result": {"params": ["key", "value"], "returns": null, "doc": "输出一个结果键值（日志行 RESULT key=value），测试断言 result_value 用它校验。"},
+    "KBE_Check": {"params": ["checkName", "ok", "detail"], "returns": null, "doc": "程序内自检（快速验证靠它判定通过）：ok 为 True 记 CHECK OK，否则记 CHECK FAIL（不中断程序）。在关键步骤后核对结果，如 KBE_Check \"PointCount\", geoSet.HybridShapes.Count = n, \"点数 \" & geoSet.HybridShapes.Count。"},
     "KBE_Message": {"params": ["msg"], "returns": null, "doc": "提示信息：交互运行时弹框，测试时只写日志。不要直接用 MsgBox。"},
     "KBE_Fail": {"params": ["msg"], "returns": null, "doc": "主动报错并终止（前置条件不满足时使用）。"},
     "KBE_Arg": {"params": ["argName", "defaultValue"], "returns": "String", "doc": "读取输入参数（字符串）。测试时取平台给的值，交互运行时弹出 InputBox。数值请用 KBE_ToNumber 转换。不要直接用 InputBox。"},

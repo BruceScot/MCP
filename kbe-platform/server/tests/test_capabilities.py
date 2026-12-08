@@ -8,12 +8,12 @@ from sqlalchemy import select
 from kbe_platform import capabilities
 from kbe_platform.config import Settings
 from kbe_platform.db import init_db
-from kbe_platform.models import CapabilityRequest, CodeVersion, Notification, Requirement, Task, User
+from kbe_platform.models import CapabilityRequest, Notification, Requirement, Task, User
 from kbe_platform.nodes import catalog
 from kbe_platform.services import Services
 from kbe_platform.workflow import actions, stages
 from kbe_platform.workflow.engine import WorkflowEngine
-from kbe_platform.workflow.schemas import Assertion, ManualCheck, TestSpec
+from kbe_platform.workflow.schemas import Assertion
 from kbe_platform.workflow.verify import MacroLog, Verifier, dig
 
 
@@ -61,75 +61,35 @@ async def _gap_task(svc, monkeypatch) -> tuple[int, int]:
         r = Requirement(title="干涉检查工具", description="d", language="catscript", created_by=alice.id)
         s.add(r)
         await s.flush()
-        t = Task(requirement_id=r.id, owner_id=alice.id, stage="testspec", status="running", context={"spec": {"title": "t"}})
+        t = Task(requirement_id=r.id, owner_id=alice.id, stage="plan", status="running", context={"spec": {"title": "t"}})
         s.add(t)
         await s.flush()
         await s.commit()
         tid, uid = t.id, alice.id
 
     async def gap(ctx):
-        return await stages.stop_for_capability(ctx, "testspec", [("统计几何集中的元素", "需要读回点的数量")], "缺工具")
+        return await stages.stop_for_capability(ctx, "plan", [("统计几何集中的元素", "需要读回点的数量")], "缺工具")
 
-    monkeypatch.setitem(stages.STAGES, "testspec", gap)
+    monkeypatch.setitem(stages.STAGES, "plan", gap)
     return tid, uid
-
-
-async def test_unverifiable_criteria_go_to_manual_checks_without_stopping(svc):
-    """Spec-invented rules (X increasing, same seed reproducible) must not file requests or stop the task."""
-    async with svc.sm() as s:
-        alice, _ = await _users(s)
-        r = Requirement(title="随机点建曲面", description="d", language="catscript", created_by=alice.id)
-        s.add(r)
-        await s.flush()
-        spec = {"title": "t", "acceptance": ["宏运行无错误", "同 Seed 两次运行结果相同", "零件更新无错误"]}
-        t = Task(requirement_id=r.id, owner_id=alice.id, stage="testspec", status="queued", context={"spec": spec})
-        s.add(t)
-        await s.flush()
-        s.add(CodeVersion(task_id=t.id, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
-        await s.commit()
-        tid = t.id
-    await catalog.remember(svc.sm, MEASURE_TOOLS)
-    real = svc.llm.structured
-    seen = []
-
-    async def structured(messages, model, **kw):
-        if kw["purpose"] == "capability_check":
-            return await real(messages, model, **kw)  # fake model: nothing covers it
-        seen.append((kw["purpose"], messages[-1]["content"]))
-        if kw["purpose"] == "testspec":
-            assert "manual_checks" in seen[-1][1] and "order" in seen[-1][1]
-        check = ManualCheck(criteria=[2], how="用同一 Seed 运行两次，对比点坐标", reason="断言不能比较两次运行")
-        return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1])], manual_checks=[check])
-
-    svc.llm.structured = structured
-    engine = WorkflowEngine(svc)
-    tr = await engine.run_stage(tid)
-    assert tr.stage == "execute" and tr.status == "queued", tr.message
-    # criterion 3 had neither assertion nor manual check: one focused correction, not a whole new design
-    assert [p for p, _ in seen] == ["testspec", "testspec#fix"]
-    assert "3. 零件更新无错误" in seen[1][1].split("## 检查出的问题")[1]
-    async with svc.sm() as s:
-        assert (await s.execute(select(CapabilityRequest))).first() is None
-        checks = (await s.get(Task, tid)).context["test_spec"]["manual_checks"]
-        assert [c["criteria"] for c in checks] == [[2], [3]]
 
 
 async def test_a_missing_capability_stops_the_task_until_published_then_it_resumes(svc, monkeypatch):
     tid, uid = await _gap_task(svc, monkeypatch)
     engine = WorkflowEngine(svc)
     tr = await engine.run_stage(tid)
-    assert tr.stage == "testspec" and tr.status == "needs_human" and "已向管理员提交 CATIA 能力需求 #1" in tr.message
+    assert tr.stage == "plan" and tr.status == "needs_human" and "已向管理员提交 CATIA 能力需求 #1" in tr.message
     assert "管理员发布新功能后任务自动继续" in tr.message
     async with svc.sm() as s:
         t = await s.get(Task, tid)
         assert t.context["blocker"]["category"] == "capability" and t.context["blocker"]["requests"] == [1]
         req = await s.get(CapabilityRequest, 1)
-        assert req.task_id == tid and req.source == "workflow" and req.details["stage"] == "testspec"
+        assert req.task_id == tid and req.source == "workflow" and req.details["stage"] == "plan"
         await capabilities.publish(s, req, None, ["catia_count_geoset_elements"])
         await s.commit()
     async with svc.sm() as s:
         t = await s.get(Task, tid)
-        assert t.status == "queued" and t.stage == "testspec" and "blocker" not in t.context  # nobody pressed retry
+        assert t.status == "queued" and t.stage == "plan" and "blocker" not in t.context  # nobody pressed retry
         note = (await s.execute(select(Notification).where(Notification.user_id == uid))).scalar_one()
         assert "自动继续" in note.body and note.link == f"/tasks/{tid}"
 
@@ -142,11 +102,11 @@ async def test_a_rejected_capability_leaves_the_task_stopped(svc, monkeypatch):
         await s.commit()
     async with svc.sm() as s:
         t = await s.get(Task, tid)
-        assert t.status == "needs_human" and t.stage == "testspec"
+        assert t.status == "needs_human" and t.stage == "plan"
         note = (await s.execute(select(Notification).where(Notification.user_id == uid))).scalar_one()
         assert "理由：改为人工检查。请人工处理" in note.body
         await actions.retry(s, t)
-        assert t.status == "queued" and t.stage == "testspec" and "blocker" not in t.context
+        assert t.status == "queued" and t.stage == "plan" and "blocker" not in t.context
 
 
 MEASURE_TOOLS = [
@@ -168,76 +128,6 @@ MEASURE_TOOLS = [
         "_meta": {"catia-mcp/group": "part", "catia-mcp/tier": "write"},
     },
 ]
-
-
-async def test_testspec_rechecks_a_claimed_gap_against_existing_tools(svc):
-    """The reported bug: point coordinates can be measured (catia_measure), the model said they cannot."""
-    async with svc.sm() as s:
-        alice, _ = await _users(s)
-        r = Requirement(title="点坐标", description="d", language="catscript", created_by=alice.id)
-        s.add(r)
-        await s.flush()
-        spec = {"title": "t", "acceptance": ["宏运行无错误", "点 KBE_P1 的坐标为 (10, 0, 0)"]}
-        t = Task(requirement_id=r.id, owner_id=alice.id, stage="testspec", status="queued", context={"spec": spec})
-        s.add(t)
-        await s.flush()
-        s.add(CodeVersion(task_id=t.id, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
-        await s.commit()
-        tid = t.id
-    await catalog.remember(svc.sm, MEASURE_TOOLS)  # no node connected: the last reported tool list is used
-    real = svc.llm.structured
-    prompts_seen = []
-
-    async def structured(messages, model, **kw):
-        if kw["purpose"] == "capability_check":
-            return await real(messages, model, **kw)
-        prompts_seen.append(messages[-1]["content"])
-        if len(prompts_seen) == 1:
-            need = ManualCheck(criteria=[2], how="测量点 KBE_P1 的坐标", reason="没有测量点坐标的工具")
-            return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1])], manual_checks=[need])
-        check = Assertion(type="tool_value", tool="catia_measure", args={"target": "KBE_P1"}, path="point.0", criteria=[2])
-        return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1]), check])
-
-    svc.llm.structured = structured
-    engine = WorkflowEngine(svc)
-    tr = await engine.run_stage(tid)
-    assert tr.stage == "testspec" and tr.status == "queued" and "已有工具" in tr.message
-    tr = await engine.run_stage(tid)
-    assert tr.stage == "execute", tr.message
-    assert "catia_measure" in prompts_seen[1] and "point xyz" in prompts_seen[0]  # full description, not cut off
-    assert "1. 宏运行无错误" in prompts_seen[0]
-    async with svc.sm() as s:
-        assert (await s.execute(select(CapabilityRequest))).first() is None  # nothing filed
-
-
-async def test_uncovered_criteria_are_asked_for_once(svc):
-    async with svc.sm() as s:
-        alice, _ = await _users(s)
-        r = Requirement(title="x", description="d", language="catscript", created_by=alice.id)
-        s.add(r)
-        await s.flush()
-        spec = {"title": "t", "acceptance": ["宏运行无错误", "几何集 A 存在"]}
-        t = Task(requirement_id=r.id, owner_id=alice.id, stage="testspec", status="queued", context={"spec": spec})
-        s.add(t)
-        await s.flush()
-        s.add(CodeVersion(task_id=t.id, version=1, source="generate", code="Sub KBEMain()\nEnd Sub"))
-        await s.commit()
-        tid = t.id
-    seen = []
-
-    async def structured(messages, model, **kw):
-        seen.append((kw["purpose"], messages[-1]["content"]))
-        return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1])])
-
-    svc.llm.structured = structured
-    tr = await WorkflowEngine(svc).run_stage(tid)
-    # asked once, in a focused correction of the design (not a new design), then left to the reviewer
-    assert tr.stage == "execute", tr.message
-    assert [p for p, _ in seen] == ["testspec", "testspec#fix"]
-    assert "2. 几何集 A 存在" in seen[1][1].split("## 检查出的问题")[1]
-    async with svc.sm() as s:
-        test_spec = (await s.get(Task, tid)).context["test_spec"]
-        assert test_spec["uncovered_criteria"] == ["几何集 A 存在"] and test_spec["manual_checks"][0]["criteria"] == [2]
 
 
 def test_catalog_search_bridges_chinese_and_english():
@@ -398,17 +288,3 @@ async def test_spec_stage_knows_what_can_be_read_back(svc):
         await s.commit()
     await WorkflowEngine(svc).run_stage(tid)
     assert "point xyz" in seen[-1] and "catia_pad" not in seen[-1]  # read-only tools, full text
-
-
-async def test_investigation_reads_the_model_before_its_verdict(svc):
-    from kbe_platform.workflow.investigate import investigate
-
-    mcp = TreeMcp(["Point.1"])
-    mcp.tools = [
-        {"name": "catia_get_tree", "_meta": {"catia-mcp/tier": "read"}},
-        {"name": "catia_pad", "_meta": {"catia-mcp/tier": "write"}},
-    ]
-    failed = [{"assertion": {"type": "object_count", "name_prefix": "KBE_P", "min": 5}, "detail": "匹配 1 个"}]
-    out = await investigate(svc.llm, mcp, spec={}, code="", failed=failed, returned={}, scenarios=False)
-    assert out["verdict"] == "code" and out["steps"] == 2  # looked at the tree, then decided
-    assert mcp.calls == [("catia_get_tree", {})]  # only read tools are offered

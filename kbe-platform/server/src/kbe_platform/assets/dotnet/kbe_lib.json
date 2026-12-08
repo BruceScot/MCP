@@ -4,6 +4,7 @@
     "Step": {"params": ["string stepName"], "returns": "void", "doc": "标记当前步骤（写日志；出错时报告此步骤名）。每个业务步骤开始时调用。"},
     "Log": {"params": ["object message"], "returns": "void", "doc": "写一行日志（测试时写入日志文件）。"},
     "Result": {"params": ["string key", "object value"], "returns": "void", "doc": "输出结果键值（RESULT key=value），测试断言 result_value 用它校验。"},
+    "Check": {"params": ["string name", "bool ok", "string detail"], "returns": "bool", "doc": "程序内自检（快速验证靠它判定通过）：ok 为 true 记 CHECK OK，否则记 CHECK FAIL（不中断程序），返回 ok。在关键步骤后核对结果，如 Kbe.Check(\"PointCount\", count == n, \"点数 \" + count)。"},
     "Message": {"params": ["string message"], "returns": "void", "doc": "提示信息：交互运行时弹框，测试时只写日志。不要直接用 MessageBox。"},
     "Fail": {"params": ["string message"], "returns": "void", "doc": "主动报错并终止（抛出 KbeException）。"},
     "Arg": {"params": ["string name", "string defaultValue"], "returns": "string", "doc": "读取输入参数（字符串）。测试时取平台给的值，交互运行时弹出输入框。数值用 Kbe.ToNumber 转换。"},

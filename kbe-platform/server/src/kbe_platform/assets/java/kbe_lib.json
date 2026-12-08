@@ -4,6 +4,7 @@
     "step": {"params": ["String stepName"], "returns": "void", "doc": "标记当前步骤（写日志；出错时报告此步骤名）。每个业务步骤开始时调用。"},
     "log": {"params": ["Object message"], "returns": "void", "doc": "写一行日志。"},
     "result": {"params": ["String key", "Object value"], "returns": "void", "doc": "输出结果键值（RESULT key=value），测试断言 result_value 用它校验。"},
+    "check": {"params": ["String name", "boolean ok", "String detail"], "returns": "boolean", "doc": "程序内自检（快速验证靠它判定通过）：ok 为 true 记 CHECK OK，否则记 CHECK FAIL（不中断程序），返回 ok。如 Kbe.check(\"new_item\", item != null, \"新 Item \" + id)。"},
     "message": {"params": ["String message"], "returns": "void", "doc": "提示信息（写日志）。"},
     "fail": {"params": ["String message"], "returns": "void", "doc": "主动报错并终止（抛出 KbeException）。"},
     "arg": {"params": ["String name", "String defaultValue"], "returns": "String", "doc": "读取输入参数（字符串）；数值用 Kbe.toNumber 转换。"},

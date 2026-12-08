@@ -277,7 +277,6 @@ async def system_info(s: AsyncSession = Depends(get_session), svc: Services = De
         "database": svc.engine.dialect.name,
         "workflow": {
             "max_repair_rounds": st.max_repair_rounds,
-            "test_design_rounds": st.test_design_rounds,
             "require_spec_approval": st.require_spec_approval,
             "require_review": st.require_review,
             "macro_encoding": st.macro_encoding,

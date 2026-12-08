@@ -169,7 +169,6 @@ class Decision(BaseModel):
     comment: str = ""
     target: str = "code"  # reject at code review: code | test | spec
     spec: dict[str, Any] | None = None
-    test_spec: dict[str, Any] | None = None
 
 
 async def _act(s: AsyncSession, svc: Services, fn, *args) -> dict:
@@ -193,7 +192,7 @@ async def approve(
     t = await _task(s, tid)
     await _review_guard(s, svc, t, user)
     try:
-        await actions.approve(s, t, user, body.comment, body.spec, body.test_spec)
+        await actions.approve(s, t, user, body.comment, body.spec)
     except (actions.ActionError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
     await s.commit()

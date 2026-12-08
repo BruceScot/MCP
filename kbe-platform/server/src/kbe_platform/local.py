@@ -59,7 +59,6 @@ database_url = ""
 require_spec_approval = true             # 生成代码前请你确认需求规格
 require_review = true                    # 发布前人工评审
 max_repair_rounds = 4
-test_design_rounds = 4                   # 每个任务自动修正测试设计的次数上限（断言写错、准备失败等）
 rag_query_expansion = "auto"             # 让大模型把需求转成中英文检索词（没有向量模型时自动开启）
 rerank = "none"                          # none / llm（让大模型对检索结果重排，多一次调用）
 # api_db_path = "data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
@@ -142,7 +141,6 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_REQUIRE_SPEC_APPROVAL": str(plat.get("require_spec_approval", True)).lower(),
         "KBE_REQUIRE_REVIEW": str(plat.get("require_review", True)).lower(),
         "KBE_MAX_REPAIR_ROUNDS": str(plat.get("max_repair_rounds", 4)),
-        "KBE_TEST_DESIGN_ROUNDS": str(plat.get("test_design_rounds", 4)),
         "KBE_DEV_DEFAULT_USER": user,
         "KBE_ADMIN_USERS": json.dumps([user]),
         "KBE_LOCAL_MODE": "1",

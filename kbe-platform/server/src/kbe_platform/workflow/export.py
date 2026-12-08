@@ -28,7 +28,6 @@ def summary(task: Task, codes: list[CodeVersion], runs: list[TestRun], events: l
         "blocker": (ctx.get("blocker") or {}).get("category"),
         "last_failure": (ctx.get("last_failure") or {}).get("kind"),
         "repair_rounds": task.repair_round,
-        "test_design_rounds": ctx.get("test_rounds", 0),
         "code_versions": len(codes),
         "test_runs": len(runs),
         "test_runs_passed": sum(1 for r in runs if r.ok),

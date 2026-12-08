@@ -207,7 +207,7 @@ const APPLY = computed(() =>
       </template>
       <div v-if="busy === 'chat'" class="msg r-assistant"><div class="bubble muted">正在思考…</div></div>
     </div>
-    <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="向 AI 提问或要求操作（如“重试测试设计”“重新开始”），Enter 发送，Shift+Enter 换行" :disabled="busy === 'chat'" @keydown="onKey" />
+    <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="向 AI 提问或要求操作（如“重新测试”“重新开始”），Enter 发送，Shift+Enter 换行" :disabled="busy === 'chat'" @keydown="onKey" />
     <div class="actions">
       <template v-if="canChat">
         <el-button link @click="conclusion = conclusion ?? ''">直接写说明</el-button>

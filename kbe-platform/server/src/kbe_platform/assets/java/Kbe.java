@@ -75,6 +75,12 @@ public final class Kbe {
         log("RESULT " + key + "=" + value);
     }
 
+    /** Self-check written into the program: one log line CHECK OK / CHECK FAIL; never stops the program. */
+    public static boolean check(String name, boolean ok, String detail) {
+        log("CHECK " + (ok ? "OK " : "FAIL ") + name + ": " + (detail == null ? "" : detail));
+        return ok;
+    }
+
     public static void message(String message) {
         log("MESSAGE " + message);
     }

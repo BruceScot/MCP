@@ -202,34 +202,6 @@ async def test_failure_or_stop_no_progress_only_after_a_repair(svc):
         assert any(e["name"] == "blocked" for e in ctx.events)
 
 
-async def test_repair_that_finds_the_test_wrong_redesigns_the_test_once(svc):
-    tid = await _task(svc, stage="repair", status="running")
-    code = "Sub KBEMain()\nEnd Sub"
-    async with svc.sm() as s:
-        from kbe_platform.models import CodeVersion
-
-        s.add(CodeVersion(task_id=tid, version=1, source="generate", code=code))
-        t = await s.get(Task, tid)
-        t.context = {"last_failure": {"kind": "assertion", "version": 1, "summary": "object_exists: Blend.1 不存在"}}
-        await s.commit()
-
-    async def test_issue(*a, **k):
-        return code, "TEST_ISSUE: 元素名由参数 name 决定，应断言 {result.name}\n```vba\n" + code + "\n```"
-
-    svc.llm.code = test_issue
-    tr = await WorkflowEngine(svc).run_stage(tid)
-    assert tr.stage == "testspec" and tr.status == "queued" and "测试断言有误" in tr.message
-    async with svc.sm() as s:
-        t = await s.get(Task, tid)
-        assert t.repair_round == 0 and "{result.name}" in t.context["testspec_hint"]
-        t.stage, t.status = "repair", "running"  # the redesigned test fails and repair says the same again
-        await s.commit()
-    tr = await WorkflowEngine(svc).run_stage(tid)
-    assert tr.stage == "review" and tr.status == "waiting_human"
-    async with svc.sm() as s:
-        assert (await s.get(Task, tid)).context["blocker"]["category"] == "verification"
-
-
 async def test_no_progress_points_at_the_sample_api_library(svc):
     tid = await _task(svc, stage="execute", status="running")
     async with svc.sm() as s:

@@ -58,7 +58,6 @@ export const STAGES: { key: string; title: string }[] = [
   { key: "generate", title: "生成代码" },
   { key: "check", title: "检查/编译" },
   { key: "repair", title: "自动修复" },
-  { key: "testspec", title: "测试设计" },
   { key: "execute", title: "运行验证" },
   { key: "review", title: "人工评审" },
   { key: "publish", title: "发布" },
@@ -111,6 +110,7 @@ export function assertionText(a: any): string {
   const want = a.order ? ORDER[a.order] ?? a.order : a.min != null || a.max != null ? `在 ${range(a.min, a.max)}` : `= ${a.expected}${tol}`;
   switch (a.type) {
     case "macro_ok": return "运行完成，没有错误";
+    case "self_checks": return "程序自检（Kbe.Check / KBE_Check）全部通过";
     case "macro_error": return `按预期报错${a.text ? `，报错包含“${a.text}”` : ""}`;
     case "update_ok": return "零件更新无错误";
     case "object_exists": return `${where}存在对象 ${a.name}`;

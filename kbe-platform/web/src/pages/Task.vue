@@ -201,9 +201,8 @@ const SKIP_NOTE: Record<string, string> = {
   spec: "用需求原文作为规格（没有验收标准）。",
   plan: "不做实现方案，直接生成代码。",
   generate: "使用已有的最新代码。",
-  check: "不管检查结果，直接设计测试。",
+  check: "不管检查结果，直接运行测试。",
   repair: "不再修复，用当前代码继续。",
-  testspec: "改用最简测试：在新建的测试模型上运行一次，只检查能正常运行。",
   execute: "不在目标系统中验证，直接进入评审。",
   review: "不评审，直接发布。",
   publish: "不发布，直接结束任务。",
@@ -224,7 +223,7 @@ async function skip() {
 }
 async function restart() {
   try {
-    await ElMessageBox.confirm("从“需求规格”开始重新运行整个流水线？当前的规格、方案、测试设计会清空；已有的代码版本和测试记录保留为历史。", "重新开始", { type: "warning", confirmButtonText: "重新开始" });
+    await ElMessageBox.confirm("从“需求规格”开始重新运行整个流水线？当前的规格、方案、测试会清空；已有的代码版本和测试记录保留为历史。", "重新开始", { type: "warning", confirmButtonText: "重新开始" });
   } catch {
     return;
   }
@@ -507,13 +506,13 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-row :gutter="16">
             <el-col :xs="24" :lg="10">
               <div class="pane-head">
-                <h4>测试设计</h4>
+                <h4>测试</h4>
                 <el-radio-group v-if="ctx.test_spec" v-model="testMode" size="small">
                   <el-radio-button value="read">阅读</el-radio-button>
                   <el-radio-button value="json">JSON</el-radio-button>
                 </el-radio-group>
               </div>
-              <el-empty v-if="!ctx.test_spec" description="还没有测试设计" />
+              <el-empty v-if="!ctx.test_spec" description="还没有测试（生成代码后在运行时按代码附带的测试模型和输入生成）" />
               <TestSpecView v-else-if="testMode === 'read'" :ts="ctx.test_spec" :acceptance="ctx.spec?.acceptance" />
               <CodeEditor v-else :model-value="json(ctx.test_spec)" language="json" :height="420" />
             </el-col>
