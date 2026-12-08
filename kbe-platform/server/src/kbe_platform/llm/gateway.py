@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, TypeVar
 
 import httpx
@@ -91,9 +91,46 @@ def extract_code(text: str, prefer: tuple[str, ...] = ("vba", "vb", "vbscript", 
     return text.strip()
 
 
+async def read_sse(lines: AsyncIterator[str]) -> dict[str, Any]:
+    """A streamed chat completion (``data: {...}`` lines) assembled into the non-streamed response shape."""
+    content: list[str] = []
+    reasoning: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
+    finish, usage, role = None, None, "assistant"
+    async for line in lines:
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        chunk = json.loads(data)
+        if chunk.get("error"):
+            raise LLMError(f"LLM stream error: {json.dumps(chunk['error'], ensure_ascii=False)[:500]}")
+        usage = chunk.get("usage") or usage
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            role = delta.get("role") or role
+            content.append(delta.get("content") or "")
+            reasoning.append(delta.get("reasoning_content") or "")
+            for tc in delta.get("tool_calls") or []:
+                call = calls.setdefault(tc.get("index", 0), {"type": "function", "function": {"name": "", "arguments": ""}})
+                call["id"] = tc.get("id") or call.get("id")
+                fn = tc.get("function") or {}
+                call["function"]["name"] += fn.get("name") or ""
+                call["function"]["arguments"] += fn.get("arguments") or ""
+            finish = choice.get("finish_reason") or finish
+    message: dict[str, Any] = {"role": role, "content": "".join(content)}
+    if any(reasoning):
+        message["reasoning_content"] = "".join(reasoning)
+    if calls:
+        message["tool_calls"] = [calls[i] for i in sorted(calls)]
+    return {"choices": [{"message": message, "finish_reason": finish}], "usage": usage or {}}
+
+
 class LLMGateway:
     models_file: ModelsFile | None = None  # set on RoutedGateway
     _no_temperature = False  # the model refused a temperature: requests carry none
+    _no_stream_options = False  # the server refused stream_options (usage is then unknown unless sent anyway)
 
     def __init__(self, settings: Settings, profile: ModelProfile, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
@@ -127,25 +164,38 @@ class LLMGateway:
 
     # ------------------------------------------------------------------ raw
     async def _complete(self, body: dict[str, Any], purpose: str) -> dict[str, Any]:
+        """Streamed (SSE) so that gateways which cut non-streamed requests after 60 s let long answers through;
+        a server that ignores ``stream`` and answers with plain JSON works as well."""
+        body = body | {"stream": True}
+        if not self._no_stream_options:
+            body["stream_options"] = {"include_usage": True}
         # The purpose header lets gateways/proxies (and the fake model) tell calls apart.
         for attempt in range(len(_RETRY_DELAYS) + 1):
             try:
-                r = await self._client.post("/chat/completions", json=body, headers={"X-KBE-Purpose": purpose})
+                async with self._client.stream("POST", "/chat/completions", json=body, headers={"X-KBE-Purpose": purpose}) as r:
+                    if r.status_code >= 400:
+                        status, text = r.status_code, (await r.aread()).decode("utf-8", "replace")
+                    elif "text/event-stream" in r.headers.get("content-type", ""):
+                        return await read_sse(r.aiter_lines())
+                    else:
+                        return json.loads(await r.aread())
                 break
             except httpx.TransportError:
                 if attempt == len(_RETRY_DELAYS):
                     raise
                 await self._reset_client()
                 await asyncio.sleep(_RETRY_DELAYS[attempt])
-        if r.status_code == 400 and "temperature" in body and "temperature" in r.text.lower():
+        unsupported = next((k for k in ("temperature", "stream_options") if k in body and k in text.lower()), None)
+        if status == 400 and unsupported:
             # Some models only take their fixed temperature (kimi-k3: "Parameter 'temperature'=0.1 is not
-            # supported"): resend without it, and leave it out for this model from now on
-            log.warning("model %s refuses the temperature parameter; sending none from now on", body.get("model"))
-            self._no_temperature = True
-            return await self._complete({k: v for k, v in body.items() if k != "temperature"}, purpose)
-        if r.status_code >= 400:
-            raise LLMError(f"LLM HTTP {r.status_code}: {r.text[:500]}")
-        return r.json()
+            # supported"), some servers reject stream_options: resend without it, and leave it out from now on
+            log.warning("model %s refuses the %s parameter; sending none from now on", body.get("model"), unsupported)
+            if unsupported == "temperature":
+                self._no_temperature = True
+            else:
+                self._no_stream_options = True
+            return await self._complete({k: v for k, v in body.items() if k != unsupported}, purpose)
+        raise LLMError(f"LLM HTTP {status}: {text[:500]}")
 
     async def chat(
         self,

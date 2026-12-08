@@ -184,6 +184,32 @@ async function restart() {
 }
 const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始", respec: "修改规格" };
 async function showFull() { fullSource.value = (await api(`/api/tasks/${id}/code/${cv.value.version}/full`)).source; }
+// manual run of a compiled version on the designer's CATIA, with its dialog (server: workflow/manual_run.py)
+const canRun = computed(() => ["csharp", "vbnet"].includes(lang.value) && cv.value?.check?.compiled && cv.value?.check?.ok);
+const running = ref(false);
+const manualRuns = computed<any[]>(() => ctx.value.manual_runs ?? []);
+const lastManual = computed(() => manualRuns.value[manualRuns.value.length - 1]);
+async function runManually() {
+  try {
+    await ElMessageBox.confirm(
+      `将在您的 CATIA 中运行第 ${cv.value.version} 版程序，作用于当前打开的文档。程序的对话框会出现在 CATIA 前面，请在那里填写或选择，运行结束后结果显示在这里。`,
+      "手动运行",
+      { type: "info", confirmButtonText: "运行" },
+    );
+  } catch {
+    return;
+  }
+  running.value = true;
+  try {
+    const r = await post(`/api/tasks/${id}/run`, { version: cv.value.version });
+    r.ok ? ElMessage.success("运行完成") : ElMessage.warning("运行结束，有错误");
+    await load();
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    running.value = false;
+  }
+}
 async function exportTask() {
   const r = await fetch(`/api/tasks/${id}/export`, { headers: authHeaders() });
   if (!r.ok) return ElMessage.error("导出失败");
@@ -329,8 +355,15 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 <el-button type="primary" @click="submitCode">提交为新版本</el-button>
                 <el-button @click="editCode = null">放弃</el-button>
               </template>
+              <el-button v-if="canRun" type="success" plain :loading="running" :disabled="['running', 'queued'].includes(task.status)" title="在您的 CATIA 中运行这一版程序（显示对话框），用于手动测试" @click="runManually">{{ running ? "运行中…" : "运行" }}</el-button>
               <el-button link type="primary" @click="showFull">查看完整代码（含运行时）</el-button>
             </div>
+            <el-alert v-if="lastManual" :type="lastManual.ok ? 'success' : 'error'" :closable="false" style="margin-bottom: 8px"
+              :title="`手动运行 v${lastManual.version}：${lastManual.ok ? '完成' : '出错'}（${fmtTime(lastManual.at)}，${lastManual.by}，${lastManual.duration_s} 秒）`">
+              <div v-if="lastManual.error" class="manual-line">{{ lastManual.error }}</div>
+              <div v-for="(v, k) in lastManual.results" :key="k" class="manual-line"><code>{{ k }}</code> = {{ v }}</div>
+              <details v-if="lastManual.log"><summary>运行日志</summary><pre class="manual-log">{{ lastManual.log }}</pre></details>
+            </el-alert>
             <CodeEditor v-if="diff && prev" :model-value="cv.code" :original="prev.code" :language="editorLanguage(lang)" :height="520" />
             <CodeEditor v-else :model-value="editCode ?? cv.code" :language="editorLanguage(lang)" :read-only="editCode === null" :height="520" @update:model-value="editCode !== null && (editCode = $event)" />
             <template v-if="cv.check">
@@ -461,6 +494,8 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .now b { font-size: 17px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .actions .el-button + .el-button { margin-left: 0; }
+.manual-line { font-size: 13px; overflow-wrap: anywhere; }
+.manual-log { max-height: 240px; overflow: auto; font-size: 12px; white-space: pre-wrap; margin: 6px 0 0; }
 .steps { overflow-x: auto; padding-bottom: 4px; }
 .gap { margin-top: 12px; }
 .facts {

@@ -18,6 +18,7 @@ from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEve
 from ..services import Services
 from ..workflow import actions, task_chat
 from ..workflow.export import export_task
+from ..workflow.manual_run import ManualRunError, manual_run
 from . import serializers as ser
 from .deps import current_user, get_session, get_svc, is_admin
 
@@ -338,6 +339,35 @@ async def task_chat_conclude(tid: int, s: AsyncSession = Depends(get_session), s
     """The discussion as an instruction for the designer to edit, then send with retry (or as the review comment)."""
     _, text = await _spec_call(s, tid, lambda *a: task_chat.conclude(svc, *a))
     return {"text": text}
+
+
+class RunIn(BaseModel):
+    version: int | None = None  # default: the latest version
+
+
+@router.post("/{tid}/run")
+async def run_manually(
+    tid: int,
+    body: RunIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    """Run a compiled version on the designer's CATIA with its dialog, for a manual test (stage unchanged)."""
+    t = await _task(s, tid)
+    stmt = select(CodeVersion).where(CodeVersion.task_id == tid)
+    stmt = stmt.where(CodeVersion.version == body.version) if body.version else stmt.order_by(CodeVersion.version.desc())
+    cv = (await s.execute(stmt.limit(1))).scalar_one_or_none()
+    if cv is None:
+        raise HTTPException(404, "没有这个代码版本")
+    req = await s.get(Requirement, t.requirement_id)
+    try:
+        out = await manual_run(svc, s, t, req, cv, user)
+    except ManualRunError as exc:
+        await s.commit()  # the build / run trace is kept
+        raise HTTPException(409, str(exc)) from exc
+    await s.commit()
+    return out
 
 
 @router.post("/{tid}/cancel")

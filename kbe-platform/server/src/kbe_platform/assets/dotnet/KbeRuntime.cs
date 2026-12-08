@@ -354,8 +354,11 @@ public static class KbeHost
     /// <summary>由生成的 Main 调用：初始化、运行工具、记录结果，返回进程退出码。</summary>
     public static int Run(string[] argv, Action body)
     {
-        bool interactive = argv == null || argv.Length == 0;
-        Kbe.Init(interactive ? "" : argv[0], argv != null && argv.Length > 1 ? argv[1] : "", interactive);
+        // 双击运行没有参数：弹出对话框。平台自动测试：日志路径 + 参数，不弹框。
+        // 平台“手动运行”：日志路径 + 空参数 + --interactive，弹出对话框并写日志。
+        int n = argv == null ? 0 : argv.Length;
+        bool interactive = n == 0 || (n > 2 && argv[2] == "--interactive");
+        Kbe.Init(n > 0 ? argv[0] : "", n > 1 ? argv[1] : "", interactive);
         Kbe.Log("START");
         IDisposable filter = RetryFilter.Register();
         try

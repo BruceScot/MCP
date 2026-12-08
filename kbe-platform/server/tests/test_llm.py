@@ -76,3 +76,71 @@ async def test_other_bad_requests_still_fail():
     gw = LLMGateway(Settings(), load_profile("maas"), transport=Bad())
     with pytest.raises(LLMError, match="context length"):
         await gw.chat([{"role": "user", "content": "x"}], purpose="repair")
+
+
+def _sse(*chunks) -> bytes:
+    return "".join(f"data: {json.dumps(c, ensure_ascii=False)}\n\n" for c in chunks).encode() + b"data: [DONE]\n\n"
+
+
+async def test_calls_are_streamed_and_assembled():
+    """Gateways cut non-streamed requests after 60 s: every call asks for a stream and assembles the deltas."""
+
+    class Streaming(httpx.AsyncBaseTransport):
+        def __init__(self):
+            self.bodies = []
+
+        async def handle_async_request(self, request):
+            self.bodies.append(json.loads(request.content))
+            body = _sse(
+                {"choices": [{"delta": {"role": "assistant", "reasoning_content": "想一想"}}]},
+                {"choices": [{"delta": {"content": "第一段，"}}]},
+                {"choices": [{"delta": {"content": "第二段"}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 5}},
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    tr, events = Streaming(), []
+
+    async def tracer(e):
+        events.append(e)
+
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    msg = await gw.chat([{"role": "user", "content": "x"}], purpose="spec", tracer=tracer)
+    assert msg["content"] == "第一段，第二段" and msg["reasoning_content"] == "想一想"
+    assert tr.bodies[0]["stream"] is True and tr.bodies[0]["stream_options"] == {"include_usage": True}
+    assert (events[0]["tokens_in"], events[0]["tokens_out"]) == (12, 5)
+    assert events[0]["output"]["finish_reason"] == "stop"
+
+
+async def test_streamed_tool_calls_and_servers_without_stream_options():
+    class NoStreamOptions(httpx.AsyncBaseTransport):
+        def __init__(self):
+            self.bodies = []
+
+        async def handle_async_request(self, request):
+            body = json.loads(request.content)
+            self.bodies.append(body)
+            if "stream_options" in body:
+                return httpx.Response(400, json={"error": {"message": "unknown field stream_options"}})
+            call = {"index": 0, "id": "c1", "function": {"name": "kb_search", "arguments": '{"query":'}}
+            more = {"index": 0, "function": {"arguments": ' "spline"}'}}
+            content = _sse({"choices": [{"delta": {"tool_calls": [call]}}]}, {"choices": [{"delta": {"tool_calls": [more]}}]})
+            return httpx.Response(200, headers={"content-type": "text/event-stream; charset=utf-8"}, content=content)
+
+    tr = NoStreamOptions()
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    msg = await gw.chat([{"role": "user", "content": "x"}], purpose="assistant")
+    assert msg["tool_calls"][0]["function"] == {"name": "kb_search", "arguments": '{"query": "spline"}'}
+    await gw.chat([{"role": "user", "content": "y"}], purpose="assistant")
+    assert ["stream_options" in b for b in tr.bodies] == [True, False, False]
+
+
+async def test_an_error_inside_the_stream_fails_the_call():
+    class Broken(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            content = _sse({"error": {"message": "upstream timeout"}})
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=content)
+
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=Broken())
+    with pytest.raises(LLMError, match="upstream timeout"):
+        await gw.chat([{"role": "user", "content": "x"}], purpose="spec")
