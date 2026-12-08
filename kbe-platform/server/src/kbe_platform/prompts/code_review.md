@@ -5,6 +5,10 @@
 {spec}
 ```
 
+## 实现方案
+```json
+{plan}
+```
 {failure}
 ## 待复查的代码
 ```{fence}

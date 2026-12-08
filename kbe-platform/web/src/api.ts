@@ -54,6 +54,7 @@ export const STAGES: { key: string; title: string }[] = [
   { key: "spec", title: "需求规格" },
   { key: "spec_review", title: "规格确认" },
   { key: "approach", title: "选型" },
+  { key: "plan", title: "方案" },
   { key: "generate", title: "生成代码" },
   { key: "check", title: "检查/编译" },
   { key: "repair", title: "自动修复" },

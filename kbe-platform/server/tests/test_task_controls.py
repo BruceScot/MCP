@@ -75,12 +75,12 @@ async def test_an_operation_asked_in_the_discussion_runs_once(svc, monkeypatch):
 
 async def test_the_spec_can_be_revised_from_any_stop(svc):
     async with svc.sm() as s:
-        t, _, u = await _task(s, "repair", "needs_human", {"spec": {"summary": "s"}, "test_spec": {"x": 1}})
+        t, _, u = await _task(s, "repair", "needs_human", {"spec": {"summary": "s"}, "test_spec": {"x": 1}, "plan": {}})
         t.repair_round = 4
         await actions.revise_spec(s, t, u, "第一条验收标准改为与 value_mm 一致")
         assert (t.stage, t.status, t.repair_round) == ("spec", "queued", 0)
         ctx = t.context
-        assert ctx["spec_feedback"].startswith("第一条") and "test_spec" not in ctx
+        assert ctx["spec_feedback"].startswith("第一条") and "test_spec" not in ctx and "plan" not in ctx
         assert "修改规格" in ctx["user_guidance"][-1]["text"] and ctx["journal"][-1]["kind"] == "action"
         t.status = "running"
         with pytest.raises(actions.ActionError):

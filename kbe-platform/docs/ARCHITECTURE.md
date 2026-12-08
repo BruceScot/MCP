@@ -6,7 +6,7 @@
 
 设计师把 KBE 工具需求提交给平台，平台借助公司自建大模型（只用 RAG 和 MCP，不训练）完成以下流程：
 
-**需求规格 → 选型 → 代码生成 → 静态检查 → 在设计师本机 CATIA 中自动运行和验证 → 自动修复 → 人工评审 → 发布到工具库**
+**需求规格 → 实现方案 → 代码生成 → 静态检查 → 在设计师本机 CATIA 中自动运行和验证 → 自动修复 → 人工评审 → 发布到工具库**
 
 第一期覆盖 VBA / CATScript 宏，以及基于 Automation 的 C# / VB.NET 程序。CAA 和 Teamcenter 的接入点已经预留，暂不实现。
 
@@ -59,10 +59,10 @@
 ## 4. 工作流
 
 ```
-spec ──► spec_review(人工) ──► approach(选型) ──► generate ──► check ──► execute ──► review(人工) ──► publish ──► done
-  ▲            │驳回                                    │  ▲         │                │驳回
-  └────────────┘                                        ▼  │         ▼                ▼
-                                                      repair ◄───────┴────────────────┘
+spec ──► spec_review(人工) ──► approach(选型) ──► plan ──► generate ──► check ──► execute ──► review(人工) ──► publish ──► done
+  ▲            │驳回                                    │  ▲          │  ▲         │                │驳回
+  └────────────┘                                        ▼  │          ▼  │         ▼                ▼
+                                                      repair ◄───────────┼─────────┴────────────────┘
                                                 (超过 KBE_MAX_REPAIR_ROUNDS → needs_human)
 ```
 
@@ -73,11 +73,10 @@ spec ──► spec_review(人工) ──► approach(选型) ──► generate
   - 测试模型准备失败、自检未通过、运行报错都按普通失败交给修复：修复可以同时改代码、自检和 json 块；只改了 json 块、代码不变时直接重新运行；
   - 评审驳回可选“修改代码”“修改自检和测试模型”“修改规格”；
   - 代价：不再由平台用 catia-mcp 只读工具独立核对结果（`tool_value`、`object_exists` 等断言仍在验证器中，但自动测试不再生成），自检由写代码的模型自己写，可能和代码犯同样的错，评审时要看一眼自检是否真的覆盖了验收标准。
-  - **没有“实现方案”阶段**（所有技术栈）：规格经过“选型 → 方案 → 代码”多层转述和 JSON 解析，越往后越容易走样；方案中凭印象写出的 API 名还会被生成阶段当作定论。现在生成直接从规格写代码，在同一次回答中先用几行列出实现步骤（每步用到的函数或 API、落实规格的第几条功能），再给出代码；步骤保存在第一版代码的版本说明中，任务页“代码”标签显示。生成时精确查询的 API 来自选型选定的路线和规格检索；“规格的每条功能都要落实”由代码复查核对（看的是真代码）。Teamcenter、catia-mcp 工具需求不经过选型，直接从规格生成。已停在旧“方案”阶段的任务继续时直接进入生成。
-  - 本分支删除了：实现方案阶段（`plan.md` 及技术栈版本、`Plan` 结构、方案覆盖检查），测试设计阶段及其检查和修正（`testcheck.py`、`names.py`、`testspec*.md`）、断言失败后的模型查看（`investigate.py`）、修复的 `TEST_ISSUE`、配置项 `KBE_TEST_DESIGN_ROUNDS`。下文中关于这些内容的描述只适用于主分支。
+  - 本分支删除了：测试设计阶段及其检查和修正（`testcheck.py`、`names.py`、`testspec*.md`）、断言失败后的模型查看（`investigate.py`）、修复的 `TEST_ISSUE`、配置项 `KBE_TEST_DESIGN_ROUNDS`。下文中关于这些内容的描述只适用于主分支。
 
-- **运行前的代码复查**（`workflow/code_review.py`，Prompt `code_review.md`，用途名 `code_review`）：生成和每次修复得到代码后，先让大模型带着规格、选型、KBE 函数库、相关 API、代码约定（修复时还有这次要解决的失败）再读一遍代码，逐项核对：Kbe 函数和 CATIA 成员是否存在、参数个数和类型；规格的功能和验收标准是否都做了；循环边界、角度单位、方向、序号、空输入等逻辑；代码约定。只报告有依据的问题；没有问题回答“结论：通过”，有问题列出问题并给出修改后的完整代码。每个版本只复查一次，不循环；复查后的代码作为这一版保存（来源仍是生成 / 修复），发现的问题记在版本说明中（任务页“代码”标签显示），过程记录中有“代码复查”一条；复查前的代码在“追踪”中。复查出错或答非所问时按原代码继续；复查把修复改回已失败过的版本时不采用。catia-mcp 工具需求不复查（它们在检查阶段用真实注册表和类型库核对）。任务 9 中修复几轮都在猜 `Kbe.LineAxis` 的参数个数、编造 `Kbe.GetElement`：修复 Prompt 原来没有 KBE 函数库清单，现在也加上了。
-- **选型（approach，`stages.py: stage_approach`，Prompt `approach.md`）**：只用于 CATIA 上的 Automation 开发（CATScript / VBA / C# / VB.NET），其他语言直接生成代码。规格确认后，大模型结合检索到的函数库、R34 API、历史案例和可用的 catia-mcp 工具，给出 1~3 条实现路线（做法、用到的函数 / API、优缺点、需要确认的 API 或许可证）、推荐项、测试做法和核对工具，以及会影响选型的问题。
+- **运行前的代码复查**（`workflow/code_review.py`，Prompt `code_review.md`，用途名 `code_review`）：生成和每次修复得到代码后，先让大模型带着规格、方案、KBE 函数库、相关 API、代码约定（修复时还有这次要解决的失败）再读一遍代码，逐项核对：Kbe 函数和 CATIA 成员是否存在、参数个数和类型；规格的功能和验收标准是否都做了；循环边界、角度单位、方向、序号、空输入等逻辑；代码约定。只报告有依据的问题；没有问题回答“结论：通过”，有问题列出问题并给出修改后的完整代码。每个版本只复查一次，不循环；复查后的代码作为这一版保存（来源仍是生成 / 修复），发现的问题记在版本说明中（任务页“代码”标签显示），过程记录中有“代码复查”一条；复查前的代码在“追踪”中。复查出错或答非所问时按原代码继续；复查把修复改回已失败过的版本时不采用。catia-mcp 工具需求不复查（它们在检查阶段用真实注册表和类型库核对）。任务 9 中修复几轮都在猜 `Kbe.LineAxis` 的参数个数、编造 `Kbe.GetElement`：修复 Prompt 原来没有 KBE 函数库清单，现在也加上了。
+- **选型（approach，`stages.py: stage_approach`，Prompt `approach.md`）**：只用于 CATIA 上的 Automation 开发（CATScript / VBA / C# / VB.NET），其他语言直接进入方案。规格确认后，大模型结合检索到的函数库、R34 API、历史案例和可用的 catia-mcp 工具，给出 1~3 条实现路线（做法、用到的函数 / API、优缺点、需要确认的 API 或许可证）、推荐项、测试做法和核对工具，以及会影响选型的问题。
   - 只有一条合理路线、没有问题时直接按推荐继续（过程记录中可见），**不停下**；否则停在“选型 · 待人工处理”。任务页的选型卡片中，设计师可以回答问题或追问（`POST /api/tasks/{id}/approach/discuss`，大模型据此修订，可多轮），也可以选定一个方案并补充说明（`.../approach/choose`）。“跳过此阶段”按推荐继续。
   - **现场知识进入选型**：选型单独检索知识库“规范”（不与案例争名额），Prompt 要求推荐项遵守规范中指定的模块和做法；选定方案中的 CATIA API（`接口.成员`，不含 `Kbe.`）会加入方案和生成代码阶段的 API 精确查找。例：知识库“规范”中写明“旋转校核用 DMU Kinematics（旋转副 + 角度命令驱动，每步做干涉）”，自动和手动模式都会按它选型（任务 8：没有这条知识时，模型选了直接改位置矩阵的路线）。
   - **DMU Kinematics 支持**：.NET 函数库新增 `Kbe.AddMechanism`（新建机构、固定件）、`Kbe.AddRevoluteJoint`（旋转副 + 角度命令）、`Kbe.DriveAngle`（按绝对角度驱动）、`Kbe.SaveInterference`（干涉对象留在产品中）；catia-mcp 新增只读工具 `catia_list_mechanisms`、`catia_list_clashes`，测试设计可用来核对工具建的机构和保存的干涉对象。真实 CATIA 上的接口细节待验证（`M0_POC.md`）。
@@ -90,7 +89,7 @@ spec ──► spec_review(人工) ──► approach(选型) ──► generate
 - **方案必须落实规格的每条功能**：方案 Prompt 按编号列出规格 behaviour，每个步骤用 `behaviour` 字段标明落实的编号；对话框、输入校验、取消、提示这类没有 CATIA API 的功能也要成为步骤。有编号没有步骤时带着遗漏的条目让模型再出一次完整方案；仍有遗漏的记在方案的 `uncovered` 中，生成代码的 Prompt 单独列出“方案没有落实的功能，请按规格实现”。生成 Prompt 同时写明以规格为准：方案只是实现思路。
 
 - **catia-mcp 工具和 C# / Java 一样走需求流水线**（语言 `mcppy`，“Python（catia-mcp 工具）”）：开发 catia-mcp 新工具就是提交一个该语言的需求，复用同一条流水线，没有单独的阶段：
-  - `spec` / `generate` / `repair`：使用 `prompts/mcppy/*.md`（Prompt 查找顺序：`prompts/<语言>/` → `prompts/<技术栈>/` → `prompts/`）。生成时把 catia-mcp 源码中的约定交给模型：`Session` / 引用解析等内部接口的签名摘要、共享参数类型、示例模块、已有工具清单（`toolgen.conventions`、`existing_tools`）。模块名固定为 `gen_req<需求号>`。
+  - `spec` / `plan` / `generate` / `repair`：使用 `prompts/mcppy/*.md`（Prompt 查找顺序：`prompts/<语言>/` → `prompts/<技术栈>/` → `prompts/`）。生成时把 catia-mcp 源码中的约定交给模型：`Session` / 引用解析等内部接口的签名摘要、共享参数类型、示例模块、已有工具清单（`toolgen.conventions`、`existing_tools`）。模块名固定为 `gen_req<需求号>`。
   - `check`：静态检查（只允许 catia-mcp 内部模块和少量标准库，禁止 `open`、`eval`、`exec` 等；工具名以 `catia_` 开头、第一个参数为 `s`、必须有说明、不能与已有工具或其他已采用模块重名），然后在另一个 Python 进程中用真实的 catia-mcp 注册表导入一次（检查分组、生成参数结构）。没通过时进入自动修复。
   - 测试：代码后的 json 块多一个 `tool`（被测工具名，默认取检查阶段找到的第一个工具），`inputs` 是工具参数（值为 JSON 文本）。
   - `execute`：Bridge 的 `mcp_dev` 操作把模块写到工作目录的 `kbe_dev_tools`，带 `CATIA_MCP_EXTRA_TOOLS` 重启 catia-mcp（catia-mcp 的 `registry.load_all` 额外导入其中的 `gen_*.py`）；用 `setup` 准备测试零件后直接调用新工具，`macro_ok` / `macro_error` 表示调用成功 / 按预期报错，`result_value` 按字段路径读取工具返回的结果；结束后（包括失败时）再发一次空的 `mcp_dev`，恢复节点原来的工具。catia-mcp 加载模块后崩溃时，Bridge 不再带这个模块重启。

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..codecheck.languages import get_language
 from ..models import Approval, CodeVersion, Requirement, Task, User, utcnow
-from .schemas import RequirementSpec
+from .schemas import Plan, RequirementSpec
 
 
 class ActionError(ValueError):
@@ -107,7 +107,7 @@ async def reject(s: AsyncSession, task: Task, user: User, comment: str, target: 
 
 
 def _back_to_spec(task: Task, comment: str, message: str) -> None:
-    drop = (*_STALE, *_TEST_STATE, "quick_test", "last_failure")
+    drop = (*_STALE, *_TEST_STATE, "quick_test", "last_failure", "plan")
     ctx = {k: v for k, v in (task.context or {}).items() if k not in drop}
     task.context = ctx | {"spec_feedback": comment}
     task.repair_round = 0
@@ -116,7 +116,7 @@ def _back_to_spec(task: Task, comment: str, message: str) -> None:
 
 async def revise_spec(s: AsyncSession, task: Task, user: User, comment: str) -> None:
     """The requirement was understood wrongly: write the spec again from the designer's comment, whatever stage
-    the task stopped in; code and test follow from the new spec (earlier versions stay as history)."""
+    the task stopped in; plan, code and test follow from the new spec (earlier versions stay as history)."""
     if task.status in ("running", "queued", "done"):
         raise ActionError("任务正在运行、排队或已完成时不能修改规格" + ("，请先点“停止”" if task.status == "running" else ""))
     if not comment.strip():
@@ -192,14 +192,14 @@ def _waiting_for_approach(task: Task) -> dict[str, Any]:
 
 
 async def choose_approach(s: AsyncSession, task: Task, user: User, key: str, note: str = "") -> None:
-    """The designer picks one of the routes (with an optional note); code generation follows it."""
+    """The designer picks one of the routes (with an optional note); planning follows it."""
     ctx = _waiting_for_approach(task)
     opts = {o["key"]: o for o in ctx["approach"].get("options") or []}
     if key not in opts:
         raise ActionError(f"没有选项 {key}")
     s.add(Approval(task_id=task.id, stage="approach", decision="choose", comment=f"{key} {note}".strip(), user_id=user.id))
     task.context = ctx | {"approach_choice": {"key": key, "note": note.strip()}}
-    _requeue(task, "generate", f"选型：{key}. {opts[key]['title']}", note.strip())
+    _requeue(task, "plan", f"选型：{key}. {opts[key]['title']}", note.strip())
 
 
 async def discuss_approach(s: AsyncSession, task: Task, user: User, message: str) -> None:
@@ -245,6 +245,7 @@ STAGE_NAMES = {  # the same titles as STAGES in web/src/api.ts
     "spec": "需求规格",
     "spec_review": "规格确认",
     "approach": "选型",
+    "plan": "方案",
     "generate": "生成代码",
     "check": "检查/编译",
     "repair": "自动修复",
@@ -280,8 +281,9 @@ async def skip(
         a = ctx.get("approach") or {}
         if a.get("recommended"):
             ctx["approach_choice"] = {"key": a["recommended"], "note": "", "skipped": True}
-        nxt = ("generate", "queued")
-    elif stage == "plan":  # a task stopped at the stage that no longer exists
+        nxt = ("plan", "queued")
+    elif stage == "plan":
+        ctx["plan"] = Plan(approach="（方案阶段已跳过：按需求规格直接生成代码）", steps=[]).model_dump()
         nxt = ("generate", "queued")
     elif stage == "generate":
         if await _latest_code(s, task) is None:

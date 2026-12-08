@@ -3,7 +3,7 @@
 The company platform offers models with different strengths (strong reasoning without images, vision, strong at
 both but expensive, cheap general models, embedding). The platform needs them by role, not by vendor:
 
-* ``reasoning`` (required): requirement understanding, code, repairs, test design, the assistant;
+* ``reasoning`` (required): requirement understanding, plans, code, repairs, test design, the assistant;
 * ``general``: high-volume helper calls (query expansion, offline enrichment, LLM rerank); default: reasoning;
 * ``vision``: describes CATIA screenshots for the text-only models; none = screenshots are only shown to the user;
 * ``premium``: repairs that the reasoning model failed ``escalation.repair_after_rounds`` times; none = no escalation.
@@ -51,6 +51,7 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "spec": ("需求理解：把中文需求整理成结构化规格", "reasoning"),
     "spec_chat": ("规格讨论：在规格确认时回答设计师的问题", "reasoning"),
     "spec_revise": ("按讨论修订规格", "reasoning"),
+    "plan": ("实现方案：拆解步骤、选择 API", "reasoning"),
     "generate": ("生成代码", "reasoning"),
     "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),
     "code_review": ("代码复查：生成和修复后、运行前再读一遍代码", "reasoning"),
