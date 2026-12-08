@@ -1,12 +1,13 @@
 """Pipeline stages. Each stage does one small job, persists its artefact and returns the next state.
 
-spec -> [spec_review] -> approach -> plan -> generate -> check -> execute -> [review] -> publish -> done
-                                                       ^        |          |
-                                                       +-repair-+----------+   (bounded by max_repair_rounds)
+spec -> [spec_review] -> approach -> generate -> check -> execute -> [review] -> publish -> done
+                                               ^        |          |
+                                               +-repair-+----------+   (bounded by max_repair_rounds)
 
 Quick verification (branch claude/quick): there is no test design stage. generate / repair write the self-checks
 into the code (Kbe.Check / KBE_Check) and give the test model and inputs in a JSON block after the code; execute
-builds the test from that block and passes when the program ran and all its self-checks passed.
+builds the test from that block and passes when the program ran and all its self-checks passed. There is no plan
+stage either: generate lists its steps before the code, in the same answer, so the spec reaches the code directly.
 
 Target languages (codecheck/languages.py):
   script (CATScript / VBA)  check = platform static checker;            run = catia_run_macro
@@ -48,7 +49,7 @@ from . import designer_test, harness
 from .code_review import review_code
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
-from .schemas import Approach, Assertion, ManualCheck, Plan, QuickTest, RequirementSpec, SetupStep, TestSpec
+from .schemas import Approach, Assertion, ManualCheck, QuickTest, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
 
@@ -365,7 +366,7 @@ def approach_prompt(context: dict[str, Any]) -> str:
 
 
 def approach_apis(context: dict[str, Any]) -> list[str]:
-    """CATIA API members the chosen route names, so that plan and code see their documentation."""
+    """CATIA API members the chosen route names, so that the code sees their documentation."""
     a, choice = context.get("approach") or {}, context.get("approach_choice") or {}
     opt = next((o for o in a.get("options") or [] if o.get("key") == choice.get("key")), None)
     return [x for x in (opt or {}).get("tools") or [] if "." in x and not x.startswith("Kbe.")]
@@ -389,10 +390,10 @@ def _approach_chat(context: dict[str, Any]) -> str:
 
 
 async def stage_approach(ctx: StageContext) -> Transition:
-    """Choose how to build it before planning: Automation code on CATIA only. Stops for the designer only when
+    """Choose how to build it before writing code: Automation code on CATIA only. Stops for the designer only when
     there is a real choice or an open question (or the designer is already discussing it)."""
     if ctx.stack.key != "catia" or ctx.lang.is_mcp:
-        return Transition("plan", "queued")
+        return Transition("generate", "queued")
     manual = ctx.get("approach_mode", "auto") == "manual"  # manual: always lay out modules and tools for the designer
     q, apis = await ctx.query(spec_query(ctx.spec))
     catalog = await load_catalog(ctx.svc, ctx.node(), ctx.stack.key)
@@ -419,7 +420,7 @@ async def stage_approach(ctx: StageContext) -> Transition:
     rec = next(o for o in a.options if o.key == a.recommended)
     if not manual and not a.need_choice and not a.questions and not ctx.get("approach_chat"):
         ctx.update(approach_choice={"key": rec.key, "note": "", "auto": True})
-        return Transition("plan", "queued", f"选型：{rec.title}")
+        return Transition("generate", "queued", f"选型：{rec.title}")
     asked = "；".join(a.questions)
     asked = f"，请回答：{asked}" if asked else ""
     what = "核心模块和工具" if manual else "实现方案"
@@ -459,53 +460,14 @@ async def stage_spec(ctx: StageContext) -> Transition:
     return Transition("approach", "queued")
 
 
-def _uncovered(plan: Plan, behaviour: list[str]) -> list[int]:
-    done = {n for st in plan.steps for n in st.behaviour}
-    return [i for i in range(1, len(behaviour) + 1) if i not in done]
-
-
-async def stage_plan(ctx: StageContext) -> Transition:
-    q, apis = await ctx.query(spec_query(ctx.spec))
-    api = await ctx.apis(approach_apis(ctx.task.context or {}) + apis, q)
-    cases = await ctx.docs(q, ["case", "code"], k=3)
-    behaviour = [str(b) for b in ctx.spec.get("behaviour") or []]
-    user = prompts.render(
-        "plan",
-        stack=ctx.stack.key,
-        lang=ctx.lang.key,
-        spec=dumps(ctx.spec),
-        behaviour="\n".join(f"{i}. {b}" for i, b in enumerate(behaviour, 1)) or "（规格中没有功能条目）",
-        api=api,
-        cases=cases,
-        **ctx.lang_values(),
-    )
-    messages = [ctx.system(), {"role": "user", "content": user}]
-    plan = await ctx.svc.llm.structured(messages, Plan, purpose="plan", tracer=ctx.trace)
-    missing = _uncovered(plan, behaviour)
-    if missing:  # every function of the confirmed spec must reach a step: ask once more
-        await ctx.trace({"kind": "info", "name": "plan_coverage", "ok": False, "output": missing})
-        messages += [
-            {"role": "assistant", "content": plan.model_dump_json()},
-            {
-                "role": "user",
-                "content": "以下功能没有步骤落实（没有步骤的 behaviour 包含它们的编号）：\n"
-                + "\n".join(f"{i}. {behaviour[i - 1]}" for i in missing)
-                + "\n请补充步骤（没有 CATIA API 的功能 apis 可以为空），输出完整的修订方案，格式同上。",
-            },
-        ]
-        plan = await ctx.svc.llm.structured(messages, Plan, purpose="plan", tracer=ctx.trace)
-        missing = _uncovered(plan, behaviour)
-    data = plan.model_dump()
-    if missing:  # still missing: generate is told to implement them from the spec
-        data["uncovered"] = [behaviour[i - 1] for i in missing]
-    ctx.update(plan=data)
+async def stage_legacy_plan(ctx: StageContext) -> Transition:
+    """Tasks queued at the plan stage before it was removed go straight to code generation."""
     return Transition("generate", "queued")
 
 
 async def stage_generate(ctx: StageContext) -> Transition:
-    plan = ctx.get("plan") or {}
     q, apis = await ctx.query(spec_query(ctx.spec))
-    names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + approach_apis(ctx.task.context or {}) + apis
+    names = approach_apis(ctx.task.context or {}) + apis
     api = await ctx.apis(names, q)
     cases = await ctx.docs(q, ["case", "code"], k=2)
     user = prompts.render(
@@ -513,12 +475,6 @@ async def stage_generate(ctx: StageContext) -> Transition:
         stack=ctx.stack.key,
         lang=ctx.lang.key,
         spec=dumps(ctx.spec),
-        plan=dumps({k: v for k, v in plan.items() if k != "uncovered"}),
-        uncovered=(
-            "\n方案没有落实下面这些功能，请按规格实现：\n" + "\n".join(f"- {b}" for b in plan["uncovered"])
-            if plan.get("uncovered")
-            else ""
-        ),
         api=api,
         cases=cases,
         **ctx.lang_values(),
@@ -528,13 +484,13 @@ async def stage_generate(ctx: StageContext) -> Transition:
         [ctx.system(), {"role": "user", "content": user}], purpose="generate", tracer=ctx.trace, fences=ctx.lang.fences
     )
     store_quick_test(ctx, text)
-    notes = ""
+    notes = {"steps": text.split("```")[0].strip()[:3000]}  # the steps the answer lists before the code
     reviewed = await review_code(ctx, code, source="生成", api=api, **_QUICK_REVIEW)
     if reviewed is not None:
         code, text = reviewed
         store_quick_test(ctx, text)
-        notes = json.dumps({"review": _review_problems(text)}, ensure_ascii=False)
-    await ctx.add_code(code, "generate", notes=notes)
+        notes["review"] = _review_problems(text)
+    await ctx.add_code(code, "generate", notes=json.dumps({k: v for k, v in notes.items() if v}, ensure_ascii=False))
     return Transition("check", "queued")
 
 
@@ -1714,7 +1670,7 @@ async def _human_fix(ctx: StageContext, failure: dict[str, Any], before: str, af
 STAGES = {
     "spec": stage_spec,
     "approach": stage_approach,
-    "plan": stage_plan,
+    "plan": stage_legacy_plan,
     "generate": stage_generate,
     "check": stage_check,
     "repair": stage_repair,

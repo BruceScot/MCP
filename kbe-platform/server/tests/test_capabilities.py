@@ -61,16 +61,16 @@ async def _gap_task(svc, monkeypatch) -> tuple[int, int]:
         r = Requirement(title="干涉检查工具", description="d", language="catscript", created_by=alice.id)
         s.add(r)
         await s.flush()
-        t = Task(requirement_id=r.id, owner_id=alice.id, stage="plan", status="running", context={"spec": {"title": "t"}})
+        t = Task(requirement_id=r.id, owner_id=alice.id, stage="approach", status="running", context={"spec": {"title": "t"}})
         s.add(t)
         await s.flush()
         await s.commit()
         tid, uid = t.id, alice.id
 
     async def gap(ctx):
-        return await stages.stop_for_capability(ctx, "plan", [("统计几何集中的元素", "需要读回点的数量")], "缺工具")
+        return await stages.stop_for_capability(ctx, "approach", [("统计几何集中的元素", "需要读回点的数量")], "缺工具")
 
-    monkeypatch.setitem(stages.STAGES, "plan", gap)
+    monkeypatch.setitem(stages.STAGES, "approach", gap)
     return tid, uid
 
 
@@ -78,18 +78,18 @@ async def test_a_missing_capability_stops_the_task_until_published_then_it_resum
     tid, uid = await _gap_task(svc, monkeypatch)
     engine = WorkflowEngine(svc)
     tr = await engine.run_stage(tid)
-    assert tr.stage == "plan" and tr.status == "needs_human" and "已向管理员提交 CATIA 能力需求 #1" in tr.message
+    assert tr.stage == "approach" and tr.status == "needs_human" and "已向管理员提交 CATIA 能力需求 #1" in tr.message
     assert "管理员发布新功能后任务自动继续" in tr.message
     async with svc.sm() as s:
         t = await s.get(Task, tid)
         assert t.context["blocker"]["category"] == "capability" and t.context["blocker"]["requests"] == [1]
         req = await s.get(CapabilityRequest, 1)
-        assert req.task_id == tid and req.source == "workflow" and req.details["stage"] == "plan"
+        assert req.task_id == tid and req.source == "workflow" and req.details["stage"] == "approach"
         await capabilities.publish(s, req, None, ["catia_count_geoset_elements"])
         await s.commit()
     async with svc.sm() as s:
         t = await s.get(Task, tid)
-        assert t.status == "queued" and t.stage == "plan" and "blocker" not in t.context  # nobody pressed retry
+        assert t.status == "queued" and t.stage == "approach" and "blocker" not in t.context  # nobody pressed retry
         note = (await s.execute(select(Notification).where(Notification.user_id == uid))).scalar_one()
         assert "自动继续" in note.body and note.link == f"/tasks/{tid}"
 
@@ -102,11 +102,11 @@ async def test_a_rejected_capability_leaves_the_task_stopped(svc, monkeypatch):
         await s.commit()
     async with svc.sm() as s:
         t = await s.get(Task, tid)
-        assert t.status == "needs_human" and t.stage == "plan"
+        assert t.status == "needs_human" and t.stage == "approach"
         note = (await s.execute(select(Notification).where(Notification.user_id == uid))).scalar_one()
         assert "理由：改为人工检查。请人工处理" in note.body
         await actions.retry(s, t)
-        assert t.status == "queued" and t.stage == "plan" and "blocker" not in t.context
+        assert t.status == "queued" and t.stage == "approach" and "blocker" not in t.context
 
 
 MEASURE_TOOLS = [

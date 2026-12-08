@@ -34,14 +34,12 @@ async def review_code(
     """(reviewed code, full answer) when the review changed the code, else None. ``source``: 生成 / 修复."""
     if ctx.lang.is_mcp:  # catia-mcp tools: checked against the real registry and the type library instead
         return None
-    plan = {k: v for k, v in (ctx.get("plan") or {}).items() if k != "uncovered"}
     user = prompts.render(
         "code_review",
         stack=ctx.stack.key,
         lang=ctx.lang.key,
         source=source,
         spec=dumps(ctx.spec),
-        plan=dumps(plan) if plan else "（无）",
         failure=f"\n## 这次修复要解决的失败\n{failure}\n" if failure else "",
         code=code,
         api=api,

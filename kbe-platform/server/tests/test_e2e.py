@@ -145,7 +145,10 @@ async def test_full_pipeline_with_bridge(server):
             # passed by the program's own check: it ran and its self-check found the 3 points
             assert [r["assertion"]["type"] for r in run["assertions"]] == ["macro_ok", "self_checks"]
             assert "CHECK OK PointCount: 点数 3" in run["log"] and "全部通过" in run["assertions"][1]["detail"]
-            assert "testspec" not in {e["stage"] for e in (await c.get(f"/api/tasks/{tid}/trace")).json()}
+            stages_seen = {e["stage"] for e in (await c.get(f"/api/tasks/{tid}/trace")).json()}
+            assert "testspec" not in stages_seen and "plan" not in stages_seen
+            assert "先用几行列出实现步骤" in json.dumps(await _trace_input(c, tid, "generate"), ensure_ascii=False)
+            assert "循环建点" in json.loads(t["code_versions"][0]["notes"])["steps"]
 
             nodes = (await c.get("/api/nodes")).json()
             assert nodes[0]["online"] and nodes[0]["live"]["mcp_ready"]
@@ -705,9 +708,8 @@ async def test_the_designer_chooses_the_approach_after_answering_its_questions(s
             assert (await c.post(f"/api/tasks/{tid}/approach/choose", json={"key": "A", "note": note})).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["context"]["approach_choice"] == {"key": "A", "note": note}
-            plan_in = json.dumps(await _trace_input(c, tid, "plan"), ensure_ascii=False)
-            assert "已确定的实现方案" in plan_in and note in plan_in  # the choice reaches the later stages
-            assert "测试做法" in json.dumps(await _trace_input(c, tid, "generate"), ensure_ascii=False)
+            gen_in = json.dumps(await _trace_input(c, tid, "generate"), ensure_ascii=False)
+            assert "已确定的实现方案" in gen_in and note in gen_in and "测试做法" in gen_in  # the choice reaches the code
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)

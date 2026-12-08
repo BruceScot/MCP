@@ -32,34 +32,6 @@ SPEC = {
     "acceptance": ["宏运行无错误", "几何集 KBE_Points 存在", "点的数量等于 Count", "零件更新无错误"],
     "open_questions": [],
 }
-PLAN = {
-    "approach": "使用 KBE 函数库获取零件和几何集，循环调用 KBE_AddPoint 创建点。",
-    "steps": [
-        {"id": 1, "description": "读取输入", "apis": [], "helpers": ["KBE_Arg", "KBE_ToNumber"], "behaviour": [1]},
-        {
-            "id": 2,
-            "description": "获取零件和几何集",
-            "apis": ["Part.HybridBodies"],
-            "helpers": ["KBE_ActivePart", "KBE_GetOrCreateGeoSet"],
-            "behaviour": [2],
-        },
-        {
-            "id": 3,
-            "description": "循环创建点",
-            "apis": ["HybridShapeFactory.AddNewPointCoord", "HybridBody.AppendHybridShape"],
-            "helpers": ["KBE_AddPoint"],
-            "behaviour": [3],
-        },
-        {
-            "id": 4,
-            "description": "更新并输出结果",
-            "apis": ["Part.Update"],
-            "helpers": ["KBE_Update", "KBE_Result"],
-            "behaviour": [4],
-        },
-    ],
-    "risks": [],
-}
 CODE = """Sub KBEMain()
     Dim part As Part
     Dim geoSet As HybridBody
@@ -108,26 +80,6 @@ TC_SPEC = {
     "rules": [],
     "acceptance": ["程序运行无错误", "结果 source_name 等于源 Item 的名称", "存在名称为“源名称 + 后缀”的新 Item"],
     "open_questions": [],
-}
-TC_PLAN = {
-    "approach": "用 Kbe.findItem 查源 Item，Kbe.prop 读名称，Kbe.createItem 新建。",
-    "steps": [
-        {
-            "id": 1,
-            "description": "查找源 Item",
-            "apis": ["SavedQueryService.executeSavedQueries"],
-            "helpers": ["Kbe.findItem"],
-            "behaviour": [1, 2],
-        },
-        {
-            "id": 2,
-            "description": "新建 Item",
-            "apis": ["DataManagementService.createItems"],
-            "helpers": ["Kbe.createItem"],
-            "behaviour": [3, 4],
-        },
-    ],
-    "risks": [],
 }
 JAVA = """{IMPORT}import com.teamcenter.soa.client.model.ModelObject;
 
@@ -183,20 +135,6 @@ MCP_SPEC = {
     "rules": ["工具名 catia_count_geoset_elements，只读"],
     "acceptance": ["工具调用成功", "count 等于几何集中的元素数量", "几何集不存在时报错"],
     "open_questions": [],
-}
-MCP_PLAN = {
-    "approach": "用 Session.part_doc() 和 Session.find() 找到几何集，遍历 HybridShapes 取名称。",
-    "steps": [
-        {"id": 1, "description": "查找几何集", "apis": ["Part.HybridBodies"], "helpers": ["Session.find"], "behaviour": [1]},
-        {
-            "id": 2,
-            "description": "读取元素名称并返回",
-            "apis": ["HybridBody.HybridShapes"],
-            "helpers": ["iter_collection"],
-            "behaviour": [2, 3],
-        },
-    ],
-    "risks": [],
 }
 MCP_QUICK = {
     "setup": [
@@ -265,6 +203,12 @@ VBNET = """Public Module KbeTool
     End Sub
 End Module
 """
+
+
+STEPS = (
+    "实现步骤：\n1. 读取 Count、Spacing（behaviour 1）\n2. 取活动零件，建几何集（behaviour 2）\n"
+    "3. 循环建点并更新（behaviour 3）\n\n"
+)
 
 
 def _code_answer(user: str, repair: bool) -> str:
@@ -414,13 +358,11 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
             for o in answer["options"]:
                 o["modules"] = ["创成式外形设计"]
         return {"content": json.dumps(answer, ensure_ascii=False)}
-    if purpose == "plan":
-        plan = MCP_PLAN if mcp else TC_PLAN if tc else PLAN
-        return {"content": "```json\n" + json.dumps(plan, ensure_ascii=False) + "\n```"}
     if purpose in ("generate", "repair"):
         if mcp:
             return {"content": "```python\n" + FAKE_TOOL + "```" + _block(MCP_QUICK)}
-        return {"content": _code_answer(user, purpose == "repair")}
+        steps = "" if purpose == "repair" else STEPS
+        return {"content": steps + _code_answer(user, purpose == "repair")}
     if purpose == "code_review":  # "复查" in the requirement title: the review finds the generated code incomplete once
         m = re.search(r"## 待复查的代码\n```(\w+)\n(.*?)```", user, re.S)
         if re.search(r'"title": "[^"]*复查', user) and m and "reviewed" not in m.group(2):

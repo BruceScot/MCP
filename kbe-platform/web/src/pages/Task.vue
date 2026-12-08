@@ -26,7 +26,7 @@ const comment = ref("");
 const REJECT_TARGETS = [
   { value: "code", label: "修改代码", hint: "代码不对：按意见修改代码，再按意见重新设计测试并运行" },
   { value: "test", label: "重新设计测试", hint: "代码没问题，测试有遗漏或写错：代码不变，按意见重新设计测试并运行" },
-  { value: "spec", label: "修改规格", hint: "需求理解错了：按意见重新整理规格，之后重新生成方案、代码和测试" },
+  { value: "spec", label: "修改规格", hint: "需求理解错了：按意见重新整理规格，之后重新选型、生成代码和测试" },
 ];
 const rejectTarget = ref("code");
 const respecing = ref(false); // "修改规格" from any stage the task stopped in (server: actions.revise_spec)
@@ -138,6 +138,9 @@ const repairNote = computed(() => {
   if (!cv.value?.notes || cv.value.source !== "repair") return null;
   try { return JSON.parse(cv.value.notes); } catch { return null; }
 });
+const stepsNote = computed(() => {
+  try { return JSON.parse(cv.value?.notes || "{}").steps || null; } catch { return null; }
+});
 const reviewNote = computed(() => {
   try { return JSON.parse(cv.value?.notes || "{}").review || null; } catch { return null; }
 });
@@ -202,7 +205,6 @@ const SKIPPABLE = ["waiting_human", "waiting_node", "needs_human", "failed", "ca
 const canSkip = computed(() => SKIPPABLE.includes(task.value?.status) && task.value?.stage !== "done");
 const SKIP_NOTE: Record<string, string> = {
   spec: "用需求原文作为规格（没有验收标准）。",
-  plan: "不做实现方案，直接生成代码。",
   generate: "使用已有的最新代码。",
   check: "不管检查结果，直接运行测试。",
   repair: "不再修复，用当前代码继续。",
@@ -226,7 +228,7 @@ async function skip() {
 }
 async function restart() {
   try {
-    await ElMessageBox.confirm("从“需求规格”开始重新运行整个流水线？当前的规格、方案、测试会清空；已有的代码版本和测试记录保留为历史。", "重新开始", { type: "warning", confirmButtonText: "重新开始" });
+    await ElMessageBox.confirm("从“需求规格”开始重新运行整个流水线？当前的规格、选型、测试会清空；已有的代码版本和测试记录保留为历史。", "重新开始", { type: "warning", confirmButtonText: "重新开始" });
   } catch {
     return;
   }
@@ -444,25 +446,6 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           </el-row>
         </el-tab-pane>
 
-        <el-tab-pane label="实现方案" name="plan">
-          <div v-if="ctx.plan" class="plan">
-            <p>{{ ctx.plan.approach }}</p>
-            <ol>
-              <li v-for="st in ctx.plan.steps" :key="st.id">
-                {{ st.description }}
-                <div v-if="st.apis?.length || st.helpers?.length" class="chips">
-                  <code v-for="a in st.apis" :key="a">{{ a }}</code><code v-for="h in st.helpers" :key="h" class="helper">{{ h }}</code>
-                </div>
-              </li>
-            </ol>
-            <template v-if="ctx.plan.risks?.length">
-              <h5>风险</h5>
-              <ul><li v-for="(r, i) in ctx.plan.risks" :key="i">{{ r }}</li></ul>
-            </template>
-          </div>
-          <el-empty v-else description="还没有实现方案" />
-        </el-tab-pane>
-
         <el-tab-pane :label="`代码（${versions.length}）`" name="code">
           <template v-if="cv">
             <div class="toolbar" style="justify-content: flex-start; margin-bottom: 8px">
@@ -501,6 +484,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
               </el-table>
             </template>
             <el-alert v-if="repairNote" type="info" :closable="false" style="margin-top: 12px" :title="`修复原因：${repairNote.failure?.summary ?? ''}`" :description="repairNote.explanation" />
+            <el-alert v-if="stepsNote" type="info" :closable="false" style="margin-top: 12px; white-space: pre-wrap" title="生成时列出的实现步骤" :description="stepsNote" />
             <el-alert v-if="reviewNote" type="warning" :closable="false" style="margin-top: 12px; white-space: pre-wrap" title="运行前的代码复查发现并修改了：" :description="reviewNote" />
           </template>
           <el-empty v-else description="尚未生成代码" />
@@ -586,7 +570,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
       <template #footer><el-button @click="rejecting = false">取消</el-button><el-button type="danger" @click="act('reject', { comment, target: rejectTarget })">驳回</el-button></template>
     </el-dialog>
     <el-dialog v-model="respecing" title="修改规格" width="min(560px, 92vw)">
-      <p class="muted" style="margin: 0 0 10px; font-size: 13px">按你的意见重新整理需求规格（之后照常确认规格），方案、代码和测试随后重新生成；已有的代码版本和测试记录保留。</p>
+      <p class="muted" style="margin: 0 0 10px; font-size: 13px">按你的意见重新整理需求规格（之后照常确认规格），选型、代码和测试随后重新生成；已有的代码版本和测试记录保留。</p>
       <el-input v-model="comment" type="textarea" :rows="5" placeholder="说明规格要怎么改，例如：第一条验收标准改为“参数值与 catia_check_interference 返回的 value_mm 一致（公差 0.01）”" />
       <template #footer><el-button @click="respecing = false">取消</el-button><el-button type="primary" :disabled="!comment.trim()" @click="act('respec', { comment })">修改规格</el-button></template>
     </el-dialog>
@@ -655,14 +639,6 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 h4 { margin: 0 0 10px; font-size: 14px; }
 .note { font-size: 12px; font-weight: 400; }
 .original { white-space: pre-wrap; margin: 0 0 18px; line-height: 1.6; }
-.plan { font-size: 13.5px; line-height: 1.6; }
-.plan p { margin: 0 0 10px; }
-.plan ol, .plan ul { margin: 0; padding-left: 20px; }
-.plan li + li { margin-top: 6px; }
-.plan h5 { margin: 14px 0 6px; font-size: 13px; color: var(--kbe-text-2); }
-.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
-.chips code { font-size: 12px; background: var(--kbe-accent-soft); color: var(--kbe-accent); border-radius: 6px; padding: 0 6px; }
-.chips code.helper { background: var(--kbe-fill-2); color: var(--kbe-text-2); }
 .run-dir { font-size: 12px; margin-bottom: 6px; word-break: break-all; }
 @media (max-width: 1100px) { .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 768px) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .original { margin-bottom: 12px; } }

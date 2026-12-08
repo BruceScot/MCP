@@ -136,15 +136,15 @@ async def test_completed_stage_ends_the_interruption_streak(svc, monkeypatch):
 
 
 async def test_stop_a_running_task(svc, monkeypatch):
-    tid = await _task(svc, stage="plan", status="queued")
+    tid = await _task(svc, stage="approach", status="queued")
     started = asyncio.Event()
 
-    async def slow_plan(ctx):
+    async def slow_approach(ctx):
         started.set()
         await asyncio.sleep(60)
         return Transition("generate", "queued")
 
-    monkeypatch.setitem(stages.STAGES, "plan", slow_plan)
+    monkeypatch.setitem(stages.STAGES, "approach", slow_approach)
     engine = WorkflowEngine(svc)
     await engine.start()
     try:
@@ -156,7 +156,7 @@ async def test_stop_a_running_task(svc, monkeypatch):
                 if t.status == "cancelled":
                     break
             await asyncio.sleep(0.05)
-        assert t.status == "cancelled" and "plan 阶段运行中停止" in t.message
+        assert t.status == "cancelled" and "approach 阶段运行中停止" in t.message
         assert not engine.cancel_running(tid)  # nothing running any more
         async with svc.sm() as s:
             await actions.retry(s, await s.get(Task, tid))
@@ -268,50 +268,6 @@ async def test_publish_learns_only_fixes_that_worked_including_human_edits(svc):
     assert learned[6].meta["fixed_by"] == "human" and all(d.status == "pending" for d in docs)
     assert any("按 X 升序" in t for t in human)  # the designer's edit, summarized from the diff
     assert not any("回退 G0" in t or "SetContinuity" in t for t in human)
-
-
-async def test_plan_must_cover_every_function_of_the_spec(svc):
-    """A dialog in the spec has no CATIA API: the plan dropped it. It is asked for once more, and what is still missing
-    goes to code generation as functions to implement from the spec."""
-    from kbe_platform.workflow.schemas import Plan
-
-    tid = await _task(svc, stage="plan", status="running")
-    spec = {"summary": "s", "behaviour": ["启动后弹出对话框输入全部参数，取消则退出", "创建点", "更新零件"]}
-    plans = [
-        {"approach": "a", "steps": [{"id": 1, "description": "创建点", "behaviour": [2]}]},
-        {
-            "approach": "a",
-            "steps": [{"id": 1, "description": "创建点", "behaviour": [2]}, {"id": 2, "description": "更新", "behaviour": [3]}],
-        },
-    ]
-    seen: list[list[dict]] = []
-
-    original = svc.llm.structured
-
-    async def structured(messages, model, **kw):
-        if kw.get("purpose") != "plan":  # query expansion
-            return await original(messages, model, **kw)
-        seen.append(list(messages))
-        return Plan.model_validate(plans[len(seen) - 1])
-
-    async def code(messages, **kw):
-        seen.append(list(messages))
-        return "Sub KBEMain()\nEnd Sub", ""
-
-    svc.llm.structured, svc.llm.code = structured, code
-    async with svc.sm() as s:
-        t = await s.get(Task, tid)
-        t.context = {"spec": spec}
-        req = await s.get(Requirement, t.requirement_id)
-        ctx = StageContext(svc, s, t, req)
-        tr = await stages.stage_plan(ctx)
-        assert tr.stage == "generate"
-        assert "1. 启动后弹出对话框输入全部参数，取消则退出" in seen[0][-1]["content"]  # numbered in the prompt
-        assert "以下功能没有步骤落实" in seen[1][-1]["content"] and "1. 启动后弹出对话框" in seen[1][-1]["content"]
-        assert ctx.get("plan")["uncovered"] == ["启动后弹出对话框输入全部参数，取消则退出"]
-        await stages.stage_generate(ctx)
-        prompt = seen[2][-1]["content"]
-        assert "方案没有落实下面这些功能，请按规格实现：\n- 启动后弹出对话框" in prompt and '"uncovered"' not in prompt
 
 
 def test_the_chosen_route_names_its_catia_apis_for_plan_and_code():

@@ -29,22 +29,6 @@ class RequirementSpec(BaseModel):
     open_questions: list[str] = Field(default_factory=list, description="需求中不清楚、需要用户确认的问题")
 
 
-class PlanStep(BaseModel):
-    id: int
-    description: str
-    apis: list[str] = Field(
-        default_factory=list, description="要用到的 CATIA API，写成 接口.成员，如 HybridShapeFactory.AddNewPointCoord"
-    )
-    helpers: list[str] = Field(default_factory=list, description="要用到的 KBE 函数库函数，如 KBE_ActivePart")
-    behaviour: list[int] = Field(default_factory=list, description="这一步落实的需求规格 behaviour 编号（从 1 开始）")
-
-
-class Plan(BaseModel):
-    approach: str = Field(description="总体实现思路")
-    steps: list[PlanStep]
-    risks: list[str] = Field(default_factory=list)
-
-
 class ApproachOption(BaseModel):
     key: str = Field(description="选项编号：A、B、C ……")
     title: str = Field(description="一句话说明这条路线")

@@ -202,15 +202,15 @@ def test_system_page_creates_and_edits_the_file(tmp_path, models_toml):
 
         cfg["providers"]["cheap"] = {"base_url": "https://cheap.example/v1", "api_key": "sk-cheap", "timeout_s": 60}
         cfg["models"]["general"] = {"provider": "cheap", "model": "general-9"}
-        cfg["routes"]["plan"] = "general"
+        cfg["routes"]["spec"] = "general"
         r = c.put("/api/system/models", json=cfg)
         assert r.status_code == 200, r.text
         v = r.json()
         assert v["exists"] and v["active"] and not v["restart_needed"]
         saved = models_file.parse(path)
         assert saved.providers["default"].api_key == "sk-old"  # left empty: kept
-        assert saved.providers["cheap"].api_key == "sk-cheap" and saved.routes == {"plan": "general"}
-        assert v["config"]["routes"]["plan"] == "general" and v["config"]["providers"]["cheap"]["api_key"] == ""
+        assert saved.providers["cheap"].api_key == "sk-cheap" and saved.routes == {"spec": "general"}
+        assert v["config"]["routes"]["spec"] == "general" and v["config"]["providers"]["cheap"]["api_key"] == ""
         assert app.state.svc.llm.has_role("general")  # used at once
 
         seen.clear()
