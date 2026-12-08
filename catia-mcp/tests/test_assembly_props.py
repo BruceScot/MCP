@@ -59,6 +59,58 @@ def test_measure_and_move_component(tools, s, asm):
         call(tools, s, "catia_move_component", instance="A.1")
 
 
+def test_rotation_sweep_finds_the_contact_range_and_the_deepest_clash(tools, s, app):
+    """A 10 mm cube turns clockwise about z through its corner towards a block at x = 12: its corner reaches
+    x = 10 (cos a + sin a), so it touches from 13.05 to 76.95 deg and goes 2.14 mm deep at 45 deg."""
+    call(tools, s, "catia_new_product")
+    prod = app.ActiveDocument.Product
+    door = prod.add_box("Door.1", (10, 10, 10))
+    door.lines["Hinge"] = ((0, 0, 0), (0, 0, 10))
+    prod.add_box("Frame.1", (10, 10, 10), (12, 0, 0))
+    before = list(door.Position._m)
+    r = call(tools, s, "catia_rotation_sweep", instance="Door.1", target="Frame.1", end_deg=-90, step_deg=5)
+    assert len(r["samples"]) == 19 and r["samples"][0] == {
+        "angle_deg": 0,
+        "distance_mm": 2,
+        "penetration_mm": 0,
+        "state": "clear",
+    }
+    [rng] = r["ranges"]
+    assert rng["from_deg"] == pytest.approx(-13.05, abs=0.05) and rng["to_deg"] == pytest.approx(-76.95, abs=0.05)
+    assert r["max_penetration"] == {"angle_deg": -45, "penetration_mm": pytest.approx(2.1421, abs=1e-3)}
+    assert r["min_distance"]["distance_mm"] == 0
+    assert door.Position._m == before and prod.clashes.Count == 0 and prod.groups.Count == 0  # restored, cleaned
+    # the same axis taken from a line of the component; with a clearance the range widens
+    r2 = call(
+        tools,
+        s,
+        "catia_rotation_sweep",
+        instance="Door.1",
+        target="Frame.1",
+        end_deg=-90,
+        step_deg=5,
+        axis_instance="Door.1",
+        axis_element="Hinge",
+        clearance=1,
+        penetration=False,
+    )
+    assert r2["axis"] == {"point": [0, 0, 0], "direction": [0, 0, 1]}
+    assert r2["ranges"][0]["from_deg"] > -13.05 and "max_penetration" not in r2
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_rotation_sweep", instance="Door.1", target="Frame.1", end_deg=360, step_deg=0.1)
+    with pytest.raises(DocumentError):
+        call(
+            tools,
+            s,
+            "catia_rotation_sweep",
+            instance="Door.1",
+            target="Frame.1",
+            end_deg=10,
+            axis_instance="Door.1",
+            axis_element="Nope",
+        )
+
+
 def test_translate_and_rotate_body(tools, s, app):
     _block(tools, s)
     r = call(tools, s, "catia_translate_body", direction=[0, 0, 1], distance=15, name="Up15")

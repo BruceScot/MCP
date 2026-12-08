@@ -58,7 +58,7 @@ def problems(ts: TestSpec, schemas: dict[str, dict], *, catia: bool, mcp_tool: b
             if _estimated_literal(a):
                 out.append(
                     f"{where}：断言把 {a.path or a.name} 写死为 {a.expected}。干涉穿透深度是 DMU 网格的估计值"
-                    "（干涉为负值），无法预先算准：请与 catia_check_interference 返回的值比较"
+                    "（干涉为负值），无法预先算准：请与 catia_check_interference（旋转过程用 catia_rotation_sweep）返回的值比较"
                     '（expected = "{result.键}"，rel_tolerance 至少 0.01，注意程序输出与工具返回的正负号是否一致），'
                     "或只用 max / min 检查有无干涉"
                 )

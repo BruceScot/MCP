@@ -60,7 +60,7 @@ const ZH: Record<string, string> = {
   catia_fit_all: "全部适应", catia_set_view: "切换视角", catia_translate_body: "平移实体", catia_rotate_body: "旋转实体",
   catia_gsd_translate: "平移曲线/曲面", catia_gsd_rotate: "旋转曲线/曲面", catia_list_components: "部件列表",
   catia_check_interference: "干涉检查", catia_measure_components: "部件间距离", catia_measure_component: "部件质量特性",
-  catia_move_component: "移动/转动部件", catia_set_position: "部件绝对定位", catia_add_constraint: "装配约束",
+  catia_move_component: "移动/转动部件", catia_rotation_sweep: "旋转校核", catia_set_position: "部件绝对定位", catia_add_constraint: "装配约束",
   catia_add_components: "插入部件", catia_get_properties: "读取属性", catia_set_properties: "设置属性",
   catia_apply_material: "应用材料", catia_create_sketch: "草图", catia_pad: "凸台", catia_pocket: "凹槽",
   catia_fillet: "倒圆角", catia_gsd_point: "点", catia_batch: "批量执行",

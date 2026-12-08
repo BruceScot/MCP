@@ -41,6 +41,12 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
 - [ ] `catia_sketch_translate`（只用模拟 CATIA 验证过）：`Sketch.GetAbsoluteAxisData`（经 `SystemService.Evaluate` 取 9 元数组）/ `SetAbsoluteAxisData` 移动草图原点后 `Part.Update`，建在草图上的凸台随之移动、其他特征不动；草图支撑面是平面引用（如 xy plane）而非轴系时是否仍可设置；更新失败后恢复原位置是否生效。
 - [ ] **在新装配中建零件几何**（`catia_add_new_part` / `catia_edit_component`，只用模拟 CATIA 验证过）：组件零件通过 `组件.ReferenceProduct.Parent` 取到零件文档，活动文档仍是产品时草图、凸台、GSD 工具直接用这个零件文档的 `Part` 建模。待确认：没有窗口的零件文档上 `ShapeFactory` / `HybridShapeFactory` / `Sketches.Add` / `Part.Update` 是否正常；用到 `Selection` 的工具（删除、搜索）在这种零件上是否可用；建好后干涉分析（需 `ActivateDefaultShape`）是否看得到新几何。
 - [ ] **测试装配的保存和关闭**（平台执行阶段，只用模拟器验证过）：先把新零件逐个 `SaveAs` 到运行目录，再保存产品、关闭产品，零件随产品释放；测试准备失败时同样处理。待确认：未保存零件的产品直接 `SaveAs` 是否弹框；关闭产品后零件文档是否从 `Documents` 中消失（若仍在，再按名称关闭）。
+- [ ] **旋转校核 `catia_rotation_sweep`**（只用模拟 CATIA 验证过）：部件绕轴按步长转动，每个角度用 `SetComponents` 设绝对位置后 `GetMinimumDistance`，距离为 0 时复用同一个干涉对象 `Compute` 取穿透深度，二分细化接触角度范围，结束后放回原位。待确认：
+  - 改位置后不调用 `Product.Update`，`GetMinimumDistance` 和 `Clash.Compute` 是否已按新位置计算（若读到旧位置，每步加 `product.Update()`）；
+  - 每个角度的耗时（决定步长和二分精度的默认值；样本数上限 721）；
+  - 装配中直线 / 轴线元素（`axis_element`，如零件里的 `Line.1` 或发布的轴）用 `GetPointsOnCurve` 取到的是**产品坐标系**中的点；无限长的轴（Axis 系统的轴）是否支持；
+  - 穿透深度与界面 DMU 干涉分析的数值一致（网格估计，2mm 过盈读 -1.6184 的那种偏差）。
+- [ ] **.NET 函数库的旋转校核函数**（`Kbe.GetPosition` / `SetPosition` / `Rotated` / `MinDistance` / `LineAxis`，只用 Mono 和替身对象验证过）：`ComDispatch` 方式下 `GetComponents` / `GetPointsOnCurve` 的数组按引用填写；`dynamic` 方式下同样能取到；根产品的 `Parent` 是产品文档（取不到时改用活动文档的 SPA 工作台）。
 
 ## 2. 宏执行（最关键）
 

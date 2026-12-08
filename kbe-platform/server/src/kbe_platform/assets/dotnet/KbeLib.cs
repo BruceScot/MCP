@@ -112,6 +112,101 @@ public static partial class Kbe
         return result;
     }
 
+    static dynamic Component(dynamic product, string instance)
+    {
+        try { return product.Products.Item(instance); }
+        catch (Exception) { throw new KbeException("装配中没有组件实例：" + instance); }
+    }
+
+    static double[] Doubles(object[] a)
+    {
+        double[] r = new double[a.Length];
+        for (int i = 0; i < a.Length; i++) r[i] = Convert.ToDouble(a[i]);
+        return r;
+    }
+
+    /// <summary>组件在产品坐标系中的位置：12 个数 = X 轴、Y 轴、Z 轴方向和原点（mm）。</summary>
+    public static double[] GetPosition(dynamic product, string instance)
+    {
+        dynamic pos = ComDispatch.For((object)Component(product, instance).Position);  // 数组按引用传，由 CATIA 填写
+        object[] m = new object[12];
+        pos.GetComponents(m);
+        return Doubles(m);
+    }
+
+    /// <summary>按 GetPosition 的 12 个数放置组件（绝对位置；有装配约束时下次更新以约束为准）。</summary>
+    public static void SetPosition(dynamic product, string instance, double[] position)
+    {
+        if (position == null || position.Length != 12) throw new KbeException("位置要 12 个数");
+        object[] m = new object[12];
+        for (int i = 0; i < 12; i++) m[i] = position[i];
+        Component(product, instance).Position.SetComponents(m);
+    }
+
+    /// <summary>把位置（GetPosition 的 12 个数）绕轴转动 angleDeg 度（右手定则），返回新位置，不改模型。
+    /// axisPoint：轴上一点；axisDirection：轴方向（不必是单位向量）。旋转校核时始终从初始位置算，避免累计误差。</summary>
+    public static double[] Rotated(double[] position, double[] axisPoint, double[] axisDirection, double angleDeg)
+    {
+        double n = Math.Sqrt(axisDirection[0] * axisDirection[0] + axisDirection[1] * axisDirection[1] + axisDirection[2] * axisDirection[2]);
+        if (n < 1e-12) throw new KbeException("旋转轴方向不能是零向量");
+        double x = axisDirection[0] / n, y = axisDirection[1] / n, z = axisDirection[2] / n;
+        double a = angleDeg * Math.PI / 180, c = Math.Cos(a), s = Math.Sin(a), t = 1 - c;
+        double[,] r = {
+            { t * x * x + c, t * x * y - s * z, t * x * z + s * y },
+            { t * x * y + s * z, t * y * y + c, t * y * z - s * x },
+            { t * x * z - s * y, t * y * z + s * x, t * z * z + c } };
+        double[] o = new double[12];
+        for (int k = 0; k < 4; k++)
+        {
+            double[] v = new double[3];
+            for (int i = 0; i < 3; i++) v[i] = position[3 * k + i] - (k == 3 ? axisPoint[i] : 0);
+            for (int i = 0; i < 3; i++)
+                o[3 * k + i] = r[i, 0] * v[0] + r[i, 1] * v[1] + r[i, 2] * v[2] + (k == 3 ? axisPoint[i] : 0);
+        }
+        return o;
+    }
+
+    static dynamic Spa(dynamic product)
+    {
+        dynamic doc;
+        try { doc = product.Parent; doc.GetWorkbench("SPAWorkbench"); }  // 根产品的 Parent 是产品文档
+        catch (Exception) { doc = ActiveDocument(); }
+        return doc.GetWorkbench("SPAWorkbench");
+    }
+
+    static dynamic ComponentRef(dynamic product, string instance, string element)
+    {
+        Component(product, instance);
+        string root = Convert.ToString(product.Name);
+        string path = root + "/" + instance + "/!" + (element == null ? root + "/" + instance + "/" : element);
+        return product.CreateReferenceFromName(path);
+    }
+
+    /// <summary>两个组件之间的最小距离（mm，产品坐标系）；0 表示接触或干涉，要区分时再用 CheckInterference。
+    /// 与 catia-mcp 的 catia_measure_components 同一做法。</summary>
+    public static double MinDistance(dynamic product, string instance1, string instance2)
+    {
+        foreach (string n in new string[] { instance1, instance2 })
+        {
+            try { Component(product, n).ActivateDefaultShape(); } catch (KbeException) { throw; } catch (Exception) { }
+        }
+        dynamic m = Spa(product).GetMeasurable(ComponentRef(product, instance1, null));
+        return Convert.ToDouble(m.GetMinimumDistance(ComponentRef(product, instance2, null)));
+    }
+
+    /// <summary>组件中一条直线 / 轴线 / 直边（如 "HingeAxis"）在产品坐标系中的位置：返回 6 个数 = 起点 xyz、单位方向 xyz。</summary>
+    public static double[] LineAxis(dynamic product, string instance, string element)
+    {
+        dynamic m = ComDispatch.For((object)Spa(product).GetMeasurable(ComponentRef(product, instance, element)));
+        object[] p = new object[9];
+        try { m.GetPointsOnCurve(p); }
+        catch (Exception e) { throw new KbeException(instance + " 中的 " + element + " 不是直线或边：" + e.Message); }
+        double[] d = Doubles(p);
+        double dx = d[6] - d[0], dy = d[7] - d[1], dz = d[8] - d[2], n = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        if (n < 1e-9) throw new KbeException(element + " 长度为 0");
+        return new double[] { d[0], d[1], d[2], dx / n, dy / n, dz / n };
+    }
+
     public static dynamic FindGeoSet(dynamic part, string name)
     {
         dynamic sets = part.HybridBodies;

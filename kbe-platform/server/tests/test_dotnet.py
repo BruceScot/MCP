@@ -155,6 +155,55 @@ def test_idispatch_wrapper_behaves_like_late_binding(tmp_path):
     assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
 
 
+ROTATION_TEST = """
+using System;
+public class Pos { public double[] M = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+  public void GetComponents(object[] a) { for (int i = 0; i < 12; i++) a[i] = M[i]; }
+  public void SetComponents(object[] a) { for (int i = 0; i < 12; i++) M[i] = Convert.ToDouble(a[i]); } }
+public class Comp { public Pos Position = new Pos(); public void ActivateDefaultShape() { } }
+public class Comps { public Comp Door = new Comp(), Frame = new Comp();
+  public Comp Item(object n) { if ((string)n == "Door.1") return Door; if ((string)n == "Frame.1") return Frame;
+    throw new Exception("no " + n); } }
+public class Meas { public string R; public Meas(string r) { R = r; }
+  public double GetMinimumDistance(object other) {
+    return R == "Asm/Door.1/!Asm/Door.1/" && (string)other == "Asm/Frame.1/!Asm/Frame.1/" ? 7.5 : -1; }
+  public void GetPointsOnCurve(object[] p) {
+    double[] v = { 0, 0, 0, 0, 0, 5, 0, 0, 10 }; for (int i = 0; i < 9; i++) p[i] = v[i]; } }
+public class Spa { public Meas GetMeasurable(object r) { return new Meas((string)r); } }
+public class Doc { public Spa GetWorkbench(string n) { return new Spa(); } }
+public class Asm { public string Name = "Asm"; public Comps Products = new Comps(); public Doc Parent = new Doc();
+  public string CreateReferenceFromName(string p) { return p; } }
+public static class T { public static int Main() {
+  double[] p0 = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+  double[] r = Kbe.Rotated(p0, new double[] { 5, 0, 0 }, new double[] { 0, 0, 2 }, 180);
+  if (Math.Abs(r[9] - 10) > 1e-9 || Math.Abs(r[0] + 1) > 1e-9 || Math.Abs(r[11]) > 1e-9) return 1;
+  dynamic asm = new Asm();
+  Kbe.SetPosition(asm, "Door.1", r);
+  double[] g = Kbe.GetPosition(asm, "Door.1"); if (Math.Abs(g[9] - 10) > 1e-9) return 2;
+  if (Kbe.MinDistance(asm, "Door.1", "Frame.1") != 7.5) return 3;
+  double[] ax = Kbe.LineAxis(asm, "Door.1", "Hinge"); if (ax[5] != 1 || ax[2] != 0) return 4;
+  try { Kbe.GetPosition(asm, "Nope.1"); return 5; } catch (KbeException) { }
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_rotation_check_helpers(tmp_path):
+    """Kbe.Rotated / GetPosition / SetPosition / MinDistance / LineAxis on stand-in objects (no CATIA)."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(ROTATION_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
+
+
 def test_tools_use_the_runtime_connection(api):
     own = GOOD.replace(
         "public static void Run()\n    {",

@@ -627,6 +627,12 @@ class SystemService:
     def Evaluate(self, code, lang, func, args):
         if "6 * 7" in code:
             return 42
+        if "GetPointsOnCurve" in code and isinstance(args[0], ProductMeasurable):
+            r = args[0].ref
+            if r.element not in r.comp.lines:
+                raise ComErr(E_FAIL, "not a curve")
+            a, b = (r.comp.to_product(p) for p in r.comp.lines[r.element])
+            return (*a, *[(x + y) / 2 for x, y in zip(a, b, strict=True)], *b)
         if "GetPointsOnCurve" in code:
             r = args[0].ref
             x, y, z = r.point
@@ -863,6 +869,11 @@ class Component:
         self.Position = Position(self)
         self.Analyze = Analyze(self)
         self.size = size
+        self.lines = {}  # element name -> (start, end) in local coordinates
+
+    def to_product(self, p):
+        m = self.Position._m
+        return [m[9 + i] + p[0] * m[i] + p[1] * m[3 + i] + p[2] * m[6 + i] for i in range(3)]
 
     def box(self):
         """Axis-aligned bounding box in the product frame (rotations are applied to the 8 corners)."""

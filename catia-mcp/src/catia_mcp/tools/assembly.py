@@ -232,18 +232,23 @@ def catia_move_component(
     pos = _position(s, comp)
     if pos is None:
         raise DocumentError(f"Cannot read the position of {instance!r}.")
+    axis = AXES[rotation_axis] if isinstance(rotation_axis, str) else rotation_axis
+    m = _rotated(pos, axis, angle, list(center) if center is not None else pos["origin"])
+    m[9:12] = [o + d for o, d in zip(m[9:12], translation, strict=True)]
+    comp.Position.SetComponents(m)
+    return {"ok": True, "instance": instance, "before": pos, "after": _position(s, comp)}
+
+
+def _rotated(pos: dict[str, list[float]], axis: list[float], angle: float, center: list[float]) -> list[float]:
+    """Position components (12 values) after rotating `pos` by `angle` degrees about the axis through `center`."""
     axes = [pos["x_axis"], pos["y_axis"], pos["z_axis"]]
     origin = pos["origin"]
     if angle:
-        rot = _rotation(AXES[rotation_axis] if isinstance(rotation_axis, str) else rotation_axis, angle)
-        c = list(center) if center is not None else origin
+        rot = _rotation(axis, angle)
         axes = [_apply(rot, a) for a in axes]
-        origin = [
-            ci + di for ci, di in zip(c, _apply(rot, [o - ci for o, ci in zip(origin, c, strict=True)]), strict=True)
-        ]
-    origin = [o + d for o, d in zip(origin, translation, strict=True)]
-    comp.Position.SetComponents(axes[0] + axes[1] + axes[2] + origin)
-    return {"ok": True, "instance": instance, "before": pos, "after": _position(s, comp)}
+        moved = _apply(rot, [o - c for o, c in zip(origin, center, strict=True)])
+        origin = [c + d for c, d in zip(center, moved, strict=True)]
+    return axes[0] + axes[1] + axes[2] + list(origin)
 
 
 def _load_shapes(product: Any) -> None:
@@ -421,3 +426,177 @@ def _remove_quietly(coll: Any, obj: Any) -> None:
         coll.Remove(str(obj.Name))
     except Exception:  # noqa: BLE001 - cleanup only
         pass
+
+
+def _axis_of(s: Session, doc: Any, product: Any, instance: str, element: str) -> tuple[list[float], list[float]]:
+    """Point and unit direction (product frame) of a line, axis or straight edge inside a component."""
+    m = s.spa(doc).GetMeasurable(_component_ref(product, instance, element))
+    try:
+        pts = s.vbs_array(m, "GetPointsOnCurve", 9)
+    except Exception as exc:  # noqa: BLE001
+        raise DocumentError(
+            f"Cannot read {element!r} of {instance!r} as a line: {describe_exception(exc)}",
+            hint="Give a straight line, axis or edge of the component, or axis_point + axis_direction.",
+        ) from exc
+    start, end = list(pts[0:3]), list(pts[6:9])
+    return start, _unit([e - b for b, e in zip(start, end, strict=True)], f"axis {element!r}")
+
+
+def _pair_conflict(clash: Any, a: str, b: str) -> tuple[str, float] | None:
+    """Type and value of the conflict between instances a and b after clash.Compute()."""
+    for c in iter_collection(clash.Conflicts):
+        names = {
+            str(safe_get(safe_get(c, "FirstProduct"), "Name", "")),
+            str(safe_get(safe_get(c, "SecondProduct"), "Name", "")),
+        }
+        if names == {a, b}:
+            kind = enums.CONFLICT_TYPES.get(int(safe_get(c, "Type", -1)), "?")
+            return kind, float(safe_get(c, "Value", 0.0))
+    return None
+
+
+@tool("assembly", tier="write")
+def catia_rotation_sweep(
+    s: Session,
+    instance: Annotated[str, Field(description="Component that rotates, e.g. 'Door.1'.")],
+    target: Annotated[str, Field(description="Component checked against, e.g. 'Frame.1'.")],
+    end_deg: Annotated[float, Field(description="Last angle (degrees, right-hand rule about the axis).")],
+    start_deg: Annotated[float, Field(description="First angle; 0 = the current position.")] = 0.0,
+    step_deg: Annotated[float, Field(gt=0, le=90, description="Angle between samples.")] = 5.0,
+    axis_instance: Annotated[
+        Optional[str], Field(description="Component holding the rotation axis (with axis_element).")
+    ] = None,
+    axis_element: Annotated[
+        Optional[str], Field(description="Line, axis or straight edge in axis_instance, e.g. 'HingeAxis'.")
+    ] = None,
+    axis_direction: Annotated[
+        Union[Literal["x", "y", "z"], Vec3], Field(description="Without axis_element: product axis or [dx,dy,dz].")
+    ] = "z",
+    axis_point: Annotated[
+        Optional[Vec3], Field(description="Without axis_element: a point of the axis. Default: component origin.")
+    ] = None,
+    clearance: Annotated[
+        float, Field(ge=0, description="Report angle ranges where the distance is at most this (mm); 0 = contact.")
+    ] = 0.0,
+    refine_deg: Annotated[
+        float, Field(ge=0, description="Refine range limits to this angle by bisection; 0 = samples only.")
+    ] = 0.05,
+    penetration: Annotated[bool, Field(description="At distance 0, run a clash to get the penetration depth.")] = True,
+    restore: Annotated[bool, Field(description="Put the component back where it was afterwards.")] = True,
+) -> dict:
+    """DMU rotation check: rotate a component about an axis step by step and measure it against another one.
+
+    At each angle: minimum distance (mm); at distance 0 also the clash penetration depth (DMU Space Analysis
+    licence). Angles are absolute from the current position, so the result does not drift. Constraints that
+    fix the component are not updated during the sweep.
+    Returns 'samples' [{angle_deg, distance_mm, penetration_mm, state clear|clearance|contact|clash}],
+    'min_distance' {angle_deg, distance_mm}, 'max_penetration' {angle_deg, penetration_mm} (if any clash),
+    'ranges' [{from_deg, to_deg}] where distance <= clearance (limits refined), 'axis' {point, direction}.
+    Each sample costs a CATIA computation: keep the sample count modest (<= 721).
+    """
+    n = int(math.floor(abs(end_deg - start_deg) / step_deg + 1e-9))
+    if n + 1 > 721:
+        raise ValidationError_(f"{n + 1} samples is too many (max 721): use a larger step_deg.")
+    if bool(axis_instance) != bool(axis_element):
+        raise ValidationError_("Give both axis_instance and axis_element, or neither.")
+    if target == instance:
+        raise ValidationError_("target must be another component.")
+    doc, product = s.product_doc()
+    comp = _instance(product, instance)
+    _instance(product, target)
+    pos = _position(s, comp)
+    if pos is None:
+        raise DocumentError(f"Cannot read the position of {instance!r}.")
+    if axis_instance and axis_element:
+        center, direction = _axis_of(s, doc, product, axis_instance, axis_element)
+    else:
+        direction = _unit(AXES[axis_direction] if isinstance(axis_direction, str) else list(axis_direction), "axis")
+        center = list(axis_point) if axis_point is not None else pos["origin"]
+    _load_shapes(product)
+    sign = 1.0 if end_deg >= start_deg else -1.0
+    angles = [start_deg + sign * i * step_deg for i in range(n + 1)]
+    if abs(angles[-1] - end_deg) > 1e-9:
+        angles.append(end_deg)
+    clashes = groups = clash = None
+    made: list[Any] = []
+
+    def probe(angle: float, with_depth: bool = True) -> dict[str, Any]:
+        nonlocal clashes, groups, clash
+        comp.Position.SetComponents(_rotated(pos, direction, angle, center))
+        m = s.spa(doc).GetMeasurable(_component_ref(product, instance, None))
+        d = float(m.GetMinimumDistance(_component_ref(product, target, None)))
+        out: dict[str, Any] = {"angle_deg": round(angle, 6), "distance_mm": round(d, 6), "penetration_mm": 0.0}
+        state = "clear" if d > clearance + 1e-9 else ("clearance" if d > 1e-6 else "contact")
+        if state == "contact" and penetration and with_depth:
+            if clash is None:
+                clashes = product.GetTechnologicalObject("Clashes")
+                groups = product.GetTechnologicalObject("Groups")
+                clash = clashes.Add()
+                g1, g2 = groups.Add(), groups.Add()
+                made.extend([g1, g2])
+                g1.AddExplicit(comp)
+                g2.AddExplicit(_instance(product, target))
+                clash.FirstGroup, clash.SecondGroup = g1, g2
+                clash.ComputationType = enums.CLASH_BETWEEN_ALL  # see catia_check_interference
+                clash.InterferenceType = enums.CLASH_CONTACT
+            clash.Compute()
+            hit = _pair_conflict(clash, instance, target)
+            if hit and hit[0] == "clash":
+                state = "clash"
+                out["penetration_mm"] = round(abs(hit[1]), 4)
+        out["state"] = state
+        return out
+
+    def inside(p: dict[str, Any]) -> bool:
+        return p["state"] != "clear"
+
+    def limit(a: dict[str, Any], b: dict[str, Any]) -> float:
+        """Angle where the state changes between samples a and b (bisection on distance only)."""
+        lo, hi, want = a["angle_deg"], b["angle_deg"], inside(a)
+        while refine_deg and abs(hi - lo) > refine_deg:
+            mid = (lo + hi) / 2
+            if inside(probe(mid, with_depth=False)) == want:
+                lo = mid
+            else:
+                hi = mid
+        return round(hi if not want else lo, 4)
+
+    samples: list[dict[str, Any]] = []
+    ranges: list[dict[str, float]] = []
+    try:
+        samples = [probe(a) for a in angles]
+        opened: float | None = samples[0]["angle_deg"] if inside(samples[0]) else None
+        for a, b in zip(samples, samples[1:], strict=False):
+            if inside(a) != inside(b):
+                at = limit(a, b)
+                if inside(b):
+                    opened = at
+                else:
+                    ranges.append({"from_deg": opened, "to_deg": at})
+                    opened = None
+        if opened is not None:
+            ranges.append({"from_deg": opened, "to_deg": samples[-1]["angle_deg"]})
+    finally:
+        if restore:
+            comp.Position.SetComponents(_rotated(pos, direction, 0.0, center))
+        if clash is not None:
+            _remove_quietly(clashes, clash)
+            for g in made:
+                _remove_quietly(groups, g)
+    best = min(samples, key=lambda p: p["distance_mm"])
+    out: dict[str, Any] = {
+        "ok": True,
+        "instance": instance,
+        "target": target,
+        "axis": {"point": [round(v, 4) for v in center], "direction": [round(v, 6) for v in direction]},
+        "samples": samples,
+        "min_distance": {"angle_deg": best["angle_deg"], "distance_mm": best["distance_mm"]},
+        "ranges": ranges,
+        "restored": restore,
+        "note": "Distances are between the samples only; penetration is CATIA's mesh-sampled clash depth.",
+    }
+    clashed = [p for p in samples if p["state"] == "clash"]
+    if clashed:
+        worst = max(clashed, key=lambda p: p["penetration_mm"])
+        out["max_penetration"] = {"angle_deg": worst["angle_deg"], "penetration_mm": worst["penetration_mm"]}
+    return out
