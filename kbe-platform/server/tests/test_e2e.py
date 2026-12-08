@@ -810,6 +810,8 @@ async def test_manual_approach_mode_lays_out_modules_and_waits(server):
         )
         btask = asyncio.create_task(Bridge(cfg).run_forever())
         try:
+            rule = {"kind": "rule", "title": "批量创建坐标点的模块", "content": "批量创建坐标点用创成式外形设计模块。"}
+            assert (await c.post("/api/kb/docs", json=rule | {"stack": "catia"})).status_code == 200
             body = {"title": "批量创建坐标点", "description": "沿X方向创建N个点", "language": "csharp"}
             tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
             await wait_status(c, tid, {"waiting_human"})
@@ -820,7 +822,8 @@ async def test_manual_approach_mode_lays_out_modules_and_waits(server):
             # one route and no question, yet manual mode waits for the designer
             assert t["stage"] == "approach" and "核心模块和工具" in t["message"], t["message"]
             assert t["context"]["approach"]["options"][0]["modules"] == ["创成式外形设计"]
-            assert "手动选型" in json.dumps(await _trace_input(c, tid, "approach"), ensure_ascii=False)
+            approach_in = json.dumps(await _trace_input(c, tid, "approach"), ensure_ascii=False)
+            assert "手动选型" in approach_in and "批量创建坐标点用创成式外形设计模块" in approach_in  # site rules reach it
             assert (await c.post(f"/api/tasks/{tid}/approach-mode", json={"mode": "auto"})).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["context"]["approach_choice"]["auto"] is True and t["stage"] != "approach"

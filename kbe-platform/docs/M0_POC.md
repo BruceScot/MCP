@@ -47,6 +47,7 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
   - 装配中直线 / 轴线元素（`axis_element`，如零件里的 `Line.1` 或发布的轴）用 `GetPointsOnCurve` 取到的是**产品坐标系**中的点；无限长的轴（Axis 系统的轴）是否支持；
   - 穿透深度与界面 DMU 干涉分析的数值一致（网格估计，2mm 过盈读 -1.6184 的那种偏差）。
 - [ ] **.NET 函数库的旋转校核函数**（`Kbe.GetPosition` / `SetPosition` / `Rotated` / `MinDistance` / `LineAxis`，只用 Mono 和替身对象验证过）：`ComDispatch` 方式下 `GetComponents` / `GetPointsOnCurve` 的数组按引用填写；`dynamic` 方式下同样能取到；根产品的 `Parent` 是产品文档（取不到时改用活动文档的 SPA 工作台）。
+- [ ] **DMU Kinematics 自动化接口**（任务 8：现场规范是旋转校核用 DMU Kinematics，平台目前的函数库和 catia-mcp 都没有封装）：R34 中能否用 `Product.GetTechnologicalObject("Mechanisms")` 取机构集合、新建机构、加旋转副（Revolute）和角度命令、固定件，按命令值驱动并在每一步做干涉；需要的许可证（KIN）；类型库导出是否包含 KinTypeLib（API 库里查不到就无法给选型和生成代码提供成员说明）；C# 节点的互操作目录中是否有 KinTypeLib 的互操作程序集（没有时只能后期绑定）。
 
 ## 2. 宏执行（最关键）
 

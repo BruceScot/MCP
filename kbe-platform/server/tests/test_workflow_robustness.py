@@ -340,3 +340,15 @@ async def test_plan_must_cover_every_function_of_the_spec(svc):
         await stages.stage_generate(ctx)
         prompt = seen[2][-1]["content"]
         assert "方案没有落实下面这些功能，请按规格实现：\n- 启动后弹出对话框" in prompt and '"uncovered"' not in prompt
+
+
+def test_the_chosen_route_names_its_catia_apis_for_plan_and_code():
+    from kbe_platform.workflow.stages import approach_apis
+
+    opts = [
+        {"key": "A", "tools": ["Kbe.MinDistance", "Mechanism.AddJoint", "Kbe.ShowTool", "Mechanisms.Add"]},
+        {"key": "B", "tools": ["Clashes.Add"]},
+    ]
+    ctx = {"approach": {"options": opts}, "approach_choice": {"key": "A"}}
+    assert approach_apis(ctx) == ["Mechanism.AddJoint", "Mechanisms.Add"]
+    assert approach_apis({"approach": {"options": opts}}) == []

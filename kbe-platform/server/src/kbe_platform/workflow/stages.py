@@ -361,6 +361,13 @@ def approach_prompt(context: dict[str, Any]) -> str:
     return "\n\n## 已确定的实现方案（选型结论：按它实现和测试，修复时也不要换路线）\n" + "\n".join(lines)
 
 
+def approach_apis(context: dict[str, Any]) -> list[str]:
+    """CATIA API members the chosen route names, so that plan and code see their documentation."""
+    a, choice = context.get("approach") or {}, context.get("approach_choice") or {}
+    opt = next((o for o in a.get("options") or [] if o.get("key") == choice.get("key")), None)
+    return [x for x in (opt or {}).get("tools") or [] if "." in x and not x.startswith("Kbe.")]
+
+
 def _approach_chat(context: dict[str, Any]) -> str:
     chat = context.get("approach_chat") or []
     if not chat:
@@ -392,6 +399,9 @@ async def stage_approach(ctx: StageContext) -> Transition:
         lang=ctx.lang.key,
         spec=dumps(ctx.spec),
         api=await ctx.apis(apis, q),
+        # site rules decide modules (task 8: rotation checks belong to DMU Kinematics); searched apart from the
+        # cases so that they never lose a top-k place to them
+        site_rules=await ctx.docs(q, ["rule"], k=3),
         cases=await ctx.docs(q, ["case", "code"], k=3),
         tools=catalog.prompt(q, tier="read", k=8) if catalog else ctx.stack.verifiable_default,
         chat=_approach_chat(ctx.task.context or {}),
@@ -453,7 +463,7 @@ def _uncovered(plan: Plan, behaviour: list[str]) -> list[int]:
 
 async def stage_plan(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
-    api = await ctx.apis(apis, q)
+    api = await ctx.apis(approach_apis(ctx.task.context or {}) + apis, q)
     cases = await ctx.docs(q, ["case", "code"], k=3)
     behaviour = [str(b) for b in ctx.spec.get("behaviour") or []]
     user = prompts.render(
@@ -492,7 +502,7 @@ async def stage_plan(ctx: StageContext) -> Transition:
 async def stage_generate(ctx: StageContext) -> Transition:
     plan = ctx.get("plan") or {}
     q, apis = await ctx.query(spec_query(ctx.spec))
-    names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + apis
+    names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + approach_apis(ctx.task.context or {}) + apis
     api = await ctx.apis(names, q)
     cases = await ctx.docs(q, ["case", "code"], k=2)
     user = prompts.render(
