@@ -366,8 +366,25 @@ async def test_dotnet_pipeline(server, language):
             await asyncio.gather(btask, return_exceptions=True)
 
 
+RECORDED_MACRO = """Language="VBSCRIPT"
+Sub CATMain()
+Set partDocument1 = CATIA.ActiveDocument
+Set part1 = partDocument1.Part
+Set hybridShapeFactory1 = part1.HybridShapeFactory
+Set hybridShapePointCoord1 = hybridShapeFactory1.AddNewPointCoord(10.000000, 0.000000, 0.000000)
+Set hybridBodies1 = part1.HybridBodies
+Set hybridBody1 = hybridBodies1.Item("Geometrical Set.1")
+hybridBody1.AppendHybridShape hybridShapePointCoord1
+part1.InWorkObject = hybridShapePointCoord1
+part1.Update
+End Sub
+"""
+
+
 async def test_python_automation_pipeline(server):
-    """Python Automation script: static check finds a C# helper name -> repair -> run with python on the node -> release."""
+    """Python Automation script: static check finds a C# helper name -> repair -> run with python on the node -> release.
+    Operation recipes: a recorded macro and a textbook section become drafts; once approved they reach generation;
+    the released tool leaves a recipe draft of its own."""
     base, tmp = server
     headers = {"X-KBE-User": "u_pyauto"}
     async with httpx.AsyncClient(base_url=base, headers=headers, timeout=30) as c:
@@ -384,6 +401,20 @@ async def test_python_automation_pipeline(server):
         )
         btask = asyncio.create_task(bridge.run_forever())
         try:
+            admin = {"X-KBE-User": "dev"}
+            macro = {"title": "创建坐标点", "description": "录制：插入点，坐标 10,0,0", "code": RECORDED_MACRO}
+            recipe = (await c.post("/api/kb/recipes/from-macro", json=macro)).json()
+            assert recipe["kind"] == "recipe" and recipe["status"] == "pending" and "录制宏" in recipe["title"]
+            no_chain = {"code": 'Sub CATMain()\n  CATIA.StartWorkbench "PrtCfg"\nEnd Sub'}
+            assert (await c.post("/api/kb/recipes/from-macro", json=no_chain)).status_code == 422
+            book = {"kind": "doc", "title": "教材 3.2 草图", "content": "草图的约束只在界面中操作，本节不涉及编程。"}
+            doc = (await c.post("/api/kb/docs", json=book)).json()
+            drafts = (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": [doc["id"]]}, headers=admin)).json()
+            assert drafts == [{"doc_id": doc["id"], "ok": False, "error": "没有调用链"}]
+            assert (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": [doc["id"]]})).status_code == 403
+            ok = await c.post(f"/api/kb/review/{recipe['id']}", json={"decision": "approve"}, headers=admin)
+            assert ok.status_code == 200
+
             body = {"title": "批量创建坐标点", "description": "沿X方向创建N个点", "language": "pyauto"}
             tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
             await wait_status(c, tid, {"waiting_human"})
@@ -405,6 +436,11 @@ async def test_python_automation_pipeline(server):
             await wait_status(c, tid, {"done"})
             rel = next(r for r in (await c.get("/api/releases")).json() if r["task_id"] == tid)
             assert set(rel["files"]) >= {"KbeTool.py", "README.md"}
+            trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
+            used = [e for e in trace if e["kind"] == "rag" and e["name"] == "recipe" and e["stage"] == "generate"]
+            assert used and "在几何集中创建坐标点" in json.dumps(used[-1]["output"], ensure_ascii=False)
+            pending = (await c.get("/api/kb/review")).json()
+            assert any(d["kind"] == "recipe" and d["task_id"] == tid and "已发布工具" in d["title"] for d in pending)
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)

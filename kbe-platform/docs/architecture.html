@@ -171,7 +171,7 @@ footer { color: var(--faint); font-size: 12px; text-align: center; }
     </div>
     <div class="tb" role="table" aria-label="图纸信息">
       <div><b>版本</b><span>R1（RAG R1）</span></div>
-      <div><b>提交</b><span>57dee8a</span></div>
+      <div><b>提交</b><span>3e09b78</span></div>
       <div><b>分支</b><span>claude/serene-archimedes-6p3e2y</span></div>
       <div><b>形态</b><span>本地版 · 单台 Windows</span></div>
       <div><b>更新</b><span>2026-12-03</span></div>
@@ -409,7 +409,7 @@ feedback_factor  = 0.9 + 0.2 × (ok + 1)/(used + 2)        language_weight: 同�
   <h2><span class="no">13</span>扩展点与路线</h2>
   <div class="tw"><table class=""><thead><tr><th>扩展点</th><th>接入位置</th><th>状态</th></tr></thead><tbody><tr><td>SSO（OIDC）</td><td><code>api/deps.py: current_user</code></td><td>预留</td></tr><tr><td>Git 服务</td><td>工具库发布（stages.publish）、知识库 ingest</td><td>预留</td></tr><tr><td>公司 MaaS</td><td>KBE_LLM_BASE_URL / MODEL，档案 maas</td><td>配置即可</td></tr><tr><td>公司 RAG</td><td>KBE_RAG_MCP_SERVER（外部 MCP）</td><td>预留</td></tr><tr><td>公司 Agent 平台</td><td>KBE_EXTERNAL_MCP；或调用平台的 kb-mcp / code-mcp</td><td>预留</td></tr><tr><td>Teamcenter 2412</td><td>外部 MCP 工具（设计助手、测试准备）</td><td>计划</td></tr><tr><td>PostgreSQL + pgvector</td><td>KBE_DATABASE_URL；Alembic 迁移</td><td>已支持，待部署</td></tr><tr><td>nginx / HTTPS</td><td>deploy/nginx/kbe.conf</td><td>已提供，待部署</td></tr><tr><td>新语言</td><td>codecheck/languages.py 注册 + prompts + 运行时资产</td><td>架构支持</td></tr><tr><td>CAA（C++）</td><td>新语言 + Bridge 构建操作</td><td>第二期</td></tr><tr><td>更强的模型</td><td>KBE_LLM_PROFILE（large 或 JSON），不改代码</td><td>配置即可</td></tr></tbody></table></div>
 </section>
-<footer>由仓库内容生成 · 提交 57dee8a · 迭代后重新生成并替换 docs/architecture.html</footer>
+<footer>由仓库内容生成 · 提交 3e09b78 · 迭代后重新生成并替换 docs/architecture.html</footer>
 </main>
 </div>
 <script>

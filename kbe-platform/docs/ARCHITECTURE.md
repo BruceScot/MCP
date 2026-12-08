@@ -49,7 +49,7 @@
 |---|---|
 | `llm/` | 模型网关（OpenAI 兼容接口）、**模型能力档案**（maas / small / medium / large 或自定义 JSON）、结构化输出（prompt / json_schema / guided_json）及校验失败重试、**工具调用（原生或平台模拟）**、Fake 模型 |
 | `kb/` | 知识库：文档切分、关键词检索（API 标识符精确加权）、可选的稠密 / 稀疏向量检索、RRF 融合（权威度、使用反馈、语言加权）、API 卡片合并、重排（重排模型或大模型）、合并公司 RAG（MCP）的结果、审核、术语表、CATIA API 表、类型库导出 |
-| `codecheck/` | 目标语言注册表；VBA/CATScript 词法分析与静态检查；C#/VB.NET 预检查、编译输出解析与 API 提示；API 模型（继承关系、COM 后期绑定的向下查找）；运行时与函数库；交付物生成 |
+| `codecheck/` | 目标语言注册表；VBA/CATScript 词法分析与静态检查；C#/VB.NET 预检查、编译输出解析与 API 提示；Python Automation 程序的静态检查与组装（`pyauto.py`）；API 模型（继承关系、COM 后期绑定的向下查找）；运行时与函数库；交付物生成 |
 | `nodes/` | Bridge 连接管理、MCP 客户端（基于隧道）、文件下发、远程编译、用户确认；外部 MCP 服务客户端（stdio / Streamable HTTP） |
 | `workflow/` | 各阶段处理、状态机引擎、人工动作、测试断言验证 |
 | `prompts/` | Prompt 模板（Markdown）。可以用 `KBE_PROMPT_DIR` 覆盖，调优时不需要发版 |
@@ -214,8 +214,11 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 |---|---|---|---|
 | CATScript / VBA | 平台静态检查器（块结构、安全、API 校验） | `catia_run_macro` | `.CATScript`、`.bas` |
 | C# / VB.NET | 预检查（约定、安全、`Kbe.*` 函数、API 名称）+ **在用户电脑上编译**（Bridge 的 `build` 操作） | `catia_run_program` 运行 `KbeTool.exe` | 源码、`build.cmd`、`KbeTool.exe`、`Kbe.Runtime.dll` |
+| Python 程序（Automation，`pyauto`） | 平台静态检查（`codecheck/pyauto.py`：语法、只允许 math / re / json 等标准库、禁止 open / eval / os / subprocess、入口 `run()`、`Kbe.*` 函数名、CATIA 成员名） | 平台把代码、运行时 `assets/python/kbe_runtime.py`（类 `Kbe`，pywin32 后期绑定）和启动代码拼成一个 `KbeTool.py`，`catia_run_program` 用 Python 运行（`python KbeTool.py 日志 参数`） | `KbeTool.py`、`README.md`（设计师电脑需要 Python 3.8+ 和 pywin32） |
 | Python（catia-mcp 工具，`mcppy`） | 静态安全检查 + 用真实 catia-mcp 注册表导入 | Bridge `mcp_dev` 临时加载模块并重启 catia-mcp，调用新工具，结束后卸载 | `gen_req<需求号>.py`（管理员构建 catia-mcp 包后发布到节点） |
 | Java（Teamcenter SOA，`tcjava`） | 预检查（约定、安全、禁止自行登录和写密码）+ 在 Teamcenter 节点上用 `javac` 编译 | `tc_run_program` 运行 `KbeMain`，结束后 `tc_delete_objects` 删除本次创建的对象 | `KbeTool.java`、`Kbe.java`、`KbeMain.java`、`build.cmd`、`run.cmd` |
+
+**Python 程序**：模型只写 `def run():`，用 `Kbe.step / arg / result / check / message / fail`、`Kbe.active_part()`、`Kbe.add_point(...)` 等（函数表 `assets/python/kbe_lib.json`，代码约定 `rules_python.md`），日志格式与 .NET 运行时相同（START / STEP / RESULT / CHECK / ERROR step=[…] / END OK），出错行号换算成工具代码的行号。pywin32 不能把数组交给 CATIA 填写（`GetCoordinates`、`GetComponents`），这类调用用 `Kbe.array_call(obj, "方法名", 个数)`，经 CATIA 的 VBScript 引擎完成（与 catia-mcp 的 `vbs_array` 相同）。catia-mcp 运行 `.py` 用 `CATIA_MCP_PYTHON` 指定的 python.exe，没设时用运行 catia-mcp 的 Python（打包版必须设置）。半自动 / 手动测试和“运行”按钮目前只支持 C# / VB.NET。
 
 .NET 程序由三部分组成：运行时 `Kbe.Runtime.dll`（静态类 `Kbe`，提供日志、参数、结果、CATIA 连接和函数库，按 C# 5 编写，Windows 自带的编译器就能编译）、平台生成的入口 `KbeEntry`，以及模型编写的 `KbeTool.Run()`。
 

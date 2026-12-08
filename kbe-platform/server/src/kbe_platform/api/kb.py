@@ -13,10 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..kb import files as kb_files
 from ..kb import glossary as kb_glossary
-from ..kb import library
+from ..kb import library, recipes
 from ..kb.ingest import SUPPORTED, code_language, ingest_paths
 from ..kb.service import KINDS
 from ..kb.textindex import index_terms
+from ..llm.gateway import LLMError
 from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
 from ..services import Services, start_kb_job
 from . import serializers as ser
@@ -328,7 +329,7 @@ async def replace_file(key: str, file: UploadFile, s: AsyncSession = Depends(get
 class DocPatch(BaseModel):
     enabled: bool | None = None
     title: str | None = None
-    kind: Literal["doc", "funclib", "case", "errorfix", "rule", "code"] | None = None
+    kind: Literal["doc", "funclib", "case", "errorfix", "rule", "code", "recipe"] | None = None
     language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", "pyauto", ""] | None = None  # "" = language neutral
     stack: Literal["catia", "teamcenter", "common"] | None = None
     authority: int | None = Field(None, ge=-1, le=3)  # -1 = back to the default for the kind / origin
@@ -450,6 +451,72 @@ async def import_chm_upload(file: UploadFile, svc: Services = Depends(get_svc), 
     async with library.lock(svc):
         dest.write_bytes(content)
     return await library_sync(svc)
+
+
+# ------------------------------------------------------------------ operation recipes (drafts wait for review)
+class MacroRecipeIn(BaseModel):
+    title: str = Field("", max_length=200)
+    description: str = Field("", max_length=2000)
+    code: str = Field(min_length=10, max_length=60000)
+
+
+@router.post("/recipes/from-macro")
+async def recipe_from_macro(
+    body: MacroRecipeIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    user: User = Depends(current_user),
+):
+    """A macro the designer recorded in CATIA (Tools > Macro > Start Recording) -> a recipe draft for review."""
+    material = (f"操作说明：{body.description}\n\n" if body.description else "") + f"录制的宏：\n{body.code}"
+    try:
+        d = await recipes.draft(
+            svc,
+            s,
+            origin="macro",
+            material=material,
+            title=body.title,
+            source=f"macro:{user.username}",
+            meta={"recorded_by": user.username},
+        )
+    except LLMError as exc:
+        raise HTTPException(502, f"大模型调用失败：{exc}") from exc
+    if d is None:
+        raise HTTPException(422, "宏中没有找到可以整理成配方的 CATIA 调用链")
+    await s.commit()
+    return ser.kdoc(d, 1)
+
+
+class DocsRecipeIn(BaseModel):
+    doc_ids: list[int] = Field(min_length=1, max_length=10)
+
+
+@router.post("/recipes/from-docs")
+async def recipe_from_docs(
+    body: DocsRecipeIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    _admin: User = Depends(require_admin),
+):
+    """Textbook / manual sections already in the knowledge base -> recipe drafts (one per section) for review."""
+    out = []
+    for did in body.doc_ids:
+        d = await s.get(KnowledgeDoc, did)
+        if d is None or d.kind != "doc":
+            out.append({"doc_id": did, "ok": False, "error": "不是文档类资料"})
+            continue
+        q = select(KnowledgeChunk.text).where(KnowledgeChunk.doc_id == did).order_by(KnowledgeChunk.seq)
+        text_ = "\n".join((await s.execute(q)).scalars().all())
+        try:
+            r = await recipes.draft(
+                svc, s, origin="textbook", material=text_, title=d.title, source=f"doc:{did}", meta={"doc_id": did}
+            )
+        except LLMError as exc:
+            out.append({"doc_id": did, "ok": False, "error": f"大模型调用失败：{exc}"})
+            continue
+        await s.commit()
+        out.append({"doc_id": did, "ok": r is not None, **({"recipe": ser.kdoc(r, 1)} if r else {"error": "没有调用链"})})
+    return out
 
 
 # ------------------------------------------------------------------ review of learned knowledge

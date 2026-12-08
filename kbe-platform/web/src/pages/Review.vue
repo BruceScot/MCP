@@ -6,7 +6,7 @@ import { api, fmtTime, post } from "../api";
 import { refreshReviewCount } from "../review";
 
 const LANG: Record<string, string> = { catscript: "CATScript", vba: "VBA", csharp: "C#", vbnet: "VB.NET", tcjava: "Java（TC）", pyauto: "Python" };
-const KIND: Record<string, string> = { case: "案例", errorfix: "修复经验" };
+const KIND: Record<string, string> = { case: "案例", errorfix: "修复经验", recipe: "操作配方" };
 
 const tab = ref("pending");
 const items = ref<any[]>([]);

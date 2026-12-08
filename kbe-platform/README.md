@@ -1,6 +1,6 @@
 # KBE 智能开发平台
 
-面向汽车设计行业的 CATIA V5R34 KBE 工具开发平台。设计师提交需求后，平台借助大模型自动完成以下工作：需求规格、代码生成（CATScript / VBA / C# / VB.NET，以及 catia-mcp 新工具（Python））、静态检查或编译、**在设计师本机的 CATIA 中运行和验证**、自动修复，最后经人工评审发布到工具库。
+面向汽车设计行业的 CATIA V5R34 KBE 工具开发平台。设计师提交需求后，平台借助大模型自动完成以下工作：需求规格、代码生成（CATScript / VBA / C# / VB.NET / Python Automation 程序，以及 catia-mcp 新工具（Python））、静态检查或编译、**在设计师本机的 CATIA 中运行和验证**、自动修复，最后经人工评审发布到工具库。
 
 - 本地版与正式方案的切换：[docs/LOCAL_MODE.md](docs/LOCAL_MODE.md)
 - 架构说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -39,7 +39,7 @@ kbe-local run --fake-catia          # 没有 CATIA 时使用模拟器
 
 不接任何模型也可以体验完整流程：在 `kbe-local.toml` 的 `[llm]` 中加一行 `provider = "fake"`，平台会改用内置的 Fake 模型，再配合 `--fake-catia` 运行。
 
-在“提交需求”页面选择交付形式（CATScript / VBA / C# / VB.NET / Python（catia-mcp 工具）），点击“填入示例”并提交，然后确认规格，等待自动测试通过，最后评审发布。用 Fake 模型和模拟 CATIA 运行时，可以看到以下过程：
+在“提交需求”页面选择交付形式（CATScript / VBA / C# / VB.NET / Python 程序（Automation）/ Python（catia-mcp 工具）），点击“填入示例”并提交，然后确认规格，等待自动测试通过，最后评审发布。用 Fake 模型和模拟 CATIA 运行时，可以看到以下过程：
 - **VBA**：第 1 版代码因为“对象赋值缺少 Set”没有通过静态检查，第 2 版自动修复后通过。
 - **C#**：第 1 版代码被编译器拦下（CS0266，double 不能隐式转换为 int），第 2 版修复后编译通过。
 - 两种语言的测试都在模拟 CATIA 中运行，断言全部通过。

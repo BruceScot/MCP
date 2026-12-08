@@ -55,6 +55,7 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "generate": ("生成代码", "reasoning"),
     "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),
     "code_review": ("代码复查：生成和修复后、运行前再读一遍代码", "reasoning"),
+    "recipe": ("整理操作配方：录制宏 / 教材 / 已发布工具 → 与语言无关的调用链（待知识审核）", "reasoning"),
     "learn_fix": ("发布时总结人工修复：从代码改动写出修复经验（待知识审核）", "reasoning"),
     "capability_check": ("能力判断：现有 catia-mcp 工具能否满足某项需要", "reasoning"),
     "assistant": ("设计助手：对话操作 CATIA", "reasoning"),

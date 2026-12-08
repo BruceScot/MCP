@@ -137,7 +137,7 @@ class TraceEvent(TimestampMixin, Base):
 class KnowledgeDoc(TimestampMixin, Base):
     __tablename__ = "knowledge_docs"
     id: Mapped[int] = mapped_column(primary_key=True)
-    kind: Mapped[str] = mapped_column(String(20), index=True)  # api | doc | funclib | case | errorfix | rule | code
+    kind: Mapped[str] = mapped_column(String(20), index=True)  # api | doc | funclib | case | errorfix | rule | code | recipe
     title: Mapped[str] = mapped_column(String(500))
     source: Mapped[str] = mapped_column(String(500), default="")
     origin: Mapped[str] = mapped_column(String(20), default="manual")  # manual | import | auto
