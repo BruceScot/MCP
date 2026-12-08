@@ -1,7 +1,7 @@
 # 知识库管理手册
 
 本文按知识类型说明平台知识库的**逻辑、功能、操作方法和建议**，最后汇总注意事项。管理知识库时以本文为准。
-- 检索原理和评测数字见 [RAG.md](RAG.md)。
+- 检索原理图解见 [KB_PRINCIPLES.md](KB_PRINCIPLES.md)；设计取舍和评测数字见 [RAG.md](RAG.md)。
 - 从零建 CATIA 知识库（含官方资料下载地址）见 [CATIA_KB_BUILD.md](CATIA_KB_BUILD.md)。
 
 ## 1. 总体逻辑
@@ -118,9 +118,9 @@ set CFG=--local-config kbe-local.toml
 
 **操作**
 1. **导出并导入类型库**。替换整张 API 表，不是追加。
-   - 在装有 CATIA 的电脑上导出（现场是 R30，安装目录一般是 `B30`）：
+   - 在装有 CATIA 的电脑上导出。版本以任务追踪中 `catia_status` 显示的为准（2026-12-08 的任务日志显示 V5R34 SP3，安装目录一般是 `B34`）：
      ```powershell
-     kbe-admin export-typelib --catia "C:\Program Files\Dassault Systemes\B30\win_b64" --out D:\KBE\api_v5.json
+     kbe-admin export-typelib --catia "C:\Program Files\Dassault Systemes\B34\win_b64" --out D:\KBE\api_v5.json
      ```
    - 导入：
      ```powershell
@@ -129,7 +129,7 @@ set CFG=--local-config kbe-local.toml
    - 导入后在“知识库 → 文件”中能看到“API 类型库”。
 2. **导入 CHM 帮助**。在“知识库 → 检索管道”中点“导入 CHM 帮助”（需要管理员），选择 `V5Automation.chm`。或者用命令行：
    ```powershell
-   kbe-admin %CFG% ingest-chm "C:\Program Files\Dassault Systemes\B30\win_b64\code\bin\V5Automation.chm"
+   kbe-admin %CFG% ingest-chm "C:\Program Files\Dassault Systemes\B34\win_b64\code\bin\V5Automation.chm"
    ```
    - 也可以把 CHM 直接放进知识库文件夹，放在哪个子文件夹都一样：同步时自动识别为 API 帮助。
    - 重新导入会替换上一次的 CHM 内容。
@@ -282,7 +282,7 @@ set CFG=--local-config kbe-local.toml
 **操作和建议**
 - 想让模型**参考**公司已有函数的写法：把源码按 `code` 导入。
 - 想让模型**直接调用**公司的函数：需要把函数加进平台内置函数库（随代码部署）。这是开发改动，请提需求。
-- **不要把 API 帮助、手册按“函数库”导入**。之前 V5Automation.chm 没被识别为 API 帮助（解析规则当时不认识 R30 的页面格式，已修复），被当成普通文本切成 12434 段函数库片段，生成时检索不到。
+- **不要把 API 帮助、手册按“函数库”导入**。之前 V5Automation.chm 没被识别为 API 帮助（解析规则当时不认识现场 CHM 的页面格式，已修复），被当成普通文本切成 12434 段函数库片段，生成时检索不到。
 
 ## 3. 检索管道维护
 

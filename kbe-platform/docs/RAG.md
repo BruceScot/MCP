@@ -97,7 +97,7 @@
 ### 3.5 CHM 帮助导入（`kb/chm.py`）
 - 用 Windows 自带的 `hh.exe -decompile` 解包，逐页解析，按成员切分，生成"CATIA 文档 接口.成员"片段。
 - 成员的两种写法都能识别：
-  - V5Automation.chm（现场 R30，2026-12-07 用真实页面验证）：每个成员是一个 `<dt class='dtmethod'>`，名称在 `objname` 中，参数和返回类型由 `activateLink('类型',…)` 脚本写出（解析时还原成类型名）；页面标题形如 `CATGSMIDLItf HybridShapeBlend (Object)`。
+  - V5Automation.chm（2026-12-07 用现场真实页面验证）：每个成员是一个 `<dt class='dtmethod'>`，名称在 `objname` 中，参数和返回类型由 `activateLink('类型',…)` 脚本写出（解析时还原成类型名）；页面标题形如 `CATGSMIDLItf HybridShapeBlend (Object)`。
   - 旧格式：文本 `o Func/Sub/Property 成员(...)`。
 - 页面上的接口不在类型库中时，用页面自己声明的对象名（`getCurrentObjectName`）。
 - 如果类型库成员没有说明，就用 CHM 中的第一句说明补上，这样平台展示给模型的 API 签名也会带有官方解释。
@@ -340,7 +340,7 @@ python eval\rag_eval.py ... --baseline eval\rag_r0.json      # 修改后与基�
 - [ ] **P4000 现场：kbe-embed 第一次向量化时进程退出**。日志确认：access violation 发生在工作线程里的 XLM-RoBERTa 前向计算（Python 3.15.0、torch 2.14.1+cu126 带 sm_61、transformers 5.26.0、驱动 582.78）；同一模型在主线程里 CPU 和 CUDA 都正常。已改为模型计算全在主线程，待现场确认不再崩溃。根本原因（Python 3.15 与 torch 的线程问题？）未确认。
 - [ ] **在 Quadro P4000（Pascal，sm_61，8 GB）上验证**：CUDA 12.6 版本的 PyTorch 能否运行、FP32 下两个模型的显存占用和全量向量化耗时（上表的耗时按较新的显卡估算，P4000 可能慢数倍）。
 - [ ] **在 GPU 机器上验证** `kbe-embed`：模型加载、FP16、显存占用、吞吐量。这里只用替身模型测试了接口和链路。
-- [x] **CHM 解析规则**（2026-12-07）：用现场 R30 的 3 个真实页面验证（HybridShapeFactory 135 个成员、HybridShapeBlend 35 个、HybridShapeAssemble 34 个，签名和说明正确）。待确认：整本 V5Automation.chm 在现场重新导入后的 `members` 数量，以及检索 `AddNewSpline` 能否命中。
+- [x] **CHM 解析规则**（2026-12-07）：用现场的 3 个真实页面验证（HybridShapeFactory 135 个成员、HybridShapeBlend 35 个、HybridShapeAssemble 34 个，签名和说明正确）。待确认：整本 V5Automation.chm 在现场重新导入后的 `members` 数量，以及检索 `AddNewSpline` 能否命中。
 - [ ] 用真实任务挖掘评测用例（`eval/mine_cases.py`），并记录 GPU 配置下的基线。
 - [ ] 稀疏向量：在 GPU 上验证 FlagEmbedding 加载和效果，用评测决定是否启用。
 - [ ] 离线增强的结果目前不经审核直接生效（结果会按 API 表校验）；如果发现质量问题，再增加审核。
