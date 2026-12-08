@@ -1,0 +1,173 @@
+{
+ "_comment": "Kbe helpers of the Python Automation runtime (kbe_runtime.py): shown to the model and checked by codecheck/pyauto.py.",
+ "functions": {
+  "step": {
+   "params": [
+    "name"
+   ],
+   "returns": "None",
+   "doc": "标记当前步骤（写日志；出错时报告此步骤名）。每个业务步骤开始时调用。"
+  },
+  "log": {
+   "params": [
+    "message"
+   ],
+   "returns": "None",
+   "doc": "写一行日志（测试时写入日志文件）。"
+  },
+  "result": {
+   "params": [
+    "key",
+    "value"
+   ],
+   "returns": "None",
+   "doc": "输出结果键值（RESULT key=value），测试断言 result_value 用它校验。"
+  },
+  "message": {
+   "params": [
+    "text"
+   ],
+   "returns": "None",
+   "doc": "提示信息：交互运行时弹框，测试时只写日志。不要自己用 tkinter / print 提示。"
+  },
+  "fail": {
+   "params": [
+    "text"
+   ],
+   "returns": "None",
+   "doc": "主动报错并终止（抛出 KbeError）。"
+  },
+  "arg": {
+   "params": [
+    "name",
+    "default"
+   ],
+   "returns": "str",
+   "doc": "读取输入参数（字符串）。测试时取平台给的值，交互运行时弹出输入框。数值用 Kbe.to_number 转换。"
+  },
+  "field": {
+   "params": [
+    "name",
+    "label",
+    "default"
+   ],
+   "returns": "None",
+   "doc": "声明参数对话框的一个输入项（名称同 Kbe.arg）。需求要求“对话框中输入参数”时，先为每个输入调用一次，再调用 Kbe.show_form。"
+  },
+  "show_form": {
+   "params": [
+    "title"
+   ],
+   "returns": "bool",
+   "doc": "一次显示全部 Kbe.field 输入项的对话框（确定 / 取消）。返回 False 表示用户取消：run() 应立即 return，不修改模型。测试时不弹框，取测试给的输入；输入 KBE_Cancel=1 模拟取消。"
+  },
+  "to_number": {
+   "params": [
+    "text"
+   ],
+   "returns": "float",
+   "doc": "字符串转数值（兼容逗号小数点）。"
+  },
+  "catia": {
+   "params": [],
+   "returns": "CATIA.Application",
+   "doc": "运行中的 CATIA.Application（pywin32 后期绑定，运行时已连接并自检）。"
+  },
+  "active_document": {
+   "params": [],
+   "returns": "Document",
+   "doc": "当前激活的文档；取不到时报错。不要直接用 Kbe.catia().ActiveDocument。"
+  },
+  "active_part": {
+   "params": [],
+   "returns": "Part",
+   "doc": "当前激活 CATPart 的 Part 对象；不是零件时报错。"
+  },
+  "active_product": {
+   "params": [],
+   "returns": "Product",
+   "doc": "当前激活 CATProduct 的根 Product；不是产品（装配）时报错。装配类需求用它。"
+  },
+  "array_call": {
+   "params": [
+    "obj",
+    "method",
+    "size"
+   ],
+   "returns": "tuple[float]",
+   "doc": "调用需要 CATIA 填写数组参数的方法，如 Kbe.array_call(point, \"GetCoordinates\", 3)、Kbe.array_call(product.Position, \"GetComponents\", 12)，返回数值元组。pywin32 不能直接传数组让 CATIA 填写，这类方法一律用它。"
+  },
+  "find_geoset": {
+   "params": [
+    "part",
+    "name"
+   ],
+   "returns": "HybridBody | None",
+   "doc": "按名称查找顶层几何集，找不到返回 None。"
+  },
+  "get_or_create_geoset": {
+   "params": [
+    "part",
+    "name"
+   ],
+   "returns": "HybridBody",
+   "doc": "按名称查找顶层几何集，没有就新建。"
+  },
+  "find_param": {
+   "params": [
+    "part",
+    "name"
+   ],
+   "returns": "Parameter | None",
+   "doc": "按名称（全名或末段名）查找参数，找不到返回 None。"
+  },
+  "set_length": {
+   "params": [
+    "part",
+    "name",
+    "value_mm"
+   ],
+   "returns": "Dimension",
+   "doc": "设置长度参数（mm），不存在则创建。"
+  },
+  "set_real": {
+   "params": [
+    "part",
+    "name",
+    "value"
+   ],
+   "returns": "RealParam",
+   "doc": "设置实数参数，不存在则创建。"
+  },
+  "add_point": {
+   "params": [
+    "part",
+    "geoset",
+    "x",
+    "y",
+    "z",
+    "name"
+   ],
+   "returns": "HybridShapePointCoord",
+   "doc": "在几何集中创建坐标点（mm），name 为空则用默认名。"
+  },
+  "add_line": {
+   "params": [
+    "part",
+    "geoset",
+    "p1",
+    "p2",
+    "name"
+   ],
+   "returns": "HybridShapeLinePtPt",
+   "doc": "在几何集中用两个点对象创建直线。"
+  },
+  "update": {
+   "params": [
+    "part"
+   ],
+   "returns": "None",
+   "doc": "更新零件（失败时抛出异常，带上当前步骤名）。"
+  }
+ }
+}

@@ -9,6 +9,7 @@ the caller gets the CATIA error text and the macro's own log in one result.
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Annotated, Literal, Optional
 
@@ -108,13 +109,16 @@ def catia_run_macro(
     return out
 
 
-PROGRAM_EXTS = (".exe",)
+PROGRAM_EXTS = (".exe", ".py")
 
 
 @tool("script", tier="macro", destructive=True)
 def catia_run_program(
     s: Session,
-    path: Annotated[str, Field(description="Compiled KBE program (.exe) inside CATIA_MCP_WORKDIR.")],
+    path: Annotated[
+        str,
+        Field(description="KBE program inside CATIA_MCP_WORKDIR: compiled .exe, or a .py Automation script (pywin32)."),
+    ],
     args: Annotated[
         list[str],
         Field(description=f"Command-line arguments. '{LOG_PLACEHOLDER}' is replaced by the resolved log_path."),
@@ -127,9 +131,10 @@ def catia_run_program(
     ] = None,
     timeout_s: Annotated[float, Field(gt=0, le=3600, description="Kill the program after this many seconds.")] = 600,
 ) -> dict:
-    """Run a compiled KBE program (C#/VB.NET Automation client) against this CATIA and return its exit code and log.
+    """Run a KBE program (C#/VB.NET .exe or Python .py Automation client) against this CATIA; return exit code and log.
 
     The program attaches to the running CATIA itself (GetActiveObject). Needs CATIA_MCP_SAFETY=macro or higher.
+    .py scripts run with CATIA_MCP_PYTHON, else this Python (not in the frozen package); they need pywin32.
     Never raises for failures of the program: returns ok=false with exit code, output and log.
     """
     import subprocess
@@ -141,10 +146,21 @@ def catia_run_program(
     log_file = s.check_path(log_path, for_write=True) if log_path else None
     call_args = [str(log_file) if a == LOG_PLACEHOLDER and log_file else a for a in args]
     cmd = [str(p), *call_args]
-    if sys.platform != "win32":  # pragma: no cover - development hosts run .NET programs through mono
-        cmd = ["mono", *cmd]
     started = time.monotonic()
     out: dict = {"program": str(p)}
+    if p.suffix.lower() == ".py":
+        python = os.environ.get("CATIA_MCP_PYTHON") or ("" if getattr(sys, "frozen", False) else sys.executable)
+        if not python:
+            out.update(
+                ok=False,
+                error="cannot start program: no Python for .py scripts (set CATIA_MCP_PYTHON to a "
+                "python.exe with pywin32)",
+                duration_s=0.0,
+            )
+            return out
+        cmd = [python, "-X", "utf8", *cmd]
+    elif sys.platform != "win32":  # pragma: no cover - development hosts run .NET programs through mono
+        cmd = ["mono", *cmd]
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         r = subprocess.run(cmd, cwd=str(p.parent), capture_output=True, timeout=timeout_s, creationflags=flags)

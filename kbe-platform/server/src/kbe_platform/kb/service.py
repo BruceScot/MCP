@@ -45,9 +45,9 @@ VECTOR_RETRY_S = 60
 QUERY_TIMEOUT_S = 10
 
 KINDS = ("api", "doc", "funclib", "case", "errorfix", "rule", "code")
-LANGUAGES = ("catscript", "vba", "csharp", "vbnet", "tcjava")
+LANGUAGES = ("catscript", "vba", "csharp", "vbnet", "tcjava", "pyauto")
 AUTHORITY_FACTOR = {0: 0.9, 1: 1.0, 2: 1.1, 3: 1.2}
-_FAMILY = {"catscript": "vbs", "vba": "vbs", "csharp": "cs", "vbnet": "vbnet", "tcjava": "java"}
+_FAMILY = {"catscript": "vbs", "vba": "vbs", "csharp": "cs", "vbnet": "vbnet", "tcjava": "java", "pyauto": "py"}
 # Without a rerank model the company RAG's scores and ours are not comparable: it gets this share of the slots.
 REMOTE_SHARE = 0.4
 

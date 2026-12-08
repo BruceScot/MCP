@@ -36,7 +36,7 @@ KIND_LABELS = {
     "errorfix": "修复经验｜参考",
     "doc": "文档｜参考",
 }
-LANG_LABELS = {"catscript": "CATScript", "vba": "VBA", "csharp": "C#", "vbnet": "VB.NET", "tcjava": "Java"}
+LANG_LABELS = {"catscript": "CATScript", "vba": "VBA", "csharp": "C#", "vbnet": "VB.NET", "tcjava": "Java", "pyauto": "Python"}
 
 
 def hit_label(h: Hit) -> str:

@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/requirements", tags=["requirements"])
 class RequirementIn(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     description: str = Field(min_length=1, max_length=50000)
-    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", "mcppy"] = "catscript"
+    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", "mcppy", "pyauto"] = "catscript"
 
 
 @router.post("")

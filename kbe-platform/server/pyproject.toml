@@ -52,3 +52,4 @@ ignore = ["B008"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/kbe_platform/codecheck/dotnet.py" = ["E501"]  # build.cmd template lines
+"src/kbe_platform/assets/python/kbe_runtime.py" = ["E402", "F401", "UP031", "B904"]  # appended to the tool's code; Python 3.8 on designer PCs

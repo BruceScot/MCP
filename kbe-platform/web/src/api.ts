@@ -90,14 +90,15 @@ export const LANGUAGES = [
   { value: "vba", stack: "catia", label: "VBA 模块" },
   { value: "csharp", stack: "catia", label: "C# 程序（Automation，编译检查）" },
   { value: "vbnet", stack: "catia", label: "VB.NET 程序（Automation，编译检查）" },
+  { value: "pyauto", stack: "catia", label: "Python 程序（Automation，pywin32，静态检查）" },
   { value: "mcppy", stack: "catia", label: "Python（catia-mcp 工具，管理员评审后随 catia-mcp 发布）" },
   { value: "tcjava", stack: "teamcenter", label: "Java 程序（SOA 客户端，javac 编译检查）" },
 ];
 export const langLabel = (v: string) =>
-  ({ catscript: "CATScript", vba: "VBA", csharp: "C#", vbnet: "VB.NET", tcjava: "Java", mcppy: "Python（catia-mcp）" } as Record<string, string>)[v] ?? v;
+  ({ catscript: "CATScript", vba: "VBA", csharp: "C#", vbnet: "VB.NET", tcjava: "Java", mcppy: "Python（catia-mcp）", pyauto: "Python" } as Record<string, string>)[v] ?? v;
 export const languageStack = (v: string) => LANGUAGES.find((l) => l.value === v)?.stack ?? "catia";
 export const editorLanguage = (v: string) =>
-  ({ csharp: "csharp", tcjava: "java", mcppy: "python" } as Record<string, string>)[v] ?? "vb";
+  ({ csharp: "csharp", tcjava: "java", mcppy: "python", pyauto: "python" } as Record<string, string>)[v] ?? "vb";
 
 export const fmtTime = (s?: string | null) => (s ? new Date(s).toLocaleString("zh-CN", { hour12: false }) : "-");
 

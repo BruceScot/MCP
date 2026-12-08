@@ -28,7 +28,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import capabilities, prompts, toolgen
-from ..codecheck import check_code
+from ..codecheck import check_code, pyauto
 from ..codecheck.checker import CheckResult, Issue
 from ..codecheck.languages import Language, get_language
 from ..codecheck.pycom import unknown_members
@@ -549,6 +549,9 @@ async def stage_check(ctx: StageContext) -> Transition:
         result, waiting = await _compiled_check(ctx, cv, api)
         if waiting:
             return waiting
+    elif ctx.lang.family == "python":
+        result = pyauto.lint(cv.code, api)
+        cv.check = result.to_dict()
     else:
         result = check_code(cv.code, api)
         cv.check = result.to_dict()
@@ -1185,7 +1188,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
     available = {t["name"] for t in conn.mcp.tools}
     steps = [*ts.setup, *(st for sc in ts.scenarios for st in sc.setup)]
     needed = [s.tool for s in steps] + (["catia_batch"] if steps else [])
-    run_tool = ctx.stack.run_program_tool if ctx.lang.is_compiled else ctx.stack.run_macro_tool
+    run_tool = ctx.stack.run_program_tool if ctx.lang.is_program else ctx.stack.run_macro_tool
     if dev:
         run_tool = ts.tool or ""
         if not run_tool:
@@ -1223,6 +1226,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
         target = f"{run_dir}/bin/{ctx.lang.toolkit.ASSEMBLY}.exe"
     elif dev:
         target = ctx.mcp_module()
+    elif ctx.lang.family == "python":
+        target = f"{run_dir}/{pyauto.SCRIPT}"
     else:
         target = f"{run_dir}/kbe_test.CATScript"
     started = datetime.now(UTC)
@@ -1234,6 +1239,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
         try:
             mcp = await conn.wait_mcp()
             what = f"编译并运行程序 {target}" if ctx.lang.is_compiled else f"运行宏 {target}"
+            if ctx.lang.family == "python":
+                what = f"运行 Python 程序 {target}"
             if dev:
                 what = f"临时加载新工具模块 {target}（重启 catia-mcp），调用 {run_tool}；测试结束后卸载"
             if tc:
@@ -1276,6 +1283,10 @@ async def stage_execute(ctx: StageContext) -> Transition:
                         },
                         repaired=cv.source == "repair",
                     )
+            elif ctx.lang.family == "python":
+                full = pyauto.assemble(cv.code, title=title, task_id=ctx.task.id, version=cv.version)
+                await conn.request("file_put", {"path": target, "text": full, "text_encoding": "utf-8"})
+                await ctx.trace({"kind": "tool", "name": "file_put", "input": {"path": target, "chars": len(full)}})
             else:
                 full = assemble(cv.code, title=title, task_id=ctx.task.id, version=cv.version)
                 await conn.request("file_put", {"path": target, "text": full, "text_encoding": st.macro_encoding})
@@ -1464,7 +1475,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
         "log_tail": log.text[-2000:],
         **({"investigation": finding["reason"]} if finding and finding["verdict"] == "code" else {}),
         **({"model_after_failure": after} if after else {}),
-        **({"stderr": (macro.get("stderr") or "")[-1500:]} if ctx.lang.is_compiled else {}),
+        **({"stderr": (macro.get("stderr") or "")[-1500:]} if ctx.lang.is_program else {}),
     }
     summary = (
         (log.errors[0] if log.errors else macro.get("error"))
@@ -1600,7 +1611,7 @@ async def _run_once(
         except ToolCallError as exc:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "result": out}
-    if ctx.lang.is_compiled:
+    if ctx.lang.is_program:
         run_args = {"path": target, "args": ["{log}", arg_text(inputs)], "log_path": log_path, "timeout_s": st.macro_timeout_s}
         if ctx.lang.family == "java":
             run_args["main_class"] = ctx.lang.toolkit.MAIN_CLASS
@@ -1669,13 +1680,15 @@ async def stage_publish(ctx: StageContext) -> Transition:
         files = {f"{name}.py": cv.code, "README.md": readme}
     elif ctx.lang.is_compiled:
         files = ctx.lang.toolkit.deliverables(cv.code, ctx.lang.key, readme)
+    elif ctx.lang.family == "python":
+        files = pyauto.deliverables(cv.code, title, readme, ctx.task.id, cv.version)
     else:
         files = deliverables(name, title, cv.code, readme, ctx.task.id, cv.version)
     rel_dir = Path(st.data_dir) / "releases" / f"req{ctx.req.id}" / f"v{version}"
     rel_dir.mkdir(parents=True, exist_ok=True)
     stored = {}
     for fname, content in files.items():
-        enc = "utf-8" if fname.endswith((".md", ".cmd", ".java")) else "utf-8-sig"
+        enc = "utf-8" if fname.endswith((".md", ".cmd", ".java", ".py")) else "utf-8-sig"
         (rel_dir / fname).write_text(content, encoding=enc)
         stored[fname] = str(rel_dir / fname)
     if ctx.lang.is_dotnet:  # Java tools are released as sources + build.cmd (the SOA jars are not ours to ship)
@@ -1770,6 +1783,11 @@ def _readme(ctx: StageContext, title: str, version: int) -> str:
             "- 运行前设置 `KBE_TC_HOST`、`KBE_TC_USER`、`KBE_TC_PASSWORD`（以及需要时的 `KBE_TC_GROUP`、`KBE_TC_ROLE`），"
             '然后 `run.cmd run.log "参数名=值;参数名=值"`。账号不写在代码里。',
             "- 也可以通过 KBE 平台的 Teamcenter 执行节点（teamcenter-mcp 的 tc_run_program）运行。",
+        ]
+    elif ctx.lang.family == "python":
+        lines += [
+            "- 需要 Python 3.8 以上和 pywin32（`pip install pywin32`）。",
+            "- 先启动 CATIA 并打开模型，然后运行 `python KbeTool.py`（交互运行，参数在对话框中输入）。",
         ]
     elif ctx.lang.is_dotnet:
         lines += [

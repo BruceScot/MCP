@@ -273,27 +273,27 @@ class Sim:
         }
 
     def _simulate(self, user: str, inputs: dict[str, str]) -> list[str]:
-        """Recognise the 'points in a geometrical set' pattern in VBA, C# or VB.NET and apply it to the model."""
+        """Recognise the 'points in a geometrical set' pattern in VBA, C#, VB.NET or Python and apply it to the model."""
         lines = ["START"]
         form = re.search(r'Kbe\.ShowForm\s*\(\s*"([^"]*)"', user)
         if form:  # Kbe.ShowForm: a test run never shows the dialog; KBE_Cancel=1 means the user pressed Cancel
             if inputs.get("KBE_Cancel", "").strip().lower() in ("1", "true"):
                 return [*lines, "CANCELLED", "END OK"]
             lines.append(f"FORM {form.group(1)}")
-        lines += [f"STEP {s}" for s in re.findall(r'(?:KBE_|Kbe\.)Step\s*\(?\s*"([^"]*)"', user)]
+        lines += [f"STEP {s}" for s in re.findall(r'(?:KBE_|Kbe\.)[Ss]tep\s*\(?\s*"([^"]*)"', user)]
         try:
             part = self._part()
-            if "AddPoint" in user:
+            if "AddPoint" in user or "add_point" in user:
                 count = int(float(inputs.get("Count", "5")))
-                m = re.search(r'n\s*<\s*1\)?\s*(?:Then\s+)?(?:KBE_|Kbe\.)Fail\s*\(?\s*"([^"]*)"', user)
+                m = re.search(r'n\s*<\s*1\)?:?\s*(?:Then\s+)?(?:KBE_|Kbe\.)[Ff]ail\s*\(?\s*"([^"]*)"', user)
                 if m and count < 1:
                     raise RuntimeError(m.group(1))
-                m = re.search(r'GetOrCreateGeoSet\(\s*\w+\s*,\s*"([^"]+)"', user)
+                m = re.search(r'(?:GetOrCreateGeoSet|get_or_create_geoset)\(\s*\w+\s*,\s*"([^"]+)"', user)
                 set_name = m.group(1) if m else "KBE_Points"
-                m = re.search(r'"(\w+)"\s*[&+]\s*i\b', user)
+                m = re.search(r'"(\w+)"\s*[&+]\s*i\b', user) or re.search(r'"(\w+)%d"\s*%\s*i\b', user)
                 prefix = m.group(1) if m else "Point."
                 part["sets"].setdefault(set_name, []).extend(f"{prefix}{i}" for i in range(1, count + 1))
-                for k in re.findall(r'(?:KBE_|Kbe\.)Result\s*\(?\s*"(\w+)"\s*,\s*n\b', user):
+                for k in re.findall(r'(?:KBE_|Kbe\.)[Rr]esult\s*\(?\s*"(\w+)"\s*,\s*n\b', user):
                     lines.append(f"RESULT {k}={count}")
             lines.append("END OK")
         except Exception as exc:  # noqa: BLE001
@@ -304,12 +304,15 @@ class Sim:
         self, path: str, args: list[str] | None = None, log_path: str | None = None, timeout_s: float = 600
     ) -> dict:
         exe = self._path(path)
-        if not exe.exists() or exe.suffix.lower() != ".exe":
+        if not exe.exists() or exe.suffix.lower() not in (".exe", ".py"):
             raise RuntimeError(f"{exe} is not a program in the workdir")
         log_file = self._path(log_path) if log_path else None
         args = [str(log_file) if a == "{log}" and log_file else a for a in (args or [])]
-        src_dir = exe.parent.parent / "src"
-        user = "".join(p.read_text(encoding="utf-8-sig") for p in src_dir.glob("KbeTool.*")) if src_dir.is_dir() else ""
+        if exe.suffix.lower() == ".py":  # a Python Automation script: the tool's code comes before the runtime
+            user = exe.read_text(encoding="utf-8-sig").split("# ===================== KBE Python Runtime")[0]
+        else:
+            src_dir = exe.parent.parent / "src"
+            user = "".join(p.read_text(encoding="utf-8-sig") for p in src_dir.glob("KbeTool.*")) if src_dir.is_dir() else ""
         argtext = args[1] if len(args) > 1 else ""
         lines = self._simulate(user, dict(kv.split("=", 1) for kv in argtext.split(";") if "=" in kv))
         if log_file:
