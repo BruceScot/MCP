@@ -523,6 +523,46 @@ async def test_a_failed_self_check_is_repaired_like_any_failure(server):
             await asyncio.gather(btask, return_exceptions=True)
 
 
+async def test_generated_and_repaired_code_is_reviewed_before_it_runs(server):
+    """The model reads each new version once more (function library, API, spec) and fixes what it finds."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "vera"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        body = {"title": "批量创建坐标点（复查）", "description": "沿X方向创建N个点"}
+        tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
+        await wait_status(c, tid, {"waiting_human"})
+        await c.post(f"/api/tasks/{tid}/approve", json={})
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work_codereview",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-codereview",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review" and t["status"] == "waiting_human", t["message"]
+            versions = t["code_versions"]
+            # one version per generate / repair: the reviewed code, with what the review found in its notes
+            assert [v["source"] for v in versions] == ["generate", "repair"]
+            assert all(v["code"].startswith("' reviewed: ") for v in versions)
+            assert "没有提示 Count 的上限" in json.loads(versions[0]["notes"])["review"]
+            assert "没有提示 Count 的上限" in json.loads(versions[1]["notes"])["review"]
+            journal = [(e["stage"], e["title"]) for e in t["context"]["journal"]]
+            assert ("generate", "代码复查：发现问题并修改") in journal and ("repair", "代码复查：发现问题并修改") in journal
+            review_in = json.dumps(await _trace_input(c, tid, "code_review"), ensure_ascii=False)
+            assert "KBE 函数库" in review_in and "这次修复要解决的失败" in review_in and "自检" in review_in
+            # the repair itself also sees the function library (it used to guess Kbe signatures)
+            assert "KBE 函数库" in json.dumps(await _trace_input(c, tid, "repair"), ensure_ascii=False)
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
 async def test_review_rejection_goes_where_the_reviewer_says(server):
     """Reject at code review: code or test (both repaired: the self-checks are part of the code), spec."""
     base, tmp = server

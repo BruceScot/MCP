@@ -421,6 +421,13 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         if mcp:
             return {"content": "```python\n" + FAKE_TOOL + "```" + _block(MCP_QUICK)}
         return {"content": _code_answer(user, purpose == "repair")}
+    if purpose == "code_review":  # "复查" in the requirement title: the review finds the generated code incomplete once
+        m = re.search(r"## 待复查的代码\n```(\w+)\n(.*?)```", user, re.S)
+        if re.search(r'"title": "[^"]*复查', user) and m and "reviewed" not in m.group(2):
+            mark = "//" if m.group(1) in ("csharp", "java") else "'"
+            fixed = f"{mark} reviewed: 补上了对 Count 上限的提示\n" + m.group(2)
+            return {"content": f"结论：需要修改\n- 问题：没有提示 Count 的上限；依据：规格\n```{m.group(1)}\n{fixed}```"}
+        return {"content": "结论：通过"}
     if purpose == "capability_check":  # existing tools cover coordinates (catia_measure returns point xyz)
         need = user.split("## 需求", 1)[-1].split("##", 1)[0]
         covered = "坐标" in need and "catia_measure" in user

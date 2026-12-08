@@ -45,6 +45,7 @@ from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
 from . import designer_test, harness
+from .code_review import review_code
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
 from .schemas import Approach, Assertion, ManualCheck, Plan, QuickTest, RequirementSpec, SetupStep, TestSpec
@@ -527,7 +528,13 @@ async def stage_generate(ctx: StageContext) -> Transition:
         [ctx.system(), {"role": "user", "content": user}], purpose="generate", tracer=ctx.trace, fences=ctx.lang.fences
     )
     store_quick_test(ctx, text)
-    await ctx.add_code(code, "generate")
+    notes = ""
+    reviewed = await review_code(ctx, code, source="生成", api=api, **_QUICK_REVIEW)
+    if reviewed is not None:
+        code, text = reviewed
+        store_quick_test(ctx, text)
+        notes = json.dumps({"review": _review_problems(text)}, ensure_ascii=False)
+    await ctx.add_code(code, "generate", notes=notes)
     return Transition("check", "queued")
 
 
@@ -835,6 +842,11 @@ async def stage_repair(ctx: StageContext) -> Transition:
             ),
         )
     notes = {"failure": failure, "explanation": explanation, "base": cv.version}
+    reviewed = await review_code(ctx, code, source="修复", api=api, failure=failure.get("detail") or q, **_QUICK_REVIEW)
+    if reviewed is not None and not any(v.code.strip() == reviewed[0].strip() for v in versions):
+        code, text = reviewed
+        store_quick_test(ctx, text)
+        notes["review"] = _review_problems(text)
     new = await ctx.add_code(code, "repair", notes=json.dumps(notes, ensure_ascii=False))
     title = f"第 {ctx.task.repair_round} 轮修复：在第 {cv.version} 版基础上生成第 {new.version} 版"
     harness.record(ctx.task, ctx.stage, "action", title)
@@ -857,6 +869,18 @@ QUICK_CHECK = {
     "tcjava": 'Kbe.check("名称", 条件, "说明")',
 }
 _JSON_BLOCK = re.compile(r"```json\s*\n(.*?)```", re.S)
+
+
+_QUICK_REVIEW = {
+    "review_items": "\n5. 自检：每条验收标准是否都有自检、条件是否真的核对了结果（不是恒真、不是只看有没有报错）；"
+    "代码后的 json 块中的测试模型和输入能否给出代码需要的对象和参数。",
+    "output_extra": "；需要修改测试模型或输入时，在代码块之后再给出新的 json 块",
+}
+
+
+def _review_problems(text: str) -> str:
+    """The problems a code review listed (kept in the version's notes)."""
+    return text.split("```")[0].replace("结论：需要修改", "").strip()[:2000]
 
 
 async def _quick_test_prompt(ctx: StageContext, note: str) -> str:

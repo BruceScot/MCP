@@ -138,6 +138,9 @@ const repairNote = computed(() => {
   if (!cv.value?.notes || cv.value.source !== "repair") return null;
   try { return JSON.parse(cv.value.notes); } catch { return null; }
 });
+const reviewNote = computed(() => {
+  try { return JSON.parse(cv.value?.notes || "{}").review || null; } catch { return null; }
+});
 const sourceName = (s: string) => ({ generate: "生成", repair: "修复", human: "人工" } as Record<string, string>)[s] ?? s;
 const json = (v: any) => JSON.stringify(v ?? {}, null, 2);
 
@@ -498,6 +501,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
               </el-table>
             </template>
             <el-alert v-if="repairNote" type="info" :closable="false" style="margin-top: 12px" :title="`修复原因：${repairNote.failure?.summary ?? ''}`" :description="repairNote.explanation" />
+            <el-alert v-if="reviewNote" type="warning" :closable="false" style="margin-top: 12px; white-space: pre-wrap" title="运行前的代码复查发现并修改了：" :description="reviewNote" />
           </template>
           <el-empty v-else description="尚未生成代码" />
         </el-tab-pane>
