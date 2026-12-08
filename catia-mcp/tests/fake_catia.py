@@ -968,6 +968,69 @@ class TechColl(Coll):
         self._remove(self.Item(key))
 
 
+class KinJoint(Obj):
+    def __init__(self, kind, connectors):
+        super().__init__("Revolute" if kind == "CATKinRevoluteJoint" else "Joint")
+        self.Type, self.connectors = kind, connectors
+
+
+class KinCommand(Obj):
+    def __init__(self, joint, kind):
+        super().__init__("Command")
+        self.Type, self.joint, self.CurrentValue = kind, joint, 0.0
+
+
+class Mechanism(Obj):
+    """DMU Kinematics mechanism: a revolute joint between two lines turns the second line's component."""
+
+    def __init__(self, product):
+        super().__init__("Mechanism")
+        self.product = product
+        self.FixedPart = None
+        self.Joints, self.Commands = Coll(self), Coll(self)
+        self.start = {}
+
+    @property
+    def NbDof(self):
+        return self.Joints.Count - self.Commands.Count
+
+    def AddJoint(self, kind, connectors):
+        return self.Joints._add(KinJoint(kind, list(connectors)))
+
+    def AddCommand(self, joint, kind):
+        return self.Commands._add(KinCommand(joint, kind))
+
+    def PutCommandValues(self, values):
+        for c, v in zip(self.Commands._items, values, strict=False):
+            c.CurrentValue = float(v)
+
+    def Update(self):
+        for c in self.Commands._items:
+            line = c.joint.connectors[1]  # the moving part's axis line
+            comp = line.comp
+            pos = self.start.setdefault(comp.Name, list(comp.Position._m))
+            p, q = (comp.to_product(x) for x in comp.lines[line.element])
+            d = [q[i] - p[i] for i in range(3)]
+            comp.Position._m = rotate_position(pos, p, d, c.CurrentValue)
+
+
+def rotate_position(pos, point, direction, angle_deg):
+    n = math.sqrt(sum(x * x for x in direction))
+    x, y, z = (v / n for v in direction)
+    a = math.radians(angle_deg)
+    c, s_, t = math.cos(a), math.sin(a), 1 - math.cos(a)
+    r = [
+        [t * x * x + c, t * x * y - s_ * z, t * x * z + s_ * y],
+        [t * x * y + s_ * z, t * y * y + c, t * y * z - s_ * x],
+        [t * x * z - s_ * y, t * y * z + s_ * x, t * z * z + c],
+    ]
+    out = []
+    for k in range(4):
+        v = [pos[3 * k + i] - (point[i] if k == 3 else 0) for i in range(3)]
+        out += [sum(r[i][j] * v[j] for j in range(3)) + (point[i] if k == 3 else 0) for i in range(3)]
+    return out
+
+
 class ProductRef:
     """Reference built from an assembly path: '<root>/<instance>/!<element>'."""
 
@@ -987,6 +1050,7 @@ class Product:
         self.Products = Products(self)
         self.clashes = TechColl(self, lambda: Clash(self))
         self.groups = TechColl(self, Group)
+        self.mechanisms = TechColl(self, lambda: Mechanism(self))
 
     def add_box(self, name, size, origin=(0.0, 0.0, 0.0)):
         comp = self.Products._add(Component(self, name, size))
@@ -997,7 +1061,7 @@ class Product:
         pass
 
     def GetTechnologicalObject(self, name):
-        return {"Clashes": self.clashes, "Groups": self.groups}[name]
+        return {"Clashes": self.clashes, "Groups": self.groups, "Mechanisms": self.mechanisms}[name]
 
     def CreateReferenceFromName(self, path):
         inst = path.split("/")[1]

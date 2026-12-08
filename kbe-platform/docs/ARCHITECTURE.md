@@ -69,6 +69,7 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 - **选型（approach，`stages.py: stage_approach`，Prompt `approach.md`）**：只用于 CATIA 上的 Automation 开发（CATScript / VBA / C# / VB.NET），其他语言直接进入方案。规格确认后，大模型结合检索到的函数库、R34 API、历史案例和可用的 catia-mcp 工具，给出 1~3 条实现路线（做法、用到的函数 / API、优缺点、需要确认的 API 或许可证）、推荐项、测试做法和核对工具，以及会影响选型的问题。
   - 只有一条合理路线、没有问题时直接按推荐继续（过程记录中可见），**不停下**；否则停在“选型 · 待人工处理”。任务页的选型卡片中，设计师可以回答问题或追问（`POST /api/tasks/{id}/approach/discuss`，大模型据此修订，可多轮），也可以选定一个方案并补充说明（`.../approach/choose`）。“跳过此阶段”按推荐继续。
   - **现场知识进入选型**：选型单独检索知识库“规范”（不与案例争名额），Prompt 要求推荐项遵守规范中指定的模块和做法；选定方案中的 CATIA API（`接口.成员`，不含 `Kbe.`）会加入方案和生成代码阶段的 API 精确查找。例：知识库“规范”中写明“旋转校核用 DMU Kinematics（旋转副 + 角度命令驱动，每步做干涉）”，自动和手动模式都会按它选型（任务 8：没有这条知识时，模型选了直接改位置矩阵的路线）。
+  - **DMU Kinematics 支持**：.NET 函数库新增 `Kbe.AddMechanism`（新建机构、固定件）、`Kbe.AddRevoluteJoint`（旋转副 + 角度命令）、`Kbe.DriveAngle`（按绝对角度驱动）、`Kbe.SaveInterference`（干涉对象留在产品中）；catia-mcp 新增只读工具 `catia_list_mechanisms`、`catia_list_clashes`，测试设计可用来核对工具建的机构和保存的干涉对象。真实 CATIA 上的接口细节待验证（`M0_POC.md`）。
   - **选型方式**（`context.approach_mode`，任务页“选型方式”，`POST /api/tasks/{id}/approach-mode`）：
     - 自动（默认）：如上，由大模型判断是否需要询问设计师。
     - 手动：选型 Prompt 追加 `approach_manual.md`，每个选项都写出用到的 CATIA 核心模块 / 工作台（`modules`，如 DMU 空间分析、装配设计、零件设计）和按顺序列全的工具；即使只有一条路线也停下，由设计师确认。

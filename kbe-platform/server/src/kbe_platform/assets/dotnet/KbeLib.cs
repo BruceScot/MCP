@@ -63,6 +63,21 @@ public static partial class Kbe
     public static System.Collections.Generic.List<Conflict> CheckInterference(
         dynamic product, string[] group1, string[] group2, double clearanceMm)
     {
+        return Interference(product, group1, group2, clearanceMm, null);
+    }
+
+    /// <summary>同 CheckInterference，但干涉对象（命名为 name）和两个分组留在产品中，可以在 DMU 中查看；
+    /// 需求要求“把干涉计算对象存储到 CATIA 中”时用它。</summary>
+    public static System.Collections.Generic.List<Conflict> SaveInterference(
+        dynamic product, string[] group1, string[] group2, double clearanceMm, string name)
+    {
+        if (string.IsNullOrEmpty(name)) throw new KbeException("SaveInterference 需要干涉对象的名称");
+        return Interference(product, group1, group2, clearanceMm, name);
+    }
+
+    static System.Collections.Generic.List<Conflict> Interference(
+        dynamic product, string[] group1, string[] group2, double clearanceMm, string keepName)
+    {
         dynamic products = product.Products;
         for (int i = 1; i <= (int)products.Count; i++)
         {
@@ -105,9 +120,16 @@ public static partial class Kbe
         }
         finally
         {
-            try { clashes.Remove(clash.Name); } catch (Exception) { }
-            if (g1 != null) try { groups.Remove(g1.Name); } catch (Exception) { }
-            if (g2 != null) try { groups.Remove(g2.Name); } catch (Exception) { }
+            if (keepName != null)
+            {
+                try { clash.Name = keepName; } catch (Exception) { }  // 名称只为便于查看：改不了名不影响结果
+            }
+            else
+            {
+                try { clashes.Remove(clash.Name); } catch (Exception) { }
+                if (g1 != null) try { groups.Remove(g1.Name); } catch (Exception) { }
+                if (g2 != null) try { groups.Remove(g2.Name); } catch (Exception) { }
+            }
         }
         return result;
     }
@@ -192,6 +214,43 @@ public static partial class Kbe
         }
         dynamic m = Spa(product).GetMeasurable(ComponentRef(product, instance1, null));
         return Convert.ToDouble(m.GetMinimumDistance(ComponentRef(product, instance2, null)));
+    }
+
+    /// <summary>DMU Kinematics：在产品中新建机构，fixedInstance 为固定件（需要 KIN 许可证）。之后用 AddRevoluteJoint 加旋转副、
+    /// DriveAngle 按角度驱动。机构留在产品中（可在 DMU Kinematics 中查看和模拟）。</summary>
+    public static dynamic AddMechanism(dynamic product, string fixedInstance)
+    {
+        dynamic fixedPart = Component(product, fixedInstance);
+        dynamic mechanisms;
+        try { mechanisms = product.GetTechnologicalObject("Mechanisms"); }
+        catch (Exception e) { throw new KbeException("取不到 DMU Kinematics 机构（需要 KIN 许可证）：" + e.Message); }
+        dynamic mechanism = mechanisms.Add();
+        mechanism.FixedPart = fixedPart;
+        return mechanism;
+    }
+
+    /// <summary>在机构中加旋转副并加角度命令：两个组件各给一条直线 / 轴线（重合为转轴）和一个平面（重合限定轴向位置），
+    /// 元素名为组件中的名称（如 "HingeAxis"、"xy plane"）。返回旋转副。</summary>
+    public static dynamic AddRevoluteJoint(dynamic mechanism, dynamic product,
+        string fixedInstance, string fixedLine, string fixedPlane,
+        string movingInstance, string movingLine, string movingPlane)
+    {
+        object[] connectors = {
+            ComponentRef(product, fixedInstance, fixedLine), ComponentRef(product, movingInstance, movingLine),
+            ComponentRef(product, fixedInstance, fixedPlane), ComponentRef(product, movingInstance, movingPlane) };
+        dynamic joint;
+        try { joint = mechanism.AddJoint("CATKinRevoluteJoint", connectors); }
+        catch (Exception e) { throw new KbeException("建旋转副失败（检查直线和平面的名称）：" + e.Message); }
+        mechanism.AddCommand(joint, "CATKinAngleCmd");
+        return joint;
+    }
+
+    /// <summary>把机构的角度命令（机构只有这一个命令）设为 angleDeg 度并更新，被驱动的组件随之转动（绝对角度，
+    /// 从建立旋转副时的位置算起）。旋转校核：每一步 DriveAngle 后再 MinDistance / CheckInterference，最后 DriveAngle(m, 0) 复位。</summary>
+    public static void DriveAngle(dynamic mechanism, double angleDeg)
+    {
+        mechanism.PutCommandValues(new object[] { angleDeg });
+        mechanism.Update();
     }
 
     /// <summary>组件中一条直线 / 轴线 / 直边（如 "HingeAxis"）在产品坐标系中的位置：返回 6 个数 = 起点 xyz、单位方向 xyz。</summary>

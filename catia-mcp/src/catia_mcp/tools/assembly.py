@@ -422,6 +422,80 @@ def catia_check_interference(
     return out
 
 
+@tool("assembly", tier="read")
+def catia_list_clashes(s: Session) -> dict:
+    """Clash (interference) objects stored in the active product, with the result of their last computation.
+
+    Use it to check that a tool saved its interference analyses. Nothing is recomputed.
+    Returns 'clashes' [{name, computation_type, interference_type, clearance_mm, conflicts, counts {clash, contact,
+    clearance}}].
+    """
+    _, product = s.product_doc()
+    kinds = {0: "clash", 1: "contact", 2: "clearance"}
+    out = []
+    for c in iter_collection(product.GetTechnologicalObject("Clashes")):
+        counts = {"clash": 0, "contact": 0, "clearance": 0}
+        conflicts = list(iter_collection(safe_get(c, "Conflicts"))) if safe_get(c, "Conflicts") is not None else []
+        for x in conflicts:
+            k = kinds.get(int(safe_get(x, "Type", -1)))
+            if k:
+                counts[k] += 1
+        out.append(
+            {
+                "name": str(safe_get(c, "Name", "")),
+                "computation_type": safe_get(c, "ComputationType"),
+                "interference_type": safe_get(c, "InterferenceType"),
+                "clearance_mm": safe_get(c, "Clearance"),
+                "conflicts": len(conflicts),
+                "counts": counts,
+            }
+        )
+    return {"product": str(product.Name), "clashes": out}
+
+
+@tool("assembly", tier="read")
+def catia_list_mechanisms(s: Session) -> dict:
+    """DMU Kinematics mechanisms of the active product: fixed part, joints and commands.
+
+    Use it to check what a kinematics tool built (e.g. a revolute joint driven by an angle command).
+    Values a CATIA version does not expose come back as null.
+    Returns 'mechanisms' [{name, fixed_part, dof, joints [{name, type}], commands [{name, type, value}]}].
+    """
+    _, product = s.product_doc()
+    try:
+        mechanisms = product.GetTechnologicalObject("Mechanisms")
+    except Exception as exc:  # noqa: BLE001
+        raise DocumentError(
+            f"Cannot read the mechanisms of {product.Name!r}: {describe_exception(exc)}",
+            hint="DMU Kinematics mechanisms need the KIN licence.",
+        ) from exc
+    out = []
+    for m in iter_collection(mechanisms):
+        fixed = safe_get(m, "FixedPart")
+        joints = safe_get(m, "Joints")
+        commands = safe_get(m, "Commands")
+        out.append(
+            {
+                "name": str(safe_get(m, "Name", "")),
+                "fixed_part": str(safe_get(fixed, "Name", "")) if fixed is not None else None,
+                "dof": safe_get(m, "NbDof"),
+                "joints": [
+                    {"name": str(safe_get(j, "Name", "")), "type": safe_get(j, "Type")}
+                    for j in (iter_collection(joints) if joints is not None else [])
+                ],
+                "commands": [
+                    {
+                        "name": str(safe_get(c, "Name", "")),
+                        "type": safe_get(c, "Type"),
+                        "value": safe_get(c, "CurrentValue"),
+                    }
+                    for c in (iter_collection(commands) if commands is not None else [])
+                ],
+            }
+        )
+    return {"product": str(product.Name), "mechanisms": out}
+
+
 def _remove_quietly(coll: Any, obj: Any) -> None:
     try:
         coll.Remove(str(obj.Name))

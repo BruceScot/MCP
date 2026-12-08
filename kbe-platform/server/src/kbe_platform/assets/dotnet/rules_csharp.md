@@ -27,6 +27,7 @@
 - 对象参数要传“空”（VBA 中的 `Nothing`，如 `loft.AddSectionToLoft(r, 1, Nothing)`）时传 `Kbe.Nothing`，不要传 `null`：`dynamic` 调用会把 `null` 传成空变体，CATIA 报“类型不匹配”（DISP_E_TYPEMISMATCH）。
 - 活动文档用 `Kbe.ActivePart()`（零件）或 `Kbe.ActiveProduct()`（产品 / 装配）取得，不要直接用 `Kbe.Catia.ActiveDocument`。
 - 旋转校核（部件绕轴转动时与另一部件的距离 / 干涉）：先 `double[] p0 = Kbe.GetPosition(product, inst)`，每个角度 `Kbe.SetPosition(product, inst, Kbe.Rotated(p0, 轴上一点, 轴方向, 角度))`（总是从 p0 算，不要逐步累加），再 `Kbe.MinDistance`；距离为 0 时用 `Kbe.CheckInterference` 取穿透深度。转动和测量放在 `try` 中，`finally` 里 `Kbe.SetPosition(product, inst, p0)` 放回原位。轴取自模型中的直线时用 `Kbe.LineAxis`。
+- 知识库规范或选型要求用 DMU Kinematics（运动机构）做旋转校核时：`dynamic m = Kbe.AddMechanism(product, 固定件)`，`Kbe.AddRevoluteJoint(m, product, 固定件, 轴线, 平面, 转动件, 轴线, 平面)`，每个角度 `Kbe.DriveAngle(m, 角度)`（绝对角度，不要累加）后再测量 / 干涉，`finally` 里 `Kbe.DriveAngle(m, 0)` 复位；不要再用 SetPosition 转动。需要把每步的干涉对象留在 CATIA 中时用 `Kbe.SaveInterference`（每步一个名称）。
 - 需求要求结果显示在对话框中（输入和结果在同一个对话框、只弹一次、可以反复计算）时：用 `Kbe.Field` / `Kbe.PickField` 声明输入，`Kbe.OutputField` 声明每个结果项，然后 `Kbe.ShowTool("标题", Calculate)`；计算写在 `Calculate` 中（用 `Kbe.Arg` 读输入，`Kbe.Result(结果项名称, 值)` 输出，结果项名称与 OutputField 相同）。不要循环调用 `Kbe.ShowForm`，不要用 `Kbe.Message` 弹框显示结果。
 - 长度单位 mm，角度单位 度。只使用知识库中给出的 CATIA 接口和成员，**不要编造 API**。
 

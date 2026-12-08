@@ -204,6 +204,68 @@ def test_rotation_check_helpers(tmp_path):
     assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
 
 
+KINEMATICS_TEST = """
+using System; using System.Collections.Generic;
+public class Comp { public string Name; public Comp(string n) { Name = n; } public void ActivateDefaultShape() { } }
+public class Comps { public List<Comp> L = new List<Comp> { new Comp("Door.1"), new Comp("Frame.1") };
+  public int Count { get { return L.Count; } }
+  public Comp Item(object n) { if (n is int) return L[(int)n - 1]; foreach (Comp c in L) if (c.Name == (string)n) return c;
+    throw new Exception("no " + n); } }
+public class Mech { public object FixedPart; public string JointType; public object[] Connectors; public string CmdType;
+  public double Value = double.NaN; public int Updates;
+  public object AddJoint(string type, object[] c) { JointType = type; Connectors = c; return "J"; }
+  public object AddCommand(object joint, string type) { CmdType = type; return "C"; }
+  public void PutCommandValues(object[] v) { Value = Convert.ToDouble(v[0]); }
+  public void Update() { Updates++; } }
+public class Mechs { public Mech M = new Mech(); public Mech Add() { return M; } }
+public class Conflicts { public int Count { get { return 0; } } }
+public class Clash { public string Name = "Interference.1"; public object FirstGroup, SecondGroup; public int ComputationType,
+  InterferenceType; public double Clearance; public Conflicts Conflicts = new Conflicts(); public void Compute() { } }
+public class Group { public string Name = "Group.1"; public void AddExplicit(object c) { } }
+public class Clashes { public List<Clash> L = new List<Clash>(); public Clash Add() { Clash c = new Clash(); L.Add(c); return c; }
+  public void Remove(string n) { L.RemoveAll(x => x.Name == n); } }
+public class Groups { public int N; public Group Add() { N++; return new Group(); } public void Remove(string n) { N--; } }
+public class Asm { public string Name = "Asm"; public Comps Products = new Comps(); public Mechs Mechanisms = new Mechs();
+  public Clashes Clashes = new Clashes(); public Groups Groups = new Groups();
+  public object GetTechnologicalObject(string n) {
+    if (n == "Mechanisms") return Mechanisms; if (n == "Clashes") return Clashes; return Groups; }
+  public string CreateReferenceFromName(string p) { return p; } }
+public static class T { public static int Main() {
+  Asm asm = new Asm(); dynamic a = asm;
+  dynamic m = Kbe.AddMechanism(a, "Frame.1");
+  if (asm.Mechanisms.M.FixedPart != asm.Products.L[1]) return 1;
+  Kbe.AddRevoluteJoint(m, a, "Frame.1", "Axis", "xy plane", "Door.1", "Hinge", "Plane.1");
+  Mech k = asm.Mechanisms.M;
+  if (k.JointType != "CATKinRevoluteJoint" || k.CmdType != "CATKinAngleCmd") return 2;
+  if ((string)k.Connectors[0] != "Asm/Frame.1/!Axis" || (string)k.Connectors[1] != "Asm/Door.1/!Hinge"
+      || (string)k.Connectors[2] != "Asm/Frame.1/!xy plane" || (string)k.Connectors[3] != "Asm/Door.1/!Plane.1") return 3;
+  Kbe.DriveAngle(m, 30); if (k.Value != 30 || k.Updates != 1) return 4;
+  try { Kbe.AddMechanism(a, "Nope.1"); return 5; } catch (KbeException) { }
+  Kbe.CheckInterference(a, new[] { "Door.1" }, new[] { "Frame.1" }, 0);
+  if (asm.Clashes.L.Count != 0 || asm.Groups.N != 0) return 6;  // temporary objects removed
+  Kbe.SaveInterference(a, new[] { "Door.1" }, new[] { "Frame.1" }, 0, "Clash_030deg");
+  if (asm.Clashes.L.Count != 1 || asm.Clashes.L[0].Name != "Clash_030deg" || asm.Groups.N != 2) return 7;
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_kinematics_and_saved_interference_helpers(tmp_path):
+    """Kbe.AddMechanism / AddRevoluteJoint / DriveAngle / SaveInterference on stand-in objects (no CATIA)."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(KINEMATICS_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
+
+
 TOOL_DIALOG_TEST = """
 using System; using System.IO;
 public static class T { public static int Main() {

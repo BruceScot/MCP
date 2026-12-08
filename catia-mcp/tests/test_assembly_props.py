@@ -229,3 +229,31 @@ def test_the_user_selection_is_read_without_changing_it(tools, s, app):
     doc.Selection.Add(doc.Product.Products.Item("P2.1"))  # the designer picks P2 in the tree
     r = call(tools, s, "catia_get_selection")
     assert r["items"] == [{"name": "P2.1", "type": "Product", "part_number": "P2"}] and doc.Selection.Count == 1
+
+
+def test_stored_clashes_and_kinematics_mechanisms_are_listed(tools, s, app):
+    """What a rotation-check tool leaves behind: a revolute mechanism driven by an angle and saved clashes."""
+    call(tools, s, "catia_new_product")
+    prod = app.ActiveDocument.Product
+    door = prod.add_box("Door.1", (10, 10, 10))
+    door.lines["Hinge"] = ((0, 0, 0), (0, 0, 10))
+    frame = prod.add_box("Frame.1", (10, 10, 10), (12, 0, 0))
+    frame.lines["Axis"] = ((-12, 0, 0), (-12, 0, 10))
+    assert call(tools, s, "catia_list_mechanisms")["mechanisms"] == []
+    mech = prod.GetTechnologicalObject("Mechanisms").Add()
+    mech.FixedPart = frame
+    ref = prod.CreateReferenceFromName
+    joint = mech.AddJoint(
+        "CATKinRevoluteJoint",
+        [ref("P/Frame.1/!Axis"), ref("P/Door.1/!Hinge"), ref("P/Frame.1/!xy"), ref("P/Door.1/!xy")],
+    )
+    mech.AddCommand(joint, "CATKinAngleCmd")
+    mech.PutCommandValues([-45.0])
+    mech.Update()
+    call(tools, s, "catia_check_interference", group1=["Door.1"], group2=["Frame.1"], keep=True)
+    [m] = call(tools, s, "catia_list_mechanisms")["mechanisms"]
+    assert m["fixed_part"] == "Frame.1" and m["dof"] == 0
+    assert [j["type"] for j in m["joints"]] == ["CATKinRevoluteJoint"]
+    assert m["commands"][0]["type"] == "CATKinAngleCmd" and m["commands"][0]["value"] == -45.0
+    [c] = call(tools, s, "catia_list_clashes")["clashes"]
+    assert c["counts"]["clash"] == 1 and c["conflicts"] == 1
