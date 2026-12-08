@@ -50,6 +50,28 @@ def catia_status(s: Session) -> dict:
     }
 
 
+@tool("session", tier="read")
+def catia_get_selection(s: Session) -> dict:
+    """List what the user has selected in CATIA (tree or 3D view) in the active document.
+
+    A selected assembly component gives its instance name (e.g. Part2.1), usable as 'instance' / group
+    members of the assembly tools. Use it when the work is about "the parts I selected": ask the user to
+    select them in CATIA first. Nothing is changed (the selection is kept).
+    """
+    doc = s.active_document()
+    sel = doc.Selection
+    items = []
+    for i in range(1, int(sel.Count) + 1):
+        el = sel.Item(i)
+        value = safe_get(el, "Value")
+        item = {"name": str(safe_get(value, "Name", "")), "type": str(safe_get(el, "Type", "") or type_name(value))}
+        part_number = safe_get(value, "PartNumber")
+        if part_number is not None:  # a product / component: Name is the instance name
+            item["part_number"] = str(part_number)
+        items.append(item)
+    return {"document": str(doc.Name), "count": len(items), "items": items}
+
+
 _PROBES = {
     "ShapeFactory": [
         "AddNewPad",

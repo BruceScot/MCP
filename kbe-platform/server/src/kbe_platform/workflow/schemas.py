@@ -39,10 +39,20 @@ class PlanStep(BaseModel):
     behaviour: list[int] = Field(default_factory=list, description="这一步落实的需求规格 behaviour 编号（从 1 开始）")
 
 
+class PlanCheck(BaseModel):
+    assumption: str = Field(description="方案依赖、现在就能在设计师打开的 CATIA 中核实的假设，一句话")
+    tool: str = Field(description="用来核实的只读工具名")
+    args: dict[str, Any] = Field(default_factory=dict, description="工具参数")
+    expect: str = Field("", description="结果怎样说明假设成立")
+
+
 class Plan(BaseModel):
     approach: str = Field(description="总体实现思路")
     steps: list[PlanStep]
     risks: list[str] = Field(default_factory=list)
+    checks: list[PlanCheck] = Field(
+        default_factory=list, description="用只读工具在设计师打开的 CATIA 中核实的假设（最多 5 条）；没有时为空"
+    )
 
 
 AssertionType = Literal[

@@ -92,11 +92,11 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | `CATIA_MCP_OFFLINE` | `0` | 设为 `1` 时不连接 CATIA（用于测试、CI） |
 | `CATIA_MCP_EXTRA_TOOLS` | 无 | 额外加载该目录下的 `gen_*.py` 工具模块（作为 `catia_mcp.tools.<文件名>`）。KBE 平台测试新生成的工具时由 Bridge 临时设置，平时不用 |
 
-## 工具一览（共 93 个；默认 `write` 模式暴露 90 个）
+## 工具一览（共 97 个；默认 `write` 模式暴露 94 个）
 
 | 组 | 工具 |
 |---|---|
-| session | `catia_status` `catia_diagnose` `catia_get_tree` `catia_update` `catia_rename` `catia_delete` |
+| session | `catia_status` `catia_get_selection`（设计师在 CATIA 中选中的对象，组件给出实例名）`catia_diagnose` `catia_get_tree` `catia_update` `catia_rename` `catia_delete` |
 | documents | `catia_new_part` `catia_new_product` `catia_open_document` `catia_list_documents` `catia_activate_document` `catia_save` `catia_save_as` `catia_close_document` |
 | sketch | `catia_create_sketch`（一次调用完成画图和约束）`catia_sketch_add` `catia_sketch_constrain` `catia_sketch_set_dimension` `catia_sketch_delete` `catia_sketch_info`（几何、约束、自由度）`catia_sketch_project`（投影 / 相交三维元素到草图）`catia_sketch_translate`（在草图平面内整体平移草图，基于它的凸台等特征随之移动，如只移动一个圆柱） |
 | part | `catia_pad` `catia_pocket` `catia_shaft` `catia_groove` `catia_hole` `catia_fillet` `catia_chamfer` `catia_shell` `catia_mirror` `catia_rect_pattern` `catia_circ_pattern` `catia_new_body` `catia_set_in_work` `catia_boolean`；实体变换：`catia_translate_body` `catia_rotate_body` |

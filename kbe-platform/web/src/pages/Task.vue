@@ -257,6 +257,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         <template v-if="ctx.blocker?.requests?.length">
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
         </template>
+        <el-link v-if="ctx.blocker?.category === 'assumption'" type="primary" @click="tab = 'plan'">查看核实结果</el-link>
       </el-alert>
       <el-alert v-if="queueText" :title="queueText" :type="task.catia_queue.state === 'running' ? 'success' : 'info'" show-icon :closable="false" class="gap" />
       <el-alert v-if="ctx.test_spec?.manual_checks?.length" type="warning" :closable="false" class="gap" title="以下验收标准没有自动验证，评审时请人工核对">
@@ -338,6 +339,19 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
             <template v-if="ctx.plan.risks?.length">
               <h5>风险</h5>
               <ul><li v-for="(r, i) in ctx.plan.risks" :key="i">{{ r }}</li></ul>
+            </template>
+            <template v-if="ctx.plan.checks?.length">
+              <h5>假设核实（在设计师打开的 CATIA 中用只读工具执行）</h5>
+              <ul class="checks">
+                <li v-for="(c, i) in ctx.plan.checks" :key="i">
+                  <el-tag size="small" :type="c.ok ? 'success' : 'danger'">{{ c.ok ? "已核实" : "没能核实" }}</el-tag>
+                  {{ c.assumption }}
+                  <details>
+                    <summary><code>{{ c.tool }}</code><span v-if="c.expect"> · 期望：{{ c.expect }}</span></summary>
+                    <pre>{{ c.result }}</pre>
+                  </details>
+                </li>
+              </ul>
             </template>
           </div>
           <el-empty v-else description="还没有实现方案" />
@@ -519,6 +533,9 @@ h4 { margin: 0 0 10px; font-size: 14px; }
 .plan ol, .plan ul { margin: 0; padding-left: 20px; }
 .plan li + li { margin-top: 6px; }
 .plan h5 { margin: 14px 0 6px; font-size: 13px; color: var(--kbe-text-2); }
+.checks { list-style: none; padding-left: 0 !important; }
+.checks details { margin: 2px 0 0 4px; font-size: 12.5px; color: var(--kbe-text-2); }
+.checks pre { margin: 4px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .chips code { font-size: 12px; background: var(--kbe-accent-soft); color: var(--kbe-accent); border-radius: 6px; padding: 0 6px; }
 .chips code.helper { background: var(--kbe-fill-2); color: var(--kbe-text-2); }

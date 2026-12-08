@@ -36,6 +36,7 @@ from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, mo
 from ..llm.gateway import LLMError
 from ..models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, TestRun, ToolRelease
 from ..nodes.catalog import load as load_catalog
+from ..nodes.catalog import tier_of
 from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
@@ -118,6 +119,7 @@ SETUP_TOOL_HELP = {
     "catia_create_parameter": '新建参数 {"name": "Length", "kind": "length", "value": 20}',
 }
 MAX_EXECUTE_INTERRUPTIONS = 3
+PROBE_WAIT_S = 120.0  # waiting for CATIA to check the plan; longer: the plan goes on unchecked
 FAILURE_NAMES = {
     "static": "静态检查",
     "compile": "编译",
@@ -378,6 +380,7 @@ async def stage_plan(ctx: StageContext) -> Transition:
         behaviour="\n".join(f"{i}. {b}" for i, b in enumerate(behaviour, 1)) or "（规格中没有功能条目）",
         api=api,
         cases=cases,
+        probe_tools=await _probe_tools(ctx, q),
         **ctx.lang_values(),
     )
     messages = [ctx.system(), {"role": "user", "content": user}]
@@ -399,8 +402,62 @@ async def stage_plan(ctx: StageContext) -> Transition:
     data = plan.model_dump()
     if missing:  # still missing: generate is told to implement them from the spec
         data["uncovered"] = [behaviour[i - 1] for i in missing]
+    data["checks"] = await _check_assumptions(ctx, plan)
     ctx.update(plan=data)
+    failed = [c for c in data["checks"] if not c["ok"]]
+    if failed and not ctx.get("assumptions_stopped"):  # once: after a retry the task goes on with what was found
+        ctx.update(assumptions_stopped=True)
+        blocker = Blocker(
+            "assumption",
+            "方案的假设没能在 CATIA 中核实：" + "；".join(f"{c['assumption']}（{c['result'][:120]}）" for c in failed),
+            "请在 CATIA 中打开相应的模型、选中需要的对象后点“重试”；也可以在对话中说明实际情况再重试，或跳过此阶段",
+        )
+        return await stop_with(ctx, "plan", blocker)
     return Transition("generate", "queued")
+
+
+async def _probe_tools(ctx: StageContext, query: str) -> str:
+    conn = ctx.node()
+    if ctx.stack.key != "catia" or not conn or not conn.mcp.ready.is_set():
+        return "（没有连接设计师电脑上的 CATIA：checks 留空）"
+    return (await load_catalog(ctx.svc, conn, ctx.stack.key)).prompt(query, tier="read", k=8)
+
+
+async def _check_assumptions(ctx: StageContext, plan: Plan) -> list[dict[str, Any]]:
+    """Run the plan's checks with read-only tools in the designer's CATIA (their open model and selection)."""
+    conn = ctx.node()
+    if not plan.checks or ctx.stack.key != "catia" or not conn or not conn.mcp.ready.is_set():
+        return []
+    tools = {t["name"]: t for t in conn.mcp.tools}
+    out = []
+    try:
+        async with conn.use(f"核实任务 #{ctx.task.id} 的方案假设", "task", ctx.task.id, wait_s=PROBE_WAIT_S):
+            for c in plan.checks[:5]:
+                row: dict[str, Any] = c.model_dump() | {"ok": False}
+                if c.tool not in tools or tier_of(tools[c.tool]) != "read":
+                    row["result"] = "不是可用的只读工具，没有执行"
+                else:
+                    try:
+                        res = await _call(ctx, conn.mcp, c.tool, c.args, timeout=60)
+                        row |= {"ok": True, "result": dumps(res)[:1500]}
+                        if c.tool == "catia_get_selection" and not res.get("count"):
+                            row |= {"ok": False, "result": "CATIA 中没有选中任何对象"}
+                    except McpError as exc:
+                        row["result"] = str(exc)[:500]
+                out.append(row)
+    except TimeoutError:  # CATIA busy with another task: plan without the checks
+        await ctx.trace({"kind": "info", "name": "plan_checks", "ok": False, "output": "CATIA 正忙，没有核实方案假设"})
+        return []
+    await ctx.trace({"kind": "info", "name": "plan_checks", "ok": all(r["ok"] for r in out), "output": out})
+    return out
+
+
+def _checks_prompt(ctx: StageContext) -> str:
+    checks = (ctx.get("plan") or {}).get("checks") or []
+    if not checks:
+        return ""
+    rows = [f"- {c['assumption']}：{'已核实' if c['ok'] else '没能核实'}，{c['tool']} 返回 {c['result']}" for c in checks]
+    return "## 方案假设在设计师 CATIA 中的核实结果（只读工具，测试模型由 setup 另建）\n" + "\n".join(rows)
 
 
 async def stage_generate(ctx: StageContext) -> Transition:
@@ -812,6 +869,8 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     earlier = harness.test_problems_prompt(ctx.task.context or {})
     if earlier:
         feedback.append(earlier)
+    if _checks_prompt(ctx):
+        feedback.append(_checks_prompt(ctx))
     query = "\n".join([ctx.spec.get("summary", ""), *acceptance])
     names = code_names(cv.code) if cv and not ctx.lang.is_mcp else None  # a catia-mcp tool returns its own fields
     user = prompts.render(

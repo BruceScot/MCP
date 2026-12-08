@@ -67,6 +67,10 @@ async def wait_status(c: httpx.AsyncClient, tid: int, statuses: set[str], timeou
     raise AssertionError(f"task {tid} stuck in {t['stage']}/{t['status']}: {t['message']}")
 
 
+async def _json(c: httpx.AsyncClient, url: str):
+    return (await c.get(url)).json()
+
+
 async def wait_until(get, ok, timeout: float = 30):
     """Poll ``await get()`` until ``ok(value)``."""
     t0 = time.monotonic()
@@ -327,9 +331,13 @@ async def test_dotnet_pipeline(server, language):
                 )
             ).json()["task"]["id"]
             await wait_status(c, tid, {"waiting_human"})
+            await wait_until(lambda: _json(c, "/api/nodes"), lambda n: n and n[0]["live"].get("mcp_ready"))
             await c.post(f"/api/tasks/{tid}/approve", json={})
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "review", t["message"]
+            # the plan's assumption was checked in the designer's CATIA: the simulator has Part2.1 selected
+            check = t["context"]["plan"]["checks"][0]
+            assert check["tool"] == "catia_get_selection" and check["ok"] and "Part2.1" in check["result"]
             versions = t["code_versions"]
             if language == "csharp":  # first version has an int <- double conversion only the compiler finds
                 assert [v["source"] for v in versions] == ["generate", "repair"]
@@ -688,6 +696,43 @@ async def test_review_rejection_goes_where_the_reviewer_says(server):
             assert t["stage"] == "spec_review" and "test_spec" not in t["context"] and t["repair_round"] == 0
             assert [a["decision"] for a in t["approvals"]].count("reject") == 3
             assert len(t["context"]["user_guidance"]) == 3
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
+async def test_an_assumption_that_cannot_be_checked_stops_the_plan_once(server, monkeypatch):
+    """The plan names a check the platform cannot run: the designer is asked, a retry goes on."""
+    from kbe_platform.llm import fake
+
+    check = {"assumption": "装配中有零件 Part9.1", "tool": "catia_move_component", "args": {}, "expect": ""}
+    monkeypatch.setitem(fake.PLAN, "checks", [check])  # a tool that changes the model is never run for a check
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "gina"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        cfg = BridgeConfig(
+            server_url=base.replace("http", "ws") + "/ws/bridge",
+            token=token,
+            workdir=tmp / "work_checks",
+            consent="auto",
+            fake_catia=True,
+            hostname="pc-checks",
+        )
+        btask = asyncio.create_task(Bridge(cfg).run_forever())
+        try:
+            body = {"title": "批量创建坐标点", "description": "沿X方向创建N个点", "language": "csharp"}
+            tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
+            await wait_status(c, tid, {"waiting_human"})
+            await wait_until(lambda: _json(c, "/api/nodes"), lambda n: n and n[0]["live"].get("mcp_ready"))
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            t = await wait_status(c, tid, {"needs_human", "failed"})
+            assert t["stage"] == "plan" and t["context"]["blocker"]["category"] == "assumption", t["message"]
+            assert "Part9.1" in t["context"]["blocker"]["reason"]
+            assert t["context"]["plan"]["checks"][0]["result"] == "不是可用的只读工具，没有执行"
+            body = {"guidance": "装配中没有 Part9.1，用测试模型的零件"}
+            assert (await c.post(f"/api/tasks/{tid}/retry", json=body)).status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review", t["message"]  # checked again, not stopped again
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)

@@ -42,6 +42,7 @@ TOOLS = {
     "catia_save": "Save the active document to its file.",
     "catia_open_document": "Open a saved document.",
     "catia_list_components": "Components of the active product with positions.",
+    "catia_get_selection": "What the user has selected in CATIA (components give their instance name).",
     "catia_check_interference": "Assembly clash analysis between components.",
     "catia_measure_components": "Minimum distance between two components.",
     "catia_move_component": "Move a component relative to where it is.",
@@ -71,6 +72,7 @@ META = {
     "catia_save": ("documents", "write"),
     "catia_open_document": ("documents", "write"),
     "catia_list_components": ("assembly", "read"),
+    "catia_get_selection": ("session", "read"),
     "catia_check_interference": ("assembly", "read"),
     "catia_measure_components": ("measure", "read"),
     "catia_move_component": ("assembly", "write"),
@@ -115,6 +117,7 @@ class Sim:
         # a small assembly for the assistant: Part1.1 and Part2.1 overlap by 2 mm in X
         self.components: dict[str, list[float]] = {"Part1.1": [0.0, 0.0, 0.0], "Part2.1": [8.0, 0.0, 0.0]}
         self.props: dict[str, dict[str, Any]] = {}
+        self.selection: list[str] = ["Part2.1"]  # the designer has selected Part2.1 in the tree
 
     def _part(self) -> dict[str, Any]:
         if self.active is None:
@@ -336,6 +339,10 @@ class Sim:
                 {"instance": n, "part_number": n.split(".")[0], "position": {"origin": o}} for n, o in self.components.items()
             ],
         }
+
+    def catia_get_selection(self) -> dict:
+        items = [{"name": n, "type": "Product", "part_number": n.split(".")[0]} for n in self.selection if n in self.components]
+        return {"document": "Product1.CATProduct", "count": len(items), "items": items}
 
     def catia_check_interference(self, clearance: float = 0.0, **_: Any) -> dict:
         names = list(self.components)

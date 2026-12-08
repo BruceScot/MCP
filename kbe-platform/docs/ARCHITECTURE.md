@@ -66,6 +66,9 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
                                                 (超过 KBE_MAX_REPAIR_ROUNDS → needs_human)
 ```
 
+- **方案假设核实（轻量版）**（`workflow/stages.py: _check_assumptions`、`prompts/plan.md`）：方案除步骤外还列出 `checks`：方案依赖、现在就能核实的假设（如“当前文档是装配，实例名形如 Part1.1”“设计师已选中要处理的零件”），每条写明只读工具、参数和期望结果，最多 5 条。Prompt 中列出节点上最相关的只读工具；需求要求用户在 CATIA 中选择对象时，方案加一条 `catia_get_selection`（catia-mcp 只读工具，读出设计师当前选中的对象，组件给出实例名）。
+  - 平台拿到节点的 CATIA 锁后，在**设计师当前打开的 CATIA** 中执行这些工具（不是测试模型；工具不是只读级别的不执行），结果写在方案的 `checks` 中，任务页“实现方案”标签显示“已核实 / 没能核实”和工具返回的内容。生成代码的 Prompt 随方案看到结果，测试设计 Prompt 附有“方案假设的核实结果”。
+  - 有假设没能核实（工具报错、不是只读工具、`catia_get_selection` 没有选中任何对象）时，任务停在“方案”（`needs_human`，`blocker.category = assumption`），提示设计师在 CATIA 中打开模型或选中对象后“重试”，也可以在任务对话中说明实际情况后重试，或跳过此阶段。只停一次：重试后再次核实，结果照常交给后续阶段。节点未连接或 CATIA 正忙（2 分钟内拿不到锁）时不核实。
 - **方案必须落实规格的每条功能**：方案 Prompt 按编号列出规格 behaviour，每个步骤用 `behaviour` 字段标明落实的编号；对话框、输入校验、取消、提示这类没有 CATIA API 的功能也要成为步骤。有编号没有步骤时带着遗漏的条目让模型再出一次完整方案；仍有遗漏的记在方案的 `uncovered` 中，生成代码的 Prompt 单独列出“方案没有落实的功能，请按规格实现”。生成 Prompt 同时写明以规格为准：方案只是实现思路。
 
 - **catia-mcp 工具和 C# / Java 一样走需求流水线**（语言 `mcppy`，“Python（catia-mcp 工具）”）：开发 catia-mcp 新工具就是提交一个该语言的需求，复用同一条流水线，没有单独的阶段：
@@ -100,6 +103,7 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
     - **测试自我修正一次**：代码运行成功、但有断言因写法问题无法判断时，平台把这些断言和实际返回的字段交给测试设计重新设计一次（`assertions_fixed`），不进入修复；之后仍无法判断才按原规则转人工评审。
     - catia-mcp 只读工具（`catia_measure`、`catia_measure_body`、`catia_list_edges`、`catia_list_faces`、组件测量、干涉检查、组件列表）的说明里写出了返回字段名，测试设计按说明取字段。执行节点需要更新 catia-mcp 后才能看到新说明。
   - 防止“代码已正确却被反复修复”：修复阶段如果核对后认为代码符合规格、是断言写错了，回答 `TEST_ISSUE: 原因` 并原样给出代码。平台把原因交给测试设计重新设计一次（这一轮不计入修复轮数）；新测试再被判定为断言有误时，任务转**代码评审**（`blocker.category = verification`），不再继续修复。只对断言失败生效，运行报错仍按代码问题修复。
+- **测试设计检查**（`workflow/testcheck.py`、`prompts/testspec_fix.md`）：测试设计在用 CATIA 之前先检查：setup 中的工具名、必填参数、多余参数（按节点工具的 `inputSchema`）；程序类需求的场景误把建模工具写成 `tool`（场景之间对测试模型的修改写进场景自己的 `setup`）；把 CATIA 估算的量（干涉穿透深度，干涉为负值）写成固定期望值（应与 `catia_check_interference` 返回的值比较，`rel_tolerance` 至少 0.01，或只检查范围）。发现问题或有验收标准没有断言覆盖时，只做一次针对性修正（用途名 `testspec#fix`），仍有问题才消耗一次测试设计轮数重新设计；仍未覆盖的验收标准转为人工核对。运行出错时平台也会关闭测试打开的文档，避免下一次运行遇到同名零件。
 - **测试场景**（`workflow/schemas.py: TestSpec`）：除主运行外，测试规格可以写 `scenarios`（在同一个测试模型上依次再运行工具，每个场景有自己的输入和断言，例如重复运行、多组输入、错误输入）和 `reopen`（主运行后保存、关闭、重新打开测试模型再检查）。断言类型 `macro_error` 表示期望工具报错。这些情况以前被当作“缺少 catia-mcp 功能”，现在由平台直接验证。
 
 - **规格确认时与 AI 讨论**（`workflow/task_chat.py`、组件 `TaskChat.vue`，与其他阶段的讨论是同一个窗口、同一套操作）：任务停在 `spec_review` 时，大模型能看到原始需求、编辑器中当前的规格，以及检索到的规范、案例和文档，也能自己调用 `kb_search` / `kb_api` 查询知识库（Prompt `spec_chat.md`）。讨论记录和其他阶段一样保存在 `context.task_chat`（按阶段分隔；旧任务的 `spec_chat` 记录在下次讨论时并入）。“生成结论”整理出规格修改意见，设计师修改后点“按此意见修订规格”：大模型按讨论和这段意见输出一份完整的修订版规格（`spec_revise`，结构化输出 + Pydantic 校验）。修订版只以差异对比的形式载入编辑器，**不会直接生效**：设计师核对后点“确认规格”才会采用。
@@ -182,6 +186,10 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 
 **参数对话框**：需求要求“启动后在对话框中输入全部参数，确定执行、取消退出”时，代码先用 `Kbe.Field("名称", "说明", "默认值")` 声明每个输入，再 `if (!Kbe.ShowForm("标题")) return;`，之后照常用 `Kbe.Arg` 读取。设计师双击运行时，运行时（Windows Forms，在单独的 STA 线程中）弹出一个列出全部输入项的对话框；点“取消”时日志记 `CANCELLED`，工具直接返回、不修改模型。自动测试时不弹框，输入取测试给的值；测试输入 `KBE_Cancel=1` 模拟取消（测试设计 Prompt 中说明了写法）。代码自己写 `Form` / `ShowDialog` / `Application.Run` 会被预检查拦下。运行时因此多引用 `System.Windows.Forms.dll`、`System.Drawing.dll`（Bridge 编译和 `build.cmd` 同步）。CATScript / VBA 没有窗体，仍用 `KBE_Arg` 逐个输入。
 
+**在 CATIA 中选择对象**：需求要求用户在 CATIA 中选择零件 / 元素时，代码用 `Kbe.PickField("名称", "说明", "过滤类型")`（装配中的零部件用 `"Product"`）与 `Kbe.Field` 一起声明，再 `Kbe.ShowForm`。对话框中该项旁有“选择…”按钮：点击后对话框关闭，运行时在主线程调用 `Selection.SelectElement2`，用户点选后把对象名称（组件为实例名，如 `Part2.1`）填入并重新显示对话框；也可以直接输入。之后用 `Kbe.Arg` 读取名称。自动测试不点选，测试输入直接给名称；代码用到 `PickField` 时，平台自动加一条人工核对（在手动运行中点选并确认自动填入）。代码直接调用 `SelectElement2/3/4` 会被预检查拦下（测试会一直等待点选）；规格要求选择、代码中却没有 `PickField` 时，检查结果中加一条警告，评审时可以看到这项交互可能在修复中被省略了。真实 CATIA 中的点选待现场验证（[M0_POC.md](M0_POC.md) 2.1）。
+
+**手动运行**（`workflow/manual_run.py`，代码标签的“运行”按钮）：C# / VB.NET 代码编译通过后可以在设计师电脑上手动运行一次：平台拿到 CATIA 锁，编译到 `kbe_runs/task{id}_v{版本}_manual_{时间}`，以交互模式（`KbeTool.exe 日志 "" --interactive`）启动，对话框照常弹出，等待最长 30 分钟。任务阶段不变；运行结果（是否出错、RESULT、日志）保存在 `context.manual_runs`（最近 5 次），显示在代码标签中。运行的人不是任务负责人时，节点上的设计师需要先同意。
+
 编译器的错误会精确到行，并附上 API 库给出的“相近成员”提示，再交给修复阶段。生成互操作程序集（`kbe-bridge gen-interop`）之后，CATIA 对象可以使用强类型，编译器会检查接口和成员是否存在。
 
 ## 4.1.1 技术栈
@@ -208,6 +216,7 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 
 | 缺少的能力 | 平台的做法 | 位置 |
 |---|---|---|
+| 非流式请求 60 秒超时（网关） | 所有对话调用都用流式（SSE）请求，平台把增量拼回完整回复（含 `reasoning_content`、模拟工具调用、用量）；接口直接返回 JSON 时照常解析；接口不接受 `stream_options` 或 `temperature` 时去掉该参数重发并记住 | `llm/gateway.py: read_sse` |
 | guided decoding | 在 Prompt 中附上 JSON Schema，用 Pydantic 校验，不合格时把具体错误反馈给模型重试（`maas` 档案默认重试 3 次） | `llm/gateway.py: structured` |
 | function calling | 平台模拟工具调用：把工具清单和 JSON 回复协议写进 Prompt，平台负责解析、按 Schema 校验参数、执行工具、回传结果；纯文本回复视为最终回答；回复只宣布下一步（“我先查看……”）而没有调用工具时提醒一次再继续；`<think>` / `<analysis>` 等推理块不显示给用户 | `llm/tools.py` |
 | Embedding | 关键词检索，加上 API 标识符精确加权和 API 名称精确查找；**大模型查询扩展**：每个任务调用一次大模型，把中文需求转成中英文检索词和候选 API 名，弥补中文需求与英文文档之间的差异 | `kb/service.py`、`workflow/context.py: expand_query` |

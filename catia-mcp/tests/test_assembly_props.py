@@ -166,3 +166,14 @@ def test_measure_says_when_nothing_could_be_measured(tools, s, app):
     call(tools, s, "catia_new_part")
     with pytest.raises(FeatureError, match="not updated"):
         call(tools, s, "catia_measure", target="PartBody")
+
+
+def test_the_user_selection_is_read_without_changing_it(tools, s, app):
+    call(tools, s, "catia_new_product", part_number="Asm")
+    call(tools, s, "catia_add_new_part", part_number="P1")
+    call(tools, s, "catia_add_new_part", part_number="P2")
+    assert call(tools, s, "catia_get_selection")["count"] == 0
+    doc = app.ActiveDocument
+    doc.Selection.Add(doc.Product.Products.Item("P2.1"))  # the designer picks P2 in the tree
+    r = call(tools, s, "catia_get_selection")
+    assert r["items"] == [{"name": "P2.1", "type": "Product", "part_number": "P2"}] and doc.Selection.Count == 1
