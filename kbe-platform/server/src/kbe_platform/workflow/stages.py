@@ -33,13 +33,14 @@ from ..codecheck.checker import CheckResult, Issue
 from ..codecheck.languages import Language, get_language
 from ..codecheck.pycom import unknown_members
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
+from ..llm.gateway import LLMError
 from ..models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, TestRun, ToolRelease
 from ..nodes.catalog import load as load_catalog
 from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
-from . import harness
+from . import harness, testcheck
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
 from .investigate import investigate
@@ -730,6 +731,46 @@ async def _test_redesign(ctx: StageContext, issue: str, repaired: bool = True) -
 
 
 # =================================================================== test spec
+def _params(tool: dict[str, Any]) -> str:
+    """Parameter names of a tool, required ones marked with *."""
+    schema = tool.get("inputSchema") or {}
+    required = set(schema.get("required") or [])
+    return ", ".join(f"{p}*" if p in required else p for p in schema.get("properties") or {}) or "（无）"
+
+
+def _node_schemas(ctx: StageContext) -> dict[str, dict[str, Any]]:
+    conn = ctx.node()
+    tools = conn.mcp.tools if conn and conn.mcp.ready.is_set() else []
+    return {t["name"]: t for t in tools}
+
+
+async def _fix_test_spec(ctx: StageContext, ts: TestSpec, found: list[str], acceptance: list[str]) -> TestSpec:
+    """One focused correction of the design (much shorter than designing again); the design as it was on failure."""
+    tools = _node_schemas(ctx)
+    used = list(SETUP_TOOLS) + [a.tool for a in [*ts.assertions, *(x for sc in ts.scenarios for x in sc.assertions)] if a.tool]
+    rows = [f"- {n}：{_params(tools[n])}" for n in dict.fromkeys(used) if n in tools]
+    user = prompts.render(
+        "testspec_fix",
+        acceptance="\n".join(f"{i}. {a}" for i, a in enumerate(acceptance, 1)) or "（规格中没有验收标准）",
+        test_spec=dumps(ts.model_dump(exclude_none=True)),
+        problems="\n".join(f"- {p}" for p in found),
+        tools="\n".join(rows) or "（执行节点未连接，按原设计中的工具）",
+    )
+    try:
+        return await ctx.svc.llm.structured(
+            [ctx.system(), {"role": "user", "content": user}], TestSpec, purpose="testspec#fix", tracer=ctx.trace
+        )
+    except LLMError as exc:
+        await ctx.trace({"kind": "error", "name": "testspec_fix", "ok": False, "output": str(exc)})
+        return ts
+
+
+def _untested(ts: TestSpec, acceptance: list[str]) -> list[int]:
+    done = {c for a in ts.assertions for c in a.criteria} | {c for m in ts.manual_checks for c in m.criteria}
+    done |= {c for sc in ts.scenarios for a in sc.assertions for c in a.criteria}
+    return [i for i in range(1, len(acceptance) + 1) if i not in done]
+
+
 async def _tool_help(ctx: StageContext) -> str:
     if ctx.stack.key != "catia":
         return "（不需要准备测试模型：程序直接在测试服务器上运行，setup 保持为空列表）"
@@ -739,9 +780,8 @@ async def _tool_help(ctx: StageContext) -> str:
     for name in SETUP_TOOLS:
         if name in schemas:
             t = schemas[name]
-            props = t.get("inputSchema", {}).get("properties", {})
             rows.append(
-                f"- {name}：{(t.get('description') or '').splitlines()[0]} 参数：{', '.join(props)}"
+                f"- {name}：{(t.get('description') or '').splitlines()[0]} 参数：{_params(t)}"
                 + (f"；示例 {SETUP_TOOL_HELP[name]}" if name in SETUP_TOOL_HELP else "")
             )
         elif not schemas:
@@ -811,19 +851,34 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         if wrong and harness.spend_test_round(ctx, hint_):
             ctx.update(names_retried=True, testspec_hint=hint_)
             return Transition("testspec", "queued", "断言用了代码中没有的结果键或对象名，重新设计测试")
-    done = {c for a in ts.assertions for c in a.criteria} | {c for m in ts.manual_checks for c in m.criteria}
-    uncovered = [i for i in range(1, len(acceptance) + 1) if i not in done]
-    missing = "\n".join(f"{i}. {acceptance[i - 1]}" for i in uncovered)
-    hint_ = (
-        f"以下验收标准没有对应的断言（criteria 中没有它们的编号）：\n{missing}\n"
-        "请为每一条补充断言；确实无法自动验证的，写进 manual_checks。"
-    )
-    if uncovered and harness.spend_test_round(ctx, hint_):  # every acceptance criterion must reach a check
-        ctx.update(coverage_retried=True, testspec_hint=hint_)
-        return Transition("testspec", "queued", f"测试没有覆盖验收标准 {uncovered}，重新设计测试")
-    if uncovered:  # still no check after the retry: the reviewer looks at them
+    # Problems visible without CATIA (tool names and arguments, scenarios, estimated values) and criteria without a
+    # check are corrected in one focused call, instead of a CATIA run or a whole new design each.
+    catia = ctx.stack.key == "catia"
+    schemas = {n: s.get("inputSchema") or {} for n, s in _node_schemas(ctx).items()}
+
+    def check(spec: TestSpec) -> list[str]:
+        return testcheck.problems(spec, schemas, catia=catia, mcp_tool=ctx.lang.is_mcp)
+
+    found, uncovered = check(ts), _untested(ts, acceptance)
+    if found or uncovered:
+        missing = "\n".join(f"{i}. {acceptance[i - 1]}" for i in uncovered)
+        asks = found + ([f"以下验收标准没有对应的断言（criteria 中没有它们的编号）：\n{missing}"] if uncovered else [])
+        await ctx.trace({"kind": "info", "name": "testspec_check", "ok": False, "output": asks})
+        ts = await _fix_test_spec(ctx, ts, asks, acceptance)
+        found, uncovered = check(ts), _untested(ts, acceptance)
+        if found:
+            hint_ = "测试设计检查出以下问题（修正一次后仍存在）：\n" + "\n".join(f"- {p}" for p in found)
+            await ctx.trace({"kind": "info", "name": "testspec_check", "ok": False, "output": found})
+            if harness.spend_test_round(ctx, hint_):
+                ctx.update(testspec_hint=hint_)
+                return Transition("testspec", "queued", "测试设计检查出问题，重新设计测试")
+    if uncovered:  # still no check after the correction: the reviewer looks at them
         ts.manual_checks.append(ManualCheck(criteria=uncovered, how="对照验收标准在 CATIA 中检查", reason="测试设计没有给出断言"))
     ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []
+    for sc in ts.scenarios:
+        sc.setup = [st for st in sc.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []
+        if not ctx.lang.is_mcp:
+            sc.tool = None  # the program under test runs in every scenario
     ts.reopen = ts.reopen and ctx.stack.key == "catia"
     if ctx.stack.key == "catia":
         target = ctx.spec.get("target_document", "part")
@@ -887,7 +942,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
     if blocker:  # an unattended run would hang until the timeout: hand it to the reviewer instead
         return await stop_with(ctx, "review", blocker, status="waiting_human")
     available = {t["name"] for t in conn.mcp.tools}
-    needed = [s.tool for s in ts.setup] + (["catia_batch"] if ts.setup else [])
+    steps = [*ts.setup, *(st for sc in ts.scenarios for st in sc.setup)]
+    needed = [s.tool for s in steps] + (["catia_batch"] if steps else [])
     run_tool = ctx.stack.run_program_tool if ctx.lang.is_compiled else ctx.stack.run_macro_tool
     if dev:
         run_tool = ts.tool or ""
@@ -931,6 +987,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
     started = datetime.now(UTC)
     run: TestRun | None = None
     loaded = False
+    opened: set[str] | None = None  # documents open before the test: everything else is closed afterwards
     async with conn.use(f"运行任务 #{ctx.task.id} 的测试（第 {cv.version} 版）", "task", ctx.task.id):
         conn.busy_task = ctx.task.id
         try:
@@ -996,7 +1053,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 await ctx.trace({"kind": "tool", "name": "file_put", "input": {"path": target, "chars": len(full)}})
 
             status = await _call(ctx, mcp, ctx.stack.status_tool, {})
-            opened = await _open_documents(mcp) if ts.setup else set()  # what was open before the test
+            opened = await _open_documents(mcp) if steps else set()  # what was open before the test
             if ts.setup:
                 setup = await _call(ctx, mcp, "catia_batch", {"steps": [s.model_dump() for s in ts.setup]}, timeout=300)
                 if not setup.get("ok"):
@@ -1039,6 +1096,13 @@ async def stage_execute(ctx: StageContext) -> Transition:
             results = [await Verifier(mcp, macro, log, before).check(a) for a in ts.assertions]
             for i, sc in enumerate(ts.scenarios, 1):  # further runs on the same model
                 tool = sc.tool or run_tool
+                if sc.setup:  # changes to the test model before this run (e.g. move a part away)
+                    prep = await _call(ctx, mcp, "catia_batch", {"steps": [s.model_dump() for s in sc.setup]}, timeout=300)
+                    if not prep.get("ok"):
+                        detail = f"场景准备失败，没有运行：{dumps(prep)[:800]}"
+                        failed = {"assertion": {"type": "scenario_setup"}, "ok": False, "error": True, "detail": detail}
+                        results.append(failed | {"scenario": sc.name})
+                        continue
                 before = await _before(mcp, sc.assertions)
                 m = await _run_once(ctx, mcp, tool, target, ts.inputs | sc.inputs, f"{run_dir}/run_s{i}.log")
                 created += list(m.get("created") or [])
@@ -1076,6 +1140,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
             if run is not None:
                 run.macro = {"error": err}
             await ctx.trace({"kind": "error", "name": "execute", "ok": False, "output": err})
+            if opened is not None and conn.mcp.ready.is_set():  # left open, the next run meets the same part numbers
+                await _close_test_documents(ctx, conn.mcp, opened, run_dir)
             # A reconnecting bridge replaces the connection object under the same node id.
             if ctx.svc.hub.conns.get(conn.node_id) is not conn or transient(err):
                 n = ctx.get("execute_interruptions", 0) + 1

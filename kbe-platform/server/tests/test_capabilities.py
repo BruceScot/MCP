@@ -95,17 +95,19 @@ async def test_unverifiable_criteria_go_to_manual_checks_without_stopping(svc):
     async def structured(messages, model, **kw):
         if kw["purpose"] == "capability_check":
             return await real(messages, model, **kw)  # fake model: nothing covers it
-        seen.append(messages[-1]["content"])
-        assert "manual_checks" in seen[-1] and "order" in seen[-1]
+        seen.append((kw["purpose"], messages[-1]["content"]))
+        if kw["purpose"] == "testspec":
+            assert "manual_checks" in seen[-1][1] and "order" in seen[-1][1]
         check = ManualCheck(criteria=[2], how="用同一 Seed 运行两次，对比点坐标", reason="断言不能比较两次运行")
         return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1])], manual_checks=[check])
 
     svc.llm.structured = structured
     engine = WorkflowEngine(svc)
     tr = await engine.run_stage(tid)
-    assert tr.stage == "testspec" and "[3]" in tr.message  # criterion 3 has neither assertion nor manual check: asked once
-    tr = await engine.run_stage(tid)
     assert tr.stage == "execute" and tr.status == "queued", tr.message
+    # criterion 3 had neither assertion nor manual check: one focused correction, not a whole new design
+    assert [p for p, _ in seen] == ["testspec", "testspec#fix"]
+    assert "3. 零件更新无错误" in seen[1][1].split("## 检查出的问题")[1]
     async with svc.sm() as s:
         assert (await s.execute(select(CapabilityRequest))).first() is None
         checks = (await s.get(Task, tid)).context["test_spec"]["manual_checks"]
@@ -224,15 +226,15 @@ async def test_uncovered_criteria_are_asked_for_once(svc):
     seen = []
 
     async def structured(messages, model, **kw):
-        seen.append(messages[-1]["content"])
+        seen.append((kw["purpose"], messages[-1]["content"]))
         return TestSpec(assertions=[Assertion(type="macro_ok", criteria=[1])])
 
     svc.llm.structured = structured
-    engine = WorkflowEngine(svc)
-    tr = await engine.run_stage(tid)
-    assert tr.stage == "testspec" and "[2]" in tr.message
-    tr = await engine.run_stage(tid)
-    assert tr.stage == "execute" and "2. 几何集 A 存在" in seen[1].split("上一次测试设计的问题")[1]
+    tr = await WorkflowEngine(svc).run_stage(tid)
+    # asked once, in a focused correction of the design (not a new design), then left to the reviewer
+    assert tr.stage == "execute", tr.message
+    assert [p for p, _ in seen] == ["testspec", "testspec#fix"]
+    assert "2. 几何集 A 存在" in seen[1][1].split("## 检查出的问题")[1]
     async with svc.sm() as s:
         test_spec = (await s.get(Task, tid)).context["test_spec"]
         assert test_spec["uncovered_criteria"] == ["几何集 A 存在"] and test_spec["manual_checks"][0]["criteria"] == [2]

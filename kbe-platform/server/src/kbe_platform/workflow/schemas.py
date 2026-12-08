@@ -105,6 +105,9 @@ class Scenario(BaseModel):
 
     name: str = Field(description="场景说明，如“重复运行”“数量为 0 时应报错”")
     tool: str | None = Field(None, description="catia-mcp 工具需求：这次调用的工具名（不填则同主运行）")
+    setup: list[SetupStep] = Field(
+        default_factory=list, description="这次运行之前对测试模型的修改（如 catia_set_position 移动零件）；不需要时为空"
+    )
     inputs: dict[str, str] = Field(default_factory=dict, description="这次运行的输入（未给出的沿用主运行的输入）")
     assertions: list[Assertion] = Field(
         min_length=1, description="这次运行之后检查的断言；期望成功写 macro_ok，期望报错写 macro_error"

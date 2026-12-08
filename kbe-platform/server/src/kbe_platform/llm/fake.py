@@ -99,6 +99,7 @@ TESTSPEC = {
     "scenarios": [
         {
             "name": "数量为 0 时报错",
+            "setup": [{"tool": "catia_new_geometrical_set", "args": {"name": "KBE_Other"}}],
             "inputs": {"Count": "0"},
             "assertions": [
                 {"type": "macro_error", "text": "Count", "criteria": [1]},

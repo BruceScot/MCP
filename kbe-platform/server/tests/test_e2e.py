@@ -143,6 +143,9 @@ async def test_full_pipeline_with_bridge(server):
             assert [r["assertion"]["type"] for r in scen] == ["macro_error", "object_count"], run["assertions"]
             assert "Count" in scen[0]["detail"] and all(r["ok"] for r in scen)
             assert (tmp / "work" / run["run_dir"] / "run_s1.log").exists()
+            trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
+            prep = [e for e in trace if e["name"] == "catia_batch" and e["stage"] == "execute"]
+            assert any("KBE_Other" in json.dumps(e["input"]) for e in prep)  # the scenario's own setup ran first
 
             nodes = (await c.get("/api/nodes")).json()
             assert nodes[0]["online"] and nodes[0]["live"]["mcp_ready"]
@@ -340,6 +343,17 @@ async def test_dotnet_pipeline(server, language):
             assert exe.exists()
             full = (await c.get(f"/api/tasks/{tid}/code/{versions[-1]['version']}/full")).json()
             assert full["language"] == language and "KbeHost" in full["source"]
+
+            # the designer runs the compiled version by hand (dialog shown, log kept); the task stays in review
+            manual = (await c.post(f"/api/tasks/{tid}/run", json={})).json()
+            # it works on what is open in CATIA: the test model was closed, so the simulator has no document
+            assert not manual["ok"] and "No active document" in manual["error"] and "START" in manual["log"], manual
+            t = (await c.get(f"/api/tasks/{tid}")).json()
+            assert (t["stage"], t["status"]) == ("review", "waiting_human")
+            assert t["context"]["manual_runs"][-1]["version"] == versions[-1]["version"]
+            first = (await c.post(f"/api/tasks/{tid}/run", json={"version": versions[0]["version"]})).json()
+            if language == "csharp":  # the first version did not compile
+                assert "没有编译通过" in first["detail"]
 
             await c.post(f"/api/tasks/{tid}/approve", json={})
             await wait_status(c, tid, {"done"})
