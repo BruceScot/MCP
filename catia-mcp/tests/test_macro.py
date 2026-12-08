@@ -83,3 +83,25 @@ def test_run_program(tools, s, ws, monkeypatch):
     (ws / "x.bat").write_text("x")
     with pytest.raises(SafetyError):
         call(tools, s, "catia_run_program", path="x.bat")
+
+
+def test_run_python_program(tools, s, ws, monkeypatch):
+    import subprocess
+
+    (ws / "kbe_test.py").write_text("print('x')", encoding="utf-8")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setenv("CATIA_MCP_PYTHON", "C:/Python312/python.exe")
+    r = call(tools, s, "catia_run_program", path="kbe_test.py", args=["a=1"])
+    assert r["ok"] and seen["cmd"][:3] == ["C:/Python312/python.exe", "-X", "utf8"]
+    assert seen["cmd"][-2:] == [str(ws / "kbe_test.py"), "a=1"]
+
+    monkeypatch.delenv("CATIA_MCP_PYTHON")
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    r = call(tools, s, "catia_run_program", path="kbe_test.py")
+    assert r["ok"] is False and "CATIA_MCP_PYTHON" in r["error"]

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..codecheck import check_code
+from ..codecheck import check_code, pyauto
 from ..codecheck.languages import get_language
 from ..codecheck.runtime import assemble
 from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
@@ -141,7 +141,8 @@ async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_sessio
             "source": "\n\n".join(f"// ===== {name} =====\n{text}" for name, text in files.items()),
         }
     title = (t.context or {}).get("spec", {}).get("title", "")
-    return {"version": version, "language": lang.key, "source": assemble(cv.code, title=title, task_id=tid, version=version)}
+    build = pyauto.assemble if lang.family == "python" else assemble
+    return {"version": version, "language": lang.key, "source": build(cv.code, title=title, task_id=tid, version=version)}
 
 
 class SpecIn(BaseModel):
@@ -474,4 +475,6 @@ async def check_only(body: CodeIn, s: AsyncSession = Depends(get_session), svc: 
     """Run the static checker (script) or the pre-compile lint (C#/VB.NET) on arbitrary code."""
     api = await svc.kb.api_model(s)
     lang = get_language(body.language)
+    if lang.family == "python":
+        return pyauto.lint(body.code, api).to_dict()
     return (lang.toolkit.lint(body.code, lang.key, api) if lang.is_compiled else check_code(body.code, api)).to_dict()

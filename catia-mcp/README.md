@@ -90,6 +90,7 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | `CATIA_MCP_VOLUME_SCALE` / `CATIA_MCP_AREA_SCALE` | `1e9` / `1e6` | `Measurable.Volume/Area`（m³/m²）换算到 mm³/mm²。用冒烟测试确认 |
 | `CATIA_MCP_LOG_LEVEL` / `CATIA_MCP_LOG_FILE` | `INFO` / 无 | 日志输出到 stderr 和文件（stdout 留给 MCP 协议） |
 | `CATIA_MCP_OFFLINE` | `0` | 设为 `1` 时不连接 CATIA（用于测试、CI） |
+| `CATIA_MCP_PYTHON` | 无 | `catia_run_program` 运行 `.py` 脚本（KBE 平台生成的 Python Automation 程序）用的 python.exe（需装 pywin32）。不设时用运行 catia-mcp 的 Python；打包版（exe）必须设置 |
 | `CATIA_MCP_EXTRA_TOOLS` | 无 | 额外加载该目录下的 `gen_*.py` 工具模块（作为 `catia_mcp.tools.<文件名>`）。KBE 平台测试新生成的工具时由 Bridge 临时设置，平时不用 |
 
 ## 工具一览（共 97 个；默认 `write` 模式暴露 94 个）

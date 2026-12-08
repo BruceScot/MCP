@@ -3,6 +3,7 @@
 script : CATScript / VBA   -> platform static checker, run as macro (catia_run_macro)
 dotnet : C# / VB.NET        -> lint + compiler on a node (KBE Bridge), run as program (catia_run_program)
 java   : Teamcenter Java    -> lint + javac on a node (KBE Bridge),    run as program (tc_run_program)
+python : Python Automation  -> platform static checker (pyauto), run as program (catia_run_program, python + pywin32)
 mcp    : catia-mcp tool     -> static + import check on the server (toolgen), loaded into the node's catia-mcp and
                                called as an MCP tool; released into the next catia-mcp package by an administrator
 
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..config import ASSETS_DIR
-from . import dotnet, java
+from . import dotnet, java, pyauto
 from .apimodel import load_helpers
 
 
@@ -23,7 +24,7 @@ from .apimodel import load_helpers
 class Language:
     key: str
     label: str
-    family: str  # script | dotnet | java | mcp
+    family: str  # script | dotnet | java | python | mcp
     fence: str  # code fence the model must use
     fences: tuple[str, ...]  # fences accepted when extracting code
     source_name: str  # user code file name (compiled languages) / module name suffix
@@ -45,6 +46,11 @@ class Language:
         return self.family in ("dotnet", "java")
 
     @property
+    def is_program(self) -> bool:
+        """Run as a program (catia_run_program / tc_run_program) with <log> <args>, not as a macro."""
+        return self.is_compiled or self.family == "python"
+
+    @property
     def toolkit(self) -> Any:
         """Module with lint / parse_compiler_output / add_api_hints / build_files / deliverables for the family."""
         return java if self.family == "java" else dotnet
@@ -52,9 +58,9 @@ class Language:
     def funclib(self) -> str:
         if self.is_mcp:
             return "（catia-mcp 工具不使用 KBE 函数库，使用下方的 catia-mcp 内部接口）"
-        if self.is_compiled:
+        if self.is_compiled or self.family == "python":
             rows = []
-            for name, h in self.toolkit.helpers().items():
+            for name, h in (pyauto.helpers() if self.family == "python" else self.toolkit.helpers()).items():
                 if h["params"] is None:
                     rows.append(f"- `Kbe.{name}`（属性，{h['returns']}）：{h['doc']}")
                 else:
@@ -69,6 +75,8 @@ class Language:
     def rules(self, caps: dict[str, Any] | None = None) -> str:
         if self.is_mcp:
             return (ASSETS_DIR / "mcp" / "rules_mcp.md").read_text(encoding="utf-8")
+        if self.family == "python":
+            return pyauto.asset("rules_python.md")
         if self.family == "java":
             version = (caps or {}).get("java_version") or "11"
             return java.asset("rules_java.md").replace(
@@ -130,6 +138,15 @@ LANGUAGES: dict[str, Language] = {
         ("vbnet", "vb.net", "vb"),
         "KbeTool.vb",
         "Public Module KbeTool ... Public Sub Run() ... End Module",
+    ),
+    "pyauto": Language(
+        "pyauto",
+        "Python 程序（Automation）",
+        "python",
+        "python",
+        ("python", "py"),
+        pyauto.SCRIPT,
+        "def run(): ...（模块级函数，用类 Kbe 访问 CATIA、参数和日志）",
     ),
     "mcppy": Language(
         "mcppy",

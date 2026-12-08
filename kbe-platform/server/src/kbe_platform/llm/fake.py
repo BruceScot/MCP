@@ -267,7 +267,34 @@ End Module
 """
 
 
+PYAUTO = """def run():
+    Kbe.step("读取输入")
+    n = int({TO_NUMBER}(Kbe.arg("Count", "5")))
+    spacing = Kbe.to_number(Kbe.arg("Spacing", "10"))
+    if n < 1:
+        Kbe.fail("Count 必须大于 0")
+
+    Kbe.step("获取零件和几何集")
+    part = Kbe.active_part()
+    geoset = Kbe.get_or_create_geoset(part, "KBE_Points")
+
+    Kbe.step("创建点")
+    for i in range(1, n + 1):
+        Kbe.add_point(part, geoset, (i - 1) * spacing, 0, 0, "KBE_P%d" % i)
+
+    Kbe.step("更新零件")
+    Kbe.update(part)
+    Kbe.check("PointCount", geoset.HybridShapes.Count == n, "几何集中的点数 %d" % geoset.HybridShapes.Count)
+    Kbe.result("PointCount", n)
+"""
+
+
 def _code_answer(user: str, repair: bool) -> str:
+    if "```python" in user:
+        # first version: Kbe.ToNumber (the C# name), found by the static check
+        code = PYAUTO.replace("{TO_NUMBER}", "Kbe.to_number" if repair else "Kbe.ToNumber")
+        note = "Python 运行时的函数名是 Kbe.to_number，已改正。\n" if repair else ""
+        return note + "```python\n" + code + "```" + _block(QUICK)
     if "```java" in user:
         # first version: a missing import, found only by javac
         imp = "import com.teamcenter.services.strong.core._2006_03.DataManagement;\n" if repair else ""
@@ -424,7 +451,7 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
     if purpose == "code_review":  # "复查" in the requirement title: the review finds the generated code incomplete once
         m = re.search(r"## 待复查的代码\n```(\w+)\n(.*?)```", user, re.S)
         if re.search(r'"title": "[^"]*复查', user) and m and "reviewed" not in m.group(2):
-            mark = "//" if m.group(1) in ("csharp", "java") else "'"
+            mark = {"csharp": "//", "java": "//", "python": "#"}.get(m.group(1), "'")
             fixed = f"{mark} reviewed: 补上了对 Count 上限的提示\n" + m.group(2)
             return {"content": f"结论：需要修改\n- 问题：没有提示 Count 的上限；依据：规格\n```{m.group(1)}\n{fixed}```"}
         return {"content": "结论：通过"}

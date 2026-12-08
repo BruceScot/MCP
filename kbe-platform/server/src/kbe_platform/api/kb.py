@@ -120,7 +120,7 @@ class DocIn(BaseModel):
     content: str = Field(min_length=1)
     source: str = ""
     is_code: bool = False
-    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava"] | None = None
+    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", "pyauto"] | None = None
     authority: int | None = Field(None, ge=0, le=3)
     stack: Literal["catia", "teamcenter", "common"] | None = None
 
@@ -329,7 +329,7 @@ class DocPatch(BaseModel):
     enabled: bool | None = None
     title: str | None = None
     kind: Literal["doc", "funclib", "case", "errorfix", "rule", "code"] | None = None
-    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", ""] | None = None  # "" = language neutral
+    language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", "pyauto", ""] | None = None  # "" = language neutral
     stack: Literal["catia", "teamcenter", "common"] | None = None
     authority: int | None = Field(None, ge=-1, le=3)  # -1 = back to the default for the kind / origin
 

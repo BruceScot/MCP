@@ -23,6 +23,7 @@ const LANGS = [
   { value: "vba", label: "VBA" },
   { value: "csharp", label: "C#" },
   { value: "vbnet", label: "VB.NET" },
+  { value: "pyauto", label: "Python" },
   { value: "tcjava", label: "Java（TC）" },
 ];
 // knowledge of every stack, or shared by all ("common"); NULL in the database = CATIA

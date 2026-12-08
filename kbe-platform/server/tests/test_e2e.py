@@ -366,6 +366,50 @@ async def test_dotnet_pipeline(server, language):
             await asyncio.gather(btask, return_exceptions=True)
 
 
+async def test_python_automation_pipeline(server):
+    """Python Automation script: static check finds a C# helper name -> repair -> run with python on the node -> release."""
+    base, tmp = server
+    headers = {"X-KBE-User": "u_pyauto"}
+    async with httpx.AsyncClient(base_url=base, headers=headers, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        bridge = Bridge(
+            BridgeConfig(
+                server_url=base.replace("http", "ws") + "/ws/bridge",
+                token=token,
+                workdir=tmp / "work_pyauto",
+                consent="auto",
+                fake_catia=True,
+                hostname="pc-pyauto",
+            )
+        )
+        btask = asyncio.create_task(bridge.run_forever())
+        try:
+            body = {"title": "批量创建坐标点", "description": "沿X方向创建N个点", "language": "pyauto"}
+            tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
+            await wait_status(c, tid, {"waiting_human"})
+            await wait_until(lambda: _json(c, "/api/nodes"), lambda n: n and n[0]["live"].get("mcp_ready"))
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "review", t["message"]
+            versions = t["code_versions"]
+            assert [v["source"] for v in versions] == ["generate", "repair"]
+            assert any(i["code"] == "helper-unknown" for i in versions[0]["check"]["issues"])
+            run = t["test_runs"][-1]
+            assert run["ok"], run["assertions"]
+            assert "RESULT PointCount=3" in run["log"] and "CHECK OK PointCount" in run["log"]
+            assert (tmp / "work_pyauto" / run["run_dir"] / "KbeTool.py").exists()
+            full = (await c.get(f"/api/tasks/{tid}/code/{versions[-1]['version']}/full")).json()
+            assert "class KbeHost" in full["source"] and "sys.exit(KbeHost.run" in full["source"]
+
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await wait_status(c, tid, {"done"})
+            rel = next(r for r in (await c.get("/api/releases")).json() if r["task_id"] == tid)
+            assert set(rel["files"]) >= {"KbeTool.py", "README.md"}
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
 async def test_catia_mcp_tool_pipeline(server):
     """Python (catia-mcp tool): generated, import-checked, loaded into the node's catia-mcp for the test, reviewed by
     an administrator, adopted for the next catia-mcp package."""
