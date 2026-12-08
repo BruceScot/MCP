@@ -11,6 +11,7 @@
 ## 输入、输出与日志
 - 输入参数用 `Kbe.Arg("名称", "默认值")` 读取（返回 String），数值用 `Kbe.ToNumber` 转换（返回 Double）。
 - 需求要求“启动后弹出对话框输入参数、确定执行、取消退出”时，用平台的参数对话框：先对每个输入调用 `Kbe.Field("名称", "说明", "默认值")`，再 `If Not Kbe.ShowForm("标题") Then Return`（取消时直接返回，不修改模型），之后照常用 `Kbe.Arg` 读取。不要自己写 Form / ShowDialog：自动测试会被卡住。
+- 需求要求用户在 CATIA 中选择零件 / 实例 / 元素时，在对话框中用 `Kbe.PickField("名称", "说明", "过滤类型")`（装配中的零部件实例用 `"Product"`），与 `Kbe.Field` 一起声明，再 `Kbe.ShowForm`；之后 `Kbe.Arg("名称", "")` 得到所选对象的名称（实例名如 `Part2.1`），再按名称查找对象。不要直接调用 `SelectElement2` / `SelectElement3`（自动测试会一直等待点选），也不要因为不能写窗体就去掉选择这项需求。
 - 每个业务步骤开始时调用 `Kbe.Step("步骤说明")`；关键结果用 `Kbe.Result("键", 值)` 输出。
 - 提示信息用 `Kbe.Message`，主动报错用 `Kbe.Fail("原因")`。不要使用 MsgBox、InputBox、MessageBox。
 - 不要用 Try/Catch 吞掉异常：异常交给平台运行时记录。

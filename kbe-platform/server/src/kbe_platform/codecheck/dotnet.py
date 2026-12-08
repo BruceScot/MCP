@@ -38,7 +38,11 @@ INTERACTIVE = [
     (r"\bInputBox\s*\(|\bConsole\s*\.\s*Read(Line|Key)?\b", "测试运行时会阻塞：请用 Kbe.Arg"),
     (
         r"\.\s*ShowDialog\s*\(|\bApplication\s*\.\s*Run\s*\(|\bNew\s+(System\.Windows\.Forms\.)?Form\b|\bnew\s+(System\.Windows\.Forms\.)?Form\s*\(",
-        "测试运行时会阻塞：参数对话框请用 Kbe.Field + Kbe.ShowForm",
+        "测试运行时会阻塞：参数对话框请用 Kbe.Field + Kbe.ShowForm（在 CATIA 中选择对象用 Kbe.PickField）",
+    ),
+    (
+        r"\bSelectElement[234]?\b",
+        "测试运行时会一直等待点选：在 CATIA 中选择对象请用 Kbe.PickField + Kbe.ShowForm（交互运行时有“选择”按钮，测试时取测试输入）",
     ),
 ]
 # Members that are not CATIA API but common .NET / runtime names (for the 'unknown member' warning).

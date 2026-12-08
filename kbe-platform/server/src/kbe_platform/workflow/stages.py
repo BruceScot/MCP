@@ -432,6 +432,9 @@ async def stage_generate(ctx: StageContext) -> Transition:
 
 
 # =================================================================== check
+_SELECTION = re.compile(r"(选择|选取|点选|拾取)[^。；，,\n]{0,12}(零件|部件|组件|实例|元素|对象|曲面|平面|面|边|几何)")
+
+
 async def stage_check(ctx: StageContext) -> Transition:
     cv = await ctx.latest_code()
     if cv is None:
@@ -447,6 +450,12 @@ async def stage_check(ctx: StageContext) -> Transition:
     else:
         result = check_code(cv.code, api)
         cv.check = result.to_dict()
+    if ctx.lang.key in ("csharp", "vbnet") and _SELECTION.search(dumps(ctx.spec)) and "PickField" not in cv.code:
+        # task 6: the selection dialog was dropped while repairing; the reviewer has to see that
+        note = "需求要求在 CATIA 中选择对象，代码中没有 Kbe.PickField：这项交互可能被省略了，请在评审时确认"
+        issues = [*(cv.check or {}).get("issues", []), Issue("warning", "selection", 1, note).__dict__]
+        cv.check = (cv.check or {}) | {"issues": issues}
+        await ctx.trace({"kind": "info", "name": "selection_missing", "ok": False, "output": note})
     await ctx.trace(
         {
             "kind": "check",
@@ -874,6 +883,13 @@ async def stage_testspec(ctx: StageContext) -> Transition:
                 return Transition("testspec", "queued", "测试设计检查出问题，重新设计测试")
     if uncovered:  # still no check after the correction: the reviewer looks at them
         ts.manual_checks.append(ManualCheck(criteria=uncovered, how="对照验收标准在 CATIA 中检查", reason="测试设计没有给出断言"))
+    if cv and "PickField" in cv.code and not any("选择" in m.how for m in ts.manual_checks):
+        ts.manual_checks.append(
+            ManualCheck(
+                how="代码页点“运行”：在对话框中点“选择…”，在 CATIA 中点选对象，确认名称自动填入，确定后按所选对象执行",
+                reason="在 CATIA 中点选需要人操作；自动测试直接给出对象名称",
+            )
+        )
     ts.setup = [st for st in ts.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []
     for sc in ts.scenarios:
         sc.setup = [st for st in sc.setup if st.tool in SETUP_TOOLS] if ctx.stack.key == "catia" else []

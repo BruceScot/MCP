@@ -80,6 +80,8 @@ End Sub
 - [ ] 用 `kbe-bridge gen-interop` 生成互操作程序集，配置 `dotnet_interop_dir`，确认强类型代码（如 `MECMOD.Part`）能编译，写错的成员名会被编译器拦下。
 - [ ] 公司安全策略是否允许在工作目录中运行新编译的 exe；如有要求，需要评估代码签名。
 - [ ] 参数对话框（`Kbe.Field` + `Kbe.ShowForm`）：用 Windows 自带的 csc 编译运行时（新增引用 System.Windows.Forms、System.Drawing），双击 `KbeTool.exe` 确认对话框显示在 CATIA 前面、中文标签不乱码、高 DPI 下布局正常、回车 = 确定、Esc = 取消，取消后模型没有变化；VB.NET 工具同样验证一次。（Linux 上只用 Mono 验证了编译和测试模式，没有看到真实界面。）
+- [ ] **对话框中的“在 CATIA 中选择”（`Kbe.PickField`，任务 6 的选择零件需求）**：点“选择…”后对话框关闭，运行时在主线程调用 `ActiveDocument.Selection.SelectElement2(["Product"], 提示, False)`，选中后取 `Selection.Item(1).Value.Name` 填入，再重新显示对话框。待确认：从外部 exe 调用 `SelectElement2` 时 CATIA 是否进入点选状态并在状态栏显示提示（可能需要先把 CATIA 窗口切到前台）；装配中点选零件时 `Value` 是实例 Product、`Name` 是实例名（如 `Part2.1`），而不是零件里的几何；Esc 取消返回 "Cancel"；`ComDispatch` 方式下数组参数是否可用。若 `SelectElement2` 不可用，改试 `SelectElement3`。（只用 Mono 验证了编译和测试模式。）
+- [ ] 代码页的“运行”按钮（手动运行）：Bridge 在设计师电脑上启动 `KbeTool.exe 日志 "" --interactive`，确认对话框显示在 CATIA 前面、30 分钟内完成即可，日志与结果回到任务页；用户关闭对话框（取消）时显示 CANCELLED。
 
 ## 3. 类型库导出
 

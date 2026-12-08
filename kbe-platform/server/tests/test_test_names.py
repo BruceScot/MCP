@@ -142,3 +142,31 @@ async def test_an_assembly_test_starts_with_a_new_product(svc):
         assert tr.stage == "execute"
         steps = [st["tool"] for st in t.context["test_spec"]["setup"]]
         assert steps == ["catia_new_product", "catia_add_new_part", "catia_edit_component"]
+
+
+async def test_picking_in_catia_is_left_to_the_reviewer(svc):
+    """Task 6: tests give the instance name; the 'select in CATIA' step itself is a manual check."""
+    async with svc.sm() as s:
+        u = User(username="alice")
+        s.add(u)
+        await s.flush()
+        r = Requirement(title="t", description="d", language="csharp", created_by=u.id)
+        s.add(r)
+        await s.flush()
+        spec = {"target_document": "product", "acceptance": ["用户在 CATIA 中选择两个零件后报告干涉"]}
+        t = Task(requirement_id=r.id, owner_id=u.id, stage="testspec", status="running", context={"spec": spec})
+        s.add(t)
+        await s.flush()
+        code = 'Kbe.PickField("First", "第一个零件", "Product"); Kbe.Result("v", 1);'
+        s.add(CodeVersion(task_id=t.id, version=1, source="generate", code=code))
+        await s.flush()
+
+        async def structured(messages, model, **kw):
+            design = {"inputs": {"First": "Part1.1"}, "assertions": [{"type": "macro_ok", "criteria": [1]}]}
+            return TestSpec.model_validate(design)
+
+        svc.llm.structured = structured
+        assert (await stages.stage_testspec(StageContext(svc, s, t, r))).stage == "execute"
+        manual = t.context["test_spec"]["manual_checks"]
+        assert len(manual) == 1 and "选择…" in manual[0]["how"]
+    assert stages._SELECTION.search(spec["acceptance"][0]) and not stages._SELECTION.search("选择合适的材料")

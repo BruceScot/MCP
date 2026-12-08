@@ -172,3 +172,44 @@ def test_tools_use_the_runtime_connection(api):
         " Kbe.Result(c.First.ToLowerInvariant(), c.ValueMm);",
     )
     assert "api-unknown-name" not in codes(lint(conflicts, "csharp", api))
+
+
+PICK_TEST = """
+public static class T { public static int Main() {
+  Kbe.Init("", "Instance=Part2.1;Gap=5", false);
+  Kbe.PickField("Instance", "要检查的零件", "Product");
+  Kbe.Field("Gap", "间隙", "1");
+  if (!Kbe.ShowForm("干涉检查")) return 1;
+  if (Kbe.Arg("Instance", "") != "Part2.1" || Kbe.Arg("Gap", "") != "5") return 2;
+  Kbe.Init("", "KBE_Cancel=1", false);
+  Kbe.PickField("Instance", "要检查的零件", "Product");
+  return Kbe.ShowForm("干涉检查") ? 3 : 0;
+} }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_a_pick_field_takes_the_test_input_when_run_by_the_platform(tmp_path):
+    """Automatic tests do not pick in CATIA: the object name comes from the test inputs, cancel still works."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(PICK_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll"]
+    build = ["mcs", "-nologo", "-langversion:5", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"]
+    subprocess.run(build, cwd=tmp_path, check=True)
+    assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
+
+
+def test_selecting_in_catia_directly_blocks_tests(api):
+    code = GOOD.replace(
+        "public static void Run()\n    {",
+        "public static void Run()\n    {\n        dynamic sel = Kbe.ActiveDocument().Selection;\n"
+        '        string s = sel.SelectElement2(new object[] { "Product" }, "x", false);',
+    )
+    assert code != GOOD
+    issues = [i for i in lint(code, "csharp", api).issues if i.code == "interactive"]
+    assert issues and "Kbe.PickField" in issues[0].hint

@@ -310,6 +310,14 @@ public static partial class Kbe
         _fields.Add(new string[] { name, label ?? name, defaultValue ?? "" });
     }
 
+    /// <summary>声明参数对话框中一个“在 CATIA 中选择”的输入项：文本框旁有“选择”按钮，点击后对话框暂时关闭，
+    /// 用户在 CATIA 中点选一个对象（filter 为 CATIA 选择过滤类型，如 "Product"、"HybridShape"、"Face"），
+    /// 对象名称（产品为实例名，如 "Part2.1"）自动填入。之后用 Arg 读取名称。自动测试时取测试给的值。</summary>
+    public static void PickField(string name, string label, string filter)
+    {
+        _fields.Add(new string[] { name, label ?? name, "", string.IsNullOrEmpty(filter) ? "AnyObject" : filter });
+    }
+
     /// <summary>显示参数对话框：确定返回 true（之后用 Arg 读取各项），取消返回 false（工具应直接返回，不修改模型）。
     /// 自动测试时不弹框：输入取测试给的值；测试输入 KBE_Cancel=1 时按“取消”处理。</summary>
     public static bool ShowForm(string title)
@@ -317,9 +325,18 @@ public static partial class Kbe
         bool ok;
         if (_interactive)
         {
-            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args);
-            ok = values != null;
-            if (ok) foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
+            while (true)
+            {
+                string pick;
+                Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, out pick);
+                ok = values != null;
+                if (ok) foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
+                if (pick == null) break;
+                // “选择”：对话框已关闭（CATIA 才能接收鼠标），在主线程上选择，然后带着已填的值重新显示对话框
+                string[] fd = _fields.Find(delegate(string[] x) { return x[0] == pick; });
+                string picked = PickInCatia(fd[3], fd[1]);
+                if (picked != null) _args[pick] = picked;
+            }
         }
         else
         {
@@ -328,6 +345,27 @@ public static partial class Kbe
         }
         Log(ok ? "FORM " + title : "CANCELLED");
         return ok;
+    }
+
+    // Selection.SelectElement2 in the active document: waits until the user picks one object (Esc cancels).
+    static string PickInCatia(string filter, string prompt)
+    {
+        try
+        {
+            dynamic sel = ActiveDocument().Selection;
+            sel.Clear();
+            string status = sel.SelectElement2(new object[] { filter }, "请选择：" + prompt, false);
+            string name = status == "Normal" && sel.Count > 0 ? Convert.ToString(sel.Item(1).Value.Name) : null;
+            Log("PICK " + filter + " " + status + (name != null ? " " + name : ""));
+            sel.Clear();
+            return name;
+        }
+        catch (Exception e)
+        {
+            Log("PICK " + filter + " failed: " + e.Message);
+            NativeUi.MessageBox("在 CATIA 中选择失败：" + e.Message + "\r\n可以直接在对话框中输入名称。", 0x30);
+            return null;
+        }
     }
 
     public static double ToNumber(string text)
@@ -441,10 +479,14 @@ internal static class NativeUi
     }
 
     // One dialog with every declared input (label + text box, prefilled), OK / Cancel. null = cancelled.
+    // A pick field (4th element = selection filter) has a "选择" button: the dialog closes with the values so far
+    // and pick = that field's name; the caller selects in CATIA and shows the dialog again.
     // Runs on its own STA thread: Windows Forms needs one, whatever the entry point is.
-    internal static Dictionary<string, string> ParameterForm(string title, List<string[]> fields, Dictionary<string, string> current)
+    internal static Dictionary<string, string> ParameterForm(
+        string title, List<string[]> fields, Dictionary<string, string> current, out string pick)
     {
         Dictionary<string, string> result = null;
+        string picked = null;
         Thread t = new Thread(delegate()
         {
             using (Form f = new Form())
@@ -476,8 +518,29 @@ internal static class NativeUi
                     b.Width = 220;
                     b.Margin = new Padding(0, 3, 0, 3);
                     grid.Controls.Add(l);
-                    grid.Controls.Add(b);
                     boxes.Add(b);
+                    if (fd.Length < 4)
+                    {
+                        grid.Controls.Add(b);
+                        continue;
+                    }
+                    FlowLayoutPanel row = new FlowLayoutPanel();
+                    row.AutoSize = true;
+                    row.WrapContents = false;
+                    row.Margin = new Padding(0);
+                    b.Width = 160;
+                    Button choose = new Button();
+                    choose.Text = "选择…";
+                    choose.AutoSize = true;
+                    string fieldName = fd[0];
+                    choose.Click += delegate
+                    {
+                        picked = fieldName;
+                        f.DialogResult = DialogResult.Retry;
+                    };
+                    row.Controls.Add(b);
+                    row.Controls.Add(choose);
+                    grid.Controls.Add(row);
                 }
                 FlowLayoutPanel buttons = new FlowLayoutPanel();
                 buttons.FlowDirection = FlowDirection.RightToLeft;
@@ -499,7 +562,8 @@ internal static class NativeUi
                 f.CancelButton = cancel;
                 f.AutoSize = true;
                 f.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-                if (f.ShowDialog() == DialogResult.OK)
+                DialogResult answer = f.ShowDialog();
+                if (answer == DialogResult.OK || answer == DialogResult.Retry)
                 {
                     result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     for (int i = 0; i < fields.Count; i++) result[fields[i][0]] = boxes[i].Text;
@@ -509,6 +573,7 @@ internal static class NativeUi
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
         t.Join();
+        pick = result != null ? picked : null;
         return result;
     }
 
