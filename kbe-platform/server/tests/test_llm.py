@@ -14,6 +14,8 @@ def test_extract_json_and_code():
     assert extract_json('Here: {"a": [1, 2]} ok') == {"a": [1, 2]}
     assert extract_code("text\n```vba\nSub KBEMain()\nEnd Sub\n```\nmore") == "Sub KBEMain()\nEnd Sub"
     assert extract_code("```\nx\n```") == "x"
+    assert extract_code("失败") == "" and extract_code("没有找到修复办法。") == ""  # an answer without code
+    assert extract_code("Sub KBEMain()\nEnd Sub") == "Sub KBEMain()\nEnd Sub"
 
 
 class Scripted(httpx.AsyncBaseTransport):

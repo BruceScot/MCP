@@ -258,3 +258,34 @@ def test_model_names_live_on_the_interfaces(tmp_path, models_toml):
         cfg["models"]["general"] = {"provider": "cheap"}
         r = c.put("/api/system/models", json=cfg)
         assert r.status_code == 422 and "接口 cheap 中填写模型名称" in r.json()["detail"]
+
+
+async def test_a_premium_answer_without_code_falls_back_to_the_reasoning_model(tmp_path, models_toml, monkeypatch):
+    """Tasks 3 / 6: the escalation model reasoned until its output ran out and answered "失败"."""
+    path, seen = models_toml
+    real = gateway._single
+
+    def single(st):
+        gw = real(st)
+        if st.llm_model == "premium-1":
+            gw._client._transport.handle_async_request = _answers("失败")
+        return gw
+
+    monkeypatch.setattr(gateway, "_single", single)
+    gw = gateway.make_gateway(_settings(tmp_path, path))
+    try:
+        code, _ = await gw.code([{"role": "user", "content": "x"}], purpose="repair", role="premium", fences=("vba",))
+        assert code.startswith("Sub KBEMain")
+        assert [(p, m) for p, m, _ in seen] == [("repair", "think-1")]  # premium answered twice without code, unrecorded
+    finally:
+        await gw.aclose()
+
+
+def _answers(text):
+    async def handle(request):
+        import httpx
+
+        msg = {"role": "assistant", "content": text}
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": msg, "finish_reason": "length"}]})
+
+    return handle

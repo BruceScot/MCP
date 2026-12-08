@@ -81,6 +81,11 @@ def extract_json(text: str) -> Any:
     raise json.JSONDecodeError("no JSON object found", text, 0)
 
 
+_LOOKS_LIKE_CODE = re.compile(
+    r"^\s*(Sub|Function|Dim|Option|Imports|Public|Private|Module|using|import|from|def|class|public|static)\b", re.M
+)
+
+
 def extract_code(text: str, prefer: tuple[str, ...] = ("vba", "vb", "vbscript", "catscript", "basic")) -> str:
     blocks = [(m.group(1).lower(), m.group(2)) for m in _FENCE.finditer(text)]
     for lang, body in blocks:
@@ -88,7 +93,8 @@ def extract_code(text: str, prefer: tuple[str, ...] = ("vba", "vb", "vbscript", 
             return body.strip("\n")
     if blocks:
         return max(blocks, key=lambda b: len(b[1]))[1].strip("\n")
-    return text.strip()
+    text = text.strip()  # no code block: only an answer that is code itself (not "失败" or an explanation)
+    return text if _LOOKS_LIKE_CODE.search(text) else ""
 
 
 async def read_sse(lines: AsyncIterator[str]) -> dict[str, Any]:
@@ -349,7 +355,15 @@ class RoutedGateway(LLMGateway):
         return await self.route(purpose, role).structured(messages, model, purpose=purpose, **kw)
 
     async def code(self, messages: list[Message], *, purpose: str, role: str | None = None, **kw: Any) -> tuple[str, str]:
-        return await self.route(purpose, role).code(messages, purpose=purpose, **kw)
+        gw = self.route(purpose, role)
+        try:
+            return await gw.code(messages, purpose=purpose, **kw)
+        except LLMError:
+            fallback = self.route(purpose)
+            if fallback is gw:
+                raise
+            # the escalation model gave no code (e.g. spent its whole output on reasoning): the usual model answers
+            return await fallback.code(messages, purpose=f"{purpose}#fallback", **kw)
 
 
 def make_gateway(settings: Settings) -> LLMGateway:

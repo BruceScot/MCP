@@ -213,3 +213,14 @@ def test_selecting_in_catia_directly_blocks_tests(api):
     assert code != GOOD
     issues = [i for i in lint(code, "csharp", api).issues if i.code == "interactive"]
     assert issues and "Kbe.PickField" in issues[0].hint
+
+
+def test_reading_an_input_before_the_dialog_is_an_error(api):
+    """Task 6 / 7: Kbe.Arg before Kbe.ShowForm pops up input boxes before the dialog when the designer runs it."""
+    body = (
+        'string g = Kbe.Arg("group1", "");\n        Kbe.PickField("group1", "第一个零件", "Product");\n'
+        '        if (!Kbe.ShowForm("干涉")) return;\n        g = Kbe.Arg("group1", "");'
+    )
+    code = GOOD.replace("public static void Run()\n    {", "public static void Run()\n    {\n        " + body)
+    found = [i for i in lint(code, "csharp", api).issues if i.code == "interactive"]
+    assert len(found) == 1 and "ShowForm 之前" in found[0].message

@@ -59,9 +59,6 @@ PLAN = {
         },
     ],
     "risks": [],
-    "checks": [
-        {"assumption": "设计师在 CATIA 中选中了要处理的对象", "tool": "catia_get_selection", "args": {}, "expect": "count ≥ 1"}
-    ],
 }
 CODE = """Sub KBEMain()
     Dim part As Part

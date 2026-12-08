@@ -223,6 +223,18 @@ def lint(code: str, language: str, api: ApiModel) -> CheckResult:
         for m in re.finditer(pattern, clean):
             add("error", "interactive", _line_of(clean, m.start()), "不要直接弹框或读控制台", msg)
 
+    form = re.search(r"\bKbe\s*\.\s*ShowForm\s*\(", clean)
+    if form:  # task 6: reading an input before the dialog pops up an extra input box when the designer runs it
+        for m in re.finditer(r"\bKbe\s*\.\s*Arg\s*\(", clean[: form.start()]):
+            add(
+                "error",
+                "interactive",
+                _line_of(clean, m.start()),
+                "在 Kbe.ShowForm 之前调用了 Kbe.Arg：设计师运行时会先多弹出一个输入框",
+                "先用 Kbe.Field / Kbe.PickField 声明全部输入并调用 Kbe.ShowForm，之后再用 Kbe.Arg 读取；"
+                "测试给出的输入会预填在对话框中，不需要先读取再判断是否弹出对话框",
+            )
+
     # --- Kbe library calls (exact) and API names (heuristic) ------------------------------
     lib = helpers()
     lib_lower = {k.lower(): k for k in lib}

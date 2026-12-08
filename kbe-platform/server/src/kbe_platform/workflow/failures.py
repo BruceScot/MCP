@@ -15,7 +15,7 @@ from typing import Any
 
 @dataclass
 class Blocker:
-    category: str  # environment | verification | interactive | no_progress | capability | interrupted | assumption
+    category: str  # environment | verification | interactive | no_progress | capability | interrupted
     reason: str  # why automatic repair cannot help
     advice: str  # what the designer should do
 

@@ -66,9 +66,6 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
                                                 (超过 KBE_MAX_REPAIR_ROUNDS → needs_human)
 ```
 
-- **方案假设核实（轻量版）**（`workflow/stages.py: _check_assumptions`、`prompts/plan.md`）：方案除步骤外还列出 `checks`：方案依赖、现在就能核实的假设（如“当前文档是装配，实例名形如 Part1.1”“设计师已选中要处理的零件”），每条写明只读工具、参数和期望结果，最多 5 条。Prompt 中列出节点上最相关的只读工具；需求要求用户在 CATIA 中选择对象时，方案加一条 `catia_get_selection`（catia-mcp 只读工具，读出设计师当前选中的对象，组件给出实例名）。
-  - 平台拿到节点的 CATIA 锁后，在**设计师当前打开的 CATIA** 中执行这些工具（不是测试模型；工具不是只读级别的不执行），结果写在方案的 `checks` 中，任务页“实现方案”标签显示“已核实 / 没能核实”和工具返回的内容。生成代码的 Prompt 随方案看到结果，测试设计 Prompt 附有“方案假设的核实结果”。
-  - 有假设没能核实（工具报错、不是只读工具、`catia_get_selection` 没有选中任何对象）时，任务停在“方案”（`needs_human`，`blocker.category = assumption`），提示设计师在 CATIA 中打开模型或选中对象后“重试”，也可以在任务对话中说明实际情况后重试，或跳过此阶段。只停一次：重试后再次核实，结果照常交给后续阶段。节点未连接或 CATIA 正忙（2 分钟内拿不到锁）时不核实。
 - **方案必须落实规格的每条功能**：方案 Prompt 按编号列出规格 behaviour，每个步骤用 `behaviour` 字段标明落实的编号；对话框、输入校验、取消、提示这类没有 CATIA API 的功能也要成为步骤。有编号没有步骤时带着遗漏的条目让模型再出一次完整方案；仍有遗漏的记在方案的 `uncovered` 中，生成代码的 Prompt 单独列出“方案没有落实的功能，请按规格实现”。生成 Prompt 同时写明以规格为准：方案只是实现思路。
 
 - **catia-mcp 工具和 C# / Java 一样走需求流水线**（语言 `mcppy`，“Python（catia-mcp 工具）”）：开发 catia-mcp 新工具就是提交一个该语言的需求，复用同一条流水线，没有单独的阶段：
