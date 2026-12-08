@@ -55,9 +55,19 @@ FOLDER_KINDS = {
     "funclib": "funclib",
     "修复经验": "errorfix",
     "errorfix": "errorfix",
+    "配方": "recipe",
+    "recipe": "recipe",
 }
 FOLDER_STACKS = {"catia": "catia", "teamcenter": "teamcenter", "tc": "teamcenter", "通用": "common", "common": "common"}
-KIND_FOLDER = {"rule": "规范", "case": "案例", "doc": "文档", "code": "代码", "funclib": "函数库", "errorfix": "修复经验"}
+KIND_FOLDER = {
+    "rule": "规范",
+    "case": "案例",
+    "doc": "文档",
+    "code": "代码",
+    "funclib": "函数库",
+    "errorfix": "修复经验",
+    "recipe": "配方",
+}
 STACK_FOLDER = {"teamcenter": "Teamcenter", "common": "通用"}  # CATIA (the default) needs no folder
 
 

@@ -44,7 +44,7 @@ log = logging.getLogger(__name__)
 VECTOR_RETRY_S = 60
 QUERY_TIMEOUT_S = 10
 
-KINDS = ("api", "doc", "funclib", "case", "errorfix", "rule", "code")
+KINDS = ("api", "doc", "funclib", "case", "errorfix", "rule", "code", "recipe")
 LANGUAGES = ("catscript", "vba", "csharp", "vbnet", "tcjava", "pyauto")
 AUTHORITY_FACTOR = {0: 0.9, 1: 1.0, 2: 1.1, 3: 1.2}
 _FAMILY = {"catscript": "vbs", "vba": "vbs", "csharp": "cs", "vbnet": "vbnet", "tcjava": "java", "pyauto": "py"}

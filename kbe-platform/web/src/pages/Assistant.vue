@@ -43,6 +43,33 @@ async function toRequirement() {
     drafting.value = false;
   }
 }
+// A macro the designer recorded in CATIA -> an operation recipe draft (call chain for C# / Python programs).
+const macroOpen = ref(false);
+const macroSaving = ref(false);
+const macroForm = ref({ title: "", description: "", code: "" });
+async function readMacroFile(file: File) {
+  const buf = await file.arrayBuffer();
+  const bom = new Uint8Array(buf.slice(0, 2));
+  // CATIA writes recorded macros in the system code page (GBK on Chinese Windows) unless saved as UTF-8 / UTF-16
+  const enc = bom[0] === 0xff && bom[1] === 0xfe ? "utf-16le" : new Uint8Array(buf.slice(0, 3))[0] === 0xef ? "utf-8" : "gbk";
+  macroForm.value.code = new TextDecoder(enc).decode(buf);
+  if (!macroForm.value.title) macroForm.value.title = file.name.replace(/\.[^.]+$/, "");
+  return false;
+}
+async function saveMacro() {
+  macroSaving.value = true;
+  try {
+    const doc = await post("/api/kb/recipes/from-macro", macroForm.value);
+    ElMessage.success(`已生成配方草稿「${doc.title}」，管理员在“知识审核”中采纳后用于 C# / Python 程序生成`);
+    macroOpen.value = false;
+    macroForm.value = { title: "", description: "", code: "" };
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    macroSaving.value = false;
+  }
+}
+
 const input = ref("");
 const busy = assistantBusy;
 const mode = assistantMode;
@@ -230,6 +257,7 @@ const EXAMPLES = [
       <el-tag v-if="mode" type="info">工具调用：{{ mode === "native" ? "原生" : "平台模拟" }}</el-tag>
       <el-button @click="refreshStatus">刷新状态</el-button>
       <el-button :disabled="!msgs.length" @click="msgs = []">清空对话</el-button>
+      <el-button title="把在 CATIA 中录制的宏（工具 → 宏 → 开始录制）整理成操作配方，供 C# / Python 程序生成参考" @click="macroOpen = true">录制宏 → 配方</el-button>
       <el-button type="primary" :disabled="!msgs.some((m) => m.role === 'user') || busy" :loading="drafting" title="把这段对话中的操作整理成 KBE 工具需求，确认后提交给平台生成代码" @click="toRequirement">生成 KBE 工具</el-button>
     </PageHeader>
 
@@ -343,10 +371,38 @@ const EXAMPLES = [
         <el-empty v-else :image-size="64" description="执行节点未连接或未就绪：只能查询知识库。请确认设计师电脑上的 Bridge 已启动并连接 CATIA，稍候自动刷新。" />
       </el-card>
     </div>
+
+    <el-dialog v-model="macroOpen" title="录制宏 → 操作配方" width="min(680px, 94vw)">
+      <p class="muted macro-tip">
+        在 CATIA 中“工具 → 宏 → 开始录制”，做一遍要自动化的操作，停止录制后把宏文件（.CATScript / .catvbs）选进来或粘贴。
+        平台用大模型把它整理成与语言无关的调用链（去掉界面操作和固定对象名），作为草稿进入“知识审核”，采纳后在 C# / Python 程序的方案、生成和修复中参考。
+      </p>
+      <el-form label-position="top">
+        <el-form-item label="操作名称"><el-input v-model="macroForm.title" placeholder="例如：在几何集中创建坐标点" maxlength="200" /></el-form-item>
+        <el-form-item label="操作说明（可选）">
+          <el-input v-model="macroForm.description" type="textarea" :rows="2" placeholder="录制时做了什么、前提条件、哪些值是可变的" maxlength="2000" />
+        </el-form-item>
+        <el-form-item label="录制的宏">
+          <div class="macro-code">
+            <el-upload :show-file-list="false" accept=".CATScript,.catvbs,.vbs,.bas,.txt" :before-upload="readMacroFile">
+              <el-button size="small">选择宏文件</el-button>
+            </el-upload>
+            <el-input v-model="macroForm.code" type="textarea" :rows="10" placeholder="或直接粘贴宏代码" class="mono" />
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="macroOpen = false">取消</el-button>
+        <el-button type="primary" :loading="macroSaving" :disabled="macroForm.code.trim().length < 10" @click="saveMacro">生成配方草稿</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.macro-tip { margin: 0 0 12px; font-size: 13px; line-height: 1.6; }
+.macro-code { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.mono :deep(textarea) { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
 .chat :deep(.el-card__body) { display: flex; flex-direction: column; gap: 10px; }
 .catia-line { font-size: 12.5px; padding: 6px 10px; background: var(--kbe-fill-2); border-radius: 10px; }

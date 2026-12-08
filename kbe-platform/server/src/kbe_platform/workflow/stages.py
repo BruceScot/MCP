@@ -33,6 +33,8 @@ from ..codecheck.checker import CheckResult, Issue
 from ..codecheck.languages import Language, get_language
 from ..codecheck.pycom import unknown_members
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
+from ..kb import recipes
+from ..kb.recipes import RECIPE_LANGS
 from ..llm.gateway import LLMError
 from ..models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, TestRun, ToolRelease
 from ..nodes.catalog import describe as describe_tool
@@ -238,6 +240,16 @@ class StageContext:
             self.svc.kb, self.s, self.profile, query, kinds, self.trace, k=k, language=self.lang.key, stack=self.stack.key
         )
 
+    async def cases(self, query: str, k: int) -> str:
+        """Cases and code of this language (k of them; 0 = none); C# / Python programs also get operation recipes."""
+        cases = await self.docs(query, ["case", "code"], k=k) if k else "（无）"
+        if self.lang.key not in RECIPE_LANGS:
+            return cases
+        recipes = await self.docs(query, ["recipe"], k=2)
+        if recipes == "（无）":
+            return cases
+        return recipes if cases == "（无）" else f"{recipes}\n\n{cases}"
+
     async def apis(self, names: list[str], query: str) -> str:
         """API members by name plus semantic API search, for this task's stack."""
         return await api_context(
@@ -403,7 +415,7 @@ async def stage_approach(ctx: StageContext) -> Transition:
         # site rules decide modules (task 8: rotation checks belong to DMU Kinematics); searched apart from the
         # cases so that they never lose a top-k place to them
         site_rules=await ctx.docs(q, ["rule"], k=3),
-        cases=await ctx.docs(q, ["case", "code"], k=3),
+        cases=await ctx.cases(q, k=3),
         tools=catalog.prompt(q, tier="read", k=8) if catalog else ctx.stack.verifiable_default,
         chat=_approach_chat(ctx.task.context or {}),
         **ctx.lang_values(),
@@ -465,7 +477,7 @@ def _uncovered(plan: Plan, behaviour: list[str]) -> list[int]:
 async def stage_plan(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
     api = await ctx.apis(approach_apis(ctx.task.context or {}) + apis, q)
-    cases = await ctx.docs(q, ["case", "code"], k=3)
+    cases = await ctx.cases(q, k=3)
     behaviour = [str(b) for b in ctx.spec.get("behaviour") or []]
     user = prompts.render(
         "plan",
@@ -505,7 +517,7 @@ async def stage_generate(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
     names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + approach_apis(ctx.task.context or {}) + apis
     api = await ctx.apis(names, q)
-    cases = await ctx.docs(q, ["case", "code"], k=2)
+    cases = await ctx.cases(q, k=2)
     user = prompts.render(
         "generate",
         stack=ctx.stack.key,
@@ -762,8 +774,8 @@ async def stage_repair(ctx: StageContext) -> Transition:
     rq = repair_queries(failure, base)  # what to look up depends on what failed
     api = await ctx.apis(rq["names"] + apis, rq["api_query"])
     errorfix = await ctx.docs(rq["fix_query"], ["errorfix"], k=3)
-    if rq["case_query"]:
-        cases = await ctx.docs(rq["case_query"], ["case", "code"], k=2)
+    if rq["case_query"] or ctx.lang.key in RECIPE_LANGS:  # recipes: the call chain of the failing operation
+        cases = await ctx.cases(rq["case_query"] or rq["api_query"], k=2 if rq["case_query"] else 0)
         if cases != "（无）":
             errorfix += "\n\n" + cases
     user = prompts.render(
@@ -1872,6 +1884,22 @@ async def _learn(ctx: StageContext, cv: CodeVersion, title: str) -> None:
             stack=ctx.stack.key,
         )
         learned.append(doc.title)
+    if ctx.lang.key in RECIPE_LANGS:
+        try:  # the call chain of a tool tested in CATIA, for later C# / Python tasks (language neutral)
+            recipe = await recipes.draft(
+                ctx.svc,
+                ctx.s,
+                origin="task",
+                material=f"{title}\n{ctx.spec.get('summary', '')}\n\n```{ctx.lang.fence}\n{cv.code}\n```",
+                title=title,
+                source=f"task:{ctx.task.id}",
+                meta={"task_id": ctx.task.id, "code_version": cv.version, "language": ctx.lang.key},
+                tracer=ctx.trace,
+            )
+            if recipe is not None:
+                learned.append(recipe.title)
+        except LLMError as exc:
+            await ctx.trace({"kind": "error", "name": "recipe", "ok": False, "output": str(exc)})
     await ctx.trace(
         {
             "kind": "info",

@@ -95,6 +95,17 @@ End Sub
 - [ ] **`Kbe.ShowTool`（输入和结果在同一个对话框，只用 Mono 验证过测试模式）**：在设计师电脑上确认点“运行”后对话框短暂关闭、计算完成后在原位置带着结果重新出现；结果项只读可复制；出错信息显示在底部；“选择…”与 ShowForm 相同；VB.NET 用 `AddressOf` 传计算过程可以编译。
 - [x] R34 的 `SaveAs` 把文档名改为文件名的大写（任务 6 日志：`TestAsm.CATProduct` 另存后为 `TESTASM.CATProduct`）。平台关闭测试模型时已按此处理。
 
+## 2.2 Python 程序（Automation，pywin32）
+
+只用替身 pywin32（Linux）和模拟 CATIA 验证过。
+
+- [ ] 设计师电脑上的 Python：版本（运行时按 Python 3.8 语法写）、`pip install pywin32` 是否允许；catia-mcp 是打包版（exe）时，设置 `CATIA_MCP_PYTHON` 指向这个 python.exe。
+- [ ] `win32com.client.GetActiveObject("CATIA.Application")` 能连上设计师启动的 CATIA（R34 SP3），`Documents.Count`、`ActiveDocument.Part` 正常；与 catia-mcp 连到的是同一个 CATIA。
+- [ ] pywin32 后期绑定的细节：无参数方法要不要加括号（`part.Update()`）、`HybridBodies.Item("名称")` 按名称取、属性赋值（`hb.Name = ...`）、传 `None` 给对象参数时 CATIA 收到的是什么（VT_EMPTY 还是空 IDispatch，对应 .NET 的 `Kbe.Nothing` 问题）。
+- [ ] `Kbe.array_call(point, "GetCoordinates", 3)`：经 `SystemService.Evaluate` 调 VBScript 填数组，与 catia-mcp `vbs_array` 相同，确认返回 3 个数。
+- [ ] 中文：日志按 UTF-8 写，`python -X utf8` 运行；交互运行时 tkinter 对话框的中文、置顶和高 DPI。
+- [ ] 公司安全策略是否允许在工作目录中运行 Python 脚本。
+
 ## 3. 类型库导出
 
 - [ ] 在装有 CATIA 的电脑上安装平台服务端包和 pywin32，运行：

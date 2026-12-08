@@ -34,6 +34,7 @@ KIND_LABELS = {
     "case": "案例｜参考写法",
     "code": "历史代码｜参考写法",
     "errorfix": "修复经验｜参考",
+    "recipe": "操作配方｜调用链参考",
     "doc": "文档｜参考",
 }
 LANG_LABELS = {"catscript": "CATScript", "vba": "VBA", "csharp": "C#", "vbnet": "VB.NET", "tcjava": "Java", "pyauto": "Python"}
@@ -150,7 +151,7 @@ async def doc_context(
         )
     if not hits:
         return "（无）"
-    order = {"rule": 0, "funclib": 1, "api": 2, "errorfix": 3, "case": 4, "code": 5, "doc": 6}
+    order = {"rule": 0, "funclib": 1, "api": 2, "errorfix": 3, "recipe": 4, "case": 5, "code": 6, "doc": 7}
     hits = sorted(hits, key=lambda h: order.get(h.kind, 9))  # stable: keeps the ranking inside a kind
     per = max(400, profile.prompt_char_budget // (4 * max(1, len(hits))))
     return "\n\n".join(f"### 【{hit_label(h)}】{h.title}\n{clip(h.text, per)}" for h in hits)
@@ -208,7 +209,7 @@ def dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=1)
 
 
-_KINDS = ["api", "doc", "funclib", "case", "errorfix", "rule", "code"]
+_KINDS = ["api", "doc", "funclib", "case", "errorfix", "rule", "code", "recipe"]
 
 
 def kb_tools(kb: KnowledgeService, s: AsyncSession, k: int) -> list[ToolDef]:

@@ -330,6 +330,20 @@ PYAUTO = """def run():
 """
 
 
+RECIPE = """标题：在几何集中创建坐标点
+适用：零件设计 / 创成式外形设计，激活的文档是 CATPart
+调用链：
+1. Document.Part → Part
+2. Part.HybridBodies.Add() → 新几何集（HybridBody），设置 Name
+3. Part.HybridShapeFactory.AddNewPointCoord(x, y, z) → HybridShapePointCoord（mm）
+4. HybridBody.AppendHybridShape(点) → 点放进几何集
+5. Part.Update() → 更新零件
+要点：
+- 坐标单位 mm；集合 Item 索引从 1 开始
+- 创建后必须 AppendHybridShape，最后统一 Update
+"""
+
+
 def _code_answer(user: str, repair: bool) -> str:
     if "```python" in user:
         # first version: Kbe.ToNumber (the C# name), found by the static check
@@ -483,6 +497,11 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         if mcp:
             return {"content": "```python\n" + FAKE_TOOL + "```"}
         return {"content": _code_answer(user, purpose == "repair")}
+    if purpose == "recipe":  # a call chain when the material creates points, else nothing to keep
+        material = user.split("## 素材\n", 1)[-1]
+        if not re.search(r"AddNewPointCoord|AddPoint|add_point", material):
+            return {"content": "无配方"}
+        return {"content": RECIPE}
     if purpose == "code_review":  # "复查" in the requirement title: the review finds the generated code incomplete once
         m = re.search(r"## 待复查的代码\n```(\w+)\n(.*?)```", user, re.S)
         if re.search(r'"title": "[^"]*复查', user) and m and "reviewed" not in m.group(2):

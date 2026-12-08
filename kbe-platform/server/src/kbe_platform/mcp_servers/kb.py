@@ -26,7 +26,7 @@ async def svc() -> Services:
 @server.tool()
 async def kb_search(
     query: Annotated[str, Field(description="自然语言或 API 名称")],
-    kinds: Annotated[list[str] | None, Field(description="api/doc/funclib/case/errorfix/rule/code")] = None,
+    kinds: Annotated[list[str] | None, Field(description="api/doc/funclib/case/errorfix/rule/code/recipe")] = None,
     k: Annotated[int, Field(ge=1, le=30)] = 8,
 ) -> list[dict]:
     """混合检索知识库（关键词 + 向量 + 可选重排）。"""

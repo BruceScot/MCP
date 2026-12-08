@@ -56,7 +56,7 @@ def admin() -> None:
     p.add_argument("path")
     p = sub.add_parser("ingest", help="add files/folders (md, txt, html, docx, pdf, bas, CATScript, cs, vb, java); incremental")
     p.add_argument("paths", nargs="+")
-    p.add_argument("--kind", default="doc", choices=["doc", "code", "case", "rule", "errorfix", "funclib"])
+    p.add_argument("--kind", default="doc", choices=["doc", "code", "case", "rule", "errorfix", "funclib", "recipe"])
     p.add_argument("--stack", choices=["catia", "teamcenter", "common"], help="technology stack (default: catia)")
     p = sub.add_parser("ingest-chm", help="import the CATIA V5 Automation help (.chm file or extracted folder)")
     p.add_argument("path")

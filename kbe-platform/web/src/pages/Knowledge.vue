@@ -13,6 +13,7 @@ const KINDS = [
   { value: "code", label: "代码" },
   { value: "case", label: "案例" },
   { value: "errorfix", label: "修复经验" },
+  { value: "recipe", label: "操作配方" },
 ];
 const ENRICH_KINDS = ["code", "doc", "rule", "case", "api"];
 const JOB_NAMES: Record<string, string> = {
@@ -175,6 +176,22 @@ async function del(d: any) {
   await ElMessageBox.confirm(`删除「${d.title}」？`, "删除知识", { type: "warning" });
   await api(`/api/kb/docs/${d.id}`, { method: "DELETE" });
   load();
+}
+// textbook / manual sections -> operation recipe drafts (C# / Python call chains), reviewed on 知识审核
+const recipeSources = ref<any[]>([]);
+const drafting = ref(false);
+async function draftRecipes() {
+  drafting.value = true;
+  try {
+    const out = await post<any[]>("/api/kb/recipes/from-docs", { doc_ids: recipeSources.value.map((d) => d.id) });
+    const made = out.filter((r) => r.ok).length;
+    ElMessage({ type: made ? "success" : "warning", message: `生成 ${made} 份配方草稿（待知识审核）；${out.length - made} 份没有可整理的调用链` });
+    load();
+  } catch (e: any) {
+    ElMessage.error(e.status === 403 ? "只有管理员可以整理配方" : e.message);
+  } finally {
+    drafting.value = false;
+  }
 }
 async function addDoc() {
   try {
@@ -449,9 +466,13 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
         </template>
         <div class="add-bar">
           <el-button @click="adding = true">新增文本</el-button>
+          <el-tooltip content="把勾选的文档（教材、手册章节）整理成与语言无关的 CATIA 调用链，供 C# / Python 程序生成参考；草稿在“知识审核”中采纳后才参与检索">
+            <el-button :disabled="!recipeSources.length" :loading="drafting" @click="draftRecipes">整理成配方{{ recipeSources.length ? `（${recipeSources.length}）` : "" }}</el-button>
+          </el-tooltip>
           <span class="muted" style="font-size: 13px">上传文件请到“文件”标签</span>
         </div>
-        <el-table :data="pagedDocs" size="small">
+        <el-table :data="pagedDocs" size="small" row-key="id" @selection-change="(rows: any[]) => (recipeSources = rows)">
+          <el-table-column type="selection" width="36" :selectable="(row: any) => row.kind === 'doc'" />
           <el-table-column label="类型" width="100"><template #default="{ row }"><el-tag size="small">{{ kindLabel(row.kind) }}</el-tag></template></el-table-column>
           <el-table-column label="标题" min-width="220">
             <template #default="{ row }"><el-button link type="primary" class="title-link" @click="viewDoc(row)">{{ row.title }}</el-button></template>
