@@ -347,6 +347,8 @@ def approach_prompt(context: dict[str, Any]) -> str:
     if opt is None:
         return ""
     lines = [f"方案 {opt['key']}：{opt['title']}", f"做法：{opt.get('how', '')}"]
+    if opt.get("modules"):
+        lines.append("CATIA 模块：" + "、".join(opt["modules"]))
     if opt.get("tools"):
         lines.append("使用：" + "、".join(opt["tools"]))
     if opt.get("risks"):
@@ -381,6 +383,7 @@ async def stage_approach(ctx: StageContext) -> Transition:
     there is a real choice or an open question (or the designer is already discussing it)."""
     if ctx.stack.key != "catia" or ctx.lang.is_mcp:
         return Transition("plan", "queued")
+    manual = ctx.get("approach_mode", "auto") == "manual"  # manual: always lay out modules and tools for the designer
     q, apis = await ctx.query(spec_query(ctx.spec))
     catalog = await load_catalog(ctx.svc, ctx.node(), ctx.stack.key)
     user = prompts.render(
@@ -394,17 +397,20 @@ async def stage_approach(ctx: StageContext) -> Transition:
         chat=_approach_chat(ctx.task.context or {}),
         **ctx.lang_values(),
     )
+    if manual:
+        user += "\n" + prompts.render("approach_manual")
     a = await ctx.svc.llm.structured(
         [ctx.system(), {"role": "user", "content": user}], Approach, purpose="approach", tracer=ctx.trace
     )
     ctx.update(approach=a.model_dump())
     rec = next(o for o in a.options if o.key == a.recommended)
-    if not a.need_choice and not a.questions and not ctx.get("approach_chat"):
+    if not manual and not a.need_choice and not a.questions and not ctx.get("approach_chat"):
         ctx.update(approach_choice={"key": rec.key, "note": "", "auto": True})
         return Transition("plan", "queued", f"选型：{rec.title}")
     asked = "；".join(a.questions)
     asked = f"，请回答：{asked}" if asked else ""
-    return Transition("approach", "waiting_human", f"请选择实现方案（推荐 {rec.key}：{rec.title}）{asked}")
+    what = "核心模块和工具" if manual else "实现方案"
+    return Transition("approach", "waiting_human", f"请选择{what}（推荐 {rec.key}：{rec.title}）{asked}")
 
 
 async def stage_spec(ctx: StageContext) -> Transition:

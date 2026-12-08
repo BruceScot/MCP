@@ -49,6 +49,9 @@ class ApproachOption(BaseModel):
     key: str = Field(description="选项编号：A、B、C ……")
     title: str = Field(description="一句话说明这条路线")
     how: str = Field(description="怎么实现：主要步骤")
+    modules: list[str] = Field(
+        default_factory=list, description="用到的 CATIA 核心模块 / 工作台（如 DMU 空间分析、装配设计、零件设计）"
+    )
     tools: list[str] = Field(
         default_factory=list,
         description="用到的 KBE 函数库函数（如 Kbe.CheckInterference）、CATIA API（接口.成员）、对话框方式（如 Kbe.ShowTool）",

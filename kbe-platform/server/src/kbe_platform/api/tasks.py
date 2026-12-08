@@ -240,6 +240,17 @@ async def set_test_mode(tid: int, body: TestModeIn, s: AsyncSession = Depends(ge
     return await _act(s, svc, actions.set_test_mode, t, await s.get(Requirement, t.requirement_id), body.mode)
 
 
+class ApproachModeIn(BaseModel):
+    mode: str = Field(pattern="^(auto|manual)$")
+
+
+@router.post("/{tid}/approach-mode")
+async def set_approach_mode(
+    tid: int, body: ApproachModeIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)
+):
+    return await _act(s, svc, actions.set_approach_mode, await _task(s, tid), body.mode)
+
+
 class ApproachChoiceIn(BaseModel):
     key: str = Field(min_length=1, max_length=8)
     note: str = Field("", max_length=4000)

@@ -89,6 +89,12 @@ const lastRun = computed(() => task.value?.test_runs?.[task.value.test_runs.leng
 const TEST_MODES: Record<string, string> = { auto: "自动", semi: "半自动", manual: "手动" };
 const modeSupported = computed(() => ["csharp", "vbnet"].includes(lang.value));
 const runMode = computed(() => (modeSupported.value ? ctx.value.test_mode : null) || "auto");
+const APPROACH_MODES: Record<string, string> = { auto: "自动", manual: "手动" };
+const approachSupported = computed(() => languageStack(lang.value) === "catia" && lang.value !== "mcppy");
+const approachMode = computed(() => ctx.value.approach_mode || "auto");
+const approachModeLocked = computed(
+  () => ["running", "queued", "done"].includes(task.value?.status) || !["spec", "spec_review", "approach"].includes(task.value?.stage),
+);
 const pendingVerdict = computed(() => (task.value?.stage === "execute" && task.value?.status === "waiting_human" ? ctx.value.pending_verdict : null));
 const verdictNote = ref("");
 // selection (选型): the model's options, waiting for the designer's choice or answer
@@ -113,6 +119,9 @@ async function discussApproach() {
 }
 const verdictRun = computed(() => (pendingVerdict.value ? lastRun.value : null));
 const verdictFailed = computed(() => (verdictRun.value?.assertions ?? []).filter((r: any) => !r.ok));
+async function setApproachMode(mode: string) {
+  await act("approach-mode", { mode });
+}
 async function setTestMode(mode: string) {
   await act("test-mode", { mode });
 }
@@ -304,13 +313,14 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
       </el-alert>
       <el-card v-if="approach" shadow="never" class="gap approach">
         <div class="verdict-head">
-          <b>选型：请选择实现方案</b>
+          <b>选型：请选择{{ approachMode === 'manual' ? '核心模块和工具' : '实现方案' }}</b>
           <span class="muted">{{ approach.reason }}</span>
         </div>
         <el-radio-group v-model="approachKey" class="approach-options">
           <el-radio v-for="o in approach.options" :key="o.key" :value="o.key" border class="approach-option">
             <div class="approach-title"><b>{{ o.key }}. {{ o.title }}</b><el-tag v-if="o.key === approach.recommended" size="small" type="success">推荐</el-tag></div>
             <div class="approach-body">{{ o.how }}</div>
+            <div v-if="o.modules?.length" class="approach-body">模块：<el-tag v-for="m in o.modules" :key="m" size="small" type="info" class="approach-module">{{ m }}</el-tag></div>
             <div v-if="o.tools?.length" class="approach-body">使用：<code v-for="x in o.tools" :key="x">{{ x }}</code></div>
             <div v-if="o.pros || o.cons" class="approach-body"><span v-if="o.pros" class="ok">优点：{{ o.pros }}</span> <span v-if="o.cons" class="bad">缺点：{{ o.cons }}</span></div>
             <div v-if="o.risks?.length" class="approach-body bad">需要确认：{{ o.risks.join("；") }}</div>
@@ -367,6 +377,14 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <b v-if="lastRun && pendingVerdict">待设计师结论</b>
           <b v-else-if="lastRun" :class="lastRun.ok ? 'ok' : 'bad'">{{ lastRun.ok ? "通过" : "未通过" }}<small>{{ lastRun.node_name ? ` · ${lastRun.node_name}` : "" }}</small></b>
           <b v-else>未运行</b>
+        </div>
+        <div>
+          <span>选型方式</span>
+          <el-select v-if="approachSupported" :model-value="approachMode" size="small" style="max-width: 110px" :disabled="approachModeLocked"
+            title="自动：模型自己判断是否需要询问您；手动：模型列出核心模块和工具，由您选择后再继续（选型完成后不能再改）" @change="setApproachMode">
+            <el-option v-for="(label, key) in APPROACH_MODES" :key="key" :value="key" :label="label" />
+          </el-select>
+          <b v-else>—</b>
         </div>
         <div>
           <span>测试方式</span>
@@ -600,6 +618,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .gap { margin-top: 12px; }
 .verdict { border-color: var(--el-color-warning-light-5); }
 .approach { border-color: var(--el-color-primary-light-5); }
+.approach-module { margin-right: 4px; }
 .approach-options { display: flex; flex-direction: column; align-items: stretch; gap: 8px; width: 100%; }
 .approach-option { height: auto !important; margin: 0 !important; padding: 10px 12px !important; white-space: normal; align-items: flex-start; }
 .approach-option :deep(.el-radio__label) { white-space: normal; line-height: 1.6; }
@@ -618,7 +637,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .verdict-failed { margin: 0 0 8px; padding-left: 18px; font-size: 12.5px; color: var(--kbe-text-2); word-break: break-all; }
 .verdict-actions { display: flex; gap: 8px; margin-top: 8px; }
 .facts {
-  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px; margin-top: 16px; padding-top: 14px;
+  display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 12px; margin-top: 16px; padding-top: 14px;
   border-top: 1px solid var(--kbe-sep);
 }
 .facts div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

@@ -795,6 +795,41 @@ async def test_the_designer_chooses_the_approach_after_answering_its_questions(s
             await asyncio.gather(btask, return_exceptions=True)
 
 
+async def test_manual_approach_mode_lays_out_modules_and_waits(server):
+    """Manual selection always stops with core modules and tools; switching back to auto re-runs it and continues."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "hana"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        cfg = BridgeConfig(
+            server_url=base.replace("http", "ws") + "/ws/bridge",
+            token=token,
+            workdir=tmp / "work_approach_mode",
+            consent="auto",
+            fake_catia=True,
+            hostname="pc-designer",
+        )
+        btask = asyncio.create_task(Bridge(cfg).run_forever())
+        try:
+            body = {"title": "批量创建坐标点", "description": "沿X方向创建N个点", "language": "csharp"}
+            tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
+            await wait_status(c, tid, {"waiting_human"})
+            assert (await c.post(f"/api/tasks/{tid}/approach-mode", json={"mode": "x"})).status_code == 422
+            assert (await c.post(f"/api/tasks/{tid}/approach-mode", json={"mode": "manual"})).status_code == 200
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"})
+            # one route and no question, yet manual mode waits for the designer
+            assert t["stage"] == "approach" and "核心模块和工具" in t["message"], t["message"]
+            assert t["context"]["approach"]["options"][0]["modules"] == ["创成式外形设计"]
+            assert "手动选型" in json.dumps(await _trace_input(c, tid, "approach"), ensure_ascii=False)
+            assert (await c.post(f"/api/tasks/{tid}/approach-mode", json={"mode": "auto"})).status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["context"]["approach_choice"]["auto"] is True and t["stage"] != "approach"
+            assert (await c.post(f"/api/tasks/{tid}/approach-mode", json={"mode": "manual"})).status_code == 409
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
 async def _trace_input(c: httpx.AsyncClient, tid: int, name: str):
     trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
     found = [e for e in trace if e["name"] == name]

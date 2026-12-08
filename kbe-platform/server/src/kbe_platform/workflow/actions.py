@@ -176,6 +176,25 @@ async def set_test_mode(s: AsyncSession, task: Task, req: Requirement, mode: str
         _requeue(task, "testspec", f"测试方式改为{MODES[mode]}，重新设计测试")
 
 
+APPROACH_MODES = {"auto": "自动", "manual": "手动"}
+
+
+async def set_approach_mode(s: AsyncSession, task: Task, mode: str) -> None:
+    """auto: the model decides whether to ask the designer; manual: it lays out core modules and tools and waits."""
+    if mode not in APPROACH_MODES:
+        raise ActionError(f"没有选型方式 {mode}")
+    if task.status in ("running", "queued"):
+        raise ActionError("任务正在自动处理，请等它停下后再修改选型方式")
+    if task.stage not in ("spec", "spec_review", "approach") or task.status == "done":
+        raise ActionError("已过选型阶段，不能再修改选型方式")
+    ctx = dict(task.context or {})
+    if ctx.get("approach_mode", "auto") == mode:
+        return
+    task.context = ctx | {"approach_mode": mode}
+    if task.stage == "approach":
+        _requeue(task, "approach", f"选型方式改为{APPROACH_MODES[mode]}，重新选型")
+
+
 def _waiting_for_approach(task: Task) -> dict[str, Any]:
     ctx = task.context or {}
     if not (task.stage == "approach" and task.status == "waiting_human" and ctx.get("approach")):
