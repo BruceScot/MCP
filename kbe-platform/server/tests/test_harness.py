@@ -141,6 +141,31 @@ async def test_documents_left_by_a_test_are_saved_and_closed(svc):
     assert closes == ["Asm.CATProduct"] and mcp.docs == ["Mine.CATPart"]  # the designer's own document stays
 
 
+async def test_test_documents_are_closed_after_save_as_renamed_them(svc):
+    """R34: SaveAs renames a document after its file, upper-cased (task 6: TestAsm.CATProduct -> TESTASM.CATProduct);
+    the test model must still be closed, or the next test cannot reuse the part number."""
+
+    class Upper(_Docs):
+        async def call_tool(self, tool, args, timeout=120):
+            if tool == "catia_save_as":
+                self.calls.append((tool, args["document"]))
+                stem, ext = args["document"].rsplit(".", 1)
+                self.docs[self.docs.index(args["document"])] = f"{stem.upper()}.{ext}"
+                return {"ok": True}
+            if tool == "catia_close_document" and args["document"].endswith(".CATProduct"):
+                self.calls.append((tool, args["document"]))
+                self.docs = [n for n in self.docs if n.endswith(".CATPart") and n == "Mine.CATPart"]
+                return {"ok": True}
+            return await super().call_tool(tool, args, timeout)
+
+    mcp = Upper(["Mine.CATPart", "TestAsm.CATProduct", "Part6.CATPart"])
+    async with svc.sm() as s:
+        t, r = await _task(s, "execute", {})
+        await stages._close_test_documents(StageContext(svc, s, t, r), mcp, {"Mine.CATPart"}, "C:/runs/x")
+    assert [d for tool, d in mcp.calls if tool == "catia_close_document"] == ["TESTASM.CATProduct"]
+    assert mcp.docs == ["Mine.CATPart"]
+
+
 async def test_the_test_model_is_made_active_before_the_program_runs(svc):
     class Mcp:
         tools = [{"name": "catia_activate_document"}]

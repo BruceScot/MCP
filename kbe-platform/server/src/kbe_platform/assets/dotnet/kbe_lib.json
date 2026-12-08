@@ -10,6 +10,8 @@
     "Field": {"params": ["string name", "string label", "string defaultValue"], "returns": "void", "doc": "声明参数对话框的一个输入项（名称同 Kbe.Arg 的名称、显示的说明、默认值）。需求要求“对话框中输入参数”时，先为每个输入调用一次，再调用 Kbe.ShowForm。"},
     "PickField": {"params": ["string name", "string label", "string filter"], "returns": "void", "doc": "声明参数对话框中“在 CATIA 中选择”的输入项（名称同 Kbe.Arg、显示的说明、CATIA 选择过滤类型，如 \"Product\" 选装配中的零部件实例、\"HybridShape\"、\"Face\"）。对话框中该项旁有“选择…”按钮，用户在 CATIA 中点选后对象名称（产品为实例名，如 \"Part2.1\"）自动填入，也可以直接输入。之后用 Kbe.Arg 读取名称，再按名称查找对象。自动测试时取测试给的名称。需求要求用户在 CATIA 中选择零件 / 元素时用它，不要省略这项交互。"},
     "ShowForm": {"params": ["string title"], "returns": "bool", "doc": "一次显示全部 Kbe.Field / Kbe.PickField 输入项的对话框（确定 / 取消）。返回 false 表示用户取消：工具应立即 return，不修改模型。返回 true 后用 Kbe.Arg 读取各项。测试时不弹框，取测试给的输入；输入 KBE_Cancel=1 模拟取消。"},
+    "OutputField": {"params": ["string name", "string label"], "returns": "void", "doc": "声明工具对话框中的一个结果项（只读显示）。计算中 Kbe.Result(同名, 值) 的值显示在这一项里。与 Kbe.ShowTool 一起用。"},
+    "ShowTool": {"params": ["string title", "Action run"], "returns": "bool", "doc": "输入和结果在同一个对话框中（需求要求在对话框中显示结果、或可反复计算时用它，代替 ShowForm + Message）：显示全部 Field / PickField 输入项和 OutputField 结果项，按钮“运行”“关闭”。点“运行”调用 run（在 run 中用 Kbe.Arg 读输入、计算、用 Kbe.Result 输出），对话框带着结果在原位置重新显示，可以改输入再运行；Kbe.Message 和出错信息显示在对话框底部，不另外弹框。返回是否运行过。不要自己循环调用 ShowForm。自动测试时不弹框，用测试输入运行一次。C#：Kbe.ShowTool(\"标题\", Calculate)；VB.NET：Kbe.ShowTool(\"标题\", AddressOf Calculate)。"},
     "ToNumber": {"params": ["string text"], "returns": "double", "doc": "字符串转数值（兼容逗号小数点）。"},
     "Catia": {"params": null, "returns": "dynamic", "doc": "属性：运行中的 CATIA.Application。"},
     "Nothing": {"params": null, "returns": "object", "doc": "属性：传给 CATIA 方法的空对象参数（VBA 的 Nothing），如 loft.AddSectionToLoft(r, 1, Kbe.Nothing)。不要传 null / Nothing：会报类型不匹配（DISP_E_TYPEMISMATCH）。"},

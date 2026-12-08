@@ -89,6 +89,8 @@ End Sub
 - [ ] **对话框中的“在 CATIA 中选择”（`Kbe.PickField`，任务 6 的选择零件需求）**：点“选择…”后对话框关闭，运行时在主线程调用 `ActiveDocument.Selection.SelectElement2(["Product"], 提示, False)`，选中后取 `Selection.Item(1).Value.Name` 填入，再重新显示对话框。待确认：从外部 exe 调用 `SelectElement2` 时 CATIA 是否进入点选状态并在状态栏显示提示（可能需要先把 CATIA 窗口切到前台）；装配中点选零件时 `Value` 是实例 Product、`Name` 是实例名（如 `Part2.1`），而不是零件里的几何；Esc 取消返回 "Cancel"；`ComDispatch` 方式下数组参数是否可用。若 `SelectElement2` 不可用，改试 `SelectElement3`。（只用 Mono 验证了编译和测试模式。）
 - [ ] 代码页的“运行”按钮（手动运行）：Bridge 在设计师电脑上启动 `KbeTool.exe 日志 "" --interactive`，确认对话框显示在 CATIA 前面、30 分钟内完成即可，日志与结果回到任务页；用户关闭对话框（取消）时显示 CANCELLED。
 - [ ] **半自动 / 手动测试**（只用模拟 CATIA 验证过）：任务页把测试方式设为半自动，确认平台先建好测试模型并激活，`KbeTool.exe 日志 "k=v;…" --interactive` 弹出的对话框已按测试输入预填（PickField 显示 setup 建的对象名），设计师操作、关闭程序后，断言结果回到任务页、测试模型仍在 CATIA 中打开；给出结论后测试模型被关闭。手动方式同样走一遍（不检查断言）。
+- [ ] **`Kbe.ShowTool`（输入和结果在同一个对话框，只用 Mono 验证过测试模式）**：在设计师电脑上确认点“运行”后对话框短暂关闭、计算完成后在原位置带着结果重新出现；结果项只读可复制；出错信息显示在底部；“选择…”与 ShowForm 相同；VB.NET 用 `AddressOf` 传计算过程可以编译。
+- [x] R34 的 `SaveAs` 把文档名改为文件名的大写（任务 6 日志：`TestAsm.CATProduct` 另存后为 `TESTASM.CATProduct`）。平台关闭测试模型时已按此处理。
 
 ## 3. 类型库导出
 

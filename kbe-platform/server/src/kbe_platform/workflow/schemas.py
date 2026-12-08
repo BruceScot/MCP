@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class InputParam(BaseModel):
@@ -43,6 +43,38 @@ class Plan(BaseModel):
     approach: str = Field(description="总体实现思路")
     steps: list[PlanStep]
     risks: list[str] = Field(default_factory=list)
+
+
+class ApproachOption(BaseModel):
+    key: str = Field(description="选项编号：A、B、C ……")
+    title: str = Field(description="一句话说明这条路线")
+    how: str = Field(description="怎么实现：主要步骤")
+    tools: list[str] = Field(
+        default_factory=list,
+        description="用到的 KBE 函数库函数（如 Kbe.CheckInterference）、CATIA API（接口.成员）、对话框方式（如 Kbe.ShowTool）",
+    )
+    pros: str = ""
+    cons: str = ""
+    risks: list[str] = Field(default_factory=list, description="需要确认的地方：资料中没有的 API、需要的许可证等")
+
+
+class Approach(BaseModel):
+    """选型：实现路线的候选、推荐和需要设计师回答的问题。"""
+
+    options: list[ApproachOption] = Field(min_length=1)
+    recommended: str = Field(description="推荐的选项编号")
+    reason: str = Field("", description="推荐理由")
+    questions: list[str] = Field(default_factory=list, description="会影响选型、需要设计师回答的问题；没有就留空")
+    need_choice: bool = Field(description="需要设计师选择或回答时为 true；只有一条合理路线且没有问题时为 false")
+    test_how: str = Field("", description="怎样测试：测试模型怎么建，结果与哪个工具的返回值对照")
+    verify_tools: list[str] = Field(default_factory=list, description="测试时核对结果用的 catia-mcp 工具名，只能从给出的工具中选")
+
+    @model_validator(mode="after")
+    def _known_recommendation(self) -> Approach:
+        keys = [o.key for o in self.options]
+        if self.recommended not in keys:
+            raise ValueError(f"recommended 必须是选项编号之一：{keys}")
+        return self
 
 
 AssertionType = Literal[

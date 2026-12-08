@@ -753,6 +753,48 @@ async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(se
             await asyncio.gather(btask, return_exceptions=True)
 
 
+async def test_the_designer_chooses_the_approach_after_answering_its_questions(server):
+    """Selection (选型) stops only when there is a choice; the answer revises it and the choice reaches later stages."""
+    base, tmp = server
+    async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "hana"}, timeout=30) as c:
+        token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
+        cfg = BridgeConfig(
+            server_url=base.replace("http", "ws") + "/ws/bridge",
+            token=token,
+            workdir=tmp / "work_approach",
+            consent="auto",
+            fake_catia=True,
+            hostname="pc-designer",
+        )
+        btask = asyncio.create_task(Bridge(cfg).run_forever())
+        try:
+            body = {"title": "批量创建坐标点（多方案）", "description": "沿X方向创建N个点", "language": "csharp"}
+            tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
+            await wait_status(c, tid, {"waiting_human"})
+            await c.post(f"/api/tasks/{tid}/approve", json={})
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"})
+            assert t["stage"] == "approach" and "请回答" in t["message"], t["message"]
+            a = t["context"]["approach"]
+            assert [o["key"] for o in a["options"]] == ["A", "B"] and a["questions"]
+            assert (await c.post(f"/api/tasks/{tid}/approach/choose", json={"key": "Z"})).status_code == 409
+            # the answer goes back to the model, which revises the options (and asks nothing more)
+            r = await c.post(f"/api/tasks/{tid}/approach/discuss", json={"message": "间距由用户输入，默认 10 mm"})
+            assert r.status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"})
+            assert t["stage"] == "approach" and not t["context"]["approach"]["questions"]
+            assert "间距由用户输入" in json.dumps(await _trace_input(c, tid, "approach"), ensure_ascii=False)
+            note = "点要放进几何集 KBE_Points"
+            assert (await c.post(f"/api/tasks/{tid}/approach/choose", json={"key": "A", "note": note})).status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["context"]["approach_choice"] == {"key": "A", "note": note}
+            plan_in = json.dumps(await _trace_input(c, tid, "plan"), ensure_ascii=False)
+            assert "已确定的实现方案" in plan_in and note in plan_in  # the choice reaches the later stages
+            assert "选型确定的核对工具" in json.dumps(await _trace_input(c, tid, "testspec"), ensure_ascii=False)
+        finally:
+            btask.cancel()
+            await asyncio.gather(btask, return_exceptions=True)
+
+
 async def _trace_input(c: httpx.AsyncClient, tid: int, name: str):
     trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
     found = [e for e in trace if e["name"] == name]

@@ -429,6 +429,23 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"content": json.dumps(spec, ensure_ascii=False)}
     if purpose == "spec_chat":
         return _spec_chat(body)
+    if purpose == "approach":  # a real choice only when the requirement asks for one (title contains 多方案)
+        choose = "多方案" in user
+        revised = "设计师：" in user
+        opts = [
+            {"key": "A", "title": "用 KBE 函数库建点", "how": "Kbe.AddPoint 循环建点", "tools": ["Kbe.AddPoint"]},
+            {"key": "B", "title": "直接调用 HybridShapeFactory", "how": "AddNewPointCoord + AppendHybridShape", "tools": []},
+        ]
+        answer = {
+            "options": opts if choose else opts[:1],
+            "recommended": "A",
+            "reason": "函数库现成，测试可用 catia_measure 核对",
+            "questions": ["点之间的间距由用户输入还是固定？"] if choose and not revised else [],
+            "need_choice": choose,
+            "test_how": "新建零件，运行后用 catia_measure 读回点的坐标",
+            "verify_tools": ["catia_measure"],
+        }
+        return {"content": json.dumps(answer, ensure_ascii=False)}
     if purpose == "plan":
         plan = MCP_PLAN if mcp else TC_PLAN if tc else PLAN
         return {"content": "```json\n" + json.dumps(plan, ensure_ascii=False) + "\n```"}

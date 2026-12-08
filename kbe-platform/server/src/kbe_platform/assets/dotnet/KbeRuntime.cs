@@ -164,6 +164,9 @@ public static partial class Kbe
     static object _catia;
     static readonly Dictionary<string, string> _args = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     static readonly List<string[]> _fields = new List<string[]>();
+    static readonly List<string[]> _outputs = new List<string[]>();
+    static readonly Dictionary<string, string> _shown = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    static System.Text.StringBuilder _status;  // not null while ShowTool runs the calculation
 
     /// <summary>运行中的 CATIA.Application（后期绑定）。第一次使用时连接并自检，见 Connect。</summary>
     public static dynamic Catia
@@ -283,12 +286,17 @@ public static partial class Kbe
     public static void Result(string key, object value)
     {
         Log("RESULT " + key + "=" + Convert.ToString(value, CultureInfo.InvariantCulture));
+        if (value is double || value is float)
+            _shown[key] = Convert.ToDouble(value).ToString("0.####", CultureInfo.InvariantCulture);
+        else
+            _shown[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
     }
 
     public static void Message(string message)
     {
         Log("MESSAGE " + message);
-        if (_interactive) NativeUi.MessageBox(message, 0x40);
+        if (_status != null) _status.Append(_status.Length > 0 ? "；" : "").Append(message);  // shown in the tool dialog
+        else if (_interactive) NativeUi.MessageBox(message, 0x40);
     }
 
     public static void Fail(string message)
@@ -328,14 +336,11 @@ public static partial class Kbe
             while (true)
             {
                 string pick;
-                Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, out pick);
+                Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, out pick, null, null, "", "确定", "取消");
                 ok = values != null;
                 if (ok) foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
                 if (pick == null) break;
-                // “选择”：对话框已关闭（CATIA 才能接收鼠标），在主线程上选择，然后带着已填的值重新显示对话框
-                string[] fd = _fields.Find(delegate(string[] x) { return x[0] == pick; });
-                string picked = PickInCatia(fd[3], fd[1]);
-                if (picked != null) _args[pick] = picked;
+                Pick(pick);
             }
         }
         else
@@ -345,6 +350,78 @@ public static partial class Kbe
         }
         Log(ok ? "FORM " + title : "CANCELLED");
         return ok;
+    }
+
+    // “选择”：对话框已关闭（CATIA 才能接收鼠标），在主线程上选择，然后带着已填的值重新显示对话框
+    static void Pick(string field)
+    {
+        string[] fd = _fields.Find(delegate(string[] x) { return x[0] == field; });
+        string picked = PickInCatia(fd[3], fd[1]);
+        if (picked != null) _args[field] = picked;
+    }
+
+    /// <summary>声明工具对话框中的一个结果项（名称、说明）：只读显示，计算中 Kbe.Result(同名, 值) 的值显示在这里。</summary>
+    public static void OutputField(string name, string label)
+    {
+        _outputs.Add(new string[] { name, label ?? name });
+    }
+
+    /// <summary>输入和结果在同一个对话框中：显示全部 Field / PickField 输入项和 OutputField 结果项，按钮“运行”“关闭”。
+    /// 点“运行”执行 run（在主线程上，可以使用 CATIA），之后对话框带着结果重新显示在原位置，可以改输入再运行；
+    /// Kbe.Message 和出错信息显示在对话框底部，不另外弹框。点“关闭”结束，返回是否运行过。
+    /// 自动测试时不弹框：用测试给的输入运行一次（KBE_Cancel=1 时不运行，返回 false），出错照常报告。</summary>
+    public static bool ShowTool(string title, Action run)
+    {
+        if (!_interactive)
+        {
+            string c;
+            if (_args.TryGetValue("KBE_Cancel", out c) && (c.Trim() == "1" || c.Trim().ToLowerInvariant() == "true"))
+            {
+                Log("CANCELLED");
+                return false;
+            }
+            Log("FORM " + title);
+            run();
+            return true;
+        }
+        bool ran = false;
+        string status = "";
+        while (true)
+        {
+            string pick;
+            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, out pick, _outputs, _shown, status, "运行", "关闭");
+            if (values == null)
+            {
+                Log(ran ? "FORM CLOSED" : "CANCELLED");
+                return ran;
+            }
+            foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
+            if (pick != null)
+            {
+                Pick(pick);
+                continue;
+            }
+            Log("FORM " + title);
+            _shown.Clear();
+            _status = new System.Text.StringBuilder();
+            try
+            {
+                run();
+                ran = true;
+                status = _status.Length > 0 ? _status.ToString() : "完成";
+            }
+            catch (Exception e)
+            {
+                Exception inner = e;
+                while (inner is TargetInvocationException && inner.InnerException != null) inner = inner.InnerException;
+                Log("ERROR step=[" + _step + "] " + inner.GetType().Name + ": " + inner.Message);
+                status = "出错：" + inner.Message;
+            }
+            finally
+            {
+                _status = null;
+            }
+        }
     }
 
     // Selection.SelectElement2 in the active document: waits until the user picks one object (Esc cancels).
@@ -379,6 +456,8 @@ public static partial class Kbe
         _interactive = interactive;
         _args.Clear();
         _fields.Clear();
+        _outputs.Clear();
+        _shown.Clear();
         foreach (string item in (argText ?? "").Split(';'))
         {
             int pos = item.IndexOf('=');
@@ -482,8 +561,12 @@ internal static class NativeUi
     // A pick field (4th element = selection filter) has a "选择" button: the dialog closes with the values so far
     // and pick = that field's name; the caller selects in CATIA and shows the dialog again.
     // Runs on its own STA thread: Windows Forms needs one, whatever the entry point is.
+    // Output fields (read-only, values from shown) and a status line make it a tool dialog; it reopens where it was.
+    static System.Drawing.Point? _lastLocation;
+
     internal static Dictionary<string, string> ParameterForm(
-        string title, List<string[]> fields, Dictionary<string, string> current, out string pick)
+        string title, List<string[]> fields, Dictionary<string, string> current, out string pick,
+        List<string[]> outputs, Dictionary<string, string> shown, string status, string okText, string cancelText)
     {
         Dictionary<string, string> result = null;
         string picked = null;
@@ -496,6 +579,11 @@ internal static class NativeUi
                 f.MaximizeBox = false;
                 f.MinimizeBox = false;
                 f.StartPosition = FormStartPosition.CenterScreen;
+                if (outputs != null && _lastLocation.HasValue)
+                {
+                    f.StartPosition = FormStartPosition.Manual;
+                    f.Location = _lastLocation.Value;
+                }
                 f.TopMost = true;
                 f.AutoScaleMode = AutoScaleMode.Font;
                 TableLayoutPanel grid = new TableLayoutPanel();
@@ -542,16 +630,46 @@ internal static class NativeUi
                     row.Controls.Add(choose);
                     grid.Controls.Add(row);
                 }
+                if (outputs != null)
+                {
+                    foreach (string[] od in outputs)
+                    {
+                        Label l = new Label();
+                        l.Text = od[1];
+                        l.AutoSize = true;
+                        l.Anchor = AnchorStyles.Left;
+                        l.Margin = new Padding(0, 6, 12, 6);
+                        TextBox b = new TextBox();
+                        string v;
+                        b.Text = shown != null && shown.TryGetValue(od[0], out v) ? v : "";
+                        b.ReadOnly = true;
+                        b.Width = 220;
+                        b.Margin = new Padding(0, 3, 0, 3);
+                        grid.Controls.Add(l);
+                        grid.Controls.Add(b);
+                    }
+                    if (!string.IsNullOrEmpty(status))
+                    {
+                        Label s = new Label();
+                        s.Text = status;
+                        s.AutoSize = true;
+                        s.MaximumSize = new System.Drawing.Size(400, 0);
+                        s.ForeColor = status.StartsWith("出错") ? System.Drawing.Color.DarkRed : System.Drawing.Color.DarkGreen;
+                        s.Margin = new Padding(0, 8, 0, 0);
+                        grid.Controls.Add(s);
+                        grid.SetColumnSpan(s, 2);
+                    }
+                }
                 FlowLayoutPanel buttons = new FlowLayoutPanel();
                 buttons.FlowDirection = FlowDirection.RightToLeft;
                 buttons.AutoSize = true;
                 buttons.Dock = DockStyle.Fill;
                 buttons.Margin = new Padding(0, 10, 0, 0);
                 Button cancel = new Button();
-                cancel.Text = "取消";
+                cancel.Text = cancelText;
                 cancel.DialogResult = DialogResult.Cancel;
                 Button ok = new Button();
-                ok.Text = "确定";
+                ok.Text = okText;
                 ok.DialogResult = DialogResult.OK;
                 buttons.Controls.Add(cancel);
                 buttons.Controls.Add(ok);
@@ -563,6 +681,7 @@ internal static class NativeUi
                 f.AutoSize = true;
                 f.AutoSizeMode = AutoSizeMode.GrowAndShrink;
                 DialogResult answer = f.ShowDialog();
+                if (outputs != null) _lastLocation = f.Location;
                 if (answer == DialogResult.OK || answer == DialogResult.Retry)
                 {
                     result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

@@ -35,6 +35,7 @@ from ..codecheck.pycom import unknown_members
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
 from ..llm.gateway import LLMError
 from ..models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, TestRun, ToolRelease
+from ..nodes.catalog import describe as describe_tool
 from ..nodes.catalog import load as load_catalog
 from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpClient, McpError, ToolCallError
@@ -45,7 +46,7 @@ from .context import api_context, doc_context, dumps, expand_query, repair_queri
 from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
 from .investigate import investigate
 from .names import code_names, mismatches, referenced
-from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec
+from .schemas import Approach, Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
 
@@ -200,7 +201,8 @@ class StageContext:
     def system(self) -> dict[str, str]:
         # the designer's instructions from discussions of earlier stops reach every later stage
         system = prompts.load("system", self.stack.key, self.lang.key)
-        return {"role": "system", "content": system + guidance_prompt(self.task.context or {})}
+        context = self.task.context or {}
+        return {"role": "system", "content": system + approach_prompt(context) + guidance_prompt(context)}
 
     def lang_values(self) -> dict[str, Any]:
         values = {
@@ -332,8 +334,83 @@ async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: 
 
 
 # =================================================================== spec / plan / generate
+# =================================================================== approach (选型)
+APPROACH_KEYS = ("approach", "approach_choice", "approach_chat")
+
+
+def approach_prompt(context: dict[str, Any]) -> str:
+    """The chosen route reaches every later stage (plan, code, test, repair) through the system prompt."""
+    a, choice = context.get("approach"), context.get("approach_choice")
+    if not a or not choice:
+        return ""
+    opt = next((o for o in a.get("options") or [] if o.get("key") == choice.get("key")), None)
+    if opt is None:
+        return ""
+    lines = [f"方案 {opt['key']}：{opt['title']}", f"做法：{opt.get('how', '')}"]
+    if opt.get("tools"):
+        lines.append("使用：" + "、".join(opt["tools"]))
+    if opt.get("risks"):
+        lines.append("需要确认：" + "；".join(opt["risks"]))
+    if choice.get("note"):
+        lines.append(f"设计师补充：{choice['note']}")
+    if a.get("test_how"):
+        tools = f"（核对用 {'、'.join(a['verify_tools'])}）" if a.get("verify_tools") else ""
+        lines.append(f"测试做法：{a['test_how']}{tools}")
+    return "\n\n## 已确定的实现方案（选型结论：按它实现和测试，修复时也不要换路线）\n" + "\n".join(lines)
+
+
+def _approach_chat(context: dict[str, Any]) -> str:
+    chat = context.get("approach_chat") or []
+    if not chat:
+        return ""
+    rows = []
+    for m in chat:
+        if m.get("role") == "designer":
+            rows.append(f"设计师：{m['text']}")
+        else:
+            a = m.get("approach") or {}
+            opts = "；".join(f"{o['key']}. {o['title']}" for o in a.get("options") or [])
+            asked = "；".join(a.get("questions") or [])
+            asked = f"，提出的问题：{asked}" if asked else ""
+            rows.append(f"你上一轮的选项：{opts}（推荐 {a.get('recommended', '')}）{asked}")
+    return "\n## 之前的选型讨论（按设计师的回答修订）\n" + "\n".join(rows) + "\n"
+
+
+async def stage_approach(ctx: StageContext) -> Transition:
+    """Choose how to build it before planning: Automation code on CATIA only. Stops for the designer only when
+    there is a real choice or an open question (or the designer is already discussing it)."""
+    if ctx.stack.key != "catia" or ctx.lang.is_mcp:
+        return Transition("plan", "queued")
+    q, apis = await ctx.query(spec_query(ctx.spec))
+    catalog = await load_catalog(ctx.svc, ctx.node(), ctx.stack.key)
+    user = prompts.render(
+        "approach",
+        stack=ctx.stack.key,
+        lang=ctx.lang.key,
+        spec=dumps(ctx.spec),
+        api=await ctx.apis(apis, q),
+        cases=await ctx.docs(q, ["case", "code"], k=3),
+        tools=catalog.prompt(q, tier="read", k=8) if catalog else ctx.stack.verifiable_default,
+        chat=_approach_chat(ctx.task.context or {}),
+        **ctx.lang_values(),
+    )
+    a = await ctx.svc.llm.structured(
+        [ctx.system(), {"role": "user", "content": user}], Approach, purpose="approach", tracer=ctx.trace
+    )
+    ctx.update(approach=a.model_dump())
+    rec = next(o for o in a.options if o.key == a.recommended)
+    if not a.need_choice and not a.questions and not ctx.get("approach_chat"):
+        ctx.update(approach_choice={"key": rec.key, "note": "", "auto": True})
+        return Transition("plan", "queued", f"选型：{rec.title}")
+    asked = "；".join(a.questions)
+    asked = f"，请回答：{asked}" if asked else ""
+    return Transition("approach", "waiting_human", f"请选择实现方案（推荐 {rec.key}：{rec.title}）{asked}")
+
+
 async def stage_spec(ctx: StageContext) -> Transition:
     feedback = ctx.pop("spec_feedback")
+    for key in APPROACH_KEYS:  # a new spec is chosen for again
+        ctx.pop(key)
     q, _ = await ctx.query(f"{ctx.req.title}\n{ctx.req.description}")
     knowledge = await ctx.docs(q, ["rule", "case", "doc"])
     # acceptance criteria are only useful if the test can read the quantity back: show what the MCP server can read
@@ -360,7 +437,7 @@ async def stage_spec(ctx: StageContext) -> Transition:
     if ctx.svc.settings.require_spec_approval or spec.open_questions:
         q = "；".join(spec.open_questions)
         return Transition("spec_review", "waiting_human", "请确认需求规格" + (f"，待确认问题：{q}" if q else ""))
-    return Transition("plan", "queued")
+    return Transition("approach", "queued")
 
 
 def _uncovered(plan: Plan, behaviour: list[str]) -> list[int]:
@@ -459,6 +536,26 @@ async def stage_check(ctx: StageContext) -> Transition:
         issues = [*(cv.check or {}).get("issues", []), Issue("warning", "selection", 1, note).__dict__]
         cv.check = (cv.check or {}) | {"issues": issues}
         await ctx.trace({"kind": "info", "name": "selection_missing", "ok": False, "output": note})
+        if cv.source == "repair" and result.ok:
+            q = select(CodeVersion.code).where(CodeVersion.task_id == ctx.task.id, CodeVersion.version == cv.version - 1)
+            before = (await ctx.s.execute(q)).scalar_one_or_none() or ""
+            if "PickField" in before:  # task 6 v9-v11: the repair dropped the selection to get past a test input
+                result = CheckResult(
+                    ok=False,
+                    issues=[
+                        *result.issues,
+                        Issue(
+                            "error",
+                            "selection",
+                            1,
+                            "修复时去掉了 Kbe.PickField：需求要求在 CATIA 中选择对象，这项交互不能删除",
+                            "保留 PickField 和对话框；测试给出的输入会预填到这一项（测试时不弹框）",
+                        ),
+                    ],
+                    api_strict=result.api_strict,
+                    stats=result.stats | {"errors": result.stats.get("errors", 0) + 1},
+                )
+                cv.check = result.to_dict()
     await ctx.trace(
         {
             "kind": "check",
@@ -784,18 +881,29 @@ async def _fix_test_spec(ctx: StageContext, ts: TestSpec, found: list[str], acce
         tools="\n".join(rows) or "（执行节点未连接，按原设计中的工具）",
     )
     try:
-        return await ctx.svc.llm.structured(
+        fixed = await ctx.svc.llm.structured(
             [ctx.system(), {"role": "user", "content": user}], TestSpec, purpose="testspec#fix", tracer=ctx.trace
         )
     except LLMError as exc:
         await ctx.trace({"kind": "error", "name": "testspec_fix", "ok": False, "output": str(exc)})
         return ts
+    if ts.inputs and not fixed.inputs:  # task 6 v8: the correction dropped the inputs and the program got none
+        fixed.inputs = dict(ts.inputs)
+    return fixed
 
 
 def _untested(ts: TestSpec, acceptance: list[str]) -> list[int]:
     done = {c for a in ts.assertions for c in a.criteria} | {c for m in ts.manual_checks for c in m.criteria}
     done |= {c for sc in ts.scenarios for a in sc.assertions for c in a.criteria}
     return [i for i in range(1, len(acceptance) + 1) if i not in done]
+
+
+def _chosen_tools(ctx: StageContext, catalog: Any) -> str:
+    """The verification tools the approach named, in full (task 6: catia_check_interference was only listed by name
+    and the test design believed it was not available)."""
+    names = set((ctx.get("approach") or {}).get("verify_tools") or []) if ctx.get("approach_choice") else set()
+    rows = [describe_tool(t) for t in (catalog.tools if catalog else []) if t.get("name") in names]
+    return ("\n\n选型确定的核对工具（可以直接用于 tool_value 断言）：\n" + "\n".join(rows)) if rows else ""
 
 
 async def _tool_help(ctx: StageContext) -> str:
@@ -844,7 +952,7 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         code=cv.code if cv else "",
         outputs=names.prompt() if names else "（以工具返回的字段为准）",
         tools=await _tool_help(ctx),
-        verify_tools=catalog.prompt(query, tier="read", k=10),
+        verify_tools=catalog.prompt(query, tier="read", k=10) + _chosen_tools(ctx, catalog),
         feedback="\n\n".join(feedback),
         **ctx.lang_values(),
     )
@@ -977,6 +1085,21 @@ async def compile_failure(ctx: StageContext, cv: CodeVersion, build: dict[str, A
 async def setup_failure(ctx: StageContext, mcp: McpClient, ts: TestSpec, setup: dict[str, Any]) -> Transition:
     """The test model could not be built: design the test again (a few times), then hand over to the reviewer."""
     attempts = ctx.get("testspec_attempts", 0) + 1
+    first = (setup.get("results") or [{}])[0]
+    if first.get("ok") is False and first.get("tool") in ("catia_new_product", "catia_new_part"):
+        # the very first step cannot be wrong: CATIA itself refused a new document (task 6: a test model with the
+        # same part number was still open), so designing the test again would only fail the same way
+        docs = sorted(await _open_documents(mcp))
+        return await stop_with(
+            ctx,
+            ctx.stage,
+            Blocker(
+                "environment",
+                f"CATIA 不能新建测试模型（{str(first.get('error') or '')[:200]}）",
+                "通常是之前的测试模型还开着（零件号重复）。请在 CATIA 中关闭不需要的文档后点“重试”"
+                + (f"。当前打开的文档：{'、'.join(docs[:20])}" if docs else ""),
+            ),
+        )
     feedback = dumps(setup)[:3000] + _setup_params(mcp, ts)
     harness.record(ctx.task, ctx.stage, "problem", "测试模型准备失败", feedback)
     if not harness.spend_test_round(ctx, f"测试模型准备失败：{feedback[:1200]}"):
@@ -1384,16 +1507,23 @@ async def _close_test_documents(ctx: StageContext, mcp: McpClient, opened: set[s
     """Close what the test opened and is still open (a failed setup, the parts of a test assembly), so the next run
     does not meet them (CATIA refuses a part number that is already loaded). Saved into the run folder first:
     parts, then products; closing a product releases its parts."""
+    before = {n.casefold() for n in opened}
+
+    async def new_documents() -> list[str]:  # SaveAs renames a document after its file, upper-cased on R34
+        return [n for n in await _open_documents(mcp) if n.casefold() not in before]
+
     try:
-        new = await _open_documents(mcp) - opened
+        new = await new_documents()
         if not new:
             return
-        order = sorted(new, key=lambda n: (not n.lower().endswith(".catpart"), n))
-        for name in order:
+        for name in sorted(new, key=lambda n: (not n.lower().endswith(".catpart"), n)):
             await _call(ctx, mcp, "catia_save_as", {"path": f"{run_dir}/{name}", "document": name})
-        for name in sorted(new, key=lambda n: (n.lower().endswith(".catpart"), n)):  # products first
-            if name in await _open_documents(mcp):
+        for name in sorted(await new_documents(), key=lambda n: (n.lower().endswith(".catpart"), n)):  # products first
+            if name.casefold() in {n.casefold() for n in await _open_documents(mcp)}:
                 await _call(ctx, mcp, "catia_close_document", {"document": name})
+        left = await new_documents()
+        if left:
+            await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": f"测试打开的文档没能关闭：{left}"})
     except McpError as exc:
         await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
 
@@ -1733,6 +1863,7 @@ async def _human_fix(ctx: StageContext, failure: dict[str, Any], before: str, af
 
 STAGES = {
     "spec": stage_spec,
+    "approach": stage_approach,
     "plan": stage_plan,
     "generate": stage_generate,
     "check": stage_check,

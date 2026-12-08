@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageHeader from "../components/PageHeader.vue";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import CodeEditor from "../components/CodeEditor.vue";
@@ -91,6 +91,26 @@ const modeSupported = computed(() => ["csharp", "vbnet"].includes(lang.value));
 const runMode = computed(() => (modeSupported.value ? ctx.value.test_mode : null) || "auto");
 const pendingVerdict = computed(() => (task.value?.stage === "execute" && task.value?.status === "waiting_human" ? ctx.value.pending_verdict : null));
 const verdictNote = ref("");
+// selection (选型): the model's options, waiting for the designer's choice or answer
+const approach = computed(() => (task.value?.stage === "approach" && task.value?.status === "waiting_human" ? ctx.value.approach : null));
+const approachKey = ref("");
+const approachNote = ref("");
+const approachReply = ref("");
+const chosenApproach = computed(() => {
+  const c = ctx.value.approach_choice;
+  const o = (ctx.value.approach?.options ?? []).find((x: any) => x.key === c?.key);
+  return o ? `${o.key}. ${o.title}${c.note ? `（${c.note}）` : ""}` : "";
+});
+watch(approach, (a) => { if (a && !a.options.some((o: any) => o.key === approachKey.value)) approachKey.value = a.recommended; }, { immediate: true });
+async function chooseApproach() {
+  await act("approach/choose", { key: approachKey.value, note: approachNote.value });
+  approachNote.value = "";
+}
+async function discussApproach() {
+  if (!approachReply.value.trim()) return;
+  await act("approach/discuss", { message: approachReply.value });
+  approachReply.value = "";
+}
 const verdictRun = computed(() => (pendingVerdict.value ? lastRun.value : null));
 const verdictFailed = computed(() => (verdictRun.value?.assertions ?? []).filter((r: any) => !r.ok));
 async function setTestMode(mode: string) {
@@ -272,6 +292,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
         </el-steps>
       </div>
+      <div v-if="chosenApproach && !approach" class="approach-body gap">选型：{{ chosenApproach }}</div>
       <el-alert v-if="task.message" :title="task.message" :type="alertType" show-icon :closable="false" class="gap">
         <template v-if="ctx.blocker?.requests?.length">
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
@@ -281,6 +302,34 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         :title="`${TEST_MODES[runMode]}测试：程序会在您的 CATIA 中启动`">
         平台先新建测试模型，再以交互方式启动程序：对话框已按测试输入预填，请在 CATIA 中操作（需要时点“选择…”点选测试模型中的对象），完成后关闭程序，再回到本页给出结论。
       </el-alert>
+      <el-card v-if="approach" shadow="never" class="gap approach">
+        <div class="verdict-head">
+          <b>选型：请选择实现方案</b>
+          <span class="muted">{{ approach.reason }}</span>
+        </div>
+        <el-radio-group v-model="approachKey" class="approach-options">
+          <el-radio v-for="o in approach.options" :key="o.key" :value="o.key" border class="approach-option">
+            <div class="approach-title"><b>{{ o.key }}. {{ o.title }}</b><el-tag v-if="o.key === approach.recommended" size="small" type="success">推荐</el-tag></div>
+            <div class="approach-body">{{ o.how }}</div>
+            <div v-if="o.tools?.length" class="approach-body">使用：<code v-for="x in o.tools" :key="x">{{ x }}</code></div>
+            <div v-if="o.pros || o.cons" class="approach-body"><span v-if="o.pros" class="ok">优点：{{ o.pros }}</span> <span v-if="o.cons" class="bad">缺点：{{ o.cons }}</span></div>
+            <div v-if="o.risks?.length" class="approach-body bad">需要确认：{{ o.risks.join("；") }}</div>
+          </el-radio>
+        </el-radio-group>
+        <div v-if="approach.test_how" class="approach-body">测试做法：{{ approach.test_how }}</div>
+        <div v-if="approach.questions?.length" class="approach-questions">
+          <b>请回答：</b>
+          <ol><li v-for="(q, i) in approach.questions" :key="i">{{ q }}</li></ol>
+        </div>
+        <div class="approach-reply">
+          <el-input v-model="approachReply" type="textarea" :rows="2" maxlength="4000" placeholder="回答上面的问题，或追问 / 提出要求：平台会据此修订选项" />
+          <el-button :disabled="!approachReply.trim()" @click="discussApproach">发送</el-button>
+        </div>
+        <div class="approach-reply">
+          <el-input v-model="approachNote" maxlength="4000" placeholder="选定时的补充说明（可选）" />
+          <el-button type="primary" @click="chooseApproach">按所选方案继续</el-button>
+        </div>
+      </el-card>
       <el-card v-if="pendingVerdict" shadow="never" class="gap verdict">
         <div class="verdict-head">
           <b>请给出测试结论</b>
@@ -292,7 +341,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <span v-else>自动检查：无（手动测试）</span>
         </div>
         <ul v-if="verdictFailed.length" class="verdict-failed">
-          <li v-for="(r, i) in verdictFailed" :key="i">{{ r.assertion?.type }}：{{ r.detail }}</li>
+          <li v-for="(r, i) in verdictFailed" :key="i">{{ r.error ? "（检查写法有误，不算代码问题）" : "" }}{{ r.assertion?.type }}：{{ r.detail }}</li>
         </ul>
         <el-input v-model="verdictNote" type="textarea" :rows="2" maxlength="4000" placeholder="说明（不通过时必填：哪里不符合需求、看到了什么）" />
         <div class="verdict-actions">
@@ -550,6 +599,18 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .steps { overflow-x: auto; padding-bottom: 4px; }
 .gap { margin-top: 12px; }
 .verdict { border-color: var(--el-color-warning-light-5); }
+.approach { border-color: var(--el-color-primary-light-5); }
+.approach-options { display: flex; flex-direction: column; align-items: stretch; gap: 8px; width: 100%; }
+.approach-option { height: auto !important; margin: 0 !important; padding: 10px 12px !important; white-space: normal; align-items: flex-start; }
+.approach-option :deep(.el-radio__label) { white-space: normal; line-height: 1.6; }
+.approach-title { display: flex; gap: 8px; align-items: center; }
+.approach-body { font-size: 12.5px; color: var(--kbe-text-2); margin-top: 4px; word-break: break-word; }
+.approach-body code { margin-right: 6px; }
+.approach-body .ok { color: var(--kbe-green); }
+.approach-body .bad, .approach-body.bad { color: var(--kbe-red); }
+.approach-questions { margin-top: 10px; font-size: 13px; }
+.approach-questions ol { margin: 4px 0 0; padding-left: 20px; }
+.approach-reply { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
 .verdict-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 8px; }
 .verdict-facts { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 13px; margin-bottom: 6px; }
 .verdict-facts .ok { color: var(--kbe-green); }

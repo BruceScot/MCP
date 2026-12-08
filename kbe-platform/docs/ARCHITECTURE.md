@@ -59,12 +59,16 @@
 ## 4. 工作流
 
 ```
-spec ──► spec_review(人工) ──► plan ──► generate ──► check ──► testspec ──► execute ──► review(人工) ──► publish ──► done
+spec ──► spec_review(人工) ──► approach(选型) ──► plan ──► generate ──► check ──► testspec ──► execute ──► review(人工) ──► publish ──► done
   ▲            │驳回                                    │  ▲          │  ▲         │                │驳回
   └────────────┘                                        ▼  │          ▼  │         ▼                ▼
                                                       repair ◄───────────┼─────────┴────────────────┘
                                                 (超过 KBE_MAX_REPAIR_ROUNDS → needs_human)
 ```
+
+- **选型（approach，`stages.py: stage_approach`，Prompt `approach.md`）**：只用于 CATIA 上的 Automation 开发（CATScript / VBA / C# / VB.NET），其他语言直接进入方案。规格确认后，大模型结合检索到的函数库、R34 API、历史案例和可用的 catia-mcp 工具，给出 1~3 条实现路线（做法、用到的函数 / API、优缺点、需要确认的 API 或许可证）、推荐项、测试做法和核对工具，以及会影响选型的问题。
+  - 只有一条合理路线、没有问题时直接按推荐继续（过程记录中可见），**不停下**；否则停在“选型 · 待人工处理”。任务页的选型卡片中，设计师可以回答问题或追问（`POST /api/tasks/{id}/approach/discuss`，大模型据此修订，可多轮），也可以选定一个方案并补充说明（`.../approach/choose`）。“跳过此阶段”按推荐继续。
+  - 选定的方案写在 `context.approach_choice`，通过系统 Prompt 进入之后的方案、生成代码、测试设计和修复（“按它实现和测试，修复时也不要换路线”）；测试设计还会拿到选型指定的核对工具的完整说明（任务 6：`catia_check_interference` 只出现在工具名单中，测试设计误以为不可用）。重新生成规格时选型清空、重新做。
 
 - **方案必须落实规格的每条功能**：方案 Prompt 按编号列出规格 behaviour，每个步骤用 `behaviour` 字段标明落实的编号；对话框、输入校验、取消、提示这类没有 CATIA API 的功能也要成为步骤。有编号没有步骤时带着遗漏的条目让模型再出一次完整方案；仍有遗漏的记在方案的 `uncovered` 中，生成代码的 Prompt 单独列出“方案没有落实的功能，请按规格实现”。生成 Prompt 同时写明以规格为准：方案只是实现思路。
 
@@ -176,6 +180,18 @@ spec ──► spec_review(人工) ──► plan ──► generate ──► c
 - **半自动**：测试设计只生成**一次**运行（没有 scenarios，不做 reopen），setup 负责建测试对象，inputs 是预填到对话框里的值（PickField 填 setup 建的对象名）。执行时平台建测试模型并激活，以 `--interactive` 启动程序（最长 30 分钟），设计师在 CATIA 中操作对话框；程序结束后平台检查断言，**测试模型保持打开**，任务停在“运行验证 · 待人工处理”，由设计师给出整体结论。
 - **手动**：同半自动，但不检查断言（只保留“程序正常结束”），完全由设计师判断。
 - **结论**：任务页的“请给出测试结论”卡片（通过 / 不通过 + 说明，不通过必须写说明）。平台先关闭保留的测试模型，通过 → 人工评审（或发布）；不通过 → 说明连同日志错误、未通过的断言作为失败（类型“设计师测试”）交给修复，修复后再次请设计师测试。
+
+### 输入和结果在同一个对话框（`Kbe.ShowTool`）
+
+需求要求结果显示在对话框中（任务 6：“只弹一次对话框，用户输入和运行结果都放到这个对话框中”）时，C# / VB.NET 用 `Kbe.Field` / `Kbe.PickField` 声明输入、`Kbe.OutputField` 声明结果项，再 `Kbe.ShowTool("标题", Calculate)`：对话框按钮为“运行”“关闭”；点“运行”后在主线程执行计算（可以使用 CATIA），`Kbe.Result(同名, 值)` 显示在结果项中，`Kbe.Message` 和错误显示在对话框底部，对话框在原位置重新显示，可以改输入再算。自动测试时不弹框，用测试输入运行一次。以前模型只能循环调用 `ShowForm` 并用消息框显示结果。
+
+### 任务 6 日志排查后的修正
+
+- **测试模型没有关闭**：R34 的 `SaveAs` 会把文档名改成文件名的大写（`TestAsm.CATProduct` → `TESTASM.CATProduct`），关闭时按原名查找没找到，测试模型一直开着；下一次新建同零件号的产品时 CATIA 报 `PartNumber failed`，平台又反复重新设计测试。现在保存后重新读取文档名（不区分大小写）再关闭，关不掉的记入过程记录。
+- **测试模型第一步就失败**（新建零件 / 产品被 CATIA 拒绝）时，不再重新设计测试，按环境问题停下，并列出当前打开的文档。
+- **测试设计的自动修正丢了测试输入**（第 8 版：程序拿到空输入，报“必须指定两个零件实例”，之后的修复把选择对话框删掉了）：修正结果没有输入时沿用原来的输入；修复版本去掉了上一版的 `Kbe.PickField` 时按检查错误处理。
+- **半自动测试的结论**：写法有误、无法判断的自动检查单独列出并注明“与代码无关”，不当作代码问题交给修复。
+- **检查误报**：`StringComparison.OrdinalIgnoreCase`、`double.IsNaN` 等 .NET 成员不再报“API 库中没有”。`catia_check_interference` 的说明写明 `counts` 的键（clash / contact / clearance）。
 
 ## 4.1 目标语言
 

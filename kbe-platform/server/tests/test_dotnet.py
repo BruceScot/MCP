@@ -204,6 +204,46 @@ def test_rotation_check_helpers(tmp_path):
     assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
 
 
+TOOL_DIALOG_TEST = """
+using System; using System.IO;
+public static class T { public static int Main() {
+  string log = Path.GetFullPath("t.log");
+  Kbe.Init(log, "Part1=Part1.1;Part2=Part2.1", false);
+  Kbe.PickField("Part1", "零件 1", "Product"); Kbe.OutputField("Total", "冲突总数");
+  bool ran = Kbe.ShowTool("干涉分析", delegate { Kbe.Result("Total", Kbe.Arg("Part1", "") == "Part1.1" ? 1 : 0); });
+  string text = File.ReadAllText(log);
+  if (!ran || !text.Contains("FORM 干涉分析") || !text.Contains("RESULT Total=1")) return 1;
+  Kbe.Init(log, "KBE_Cancel=1", false);
+  if (Kbe.ShowTool("干涉分析", delegate { throw new Exception("must not run"); })) return 2;
+  if (!File.ReadAllText(log).Contains("CANCELLED")) return 3;
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_a_tool_dialog_runs_once_with_the_test_inputs(tmp_path, api):
+    """Kbe.ShowTool (inputs and results in one dialog) does not open a window in a test: it runs once."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    code = GOOD.replace(
+        "public static void Run()\n    {",
+        'public static void Run()\n    {\n        Kbe.PickField("A", "零件", "Product");\n'
+        '        Kbe.OutputField("D", "距离");\n        Kbe.ShowTool("测量", Calc);\n'
+        '        if (string.Equals("a", "A", StringComparison.OrdinalIgnoreCase) && double.IsNaN(0.0)) return;',
+    )
+    assert code != GOOD
+    r = lint(code, "csharp", api)
+    assert r.ok and "api-unknown-name" not in codes(r), r.issues  # .NET members are not CATIA API
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(TOOL_DIALOG_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll"]
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
+    assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
+
+
 def test_tools_use_the_runtime_connection(api):
     own = GOOD.replace(
         "public static void Run()\n    {",

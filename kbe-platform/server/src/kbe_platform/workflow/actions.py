@@ -63,7 +63,7 @@ async def approve(
         if test_spec is not None:
             ctx["test_spec"] = TestSpec.model_validate(test_spec).model_dump()
         task.context = ctx
-        _requeue(task, "plan", "规格已确认")
+        _requeue(task, "approach", "规格已确认")
     elif task.stage == "review":
         _requeue(task, "publish", "评审通过")
     else:
@@ -176,6 +176,35 @@ async def set_test_mode(s: AsyncSession, task: Task, req: Requirement, mode: str
         _requeue(task, "testspec", f"测试方式改为{MODES[mode]}，重新设计测试")
 
 
+def _waiting_for_approach(task: Task) -> dict[str, Any]:
+    ctx = task.context or {}
+    if not (task.stage == "approach" and task.status == "waiting_human" and ctx.get("approach")):
+        raise ActionError("现在不需要选型")
+    return ctx
+
+
+async def choose_approach(s: AsyncSession, task: Task, user: User, key: str, note: str = "") -> None:
+    """The designer picks one of the routes (with an optional note); planning follows it."""
+    ctx = _waiting_for_approach(task)
+    opts = {o["key"]: o for o in ctx["approach"].get("options") or []}
+    if key not in opts:
+        raise ActionError(f"没有选项 {key}")
+    s.add(Approval(task_id=task.id, stage="approach", decision="choose", comment=f"{key} {note}".strip(), user_id=user.id))
+    task.context = ctx | {"approach_choice": {"key": key, "note": note.strip()}}
+    _requeue(task, "plan", f"选型：{key}. {opts[key]['title']}", note.strip())
+
+
+async def discuss_approach(s: AsyncSession, task: Task, user: User, message: str) -> None:
+    """The designer answers the questions or asks back: the model revises the options with it."""
+    ctx = _waiting_for_approach(task)
+    if not message.strip():
+        raise ActionError("请输入回复")
+    chat = [*(ctx.get("approach_chat") or []), {"role": "model", "approach": ctx["approach"]}]
+    chat.append({"role": "designer", "text": message.strip(), "by": user.display_name or user.username})
+    task.context = ctx | {"approach_chat": chat}
+    _requeue(task, "approach", "按设计师的回复修订选型", message.strip())
+
+
 async def verdict(s: AsyncSession, task: Task, user: User, ok: bool, comment: str = "") -> None:
     """The designer's overall verdict on a semi-automatic / manual test run."""
     ctx = task.context or {}
@@ -211,6 +240,7 @@ SKIPPABLE_STATUS = ("waiting_human", "waiting_node", "needs_human", "failed", "c
 STAGE_NAMES = {  # the same titles as STAGES in web/src/api.ts
     "spec": "需求规格",
     "spec_review": "规格确认",
+    "approach": "选型",
     "plan": "方案",
     "generate": "生成代码",
     "check": "检查/编译",
@@ -253,8 +283,13 @@ async def skip(
     stage = task.stage
     if stage == "spec":
         ctx["spec"] = RequirementSpec(title=req.title, summary=req.description[:500]).model_dump()
-        nxt = ("spec_review", "waiting_human") if require_spec_approval else ("plan", "queued")
+        nxt = ("spec_review", "waiting_human") if require_spec_approval else ("approach", "queued")
     elif stage == "spec_review":
+        nxt = ("approach", "queued")
+    elif stage == "approach":  # go on with the recommendation, if there is one
+        a = ctx.get("approach") or {}
+        if a.get("recommended"):
+            ctx["approach_choice"] = {"key": a["recommended"], "note": "", "skipped": True}
         nxt = ("plan", "queued")
     elif stage == "plan":
         ctx["plan"] = Plan(approach="（方案阶段已跳过：按需求规格直接生成代码）", steps=[]).model_dump()

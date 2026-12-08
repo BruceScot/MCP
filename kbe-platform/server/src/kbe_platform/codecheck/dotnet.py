@@ -46,6 +46,45 @@ INTERACTIVE = [
     ),
 ]
 # Members that are not CATIA API but common .NET / runtime names (for the 'unknown member' warning).
+# .NET types whose members are not CATIA API (task 6: StringComparison.OrdinalIgnoreCase, double.IsNaN)
+DOTNET_TYPES = {
+    "system",
+    "string",
+    "double",
+    "int",
+    "long",
+    "bool",
+    "char",
+    "decimal",
+    "float",
+    "object",
+    "math",
+    "convert",
+    "stringcomparison",
+    "stringcomparer",
+    "datetime",
+    "timespan",
+    "environment",
+    "cultureinfo",
+    "numberstyles",
+    "array",
+    "enumerable",
+    "int32",
+    "int64",
+    "boolean",
+    "path",
+    "file",
+    "directory",
+    "regex",
+    "list",
+    "dictionary",
+    "stringbuilder",
+    "encoding",
+    "console",
+    "linq",
+    "exception",
+}
+
 DOTNET_COMMON = {
     "tostring",
     "equals",
@@ -275,7 +314,7 @@ def lint(code: str, language: str, api: ApiModel) -> CheckResult:
         if prev.endswith("Kbe"):
             continue
         root = re.search(r"([A-Za-z_]\w*)(?:\s*\.\s*[A-Za-z_]\w*)*\s*$", clean[max(0, m.start() - 200) : m.start()])
-        if root and root.group(1) == "System":  # System.Globalization.CultureInfo...: .NET, not CATIA
+        if root and root.group(1).lower() in DOTNET_TYPES:  # System..., double.IsNaN: .NET, not CATIA
             continue
         close = difflib.get_close_matches(
             name, sorted({mm.name for ms in api.members.values() for mm in ms.values()}), n=3, cutoff=0.7

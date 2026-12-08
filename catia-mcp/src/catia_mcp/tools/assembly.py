@@ -351,7 +351,8 @@ def catia_check_interference(
     Each interfering pair is reported once. By default the temporary clash object and its groups are removed
     afterwards; keep=True leaves them in the product and returns their names.
     Needs a DMU Space Analysis licence.
-    Returns 'total', 'counts', 'conflicts' [{type, value_mm, first, second}] and 'truncated'.
+    Returns 'total', 'counts' {clash, contact, clearance}, 'conflicts' [{type, value_mm, first, second}] and
+    'truncated'.
     """
     if bool(group1) != bool(group2):
         raise ValidationError_("Give both group1 and group2, or neither (all components).")

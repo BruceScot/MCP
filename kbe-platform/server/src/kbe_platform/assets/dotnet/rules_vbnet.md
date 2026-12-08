@@ -23,6 +23,7 @@
 - 对象参数要传“空”（如 `loft.AddSectionToLoft(r, 1, Nothing)`）时传 `Kbe.Nothing`：后期绑定会把 `Nothing` 传成空变体，CATIA 报“类型不匹配”（DISP_E_TYPEMISMATCH）。
 - 活动文档用 `Kbe.ActivePart()`（零件）或 `Kbe.ActiveProduct()`（产品 / 装配）取得。
 - 旋转校核（部件绕轴转动时与另一部件的距离 / 干涉）：先 `Dim p0 As Double() = Kbe.GetPosition(product, inst)`，每个角度 `Kbe.SetPosition(product, inst, Kbe.Rotated(p0, 轴上一点, 轴方向, 角度))`（总是从 p0 算，不要逐步累加），再 `Kbe.MinDistance`；距离为 0 时用 `Kbe.CheckInterference` 取穿透深度。转动和测量放在 `Try` 中，`Finally` 里 `Kbe.SetPosition(product, inst, p0)` 放回原位。轴取自模型中的直线时用 `Kbe.LineAxis`。
+- 需求要求结果显示在对话框中（输入和结果在同一个对话框、只弹一次、可以反复计算）时：用 `Kbe.Field` / `Kbe.PickField` 声明输入，`Kbe.OutputField` 声明每个结果项，然后 `Kbe.ShowTool("标题", AddressOf Calculate)`；计算写在 `Calculate` 中（用 `Kbe.Arg` 读输入，`Kbe.Result(结果项名称, 值)` 输出，结果项名称与 OutputField 相同）。不要循环调用 `Kbe.ShowForm`，不要用 `Kbe.Message` 弹框显示结果。
 - 长度单位 mm，角度单位 度。只使用知识库中给出的 CATIA 接口和成员，**不要编造 API**。
 
 ## 安全

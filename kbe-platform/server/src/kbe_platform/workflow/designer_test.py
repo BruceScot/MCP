@@ -152,13 +152,23 @@ async def apply_verdict(ctx, conn, verdict: dict[str, Any]) -> Any:
         if ctx.svc.settings.require_review:
             return Transition("review", "waiting_human", "设计师测试通过，请评审代码")
         return Transition("publish", "queued")
-    failed = [r for r in (run.assertions if run else []) if not r.get("ok")]
+    results = run.assertions if run else []
+    failed = [r for r in results if not r.get("ok") and not r.get("error")]
+    # checks that could not be carried out (task 6: a wrong result path) say nothing about the code: kept apart,
+    # so the repair does not chase them
+    broken = [r for r in results if r.get("error")]
     log = MacroLog.parse(run.log) if run else None
     detail = [f"设计师在 CATIA 中测试第 {version} 版后判定不通过。", f"设计师的说明：{note}"]
     if log and log.errors:
         detail.append("程序报错：" + "；".join(log.errors)[:800])
     if failed:
         detail.append("未通过的自动检查：\n" + "\n".join(f"- {r.get('detail', '')[:300]}" for r in failed[:8]))
+    if broken:
+        detail.append(
+            "（以下自动检查本身写错了、无法判断，与代码无关，不要为它们修改代码："
+            + "；".join(r.get("detail", "")[:200] for r in broken[:5])
+            + "）"
+        )
     if log and log.results:
         detail.append(f"程序输出的结果：{log.results}")
     failure = {"kind": "designer", "version": version, "summary": f"设计师测试不通过：{note[:300]}", "detail": "\n".join(detail)}

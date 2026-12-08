@@ -240,6 +240,37 @@ async def set_test_mode(tid: int, body: TestModeIn, s: AsyncSession = Depends(ge
     return await _act(s, svc, actions.set_test_mode, t, await s.get(Requirement, t.requirement_id), body.mode)
 
 
+class ApproachChoiceIn(BaseModel):
+    key: str = Field(min_length=1, max_length=8)
+    note: str = Field("", max_length=4000)
+
+
+@router.post("/{tid}/approach/choose")
+async def choose_approach(
+    tid: int,
+    body: ApproachChoiceIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    return await _act(s, svc, actions.choose_approach, await _task(s, tid), user, body.key, body.note)
+
+
+class ApproachMessageIn(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/{tid}/approach/discuss")
+async def discuss_approach(
+    tid: int,
+    body: ApproachMessageIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    return await _act(s, svc, actions.discuss_approach, await _task(s, tid), user, body.message)
+
+
 class VerdictIn(BaseModel):
     ok: bool
     comment: str = Field("", max_length=4000)
