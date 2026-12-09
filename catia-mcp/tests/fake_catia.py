@@ -997,7 +997,9 @@ class Mechanism(Obj):
     def AddJoint(self, kind, connectors):
         return self.Joints._add(KinJoint(kind, list(connectors)))
 
-    def AddCommand(self, joint, kind):
+    def AddCommand(self, kind, joint):  # type first, as in Dassault's CAAKiiMechanismCreation sample
+        if not isinstance(kind, str):
+            raise TypeError("AddCommand(commandType, joint): type mismatch")
         return self.Commands._add(KinCommand(joint, kind))
 
     def PutCommandValues(self, values):

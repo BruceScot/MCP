@@ -258,10 +258,10 @@ public static partial class Kbe
         dynamic joint;
         try { joint = mechanism.AddJoint("CATKinRevoluteJoint", connectors); }
         catch (Exception e) { throw new KbeException("建旋转副失败（检查直线和平面的名称）：" + e.Message); }
-        // late binding through the dynamic binder cannot convert the joint to the typed Joint parameter
-        // ("未能将调用的参数 1 转换为 AddCommand"): call through IDispatch with the joint as a plain object
+        // Mechanism.AddCommand(commandType, joint): the type comes first (Dassault sample CAAKiiMechanismCreation);
+        // tasks 9 and 14 failed with the arguments swapped. IDispatch keeps the joint a plain object.
         dynamic byDispatch = ComDispatch.For((object)mechanism);
-        try { byDispatch.AddCommand((object)joint, "CATKinAngleCmd"); }
+        try { byDispatch.AddCommand("CATKinAngleCmd", (object)joint); }
         catch (Exception e) { throw new KbeException("给旋转副加角度命令失败：" + e.Message); }
         return joint;
     }
