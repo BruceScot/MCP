@@ -47,9 +47,18 @@ from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
 from . import designer_test, harness
-from .code_review import review_code
+from .code_review import ApproachInfeasible, review_code
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
-from .failures import Blocker, _signature, interactive_blocker, no_progress, run_blocker, transient
+from .failures import (
+    Blocker,
+    _signature,
+    interactive_blocker,
+    library_blocker,
+    library_error,
+    no_progress,
+    run_blocker,
+    transient,
+)
 from .schemas import Approach, Assertion, ManualCheck, Plan, QuickTest, RequirementSpec, SetupStep, TestSpec
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
@@ -334,6 +343,13 @@ async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: 
     )
     if failure.get("version") is not None:
         harness.record_score(ctx, failure["version"], failure)
+    lib = library_error(failure) if failure.get("version") is not None else ""
+    if lib:  # the same failure inside the function library in two versions: repairing the code cannot fix it
+        seen = ctx.get("library_errors") or {}
+        versions = sorted({*seen.get(lib, []), failure["version"]})
+        ctx.update(library_errors=seen | {lib: versions})
+        if len(versions) >= 2:
+            return await stop_with(ctx, "repair", library_blocker(lib, versions))
     if repaired and failure.get("version") is not None:
         blocker = no_progress(previous, failure, failure["version"])
         if blocker:
@@ -391,6 +407,8 @@ def _approach_chat(context: dict[str, Any]) -> str:
     for m in chat:
         if m.get("role") == "designer":
             rows.append(f"设计师：{m['text']}")
+        elif m.get("role") == "review":
+            rows.append(f"代码复查认为方案 {m.get('key', '')} 不可行：{m['text']}")
         else:
             a = m.get("approach") or {}
             opts = "；".join(f"{o['key']}. {o['title']}" for o in a.get("options") or [])
@@ -398,6 +416,29 @@ def _approach_chat(context: dict[str, Any]) -> str:
             asked = f"，提出的问题：{asked}" if asked else ""
             rows.append(f"你上一轮的选项：{opts}（推荐 {a.get('recommended', '')}）{asked}")
     return "\n## 之前的选型讨论（按设计师的回答修订）\n" + "\n".join(rows) + "\n"
+
+
+async def back_to_approach(ctx: StageContext, reason: str) -> Transition:
+    """The code review found the chosen route cannot work (instead of switching routes itself, task 13): the
+    designer chooses again, with the reason in the approach discussion."""
+    key = (ctx.get("approach_choice") or {}).get("key", "")
+    if not ctx.get("approach"):  # no 选型 for this language: the designer decides in the chat
+        return await stop_with(
+            ctx,
+            ctx.stage,
+            Blocker("approach", f"代码复查认为当前实现方案不可行：{reason[:300]}", "请在对话中说明怎样实现后点“重试”"),
+        )
+    ctx.update(approach_chat=[*(ctx.get("approach_chat") or []), {"role": "review", "key": key, "text": reason}])
+    return await stop_with(
+        ctx,
+        "approach",
+        Blocker(
+            "approach",
+            f"代码复查认为所选方案 {key} 不可行：{reason[:300]}",
+            "请重新选择方案；如果这个方案可以实现，在选型讨论中说明做法（例如函数库还缺什么），平台会按你的说明修订",
+        ),
+        status="waiting_human",
+    )
 
 
 async def stage_approach(ctx: StageContext) -> Transition:
@@ -541,7 +582,11 @@ async def stage_generate(ctx: StageContext) -> Transition:
     )
     store_quick_test(ctx, text)
     notes = ""
-    reviewed = await review_code(ctx, code, source="生成", api=api, **_QUICK_REVIEW)
+    try:
+        reviewed = await review_code(ctx, code, source="生成", api=api, **_QUICK_REVIEW)
+    except ApproachInfeasible as exc:
+        await ctx.add_code(code, "generate", notes=json.dumps({"review": f"方案不可行：{exc}"}, ensure_ascii=False))
+        return await back_to_approach(ctx, str(exc))
     if reviewed is not None:
         code, text = reviewed
         store_quick_test(ctx, text)
@@ -552,6 +597,46 @@ async def stage_generate(ctx: StageContext) -> Transition:
 
 # =================================================================== check
 _SELECTION = re.compile(r"(选择|选取|点选|拾取)[^。；，,\n]{0,12}(零件|部件|组件|实例|元素|对象|曲面|平面|面|边|几何)")
+
+
+# Library functions that only carry the tool (log, arguments, dialogs, active document): not what makes a route
+_PLUMBING = {
+    *("step", "log", "result", "message", "fail", "arg", "field", "pickfield", "showform", "outputfield", "showtool"),
+    *("tonumber", "catia", "nothing", "activedocument", "activepart", "activeproduct", "update"),
+}
+
+
+def approach_functions(ctx: StageContext) -> list[str]:
+    """Function library functions the chosen route is built on (from its tools, e.g. Kbe.AddMechanism)."""
+    if ctx.stack.key != "catia" or not (ctx.lang.is_compiled or ctx.lang.family == "python"):
+        return []
+    a, choice = ctx.get("approach") or {}, ctx.get("approach_choice") or {}
+    opt = next((o for o in a.get("options") or [] if o.get("key") == choice.get("key")), None)
+    if opt is None:
+        return []
+    lib = pyauto.helpers() if ctx.lang.family == "python" else ctx.lang.toolkit.helpers()
+    names: list[str] = []
+    for tool in opt.get("tools") or []:
+        for name in re.findall(r"\bKbe\.(\w+)", tool):
+            if name in lib and name.replace("_", "").lower() not in _PLUMBING and name not in names:
+                names.append(name)
+    return names
+
+
+def _approach_issue(ctx: StageContext, code: str) -> Issue | None:
+    """Task 13: the code review swapped the chosen DMU Kinematics route for moving the component, and nothing
+    noticed. A version that leaves out the route's core functions is not the chosen route."""
+    missing = [n for n in approach_functions(ctx) if not re.search(rf"\bKbe\.{n}\b", code)]
+    if not missing:
+        return None
+    key = (ctx.get("approach_choice") or {}).get("key", "")
+    return Issue(
+        "error",
+        "approach",
+        1,
+        f"没有按选型实现：方案 {key} 要用 " + "、".join(f"Kbe.{n}" for n in missing) + "，代码中没有调用",
+        "按“已确定的实现方案”实现，不要换路线；这个方案确实做不到时，由设计师重新选型",
+    )
 
 
 async def stage_check(ctx: StageContext) -> Transition:
@@ -571,6 +656,16 @@ async def stage_check(ctx: StageContext) -> Transition:
         cv.check = result.to_dict()
     else:
         result = check_code(cv.code, api)
+        cv.check = result.to_dict()
+    off_route = _approach_issue(ctx, cv.code)
+    if off_route is not None:
+        await ctx.trace({"kind": "info", "name": "approach_missing", "ok": False, "output": off_route.message})
+        result = CheckResult(
+            ok=False,
+            issues=[*result.issues, off_route],
+            api_strict=result.api_strict,
+            stats=result.stats | {"errors": result.stats.get("errors", 0) + 1},
+        )
         cv.check = result.to_dict()
     if ctx.lang.key in ("csharp", "vbnet") and _SELECTION.search(dumps(ctx.spec)) and "PickField" not in cv.code:
         # task 6: the selection dialog was dropped while repairing; the reviewer has to see that
@@ -857,7 +952,12 @@ async def stage_repair(ctx: StageContext) -> Transition:
             ),
         )
     notes = {"failure": failure, "explanation": explanation, "base": cv.version}
-    reviewed = await review_code(ctx, code, source="修复", api=api, failure=failure.get("detail") or q, **_QUICK_REVIEW)
+    try:
+        reviewed = await review_code(ctx, code, source="修复", api=api, failure=failure.get("detail") or q, **_QUICK_REVIEW)
+    except ApproachInfeasible as exc:
+        notes["review"] = f"方案不可行：{exc}"
+        await ctx.add_code(code, "repair", notes=json.dumps(notes, ensure_ascii=False))
+        return await back_to_approach(ctx, str(exc))
     if reviewed is not None and not any(v.code.strip() == reviewed[0].strip() for v in versions):
         code, text = reviewed
         store_quick_test(ctx, text)
