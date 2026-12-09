@@ -36,7 +36,17 @@ from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, mo
 from ..kb import recipes
 from ..kb.recipes import RECIPE_LANGS
 from ..llm.gateway import LLMError
-from ..models import CapabilityRequest, CodeVersion, GeneratedTool, Notification, Requirement, Task, TestRun, ToolRelease
+from ..models import (
+    CapabilityRequest,
+    CodeVersion,
+    GeneratedTool,
+    KnowledgeDoc,
+    Notification,
+    Requirement,
+    Task,
+    TestRun,
+    ToolRelease,
+)
 from ..nodes.catalog import describe as describe_tool
 from ..nodes.catalog import load as load_catalog
 from ..nodes.hub import NodeConnection, NodeError
@@ -246,10 +256,19 @@ class StageContext:
         """The catia-mcp module a catia-mcp tool task writes (fixed per requirement)."""
         return f"gen_req{self.req.id}"
 
-    async def docs(self, query: str, kinds: list[str], k: int | None = None) -> str:
+    async def docs(self, query: str, kinds: list[str], k: int | None = None, hits_out: list | None = None) -> str:
         """Retrieved documents of this task's language and stack."""
         return await doc_context(
-            self.svc.kb, self.s, self.profile, query, kinds, self.trace, k=k, language=self.lang.key, stack=self.stack.key
+            self.svc.kb,
+            self.s,
+            self.profile,
+            query,
+            kinds,
+            self.trace,
+            k=k,
+            language=self.lang.key,
+            stack=self.stack.key,
+            hits_out=hits_out,
         )
 
     async def cases(self, query: str, k: int) -> str:
@@ -257,10 +276,32 @@ class StageContext:
         cases = await self.docs(query, ["case", "code"], k=k) if k else "（无）"
         if self.lang.key not in RECIPE_LANGS:
             return cases
-        recipes = await self.docs(query, ["recipe"], k=2)
+        hits: list = []
+        recipes = await self.docs(query, ["recipe"], k=2, hits_out=hits)
+        await self.cite_recipes(hits)
         if recipes == "（无）":
             return cases
         return recipes if cases == "（无）" else f"{recipes}\n\n{cases}"
+
+    async def cite_recipes(self, hits: list) -> None:
+        """Record which recipes this task used, in which stages (shown on the task page); a recipe's citation count
+        (knowledge base) goes up once per task, the first time a task retrieves it."""
+        if not hits:
+            return
+        used = dict((self.task.context or {}).get("recipes_used") or {})
+        stage = self.stage
+        for h in hits:
+            key = str(h.doc_id)
+            entry = dict(used.get(key) or {"doc_id": h.doc_id, "title": h.title, "stages": []})
+            doc = await self.s.get(KnowledgeDoc, h.doc_id)
+            if doc is not None:
+                if key not in used:
+                    doc.ref_count = (doc.ref_count or 0) + 1
+                entry["ref_count"] = doc.ref_count  # citations in the knowledge base so far, this task included
+            if stage not in entry["stages"]:
+                entry["stages"] = [*entry["stages"], stage]
+            used[key] = entry
+        self.update(recipes_used=used)
 
     async def apis(self, names: list[str], query: str) -> str:
         """API members by name plus semantic API search, for this task's stack."""
@@ -418,7 +459,7 @@ async def ensure_manual_ops(ctx: StageContext) -> None:
         return
     text = (msg.get("content") or "").strip()[:6000]
     ctx.update(manual_ops={"text": text, "by": ""})
-    harness.record(ctx.task, ctx.stage, "think", "手动操作参考（模型知识，未验证）", text[:2000])
+    harness.record(ctx.task, ctx.stage, "think", "手动操作参考（模型知识，未验证）", text)
 
 
 def approach_apis(context: dict[str, Any]) -> list[str]:

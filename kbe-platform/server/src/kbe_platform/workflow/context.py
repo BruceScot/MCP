@@ -137,9 +137,13 @@ async def doc_context(
     k: int | None = None,
     language: str | None = None,
     stack: str | None = None,
+    hits_out: list[Hit] | None = None,
 ) -> str:
-    """Retrieved material as labelled sections, rules first: 【规范｜必须遵守】 / 【案例｜C#｜已审核】 ..."""
+    """Retrieved material as labelled sections, rules first: 【规范｜必须遵守】 / 【案例｜C#｜已审核】 ...
+    hits_out, when given, receives the hits."""
     hits = await kb.search(s, query, kinds=kinds, k=k or profile.rag_doc_k, tracer=tracer, language=language, stack=stack)
+    if hits_out is not None:
+        hits_out.extend(hits)
     if tracer:
         await tracer(
             {

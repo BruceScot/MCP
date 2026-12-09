@@ -160,9 +160,17 @@ async def _spec_call(s: AsyncSession, tid: int, fn, *args) -> Any:
 
 
 @router.post("/{tid}/spec-revise")
-async def spec_revise(tid: int, body: SpecIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    """A revised spec from the discussion, for the designer to review in the editor (nothing is stored)."""
-    _, spec = await _spec_call(s, tid, lambda *a: task_chat.revise_spec(svc, *a), body.spec, body.instruction)
+async def spec_revise(
+    tid: int,
+    body: SpecIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    user: User = Depends(current_user),
+):
+    """A revised spec from the discussion: stored at once as a new spec version (the designer still confirms it)."""
+    by = user.display_name or user.username
+    _, spec = await _spec_call(s, tid, lambda *a: task_chat.revise_spec(svc, *a, by=by), body.spec, body.instruction)
+    await s.commit()
     return {"spec": spec}
 
 

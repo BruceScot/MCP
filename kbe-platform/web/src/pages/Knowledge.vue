@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Upload } from "@element-plus/icons-vue";
 import PageHeader from "../components/PageHeader.vue";
@@ -47,6 +48,7 @@ const pagedDocs = computed(() => docs.value.slice((page.value - 1) * PAGE_SIZE, 
 const kindFilter = ref("");
 const keyword = ref("");
 const autoApprove = ref(false);
+const sortBy = ref("new");
 const statusFilter = ref("");
 const searchLang = ref("");
 const searchStack = ref("catia");
@@ -84,6 +86,7 @@ function loadDocs() {
   if (statusFilter.value) params.set("status", statusFilter.value);
   if (stackFilter.value) params.set("stack", stackFilter.value);
   if (keyword.value.trim()) params.set("q", keyword.value.trim());
+  if (sortBy.value === "refs") params.set("sort", "refs");
   api<any[]>(`/api/kb/docs?${params}`).then((r) => (docs.value = r));
 }
 function load() {
@@ -97,6 +100,11 @@ function load() {
 let timer = 0;
 onMounted(() => {
   load();
+  const doc = Number(route.query.doc);  // from a task page: a recipe it used
+  if (doc) {
+    tab.value = "docs";
+    viewDoc({ id: doc, title: "" });
+  }
   timer = window.setInterval(() => {
     if (running.value) loadRag();
     if (library.value?.running) loadLibrary();
@@ -104,6 +112,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => clearInterval(timer));
 watch([kindFilter, statusFilter, stackFilter], () => { page.value = 1; load(); });
+watch(sortBy, () => { page.value = 1; loadDocs(); });
 let keywordTimer = 0;
 watch(keyword, () => {
   clearTimeout(keywordTimer);
@@ -227,6 +236,7 @@ const failed = (err: any) => {
 };
 // ---- files: what the knowledge base was built from
 const tab = ref("files");
+const route = useRoute();
 const files = ref<any[]>([]);
 const fileQuery = ref("");
 const fileStack = ref("");
@@ -330,6 +340,7 @@ async function openDoc(id: number) {
   viewer.loading = true;
   try {
     viewer.doc = await api(`/api/kb/docs/${id}`);
+    if (!viewer.title) viewer.title = (viewer.doc as any)?.title ?? "";
   } finally {
     viewer.loading = false;
   }
@@ -477,6 +488,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
               <el-input v-model="keyword" clearable placeholder="搜索标题，空格分隔多个词" style="width: 200px" />
               <el-select v-model="kindFilter" clearable placeholder="全部类型" style="width: 120px"><el-option v-for="k in KINDS" :key="k.value" :value="k.value" :label="k.label" /></el-select>
               <el-select v-model="stackFilter" clearable placeholder="全部技术栈" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
+              <el-select v-model="sortBy" style="width: 120px"><el-option value="new" label="最新在前" /><el-option value="refs" label="引用次数最多" /></el-select>
               <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 110px"><el-option v-for="(v, k) in STATUS" :key="k" :value="k" :label="v.label" /></el-select>
             </span>
           </div>
@@ -526,6 +538,10 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             </template>
           </el-table-column>
           <el-table-column prop="chunks" label="片段" width="70" />
+          <el-table-column label="引用" width="70">
+            <template #header><el-tooltip content="有多少个任务在流水线中检索到了它（目前统计操作配方）"><span>引用</span></el-tooltip></template>
+            <template #default="{ row }">{{ row.kind === "recipe" ? row.ref_count : "" }}</template>
+          </el-table-column>
           <el-table-column label="启用" width="70"><template #default="{ row }"><el-switch :model-value="row.enabled" size="small" @change="toggle(row)" /></template></el-table-column>
           <el-table-column label="时间" width="170"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
           <el-table-column width="80"><template #default="{ row }"><el-button v-if="row.kind !== 'api'" size="small" type="danger" plain @click="del(row)">删除</el-button></template></el-table-column>

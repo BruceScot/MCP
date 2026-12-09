@@ -135,6 +135,7 @@ def kdoc(d: KnowledgeDoc, chunks: int | None = None) -> dict[str, Any]:
         "authority": doc_authority(d),
         "authority_set": d.authority is not None,
         "review": d.review,
+        "ref_count": d.ref_count or 0,
         "chunks": chunks,
         "created_at": dt(d.created_at),
     }
