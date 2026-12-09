@@ -51,6 +51,13 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
   - **任务 9 现场结果（R34，C# 后期绑定）**：`AddRevoluteJoint` 中 `mechanism.AddCommand(joint, "CATKinAngleCmd")` 报“未能将调用的参数 1 转换为 AddCommand”（动态绑定器按类型库把 joint 转成 Joint 接口失败）。已改为经 IDispatch 调用（`ComDispatch.For(mechanism).AddCommand(...)`），**待现场确认**；仍失败时再查 `AddCommand` 的参数类型和顺序。
   - **任务 14 现场结果（R34，C#）**：`AddJoint("CATKinRevoluteJoint", [直线1, 直线2, 平面1, 平面2])` 用组件中的元素名（`根/实例/!元素名`）**能建出旋转副**；之后经 IDispatch 调用 `AddCommand(joint, "CATKinAngleCmd")` 报“类型不匹配（DISP_E_TYPEMISMATCH）”。两次都是第 1 个参数的类型不对，待用下面的测试宏确认正确调用方式。
   - **已从 Dassault 官方示例确认（2026-12）**：`CAAKiiMechanismCreation.CATScript`（CAA 文档 CAAScdDmuUseCases，CHM 中也有）写的是 `oNewMechanism.AddCommand("CATKinAngleCmd", oNewJoint)`，**类型名在前、运动副在后**；任务 9、14 的“参数 1 转换失败 / 类型不匹配”就是参数写反了。函数库已改为 `AddCommand("CATKinAngleCmd", joint)`（仍经 IDispatch 调用），模拟 CATIA 也改成这个顺序。同一示例中 `FixedPart` 赋值不用 `Set`，引用名格式为 `根产品/实例/!元素名`。驱动示例 `CAAKiiMechanismSolve.CATScript` 用 `GetCommandValues` / `PutCommandValues`（数组，按命令顺序），并用 `GetProductMotion` 读组件位置。待现场确认：改后 AddCommand 成功、`PutCommandValues` 的角度单位（测试宏仍可用来确认单位，第 [2] 种写法即官方顺序）。
+  - **开源项目佐证（2026-12，daiemon12/catia-v5-mcp-server，MIT，`catia_mcp/tools/kinematics.py`，注明在 V5-6R2020（B30）上实测）**：与我们的写法一致的有：`Mechanisms.Add()` 后设 `FixedPart`；`AddJoint("CATKinRevoluteJoint", [线A, 线B, 面A, 面B])`，四个引用缺一不可；`AddCommand("CATKinAngleCmd", joint)` 类型在前；`PutCommandValues` 的角度单位是**度**（长度命令为 mm）；引用由根产品的 `ReferenceProduct.CreateReferenceFromName("根/实例/!元素")` 建立。另外几点我们还没有：
+    - 运动副的引用必须是**独立的线框元素**，草图里的子元素在 `AddJoint` 中“总是 E_FAIL”；
+    - 建机构前先 `ApplyWorkMode(0)`（设计模式），注释说这样求解更可靠；
+    - 它的元素路径默认带几何集（`!KinGeo/Line.1`），而我们的函数库只取最后一段（`!Line.1`），任务 14 中只取最后一段能建出旋转副，两种写法哪种更稳待现场确认；
+    - pywin32 早绑定（gen_py）会让 `AddCommand` 拒收 joint 指针、`PutCommandValues` 报 Catastrophic failure，要用后期绑定；这与任务 9 的 C# 现象相似；
+    - 它驱动后不调用 `Update`，读 `Commands.Item(1).CurrentValue` 核对。
+    以上是别人的 R2020 结果，R34 仍以测试宏为准。
   - **AddCommand 测试宏**（`kbe-platform/poc/catia/KbeTest_AddCommand.CATScript`，纯 ASCII）：在 CATScript 中（不经过 .NET）每次新建一个机构和旋转副，分别试 `AddCommand(joint, "CATKinAngleCmd")`、参数对调、用 `Joints.Item(n)` 取回的旋转副、类型名 `CATKinAngleCommand` / `Angle`（以及预期失败的 `CATKinLengthCmd`），再用第一种成功的写法 `PutCommandValues(30)` + `Update`，按位置矩阵算出转动件实际转了多少度（30 = 单位是度，81.127 = 单位是弧度，0 = 零件没动）。顺带记录 `FixedPart` 要不要用 `Set` 赋值。结果写到 `%TEMP%\KbeTest_AddCommand.txt`。用法：
     1. 新建或打开一个测试产品，含两个零件实例（默认 `A.1` 固定、`B.1` 转动），每个零件中有一条在转轴上的直线和一个与转轴垂直、两件重合的平面；
     2. 用记事本打开宏，按实际改开头 6 个常量（实例名、直线名、平面名，与特征树中一致）；
