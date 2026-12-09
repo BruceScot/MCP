@@ -502,6 +502,12 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         if not re.search(r"AddNewPointCoord|AddPoint|add_point", material):
             return {"content": "无配方"}
         return {"content": RECIPE}
+    if purpose == "manual_ops":
+        return {
+            "content": "1. **工作台和许可证**：开始 → 机械设计 → 零件设计。\n"
+            "2. **操作步骤**：插入 → 线框 → 点，类型选坐标，输入 X / Y / Z。\n"
+            "5. **对应的自动化对象**：HybridShapeFactory.AddNewPointCoord（不确定）"
+        }
     if purpose == "code_review":  # "复查" in the requirement title: the review finds the generated code incomplete once
         m = re.search(r"## 待复查的代码\n```(\w+)\n(.*?)```", user, re.S)
         if re.search(r'"title": "[^"]*复查', user) and m and "reviewed" not in m.group(2):

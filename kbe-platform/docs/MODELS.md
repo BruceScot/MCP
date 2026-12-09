@@ -62,7 +62,7 @@
 testspec = "premium"
 ```
 
-用途名：`spec` `spec_revise` `spec_chat` `plan` `generate` `repair` `code_review` `recipe` `testspec` `capability_check` `assistant` `task_chat` `requirement_draft`（默认 reasoning），`expand` `enrich` `rerank`（默认 general），`vision`（默认 vision）。
+用途名：`spec` `spec_revise` `spec_chat` `manual_ops` `plan` `generate` `repair` `code_review` `recipe` `testspec` `capability_check` `assistant` `task_chat` `requirement_draft`（默认 reasoning），`expand` `enrich` `rerank`（默认 general），`vision`（默认 vision）。
 
 修复升级：`[escalation] repair_after_rounds = 2` 表示第 3 轮起的修复用 premium（自动修复最多 `max_repair_rounds` 轮，默认 4；测试设计最多自动修正 `test_design_rounds` 次，默认 4）。“追踪”页中每次调用都记录了实际使用的模型名，升级时还有一条 `escalation` 记录。
 

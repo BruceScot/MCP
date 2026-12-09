@@ -51,6 +51,7 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "spec": ("需求理解：把中文需求整理成结构化规格", "reasoning"),
     "spec_chat": ("规格讨论：在规格确认时回答设计师的问题", "reasoning"),
     "spec_revise": ("按讨论修订规格", "reasoning"),
+    "manual_ops": ("手动操作参考：选型前问模型在 CATIA 界面中手动怎样完成（未验证，设计师可修改）", "reasoning"),
     "plan": ("实现方案：拆解步骤、选择 API", "reasoning"),
     "generate": ("生成代码", "reasoning"),
     "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),

@@ -268,6 +268,21 @@ async def choose_approach(
     return await _act(s, svc, actions.choose_approach, await _task(s, tid), user, body.key, body.note)
 
 
+class ManualOpsIn(BaseModel):
+    text: str = Field("", max_length=6000)
+
+
+@router.post("/{tid}/manual-ops")
+async def set_manual_ops(
+    tid: int,
+    body: ManualOpsIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    return await _act(s, svc, actions.set_manual_ops, await _task(s, tid), user, body.text)
+
+
 class ApproachMessageIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 
