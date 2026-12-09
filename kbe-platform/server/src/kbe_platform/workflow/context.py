@@ -73,9 +73,11 @@ async def api_context(
     query: str = "",
     tracer=None,
     stack: str = "catia",
+    hits_out: list[Hit] | None = None,
 ) -> str:
     """Exact members for the names the plan/checker mentions + semantic search over the API docs.
-    The API tables (exact member lookup) hold the CATIA type library; other stacks use the API documents only."""
+    The API tables (exact member lookup) hold the CATIA type library; other stacks use the API documents only.
+    hits_out, when given, receives the API document hits."""
     lines: list[str] = []
     seen: set[str] = set()
     model = await kb.api_model(s)
@@ -91,6 +93,8 @@ async def api_context(
             lines.append(f"- {lib(m.interface)}`{sig}`" + (f"：{m.doc}" if m.doc else ""))
     if query:
         hits = await kb.search(s, query, kinds=["api"], k=profile.rag_api_k, stack=stack)
+        if hits_out is not None:
+            hits_out.extend(hits)
         for h in hits:
             body = h.text.split("\n")[1:] if "\n" in h.text else [h.text]
             first = body[0] if body else h.text

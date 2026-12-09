@@ -222,7 +222,7 @@ async def choose_approach(s: AsyncSession, task: Task, user: User, key: str, not
     if key not in opts:
         raise ActionError(f"没有选项 {key}")
     s.add(Approval(task_id=task.id, stage="approach", decision="choose", comment=f"{key} {note}".strip(), user_id=user.id))
-    task.context = ctx | {"approach_choice": {"key": key, "note": note.strip()}}
+    task.context = ctx | {"approach_choice": {"key": key, "note": note.strip(), "by": user.display_name or user.username}}
     _requeue(task, "plan", f"选型：{key}. {opts[key]['title']}", note.strip())
 
 
@@ -269,7 +269,7 @@ STAGE_NAMES = {  # the same titles as STAGES in web/src/api.ts
     "spec": "需求规格",
     "spec_review": "规格确认",
     "approach": "选型",
-    "plan": "方案",
+    "plan": "技术方案",
     "generate": "生成代码",
     "check": "检查/编译",
     "repair": "自动修复",

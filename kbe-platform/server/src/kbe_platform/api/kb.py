@@ -5,11 +5,12 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from ..kb import files as kb_files
 from ..kb import glossary as kb_glossary
@@ -68,22 +69,26 @@ async def stats(s: AsyncSession = Depends(get_session)):
 
 @router.get("/docs")
 async def list_docs(
+    response: Response,
     kind: str | None = None,
     status: str | None = None,
     stack: str | None = None,
     file: str | None = None,
     q: str | None = None,
     sort: str = "",
+    samples: bool = False,
+    made: str = "",
     limit: int = 200,
     s: AsyncSession = Depends(get_session),
 ):
     """file: only the documents of that file (key from /files); q: title keywords (all must match);
-    sort=refs: most cited first."""
+    sort=refs: most cited first; samples: macro samples only; made=yes|no: whether a recipe was drafted from it.
+    Each row lists the recipes drafted from it (recipes) and the number of matching rows (X-Total-Count)."""
     words = (q or "").split()
     order = [KnowledgeDoc.id.desc()]
     if sort == "refs":  # most cited first (recipes: tasks that retrieved them)
         order.insert(0, func.coalesce(KnowledgeDoc.ref_count, 0).desc())
-    q = select(KnowledgeDoc).order_by(*order).limit(limit)
+    q = select(KnowledgeDoc)
     for w in words:
         q = q.where(KnowledgeDoc.title.ilike(f"%{w}%"))
     if file:
@@ -98,7 +103,16 @@ async def list_docs(
         q = q.where(or_(KnowledgeDoc.status.is_(None), KnowledgeDoc.status == "approved"))
     elif status:
         q = q.where(KnowledgeDoc.status == status)
-    docs = (await s.execute(q)).scalars().all()
+    if samples:
+        q = q.where(recipes.sample_filter())
+    if made in ("yes", "no"):
+        rec = aliased(KnowledgeDoc)
+        has = select(rec.id).where(rec.kind == "recipe", rec.source == literal("doc:") + cast(KnowledgeDoc.id, String)).exists()
+        q = q.where(has if made == "yes" else ~has)
+    total = (await s.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+    docs = (await s.execute(q.order_by(*order).limit(limit))).scalars().all()
+    response.headers["X-Total-Count"] = str(total)
+    made_from = await recipes.made_from(s, [d.id for d in docs if d.kind == "doc"])
     counts = dict(
         (
             await s.execute(
@@ -108,7 +122,7 @@ async def list_docs(
             )
         ).all()
     )
-    return [ser.kdoc(d, counts.get(d.id, 0)) | {"file": kb_files.file_key(d)} for d in docs]
+    return [ser.kdoc(d, counts.get(d.id, 0)) | {"file": kb_files.file_key(d), "recipes": made_from.get(d.id, [])} for d in docs]
 
 
 @router.get("/docs/{did}")
@@ -509,31 +523,77 @@ async def recipe_from_docs(
     admin: User = Depends(require_admin),
 ):
     """Textbook / manual sections already in the knowledge base -> recipe drafts (one per section) for review,
-    or approved at once with auto_approve when every member of the call chain appears in the section."""
+    or approved at once with auto_approve when every member of the call chain appears in the section and the
+    recipe is not a near duplicate of an existing one (duplicate_of)."""
     out = []
     for did in body.doc_ids:
-        d = await s.get(KnowledgeDoc, did)
-        if d is None or d.kind != "doc":
-            out.append({"doc_id": did, "ok": False, "error": "不是文档类资料"})
-            continue
-        q = select(KnowledgeChunk.text).where(KnowledgeChunk.doc_id == did).order_by(KnowledgeChunk.seq)
-        text_ = "\n".join((await s.execute(q)).scalars().all())
         try:
-            r = await recipes.draft(
-                svc, s, origin="textbook", material=text_, title=d.title, source=f"doc:{did}", meta={"doc_id": did}
-            )
+            r = await recipes.draft_from_doc(svc, s, did, auto=body.auto_approve, user=admin.username)
         except LLMError as exc:
+            await s.rollback()
             out.append({"doc_id": did, "ok": False, "error": f"大模型调用失败：{exc}"})
             continue
-        missing = await recipes.auto_approve(svc, s, r, text_, admin.username) if r and body.auto_approve else []
-        await s.commit()
-        item: dict = {"doc_id": did, "ok": r is not None}
-        if r:
-            item |= {"recipe": ser.kdoc(r, 1), "approved": r.status == "approved", "unsupported": missing}
-        else:
-            item["error"] = "没有调用链"
-        out.append(item)
+        if "recipe" in r:
+            r["recipe"] = ser.kdoc(r["recipe"], 1)
+        out.append(r)
     return out
+
+
+class DocsRecipeJobIn(BaseModel):
+    doc_ids: list[int] = []
+    samples: bool = False  # every macro sample in the knowledge base (documents with a CATMain entry point)
+    auto_approve: bool = False
+    redo: bool = False  # also documents that already have a recipe
+
+
+@router.post("/recipes/from-docs/job")
+async def recipe_job(body: DocsRecipeJobIn, svc: Services = Depends(get_svc), admin: User = Depends(require_admin)):
+    """Many documents -> recipes as a background job (progress under 检索管道 and on the knowledge page)."""
+    ids = list(dict.fromkeys(body.doc_ids))
+    if body.samples:
+        async with svc.sm() as s:
+            q = select(KnowledgeDoc.id).where(recipes.sample_filter(), KnowledgeDoc.enabled.is_not(False))
+            ids += [i for i in (await s.execute(q.order_by(KnowledgeDoc.id))).scalars() if i not in ids]
+    if not ids:
+        raise HTTPException(400, "没有要整理的资料")
+
+    async def run(job, progress):
+        async with svc.sm() as s:
+            return await recipes.draft_many(
+                svc, s, ids, auto=body.auto_approve, redo=body.redo, user=admin.username, progress=progress
+            )
+
+    try:
+        job = svc.jobs.start("recipe", {"docs": len(ids), "auto_approve": body.auto_approve}, run)
+    except RuntimeError as exc:
+        raise HTTPException(409, "已有整理配方的任务在运行") from exc
+    return job.to_dict()
+
+
+@router.get("/recipes/duplicates")
+async def recipe_duplicates(s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+    """Groups of near-duplicate recipes; the first of each group is the suggested one to keep."""
+    return await recipes.duplicate_groups(s)
+
+
+class BulkDeleteIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=1000)
+
+
+@router.post("/docs/delete")
+async def delete_docs(
+    body: BulkDeleteIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    _admin: User = Depends(require_admin),
+):
+    """Delete many knowledge entries at once (API entries are replaced by importing the type library instead)."""
+    docs = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.id.in_(body.ids)))).scalars().all()
+    deleted = [d.id for d in docs if d.kind != "api"]
+    for did in deleted:
+        await svc.kb.delete_document(s, did)
+    await s.commit()
+    return {"deleted": len(deleted), "skipped": len(body.ids) - len(deleted)}
 
 
 # ------------------------------------------------------------------ review of learned knowledge

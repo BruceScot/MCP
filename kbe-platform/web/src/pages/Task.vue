@@ -7,6 +7,7 @@ import CodeEditor from "../components/CodeEditor.vue";
 import TaskChat from "../components/TaskChat.vue";
 import SpecView from "../components/SpecView.vue";
 import TestSpecView from "../components/TestSpecView.vue";
+import { KINDS, kindRank } from "../kinds";
 import { api, assertionText, authHeaders, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES, STATUS } from "../api";
 
 const TERMINAL = new Set(["done", "cancelled", "failed", "needs_human", "waiting_human"]);
@@ -102,10 +103,11 @@ const approach = computed(() => (task.value?.stage === "approach" && task.value?
 const approachKey = ref("");
 const approachNote = ref("");
 const approachReply = ref("");
-const chosenApproach = computed(() => {
+// the chosen option (选型结论), shown under the steps and in the 技术方案 tab
+const chosen = computed<any>(() => {
   const c = ctx.value.approach_choice;
   const o = (ctx.value.approach?.options ?? []).find((x: any) => x.key === c?.key);
-  return o ? `${o.key}. ${o.title}${c.note ? `（${c.note}）` : ""}` : "";
+  return o ? { ...o, note: c.note ?? "", by: c.by ? `${c.by} 选定` : c.auto ? "平台按推荐自动选定" : c.skipped ? "跳过选型，按推荐" : "" } : null;
 });
 watch(approach, (a) => { if (a && !a.options.some((o: any) => o.key === approachKey.value)) approachKey.value = a.recommended; }, { immediate: true });
 async function chooseApproach() {
@@ -243,7 +245,7 @@ const SKIPPABLE = ["waiting_human", "waiting_node", "needs_human", "failed", "ca
 const canSkip = computed(() => SKIPPABLE.includes(task.value?.status) && task.value?.stage !== "done");
 const SKIP_NOTE: Record<string, string> = {
   spec: "用需求原文作为规格（没有验收标准）。",
-  plan: "不做实现方案，直接生成代码。",
+  plan: "不做技术方案，直接生成代码。",
   generate: "使用已有的最新代码。",
   check: "不管检查结果，直接运行测试。",
   repair: "不再修复，用当前代码继续。",
@@ -251,7 +253,15 @@ const SKIP_NOTE: Record<string, string> = {
   review: "不评审，直接发布。",
   publish: "不发布，直接结束任务。",
 };
-const recipesUsed = computed<any[]>(() => Object.values(ctx.value.recipes_used ?? {}));
+// knowledge this task retrieved, grouped by kind in priority order (the order it goes into a prompt)
+const knowledgeUsed = computed(() => {
+  const all = Object.values<any>(ctx.value.knowledge_used ?? ctx.value.recipes_used ?? {});
+  return KINDS.map((k) => ({ ...k, items: all.filter((d) => (d.kind ?? "recipe") === k.value) }))
+    .filter((g) => g.items.length)
+    .sort((a, b) => kindRank(a.value) - kindRank(b.value));
+});
+const knowledgeCount = computed(() => knowledgeUsed.value.reduce((n, g) => n + g.items.length, 0));
+const knowledgeTitle = (d: any) => String(d.title ?? "").replace(/^配方：/, "");
 const stageTitle = (k: string) => STAGES.find((s) => s.key === k)?.title ?? k;
 async function skip() {
   const stage = task.value.stage;
@@ -345,7 +355,12 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
         </el-steps>
       </div>
-      <div v-if="chosenApproach && !approach" class="approach-body gap">选型：{{ chosenApproach }}</div>
+      <div v-if="chosen && !approach" class="chosen gap">
+        <span class="muted">选型：</span><b>{{ chosen.key }}. {{ chosen.title }}</b>
+        <el-tag v-for="m in chosen.modules ?? []" :key="m" size="small" type="info">{{ m }}</el-tag>
+        <code v-for="x in chosen.tools ?? []" :key="x">{{ x }}</code>
+        <el-button link type="primary" size="small" @click="tab = 'plan'">详情</el-button>
+      </div>
       <el-collapse v-if="ctx.manual_ops" v-model="manualOpsOpen" class="gap manual-ops">
         <el-collapse-item name="m">
           <template #title>
@@ -366,12 +381,23 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           </template>
         </el-collapse-item>
       </el-collapse>
-      <div v-if="recipesUsed.length" class="gap recipes-used">
-        <span class="muted">命中的配方：</span>
-        <el-tooltip v-for="r in recipesUsed" :key="r.doc_id" :content="`用于：${r.stages.map(stageTitle).join('、')}；知识库累计被 ${r.ref_count ?? 1} 个任务引用`">
-          <router-link :to="`/kb?doc=${r.doc_id}`"><el-tag size="small" type="success">{{ r.title.replace(/^配方：/, "") }} · {{ r.ref_count ?? 1 }}</el-tag></router-link>
-        </el-tooltip>
-      </div>
+      <el-collapse v-if="knowledgeCount" class="gap knowledge-used">
+        <el-collapse-item name="k">
+          <template #title>
+            <span class="muted">命中的知识 {{ knowledgeCount }} 条：</span>
+            <span v-for="g in knowledgeUsed" :key="g.value" class="kgroup-sum">{{ g.label }} {{ g.items.length }}</span>
+          </template>
+          <div class="kgroup-hint muted">按知识库优先级排列（也是放进 Prompt 的顺序）；数字是知识库中累计引用它的任务数，鼠标移上去看用于哪些阶段</div>
+          <div v-for="g in knowledgeUsed" :key="g.value" class="kgroup">
+            <span class="kgroup-label">{{ g.label }}</span>
+            <span class="kgroup-items">
+              <el-tooltip v-for="d in g.items" :key="d.doc_id" :content="`用于：${d.stages.map(stageTitle).join('、')}；知识库累计被 ${d.ref_count ?? 1} 个任务引用`">
+                <router-link :to="`/kb?doc=${d.doc_id}`"><el-tag size="small" :type="g.value === 'recipe' ? 'success' : 'info'">{{ knowledgeTitle(d) }} · {{ d.ref_count ?? 1 }}</el-tag></router-link>
+              </el-tooltip>
+            </span>
+          </div>
+        </el-collapse-item>
+      </el-collapse>
       <el-alert v-if="task.message" :title="task.message" :type="alertType" show-icon :closable="false" class="gap">
         <template v-if="ctx.blocker?.requests?.length">
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
@@ -383,7 +409,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
       </el-alert>
       <el-card v-if="approach" shadow="never" class="gap approach">
         <div class="verdict-head">
-          <b>选型：请选择{{ approachMode === 'manual' ? '核心模块和工具' : '实现方案' }}</b>
+          <b>选型：请选择{{ approachMode === 'manual' ? '核心模块和工具' : '实现路线' }}</b>
           <span class="muted">{{ approach.reason }}</span>
         </div>
         <el-radio-group v-model="approachKey" class="approach-options">
@@ -527,8 +553,22 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           </el-row>
         </el-tab-pane>
 
-        <el-tab-pane label="实现方案" name="plan">
+        <el-tab-pane label="技术方案" name="plan">
+          <div v-if="chosen" class="plan">
+            <h5>选型结论</h5>
+            <p><b>{{ chosen.key }}. {{ chosen.title }}</b><span v-if="chosen.by" class="muted">（{{ chosen.by }}）</span></p>
+            <div class="approach-body">{{ chosen.how }}</div>
+            <div v-if="chosen.modules?.length" class="approach-body">模块：<el-tag v-for="m in chosen.modules" :key="m" size="small" type="info" class="approach-module">{{ m }}</el-tag></div>
+            <div v-if="chosen.tools?.length" class="approach-body">使用：<code v-for="x in chosen.tools" :key="x">{{ x }}</code></div>
+            <div v-if="chosen.risks?.length" class="approach-body bad">需要确认：{{ chosen.risks.join("；") }}</div>
+            <div v-if="chosen.note" class="approach-body">设计师补充：{{ chosen.note }}</div>
+            <div v-if="ctx.approach?.test_how" class="approach-body">测试做法：{{ ctx.approach.test_how }}</div>
+            <div v-if="(ctx.approach?.options?.length ?? 0) > 1" class="approach-body muted">
+              其他候选：{{ ctx.approach.options.filter((o: any) => o.key !== chosen.key).map((o: any) => `${o.key}. ${o.title}`).join("；") }}
+            </div>
+          </div>
           <div v-if="ctx.plan" class="plan">
+            <h5 v-if="chosen">实现步骤</h5>
             <p>{{ ctx.plan.approach }}</p>
             <ol>
               <li v-for="st in ctx.plan.steps" :key="st.id">
@@ -543,7 +583,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
               <ul><li v-for="(r, i) in ctx.plan.risks" :key="i">{{ r }}</li></ul>
             </template>
           </div>
-          <el-empty v-else description="还没有实现方案" />
+          <el-empty v-else-if="!chosen" description="还没有技术方案" />
         </el-tab-pane>
 
         <el-tab-pane :label="`代码（${versions.length}）`" name="code">
@@ -706,7 +746,15 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .verdict { border-color: var(--el-color-warning-light-5); }
 .approach { border-color: var(--el-color-primary-light-5); }
 .approach-module { margin-right: 4px; }
-.recipes-used { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+.chosen { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+.chosen code { font-size: 12px; }
+.knowledge-used .kgroup-sum { margin-left: 8px; font-size: 13px; }
+.knowledge-used .kgroup { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
+.knowledge-used .kgroup-label { flex: 0 0 72px; font-size: 13px; color: var(--el-text-color-secondary); line-height: 24px; }
+.knowledge-used .kgroup-items { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.knowledge-used .kgroup-hint { font-size: 12px; }
+.knowledge-used .kgroup-items a { max-width: 100%; }
+.knowledge-used .kgroup-items .el-tag { max-width: 100%; white-space: normal; word-break: break-all; height: auto; min-height: 24px; }
 .manual-ops :deep(.el-collapse-item__header) { gap: 8px; }
 .manual-ops-by { font-size: 12px; font-weight: normal; margin-left: 8px; line-height: 1.4; }
 .spec-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }

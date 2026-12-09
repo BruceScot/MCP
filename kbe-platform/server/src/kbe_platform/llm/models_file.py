@@ -43,7 +43,7 @@ ROLE_INFO = {
     ),
     "premium": (
         "高端模型",
-        "可选。推理和图片都擅长、成本更高的模型：推理模型修复多轮仍失败后接手修复。不配置时不升级。",
+        "可选。推理和图片都擅长、成本更高的模型：推理模型修复多轮仍失败后接手修复；整理操作配方、总结修复经验等知识库管理工作也默认用它。不配置时不升级，这些工作由推理模型承担。",
     ),
 }
 # purpose -> (what it is, default role); every purpose not listed uses reasoning
@@ -52,12 +52,12 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "spec_chat": ("规格讨论：在规格确认时回答设计师的问题", "reasoning"),
     "spec_revise": ("按讨论修订规格", "reasoning"),
     "manual_ops": ("手动操作参考：选型前问模型在 CATIA 界面中手动怎样完成（未验证，设计师可修改）", "reasoning"),
-    "plan": ("实现方案：拆解步骤、选择 API", "reasoning"),
+    "plan": ("技术方案：拆解步骤、选择 API", "reasoning"),
     "generate": ("生成代码", "reasoning"),
     "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),
     "code_review": ("代码复查：生成和修复后、运行前再读一遍代码", "reasoning"),
-    "recipe": ("整理操作配方：录制宏 / 教材 / 已发布工具 → 与语言无关的调用链（待知识审核）", "reasoning"),
-    "learn_fix": ("发布时总结人工修复：从代码改动写出修复经验（待知识审核）", "reasoning"),
+    "recipe": ("整理操作配方：录制宏 / 教材 / 已发布工具 → 与语言无关的调用链（知识库管理，默认用高端模型）", "premium"),
+    "learn_fix": ("发布时总结人工修复：从代码改动写出修复经验（知识库管理，默认用高端模型）", "premium"),
     "capability_check": ("能力判断：现有 catia-mcp 工具能否满足某项需要", "reasoning"),
     "assistant": ("设计助手：对话操作 CATIA", "reasoning"),
     "task_chat": ("任务中断后与设计师讨论", "reasoning"),

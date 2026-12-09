@@ -5,20 +5,11 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { Upload } from "@element-plus/icons-vue";
 import PageHeader from "../components/PageHeader.vue";
 import { api, authHeaders, fmtTime, post, STACKS } from "../api";
+import { KINDS, kindLabel } from "../kinds";
 
-const KINDS = [
-  { value: "api", label: "CATIA API" },
-  { value: "funclib", label: "函数库" },
-  { value: "rule", label: "规范" },
-  { value: "doc", label: "文档" },
-  { value: "code", label: "代码" },
-  { value: "case", label: "案例" },
-  { value: "errorfix", label: "修复经验" },
-  { value: "recipe", label: "操作配方" },
-];
 const ENRICH_KINDS = ["code", "doc", "rule", "case", "api"];
 const JOB_NAMES: Record<string, string> = {
-  embed: "补全向量", reembed: "重建全部向量", sparse: "计算稀疏向量", enrich: "离线增强", backfill: "补全检索词", retokenize: "重新分词", chm: "导入 CHM 帮助",
+  embed: "补全向量", reembed: "重建全部向量", sparse: "计算稀疏向量", enrich: "离线增强", backfill: "补全检索词", retokenize: "重新分词", chm: "导入 CHM 帮助", recipe: "整理配方",
 };
 const LANGS = [
   { value: "catscript", label: "CATScript" },
@@ -37,7 +28,6 @@ const STATUS: Record<string, { label: string; type: string }> = {
   pending: { label: "待审核", type: "warning" },
   rejected: { label: "已驳回", type: "info" },
 };
-const kindLabel = (k: string) => KINDS.find((x) => x.value === k)?.label ?? k;
 
 const stats = ref<any>(null);
 const rag = ref<any>(null);
@@ -49,6 +39,16 @@ const kindFilter = ref("");
 const keyword = ref("");
 const autoApprove = ref(false);
 const sortBy = ref("new");
+// macro samples / whether a recipe was drafted from the document
+const recipeFilter = ref("");
+const RECIPE_FILTERS = [
+  { value: "samples", label: "示例宏" },
+  { value: "samples_todo", label: "示例宏 · 未做配方" },
+  { value: "made", label: "已做配方" },
+  { value: "todo", label: "未做配方" },
+];
+const docTotal = ref(0);
+const filtered = computed(() => !!(keyword.value.trim() || kindFilter.value || statusFilter.value || stackFilter.value || recipeFilter.value));
 const statusFilter = ref("");
 const searchLang = ref("");
 const searchStack = ref("catia");
@@ -87,7 +87,15 @@ function loadDocs() {
   if (stackFilter.value) params.set("stack", stackFilter.value);
   if (keyword.value.trim()) params.set("q", keyword.value.trim());
   if (sortBy.value === "refs") params.set("sort", "refs");
-  api<any[]>(`/api/kb/docs?${params}`).then((r) => (docs.value = r));
+  const rf = recipeFilter.value;
+  if (rf.startsWith("samples")) params.set("samples", "true");
+  if (rf === "made") params.set("made", "yes");
+  if (rf === "todo" || rf === "samples_todo") params.set("made", "no");
+  allMatching.value = false;
+  api<any[]>(`/api/kb/docs?${params}`).then((r) => {
+    docs.value = r;
+    docTotal.value = r.length;
+  });
 }
 function load() {
   api("/api/kb/stats").then((r) => (stats.value = r)).catch((e) => ElMessage.error(e.message));
@@ -112,7 +120,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => clearInterval(timer));
 watch([kindFilter, statusFilter, stackFilter], () => { page.value = 1; load(); });
-watch(sortBy, () => { page.value = 1; loadDocs(); });
+watch([sortBy, recipeFilter], () => { page.value = 1; loadDocs(); });
 let keywordTimer = 0;
 watch(keyword, () => {
   clearTimeout(keywordTimer);
@@ -197,19 +205,43 @@ async function del(d: any) {
   await api(`/api/kb/docs/${d.id}`, { method: "DELETE" });
   load();
 }
+// selection: rows ticked on this page, or every row of the current filter (allMatching)
+const picked = ref<any[]>([]);
+const allMatching = ref(false);
+const selection = computed(() => (allMatching.value ? docs.value.filter((d) => d.kind !== "api") : picked.value));
+const recipeSources = computed(() => selection.value.filter((d) => d.kind === "doc"));
+async function delSelected() {
+  const rows = selection.value;
+  await ElMessageBox.confirm(`删除选中的 ${rows.length} 条知识？删除后不能恢复；来自文件的条目，文件重新导入时会再出现。`, "批量删除", { type: "warning", confirmButtonText: "删除" });
+  try {
+    const r = await post<any>("/api/kb/docs/delete", { ids: rows.map((d) => d.id) });
+    ElMessage.success(`已删除 ${r.deleted} 条` + (r.skipped ? `（${r.skipped} 条 API 不能在这里删除）` : ""));
+  } catch (e: any) {
+    ElMessage.error(e.status === 403 ? "只有管理员可以批量删除" : e.message);
+  }
+  load();
+}
 // textbook / manual sections -> operation recipe drafts (C# / Python call chains), reviewed on 知识审核
-const recipeSources = ref<any[]>([]);
 const drafting = ref(false);
+const redo = ref(false);
 async function draftRecipes() {
+  const ids = recipeSources.value.map((d) => d.id);
   drafting.value = true;
   try {
-    const out = await post<any[]>("/api/kb/recipes/from-docs", { doc_ids: recipeSources.value.map((d) => d.id), auto_approve: autoApprove.value });
+    if (ids.length > 10) {  // many documents: a background job (progress under 检索管道)
+      await post("/api/kb/recipes/from-docs/job", { doc_ids: ids, auto_approve: autoApprove.value, redo: redo.value });
+      ElMessage({ type: "success", message: `已开始整理 ${ids.length} 份资料（已做过配方的${redo.value ? "也重做" : "会跳过"}），进度见下方`, duration: 6000 });
+      loadRag();
+      return;
+    }
+    const out = await post<any[]>("/api/kb/recipes/from-docs", { doc_ids: ids, auto_approve: autoApprove.value });
     const made = out.filter((r) => r.ok).length;
     const approved = out.filter((r) => r.approved).length;
+    const dups = out.filter((r) => r.duplicate_of).length;
     const none = out.length - made;
-    const message = autoApprove.value
-      ? `生成 ${made} 份配方：${approved} 份已自动采纳，${made - approved} 份用了原资料中没有的成员，留待知识审核；${none} 份没有可整理的调用链`
-      : `生成 ${made} 份配方草稿（待知识审核）；${none} 份没有可整理的调用链`;
+    const message = (autoApprove.value
+      ? `生成 ${made} 份配方：${approved} 份已自动采纳，${made - approved} 份留待知识审核（用了原资料中没有的成员，或与已有配方重复）`
+      : `生成 ${made} 份配方草稿（待知识审核）`) + `；${none} 份没有可整理的调用链` + (dups ? `；${dups} 份与已有配方相似，审核时请对照` : "");
     ElMessage({ type: made ? "success" : "warning", message, duration: 6000 });
     load();
   } catch (e: any) {
@@ -217,6 +249,26 @@ async function draftRecipes() {
   } finally {
     drafting.value = false;
   }
+}
+const recipeJob = computed(() => (rag.value?.jobs ?? []).find((j: any) => j.type === "recipe"));
+// near-duplicate recipes: keep the first of each group, delete the ticked ones
+const dedup = reactive({ open: false, loading: false, groups: [] as any[][], del: [] as number[] });
+async function openDedup() {
+  Object.assign(dedup, { open: true, loading: true, groups: [], del: [] });
+  try {
+    dedup.groups = await api<any[][]>("/api/kb/recipes/duplicates");
+    dedup.del = dedup.groups.flatMap((g) => g.filter((r) => !r.keep).map((r) => r.id));
+  } catch (e: any) {
+    ElMessage.error(e.status === 403 ? "只有管理员可以去重" : e.message);
+  } finally {
+    dedup.loading = false;
+  }
+}
+async function deleteDuplicates() {
+  const r = await post<any>("/api/kb/docs/delete", { ids: dedup.del });
+  ElMessage.success(`已删除 ${r.deleted} 份重复配方`);
+  dedup.open = false;
+  load();
 }
 async function addDoc() {
   try {
@@ -360,7 +412,10 @@ const viewFileByKey = (key: string) => {
 };
 
 const pct = (j: any) => (j.total ? Math.round((100 * j.done) / j.total) : j.state === "done" ? 100 : 0);
-const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] : j.result ? Object.entries(j.result).map(([k, v]) => `${k} ${Array.isArray(v) ? v.length : v}`).join(" · ") : "");
+const RESULT_LABELS: Record<string, string> = {
+  drafted: "生成", approved: "自动采纳", pending: "待审核", duplicates: "疑似重复", no_chain: "无调用链", skipped: "已做过跳过", failed: "失败", errors: "错误",
+};
+const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] : j.result ? Object.entries(j.result).map(([k, v]) => `${RESULT_LABELS[k] ?? k} ${Array.isArray(v) ? v.length : v}`).join(" · ") : "");
 </script>
 
 <template>
@@ -483,31 +538,51 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
       <el-card>
         <template #header>
           <div class="toolbar">
-            <span>全部条目 <span class="muted">{{ keyword.trim() ? `找到 ${docs.length} 条` : docCount }} · 包括文件里的内容、手工添加的文本和从任务中沉淀的经验</span></span>
+            <span>全部条目 <span class="muted">{{ filtered ? `找到 ${docTotal} 条` : docCount }} · 包括文件里的内容、手工添加的文本和从任务中沉淀的经验</span></span>
             <span class="group">
               <el-input v-model="keyword" clearable placeholder="搜索标题，空格分隔多个词" style="width: 200px" />
               <el-select v-model="kindFilter" clearable placeholder="全部类型" style="width: 120px"><el-option v-for="k in KINDS" :key="k.value" :value="k.value" :label="k.label" /></el-select>
               <el-select v-model="stackFilter" clearable placeholder="全部技术栈" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
               <el-select v-model="sortBy" style="width: 120px"><el-option value="new" label="最新在前" /><el-option value="refs" label="引用次数最多" /></el-select>
+              <el-select v-model="recipeFilter" clearable placeholder="资料与配方" style="width: 150px"><el-option v-for="f in RECIPE_FILTERS" :key="f.value" :value="f.value" :label="f.label" /></el-select>
               <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 110px"><el-option v-for="(v, k) in STATUS" :key="k" :value="k" :label="v.label" /></el-select>
             </span>
           </div>
         </template>
         <div class="add-bar">
           <el-button @click="adding = true">新增文本</el-button>
-          <el-tooltip content="把勾选的文档（教材、手册章节）整理成与语言无关的 CATIA 调用链，供 C# / Python 程序生成参考；草稿在“知识审核”中采纳后才参与检索">
+          <el-tooltip content="把勾选的文档（教材、手册章节、示例宏）整理成与语言无关的 CATIA 调用链，供 C# / Python 程序生成参考；超过 10 份时在后台整理，已做过配方的资料默认跳过">
             <el-button :disabled="!recipeSources.length" :loading="drafting" @click="draftRecipes">整理成配方{{ recipeSources.length ? `（${recipeSources.length}）` : "" }}</el-button>
           </el-tooltip>
-          <el-tooltip content="适合官方示例等可靠资料：调用链中的对象和方法都能在原资料中找到时直接采纳；有原资料中没有的成员时仍放到“知识审核”">
+          <el-tooltip content="适合官方示例等可靠资料：调用链中的对象和方法都能在原资料中找到、且与已有配方不重复时直接采纳；否则仍放到“知识审核”">
             <el-checkbox v-model="autoApprove">自动采纳</el-checkbox>
           </el-tooltip>
+          <el-tooltip content="已做过配方的资料也重新整理（默认跳过，避免重复配方）">
+            <el-checkbox v-model="redo">重做</el-checkbox>
+          </el-tooltip>
+          <el-button :disabled="!selection.length" type="danger" plain @click="delSelected">删除所选{{ selection.length ? `（${selection.length}）` : "" }}</el-button>
+          <el-button @click="openDedup">配方去重</el-button>
           <span class="muted" style="font-size: 13px">上传文件请到“文件”标签</span>
         </div>
-        <el-table :data="pagedDocs" size="small" row-key="id" @selection-change="(rows: any[]) => (recipeSources = rows)">
-          <el-table-column type="selection" width="36" :selectable="(row: any) => row.kind === 'doc'" />
+        <div v-if="docs.length > PAGE_SIZE || allMatching" class="select-all">
+          <template v-if="allMatching">已选择当前筛选的全部 {{ selection.length }} 条（其中文档 {{ recipeSources.length }} 份） <el-button link type="primary" @click="allMatching = false">取消</el-button></template>
+          <template v-else>表格勾选只对本页有效 <el-button link type="primary" @click="allMatching = true">选择当前筛选的全部 {{ docs.filter((d) => d.kind !== "api").length }} 条</el-button></template>
+        </div>
+        <div v-if="recipeJob" class="select-all">
+          <span class="muted">{{ JOB_NAMES.recipe }}：</span>
+          <el-progress :percentage="pct(recipeJob)" :status="recipeJob.state === 'failed' ? 'exception' : recipeJob.state === 'done' ? 'success' : undefined" :stroke-width="8" style="flex: 1; max-width: 260px" />
+          <span class="muted">{{ recipeJob.total ? `${recipeJob.done}/${recipeJob.total}` : "" }} {{ jobResult(recipeJob) }}</span>
+        </div>
+        <el-table :data="pagedDocs" size="small" row-key="id" @selection-change="(rows: any[]) => (picked = rows)">
+          <el-table-column type="selection" width="36" :selectable="(row: any) => row.kind !== 'api' && !allMatching" />
           <el-table-column label="类型" width="100"><template #default="{ row }"><el-tag size="small">{{ kindLabel(row.kind) }}</el-tag></template></el-table-column>
           <el-table-column label="标题" min-width="220">
-            <template #default="{ row }"><el-button link type="primary" class="title-link" @click="viewDoc(row)">{{ row.title }}</el-button></template>
+            <template #default="{ row }">
+              <el-button link type="primary" class="title-link" @click="viewDoc(row)">{{ row.title }}</el-button>
+              <el-tooltip v-if="row.recipes?.length" :content="`已由它整理出 ${row.recipes.length} 份配方，点击查看`">
+                <el-tag size="small" type="success" class="made-tag" @click="viewDoc({ id: row.recipes[0], title: '' })">已做配方</el-tag>
+              </el-tooltip>
+            </template>
           </el-table-column>
           <el-table-column label="所属文件" min-width="150">
             <template #default="{ row }">
@@ -539,8 +614,8 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           </el-table-column>
           <el-table-column prop="chunks" label="片段" width="70" />
           <el-table-column label="引用" width="70">
-            <template #header><el-tooltip content="有多少个任务在流水线中检索到了它（目前统计操作配方）"><span>引用</span></el-tooltip></template>
-            <template #default="{ row }">{{ row.kind === "recipe" ? row.ref_count : "" }}</template>
+            <template #header><el-tooltip content="有多少个任务在流水线中检索到了它"><span>引用</span></el-tooltip></template>
+            <template #default="{ row }">{{ row.ref_count }}</template>
           </el-table-column>
           <el-table-column label="启用" width="70"><template #default="{ row }"><el-switch :model-value="row.enabled" size="small" @change="toggle(row)" /></template></el-table-column>
           <el-table-column label="时间" width="170"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
@@ -672,6 +747,28 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
       </el-tab-pane>
     </el-tabs>
 
+    <el-dialog v-model="dedup.open" title="配方去重" width="min(760px, 94vw)">
+      <div v-loading="dedup.loading">
+        <p class="muted" style="margin-top: 0">调用链中用到的对象和方法基本相同（相似度 ≥ 0.8）的配方归为一组。每组第一条建议保留（已采纳、CATIA 中验证过、引用多、较早的优先），勾选的会被删除。</p>
+        <el-empty v-if="!dedup.loading && !dedup.groups.length" description="没有发现重复的配方" />
+        <el-checkbox-group v-model="dedup.del">
+          <div v-for="(g, i) in dedup.groups" :key="i" class="dup-group">
+            <div v-for="r in g" :key="r.id" class="dup-row">
+              <el-checkbox :value="r.id" />
+              <el-button link type="primary" class="title-link" @click="viewDoc(r)">{{ r.title }}</el-button>
+              <el-tag v-if="r.keep" size="small" type="success">建议保留</el-tag>
+              <el-tag size="small" :type="STATUS[r.status]?.type">{{ STATUS[r.status]?.label ?? r.status }}</el-tag>
+              <span class="muted">引用 {{ r.ref_count }} · 相似度 {{ r.similarity }}</span>
+            </div>
+          </div>
+        </el-checkbox-group>
+      </div>
+      <template #footer>
+        <el-button @click="dedup.open = false">关闭</el-button>
+        <el-button type="danger" :disabled="!dedup.del.length" @click="deleteDuplicates">删除所选（{{ dedup.del.length }}）</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="viewer.open" :title="viewer.title" size="min(720px, 100%)">
       <template v-if="viewer.file && !viewer.file.doc_id">
         <p class="muted" style="margin-top: 0">{{ FILE_TYPES[viewer.file.type] }} · {{ viewer.entries.length }} 条 · {{ viewer.file.chunks }} 个片段</p>
@@ -774,6 +871,10 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
 .path-link.missing { color: var(--kbe-text-3, var(--el-text-color-secondary)); text-decoration: line-through; }
 .file-text .path-link.sub { display: block; margin: 1px 0 0; }
 .add-bar .hint { font-size: 12px; }
+.select-all { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 10px; }
+.made-tag { margin-left: 6px; cursor: pointer; }
+.dup-group { border: 1px solid var(--el-border-color-lighter); border-radius: 10px; padding: 6px 10px; margin-bottom: 10px; }
+.dup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
 .spacer { flex: 1; }
 .overview { margin-bottom: 20px; }
 .degraded { margin-bottom: 20px; border-radius: 12px; }
