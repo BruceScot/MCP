@@ -214,7 +214,8 @@ public class Comps { public List<Comp> L = new List<Comp> { new Comp("Door.1"), 
 public class Mech { public object FixedPart; public string JointType; public object[] Connectors; public string CmdType;
   public double Value = double.NaN; public int Updates;
   public object AddJoint(string type, object[] c) { JointType = type; Connectors = c; return "J"; }
-  public object AddCommand(object joint, string type) { CmdType = type; return "C"; }
+  public object AddCommand(string type, object joint) {
+    if ((string)joint != "J") throw new Exception("joint"); CmdType = type; return "C"; }
   public void PutCommandValues(object[] v) { Value = Convert.ToDouble(v[0]); }
   public void Update() { Updates++; } }
 public class Mechs { public Mech M = new Mech(); public Mech Add() { return M; } }

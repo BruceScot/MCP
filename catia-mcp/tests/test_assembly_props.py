@@ -247,7 +247,7 @@ def test_stored_clashes_and_kinematics_mechanisms_are_listed(tools, s, app):
         "CATKinRevoluteJoint",
         [ref("P/Frame.1/!Axis"), ref("P/Door.1/!Hinge"), ref("P/Frame.1/!xy"), ref("P/Door.1/!xy")],
     )
-    mech.AddCommand(joint, "CATKinAngleCmd")
+    mech.AddCommand("CATKinAngleCmd", joint)
     mech.PutCommandValues([-45.0])
     mech.Update()
     call(tools, s, "catia_check_interference", group1=["Door.1"], group2=["Frame.1"], keep=True)
