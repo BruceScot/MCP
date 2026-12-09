@@ -493,6 +493,7 @@ async def recipe_from_macro(
 
 class DocsRecipeIn(BaseModel):
     doc_ids: list[int] = Field(min_length=1, max_length=10)
+    auto_approve: bool = False  # trusted material (official samples): approve unless the chain names unknown members
 
 
 @router.post("/recipes/from-docs")
@@ -500,9 +501,10 @@ async def recipe_from_docs(
     body: DocsRecipeIn,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
-    """Textbook / manual sections already in the knowledge base -> recipe drafts (one per section) for review."""
+    """Textbook / manual sections already in the knowledge base -> recipe drafts (one per section) for review,
+    or approved at once with auto_approve when every member of the call chain appears in the section."""
     out = []
     for did in body.doc_ids:
         d = await s.get(KnowledgeDoc, did)
@@ -518,8 +520,14 @@ async def recipe_from_docs(
         except LLMError as exc:
             out.append({"doc_id": did, "ok": False, "error": f"大模型调用失败：{exc}"})
             continue
+        missing = await recipes.auto_approve(svc, s, r, text_, admin.username) if r and body.auto_approve else []
         await s.commit()
-        out.append({"doc_id": did, "ok": r is not None, **({"recipe": ser.kdoc(r, 1)} if r else {"error": "没有调用链"})})
+        item: dict = {"doc_id": did, "ok": r is not None}
+        if r:
+            item |= {"recipe": ser.kdoc(r, 1), "approved": r.status == "approved", "unsupported": missing}
+        else:
+            item["error"] = "没有调用链"
+        out.append(item)
     return out
 
 

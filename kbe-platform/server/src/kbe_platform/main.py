@@ -34,11 +34,26 @@ for _ext, _mime in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".
     mimetypes.add_type(_mime, _ext)
 
 
+def _quiet_connection_resets(loop: asyncio.AbstractEventLoop) -> None:
+    """Windows (Proactor loop): when a browser or local service drops a connection, closing the socket raises
+    ConnectionResetError inside asyncio's own callback and is logged with a traceback (site log: ~200 a day).
+    Nothing is lost, so log those at debug level; every other loop error keeps the default handling."""
+
+    def handler(lp: asyncio.AbstractEventLoop, context: dict) -> None:
+        if isinstance(context.get("exception"), ConnectionResetError):
+            log.debug("connection reset by peer: %s", context.get("message"))
+            return
+        lp.default_exception_handler(context)
+
+    loop.set_exception_handler(handler)
+
+
 def create_app(settings: Settings | None = None, *, start_engine: bool = True) -> FastAPI:
     settings = settings or get_settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        _quiet_connection_resets(asyncio.get_running_loop())
         svc = Services.build(settings)
         app.state.svc = svc
         await init_db(svc.engine)

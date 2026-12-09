@@ -46,6 +46,7 @@ const PAGE_SIZE = 15;
 const pagedDocs = computed(() => docs.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
 const kindFilter = ref("");
 const keyword = ref("");
+const autoApprove = ref(false);
 const statusFilter = ref("");
 const searchLang = ref("");
 const searchStack = ref("catia");
@@ -193,9 +194,14 @@ const drafting = ref(false);
 async function draftRecipes() {
   drafting.value = true;
   try {
-    const out = await post<any[]>("/api/kb/recipes/from-docs", { doc_ids: recipeSources.value.map((d) => d.id) });
+    const out = await post<any[]>("/api/kb/recipes/from-docs", { doc_ids: recipeSources.value.map((d) => d.id), auto_approve: autoApprove.value });
     const made = out.filter((r) => r.ok).length;
-    ElMessage({ type: made ? "success" : "warning", message: `生成 ${made} 份配方草稿（待知识审核）；${out.length - made} 份没有可整理的调用链` });
+    const approved = out.filter((r) => r.approved).length;
+    const none = out.length - made;
+    const message = autoApprove.value
+      ? `生成 ${made} 份配方：${approved} 份已自动采纳，${made - approved} 份用了原资料中没有的成员，留待知识审核；${none} 份没有可整理的调用链`
+      : `生成 ${made} 份配方草稿（待知识审核）；${none} 份没有可整理的调用链`;
+    ElMessage({ type: made ? "success" : "warning", message, duration: 6000 });
     load();
   } catch (e: any) {
     ElMessage.error(e.status === 403 ? "只有管理员可以整理配方" : e.message);
@@ -479,6 +485,9 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           <el-button @click="adding = true">新增文本</el-button>
           <el-tooltip content="把勾选的文档（教材、手册章节）整理成与语言无关的 CATIA 调用链，供 C# / Python 程序生成参考；草稿在“知识审核”中采纳后才参与检索">
             <el-button :disabled="!recipeSources.length" :loading="drafting" @click="draftRecipes">整理成配方{{ recipeSources.length ? `（${recipeSources.length}）` : "" }}</el-button>
+          </el-tooltip>
+          <el-tooltip content="适合官方示例等可靠资料：调用链中的对象和方法都能在原资料中找到时直接采纳；有原资料中没有的成员时仍放到“知识审核”">
+            <el-checkbox v-model="autoApprove">自动采纳</el-checkbox>
           </el-tooltip>
           <span class="muted" style="font-size: 13px">上传文件请到“文件”标签</span>
         </div>

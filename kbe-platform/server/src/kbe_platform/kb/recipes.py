@@ -2,7 +2,8 @@
 
 Drafted by the chat model from a recorded macro (designer assistant), from textbook sections in the knowledge base,
 or from a released tool that passed its test in CATIA. Every draft waits for an administrator on the knowledge
-review page; approved recipes are retrieved next to cases when C# / Python code is planned, generated and repaired.
+review page (drafts from trusted sections can be approved at once, see auto_approve); approved recipes are
+retrieved next to cases when C# / Python code is planned, generated and repaired.
 """
 
 from __future__ import annotations
@@ -10,10 +11,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import prompts
-from ..models import KnowledgeDoc
+from ..models import KnowledgeChunk, KnowledgeDoc
 
 RECIPE_LANGS = ("csharp", "pyauto")
 SOURCES = {"macro": "录制宏", "textbook": "教材", "task": "已发布工具，CATIA 中测试通过"}
@@ -52,3 +54,24 @@ async def draft(
         status="pending",
         stack="catia",
     )
+
+
+_CHAIN = re.compile(r"调用链[:：](.*?)(?:要点[:：]|$)", re.S)
+_MEMBER = re.compile(r"\.([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def unsupported_members(recipe: str, material: str) -> list[str]:
+    """Members the recipe's call chain uses that the source material never mentions (a model invention)."""
+    m = _CHAIN.search(recipe)
+    names = dict.fromkeys(_MEMBER.findall(m.group(1) if m else recipe))
+    return [n for n in names if not re.search(rf"\b{re.escape(n)}\b", material[:MAX_MATERIAL])]
+
+
+async def auto_approve(svc: Any, s: AsyncSession, doc: KnowledgeDoc, material: str, user: str) -> list[str]:
+    """Approve a recipe drafted from trusted material (official samples) unless its call chain names a member the
+    material does not contain; such a recipe stays pending. Returns those members ([] = approved)."""
+    text = "\n".join((await s.execute(select(KnowledgeChunk.text).where(KnowledgeChunk.doc_id == doc.id))).scalars())
+    missing = unsupported_members(text, material)
+    if not missing:
+        await svc.kb.review_doc(s, doc, "approve", user, "自动采纳：调用链中的成员都出现在原资料中")
+    return missing

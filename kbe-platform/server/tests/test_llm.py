@@ -80,6 +80,34 @@ async def test_other_bad_requests_still_fail():
         await gw.chat([{"role": "user", "content": "x"}], purpose="repair")
 
 
+async def test_gateway_timeouts_are_retried_but_quota_errors_are_not(monkeypatch):
+    """Site log: the company gateway answered 504 twice, then the same call went through; 429 quota is final."""
+    import kbe_platform.llm.gateway as g
+
+    monkeypatch.setattr(g, "_RETRY_DELAYS", (0, 0, 0))
+
+    class Flaky(httpx.AsyncBaseTransport):
+        def __init__(self, statuses):
+            self.statuses = list(statuses)
+            self.calls = 0
+
+        async def handle_async_request(self, request):
+            self.calls += 1
+            status = self.statuses.pop(0) if self.statuses else 200
+            if status != 200:
+                return httpx.Response(status, text="<html>gateway</html>")
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    tr = Flaky([504, 504])
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    assert (await gw.chat([{"role": "user", "content": "x"}], purpose="repair"))["content"] == "ok" and tr.calls == 3
+    tr = Flaky([429])
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    with pytest.raises(LLMError, match="429"):
+        await gw.chat([{"role": "user", "content": "x"}], purpose="repair")
+    assert tr.calls == 1
+
+
 def _sse(*chunks) -> bytes:
     return "".join(f"data: {json.dumps(c, ensure_ascii=False)}\n\n" for c in chunks).encode() + b"data: [DONE]\n\n"
 
@@ -146,3 +174,26 @@ async def test_an_error_inside_the_stream_fails_the_call():
     gw = LLMGateway(Settings(), load_profile("maas"), transport=Broken())
     with pytest.raises(LLMError, match="upstream timeout"):
         await gw.chat([{"role": "user", "content": "x"}], purpose="spec")
+
+
+async def test_embedding_calls_survive_a_dropped_connection(monkeypatch):
+    """Site log: the first embedding request after start failed with ReadError (connection the service had closed)."""
+    import kbe_platform.kb.embed as e
+
+    async def no_wait(_):
+        return None
+
+    monkeypatch.setattr(e.asyncio, "sleep", no_wait)
+
+    class Drops(httpx.AsyncBaseTransport):
+        calls = 0
+
+        async def handle_async_request(self, request):
+            Drops.calls += 1
+            if Drops.calls == 1:
+                raise httpx.ReadError("connection reset")
+            return httpx.Response(200, json={"data": []})
+
+    async with httpx.AsyncClient(base_url="http://embed", transport=Drops()) as c:
+        assert (await e._post_retrying(c, "/embeddings", {"input": []}, 5)).status_code == 200
+    assert Drops.calls == 2

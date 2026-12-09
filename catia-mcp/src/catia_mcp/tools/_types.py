@@ -2,7 +2,7 @@
 
 from typing import Annotated, Optional
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from ..core.refs import TOKEN_HELP
 
@@ -11,6 +11,14 @@ NewName = Annotated[
     Field(description="Tree name for the new object (recommended). Default: CATIA's automatic name."),
 ]
 Ref = Annotated[str, Field(description=TOKEN_HELP)]
+
+
+def _names(v):
+    """Callers (generated test steps) often send one name or "A.1, B.1" where a list is expected."""
+    return [x.strip() for x in v.split(",") if x.strip()] if isinstance(v, str) else v
+
+
+InstanceList = Annotated[Optional[list[str]], BeforeValidator(_names)]
 RefList = Annotated[list[str], Field(min_length=1, description="One or more geometry references. " + TOKEN_HELP)]
 DocName = Annotated[
     Optional[str], Field(description="Document name (e.g. 'Part1.CATPart'). Default: the active document.")

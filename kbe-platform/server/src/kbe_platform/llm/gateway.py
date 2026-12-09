@@ -61,6 +61,7 @@ def close_later(closable: Any, delay: float) -> None:
 
 _FENCE = re.compile(r"```[ \t]*([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", re.S)
 _RETRY_DELAYS = (0.5, 1.0, 2.0)
+_RETRY_STATUS = {502, 503, 504}  # gateway / upstream hiccups; 429 is not retried (site: quota exhausted)
 
 
 def extract_json(text: str) -> Any:
@@ -185,7 +186,11 @@ class LLMGateway:
                         return await read_sse(r.aiter_lines())
                     else:
                         return json.loads(await r.aread())
-                break
+                if status not in _RETRY_STATUS or attempt == len(_RETRY_DELAYS):
+                    break
+                # site log: the company gateway answered 504 (its 60 s limit) twice, then the same call went through
+                log.warning("LLM HTTP %s for %s; retrying in %s s", status, purpose, _RETRY_DELAYS[attempt])
+                await asyncio.sleep(_RETRY_DELAYS[attempt])
             except httpx.TransportError:
                 if attempt == len(_RETRY_DELAYS):
                     raise

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import re
@@ -85,8 +86,11 @@ class Embedder:
             return [hash_embed(t, self.dim) for t in texts]
         out: list[list[float]] = []
         for i in range(0, len(texts), 32):
-            r = await self._client.post(
-                "/embeddings", json={"model": self.s.embed_model, "input": texts[i : i + 32]}, timeout=timeout or 120
+            r = await _post_retrying(
+                self._client,
+                "/embeddings",
+                {"model": self.s.embed_model, "input": texts[i : i + 32]},
+                timeout or 120,
             )
             _checked(r)
             data = sorted(r.json()["data"], key=lambda d: d["index"])
@@ -100,6 +104,19 @@ class Embedder:
     async def aclose(self) -> None:
         if self._client:
             await self._client.aclose()
+
+
+async def _post_retrying(client: httpx.AsyncClient, path: str, body: dict, timeout: float) -> httpx.Response:
+    """Site log: the first request after start failed with ReadError (a pooled connection the local service had
+    already closed). Retry such connection drops twice; a timeout or an HTTP error is not retried."""
+    for attempt in range(3):
+        try:
+            return await client.post(path, json=body, timeout=timeout)
+        except (httpx.ReadError, httpx.RemoteProtocolError, httpx.ConnectError):
+            if attempt == 2:
+                raise
+            await asyncio.sleep(1 + attempt)
+    raise AssertionError("unreachable")
 
 
 class SparseEncoder:
@@ -138,8 +155,8 @@ class SparseEncoder:
             return out
         res: list[dict[str, float]] = []
         for i in range(0, len(texts), 32):
-            r = await self._client.post(
-                "/sparse", json={"model": self.s.embed_model, "input": texts[i : i + 32]}, timeout=timeout or 120
+            r = await _post_retrying(
+                self._client, "/sparse", {"model": self.s.embed_model, "input": texts[i : i + 32]}, timeout or 120
             )
             _checked(r)
             res += [d["weights"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
@@ -188,7 +205,8 @@ class Reranker:
             return None
         if self._client is None:
             return await self._llm_rerank(query, docs, k, tracer)
-        r = await self._client.post("/rerank", json={"model": self.s.rerank_model, "query": query, "documents": docs})
+        body = {"model": self.s.rerank_model, "query": query, "documents": docs}
+        r = await _post_retrying(self._client, "/rerank", body, self._client.timeout.read or 60)
         _checked(r)
         scores = [0.0] * len(docs)
         for item in r.json().get("results", []):
