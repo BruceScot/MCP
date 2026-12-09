@@ -72,11 +72,15 @@ async def list_docs(
     status: str | None = None,
     stack: str | None = None,
     file: str | None = None,
+    q: str | None = None,
     limit: int = 200,
     s: AsyncSession = Depends(get_session),
 ):
-    """file: only the documents of that file (key from /files)."""
+    """file: only the documents of that file (key from /files); q: title keywords (all must match)."""
+    words = (q or "").split()
     q = select(KnowledgeDoc).order_by(KnowledgeDoc.id.desc()).limit(limit)
+    for w in words:
+        q = q.where(KnowledgeDoc.title.ilike(f"%{w}%"))
     if file:
         q = q.where(kb_files.where_file(file))
     if kind:
