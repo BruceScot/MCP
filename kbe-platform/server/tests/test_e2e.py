@@ -423,6 +423,17 @@ async def test_python_automation_pipeline(server):
             drafts = (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": [doc["id"]]}, headers=admin)).json()
             assert drafts == [{"doc_id": doc["id"], "ok": False, "error": "没有调用链"}]
             assert (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": [doc["id"]]})).status_code == 403
+            # official samples: approved at once when every member of the chain is in the sample
+            sample = (
+                "Set part = CATIA.ActiveDocument.Part\n"
+                "Set p = part.HybridShapeFactory.AddNewPointCoord(1, 2, 3)\nbody.AppendHybridShape p\npart.Update"
+            )
+            full = {"kind": "doc", "title": "CAAGsiPoint.CATScript", "content": sample + "\nSet b = part.HybridBodies.Add()"}
+            short = {"kind": "doc", "title": "CAAGsiPointShort.CATScript", "content": sample}
+            ids = [(await c.post("/api/kb/docs", json=d)).json()["id"] for d in (full, short)]
+            auto = (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": ids, "auto_approve": True}, headers=admin)).json()
+            assert [(a["approved"], a["unsupported"]) for a in auto] == [(True, []), (False, ["HybridBodies", "Add"])]
+            assert auto[0]["recipe"]["status"] == "approved" and auto[1]["recipe"]["status"] == "pending"
             ok = await c.post(f"/api/kb/review/{recipe['id']}", json={"decision": "approve"}, headers=admin)
             assert ok.status_code == 200
 

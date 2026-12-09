@@ -18,6 +18,7 @@ from ..core.com import describe_exception
 from ..core.errors import DocumentError, ValidationError_
 from ..core.session import Session, iter_collection, safe_get
 from ..registry import tool
+from ._types import InstanceList
 
 
 def _instance(product: Any, name: str) -> Any:
@@ -330,10 +331,10 @@ def catia_measure_component(
 def catia_check_interference(
     s: Session,
     group1: Annotated[
-        Optional[list[str]],
+        InstanceList,
         Field(description="Instances to check against group2. Default: every component against every other."),
     ] = None,
-    group2: Annotated[Optional[list[str]], Field(description="Second group (needed with group1).")] = None,
+    group2: Annotated[InstanceList, Field(description="Second group (needed with group1).")] = None,
     clearance: Annotated[
         float, Field(ge=0, description="Also report pairs closer than this (mm). 0 = clashes and contacts only.")
     ] = 0.0,

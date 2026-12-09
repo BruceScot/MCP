@@ -25,6 +25,7 @@ def test_interference_all_and_between_groups(tools, s, asm):
     c = r["conflicts"][0]
     assert {c["first"], c["second"]} == {"A.1", "B.1"} and c["value_mm"] == pytest.approx(-2)
     r = call(tools, s, "catia_check_interference", group1=["B.1"], group2=["C.1"], clearance=6)
+    assert call(tools, s, "catia_check_interference", group1="B.1", group2=" C.1 ,", clearance=6) == r  # text names
     assert r["counts"]["clearance"] == 1 and r["conflicts"][0]["value_mm"] == pytest.approx(5)
     assert asm.clashes.Count == 0 and asm.groups.Count == 0  # temporary objects removed
     with pytest.raises(ValidationError_):
