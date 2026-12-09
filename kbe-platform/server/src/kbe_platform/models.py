@@ -20,6 +20,13 @@ class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class UpdatedMixin:
+    """Last change of a versioned record (check result, notes, publishing ...). Nullable so that existing databases
+    get the column by the light upgrade; NULL on rows from before it (shown as the creation time)."""
+
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=utcnow, onupdate=utcnow)
+
+
 class User(TimestampMixin, Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -80,7 +87,7 @@ class Task(TimestampMixin, Base):
     requirement: Mapped[Requirement] = relationship(back_populates="tasks")
 
 
-class CodeVersion(TimestampMixin, Base):
+class CodeVersion(TimestampMixin, UpdatedMixin, Base):
     __tablename__ = "code_versions"
     __table_args__ = (UniqueConstraint("task_id", "version"),)
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -199,7 +206,7 @@ class ApiMember(Base):
     doc: Mapped[str] = mapped_column(Text, default="")
 
 
-class ToolRelease(TimestampMixin, Base):
+class ToolRelease(TimestampMixin, UpdatedMixin, Base):
     __tablename__ = "tool_releases"
     id: Mapped[int] = mapped_column(primary_key=True)
     requirement_id: Mapped[int] = mapped_column(ForeignKey("requirements.id"), index=True)
@@ -265,7 +272,7 @@ class GeneratedTool(TimestampMixin, Base):
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
 
 
-class McpPackage(TimestampMixin, Base):
+class McpPackage(TimestampMixin, UpdatedMixin, Base):
     """A compiled catia-mcp build (catia-mcp/scripts/build_package.py) that the platform pushes to the nodes."""
 
     __tablename__ = "mcp_packages"

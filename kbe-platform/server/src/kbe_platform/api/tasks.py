@@ -171,6 +171,8 @@ class Decision(BaseModel):
     target: str = "code"  # reject at code review: code | test | spec
     spec: dict[str, Any] | None = None
     test_spec: dict[str, Any] | None = None
+    spec_source: str = "edit"  # edit | revise (the edited spec came from a revision of the discussion)
+    ignore_discussion: bool = False  # confirm the spec although the discussion has replies after its last version
 
 
 async def _act(s: AsyncSession, svc: Services, fn, *args) -> dict:
@@ -194,7 +196,7 @@ async def approve(
     t = await _task(s, tid)
     await _review_guard(s, svc, t, user)
     try:
-        await actions.approve(s, t, user, body.comment, body.spec, body.test_spec)
+        await actions.approve(s, t, user, body.comment, body.spec, body.test_spec, body.spec_source, body.ignore_discussion)
     except (actions.ActionError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
     await s.commit()

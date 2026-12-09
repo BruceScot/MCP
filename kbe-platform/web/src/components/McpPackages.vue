@@ -101,6 +101,7 @@ async function retry(n: any) {
       <el-table-column label="大小" width="90"><template #default="{ row }">{{ mb(row.size) }}</template></el-table-column>
       <el-table-column label="上传" min-width="170"><template #default="{ row }">{{ row.uploaded_by }} · {{ fmtTime(row.created_at) }}</template></el-table-column>
       <el-table-column label="发布时间" min-width="150"><template #default="{ row }">{{ fmtTime(row.published_at) }}</template></el-table-column>
+      <el-table-column label="更新时间" min-width="150"><template #default="{ row }">{{ fmtTime(row.updated_at) }}</template></el-table-column>
       <el-table-column v-if="data.admin" width="90">
         <template #default="{ row }"><el-button v-if="!row.current" size="small" type="primary" plain @click="publish(row)">发布</el-button></template>
       </el-table-column>

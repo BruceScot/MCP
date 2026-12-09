@@ -199,6 +199,14 @@ public static partial class Kbe
     static dynamic ComponentRef(dynamic product, string instance, string element)
     {
         Component(product, instance);
+        if (element != null)
+        {
+            // Kbe.PickField / test inputs may give "Part1.1/Inputs/L1": the reference needs the name in the component
+            element = element.Trim();
+            if (element.StartsWith(instance + "/")) element = element.Substring(instance.Length + 1);
+            int slash = element.LastIndexOf('/');
+            if (slash >= 0) element = element.Substring(slash + 1);
+        }
         string root = Convert.ToString(product.Name);
         string path = root + "/" + instance + "/!" + (element == null ? root + "/" + instance + "/" : element);
         return product.CreateReferenceFromName(path);
@@ -235,6 +243,15 @@ public static partial class Kbe
         string fixedInstance, string fixedLine, string fixedPlane,
         string movingInstance, string movingLine, string movingPlane)
     {
+        // task 15: empty plane names gave "The method AddJoint failed"; a revolute joint needs all four elements
+        string[] names = { fixedLine, fixedPlane, movingLine, movingPlane };
+        string[] what = { "固定件的直线 fixedLine", "固定件的平面 fixedPlane", "转动件的直线 movingLine", "转动件的平面 movingPlane" };
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (string.IsNullOrEmpty(names[i]) || names[i].Trim().Length == 0)
+                throw new KbeException("旋转副需要两个零件各一条直线（轴线）和一个平面，" + what[i] + " 不能为空"
+                    + "（平面与转轴垂直、两件的平面重合，限定轴向位置；可让用户选择，或在零件中建好）");
+        }
         object[] connectors = {
             ComponentRef(product, fixedInstance, fixedLine), ComponentRef(product, movingInstance, movingLine),
             ComponentRef(product, fixedInstance, fixedPlane), ComponentRef(product, movingInstance, movingPlane) };

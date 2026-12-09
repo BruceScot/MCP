@@ -58,7 +58,7 @@ const kind = (f: string) => KIND[f.split(".").pop() ?? ""] ?? "文件";
           </template>
         </el-table-column>
         <el-table-column label="发布" width="170">
-          <template #default="{ row }">{{ fmtTime(row.created_at) }}<div class="sub">{{ row.released_by_name || "-" }}</div></template>
+          <template #default="{ row }">{{ fmtTime(row.created_at) }}<div class="sub">{{ row.released_by_name || "-" }}<template v-if="row.updated_at && fmtTime(row.updated_at) !== fmtTime(row.created_at)"> · 更新 {{ fmtTime(row.updated_at) }}</template></div></template>
         </el-table-column>
       </el-table>
     </el-card>

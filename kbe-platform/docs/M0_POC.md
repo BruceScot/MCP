@@ -57,6 +57,7 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
     4. 把日志文件发回来；产品**不要保存**（测试机构留在产品中）。
     - 判断：CATScript 中第 [1] 种就成功 → 是 .NET 传参的问题，改函数库的调用方式；只有 [2]～[5] 中的某种成功 → 按那种改函数库；全部失败 → 记下报错，再查 KinTypeLib 文档或换 `GetProductMotion` + `SetComponents` 的做法（同时确认 `DMU Kinematics` 中手动建旋转副时勾选“角度驱动”能否成功）。
     - 录制宏不能代替这个测试：DMU Kinematics 的机构、运动副、命令一般不在宏录制范围内（设计师询问公司大模型得到的说法，待现场确认）。
+  - **任务 15**：两版都报 `建旋转副失败：The method AddJoint failed`。原因是生成的代码把两个平面传成空字符串（`AddRevoluteJoint(m, p, "Part1.1", "L1", "", "Part2.1", "L1", "")`）：需求只让用户选轴，选型已把“平面能否留空”列为风险，手动操作参考也写了“平面 1/平面 2 留空”（与 DMU Kinematics 的旋转副要求不符，待现场确认）。函数库已改为平面或直线为空时直接报“不能为空”；元素名带实例名和几何集（`Part1.1/Inputs/L1`）时只取最后一段。待确认：圆柱面能否代替直线（目前按不能处理）。
   - **任务 9**：`Kbe.LineAxis(product, "Part1.1", "AxisLine")`（AxisLine 是几何集中的两点直线）报 `GetPointsOnCurve failed`。待确认：产品上下文中 `CreateReferenceFromName("根/实例/!AxisLine")` 能否引用几何集中未发布的特征（还是要写成 `!零件号/几何集/AxisLine` 或先发布）；同一写法也用于 `AddRevoluteJoint` 的直线和平面、catia-mcp 的 `_component_ref`。报错信息已改为提示改用 3D 直线、实体直边或轴上一点和方向。
 
 ## 2. 宏执行（最关键）
