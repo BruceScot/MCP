@@ -68,6 +68,10 @@ async def test_emulated_plain_text_is_final_and_max_steps():
     gw = LLMGateway(Settings(), load_profile("maas"), transport=Scripted(["直接回答，不需要工具"]))
     r = await run_agent(gw, [{"role": "user", "content": "hi"}], [tool([])], purpose="assistant")
     assert r.answer == "直接回答，不需要工具" and not r.steps
+    quoting = '建议把规则改成：\n```json\n{"rules": ["轴线和平面都由用户选择"]}\n```\n确认后点“生成结论”。'
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=Scripted([quoting]))
+    r = await run_agent(gw, [{"role": "user", "content": "hi"}], [tool([])], purpose="assistant")
+    assert r.answer == quoting  # an answer that quotes JSON is not a format error (it used to be re-asked and cut)
     loop = Scripted(['{"action": "call", "tool": "nope", "arguments": {}}'] * 3)
     r = await run_agent(
         LLMGateway(Settings(), load_profile("maas"), transport=loop),

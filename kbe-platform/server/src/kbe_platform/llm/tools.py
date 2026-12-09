@@ -243,7 +243,9 @@ async def run_agent(
         if not isinstance(data, dict) or data.get("action") not in ("call", "final"):
             # A plain-text reply is taken as the final answer (mid-size models often skip the JSON for it),
             # unless it looks like a broken tool call, or only announces the next step (reminded once).
-            if data is None and '"action"' not in content and format_errors == 0:
+            # A reply that only quotes some JSON (a spec fragment) is plain text too: it used to be sent back as a
+            # format error, and the re-answer squeezed into {"action": "final"} lost most of the text.
+            if '"action"' not in content and format_errors == 0:
                 if not nudged and announces_action(content):
                     nudged = True
                     msgs.append({"role": "user", "content": NUDGE.format(how='输出 {"action": "call", ...}')})

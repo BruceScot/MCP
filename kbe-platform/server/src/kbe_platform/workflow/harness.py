@@ -24,6 +24,15 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+DETAIL_MAX = 20000  # the task page showed long model answers cut off at the old 4000
+
+
+def _clip_detail(text: str) -> str:
+    return (
+        text if len(text) <= DETAIL_MAX else text[:DETAIL_MAX] + f"\n……（后面还有 {len(text) - DETAIL_MAX} 字，见导出的任务记录）"
+    )
+
+
 def record(task: Task, stage: str, kind: str, title: str, detail: Any = "") -> None:
     """Append to the task's journal (kept in the task context, bounded)."""
     if kind not in KINDS:
@@ -32,7 +41,7 @@ def record(task: Task, stage: str, kind: str, title: str, detail: Any = "") -> N
         import json
 
         detail = json.dumps(detail, ensure_ascii=False, default=str, indent=1)
-    entry = {"at": _now(), "stage": stage, "kind": kind, "title": title[:300], "detail": (detail or "")[:4000]}
+    entry = {"at": _now(), "stage": stage, "kind": kind, "title": title[:300], "detail": _clip_detail(detail or "")}
     ctx = dict(task.context or {})
     ctx["journal"] = [*(ctx.get("journal") or []), entry][-JOURNAL_MAX:]
     task.context = ctx

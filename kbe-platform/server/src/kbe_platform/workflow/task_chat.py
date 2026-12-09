@@ -25,7 +25,7 @@ from ..codecheck.languages import get_language
 from ..llm.tools import run_agent
 from ..models import CodeVersion, Requirement, Task, TestRun
 from ..services import Services
-from . import harness
+from . import harness, spec_versions
 from .actions import SKIPPABLE_STATUS, STAGE_NAMES, ActionError
 from .context import doc_context, dumps, kb_tools, spec_query
 from .schemas import RequirementSpec
@@ -239,10 +239,17 @@ def _conversation(task: Task) -> str:
 
 
 async def revise_spec(
-    svc: Services, s: AsyncSession, task: Task, req: Requirement, spec: dict[str, Any] | None, instruction: str = ""
+    svc: Services,
+    s: AsyncSession,
+    task: Task,
+    req: Requirement,
+    spec: dict[str, Any] | None,
+    instruction: str = "",
+    by: str = "",
 ) -> dict[str, Any]:
-    """A revised spec from the discussion and its confirmed conclusion. Not stored: it is shown as a diff in the
-    editor and takes effect when the designer confirms the spec (actions.approve)."""
+    """A revised spec from the discussion and its confirmed conclusion. It becomes the current spec at once, as a
+    new spec version (source revise); the task page shows it as a diff against the version before, and the
+    designer still confirms the spec to move on."""
     if not _spec_review(task):
         raise ActionError("只有在“规格确认”阶段等待确认时才能修订规格")
     conversation, instruction = _conversation(task), instruction.strip()
@@ -262,7 +269,9 @@ async def revise_spec(
         purpose="spec_revise",
         tracer=svc.tracer(task.id, "spec_review"),
     )
-    return new.model_dump()
+    revised = new.model_dump()
+    task.context = spec_versions.with_version(task.context or {}, revised, "revise", by=by, note=instruction)
+    return revised
 
 
 def add_guidance(task: Task, text: str) -> None:

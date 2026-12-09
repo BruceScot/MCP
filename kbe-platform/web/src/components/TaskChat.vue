@@ -106,7 +106,7 @@ async function apply() {
   try {
     if (onSpec.value) {
       emit("revised", (await post(`/api/tasks/${props.taskId}/spec-revise`, { instruction: text, ...spec })).spec);
-      ElMessage.success("已生成修订版规格：请在“需求规格”中核对改动，确认无误后点“确认规格”");
+      ElMessage.success("已按讨论修订规格并保存为新版本：请在“需求规格”中核对改动，确认无误后点“确认规格”");
       conclusion.value = null;
       return;
     }

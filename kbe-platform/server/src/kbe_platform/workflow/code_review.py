@@ -76,5 +76,5 @@ async def review_code(
         title = "代码复查：没有发现问题" if passed else "代码复查：列出了问题，但没有给出修改"
         harness.record(ctx.task, ctx.stage, "result", title, problems)
         return None
-    harness.record(ctx.task, ctx.stage, "think", "代码复查：发现问题并修改", problems or text.split("```")[0].strip()[:1000])
+    harness.record(ctx.task, ctx.stage, "think", "代码复查：发现问题并修改", problems or text.split("```")[0].strip())
     return new, text

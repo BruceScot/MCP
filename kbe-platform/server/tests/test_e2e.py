@@ -106,20 +106,21 @@ async def test_full_pipeline_with_bridge(server):
         assert revised["summary"] == edited["summary"]  # the revision starts from the editor content
         assert revised["acceptance"][-1] == "几何集 KBE_Points 中的点数等于参数 Count"
         t = (await c.get(f"/api/tasks/{tid}")).json()
-        assert t["context"]["spec"]["acceptance"] != revised["acceptance"]  # a proposal only, until confirmed
+        assert t["context"]["spec"] == revised  # the revision is the current spec at once, as a new version
+        versions = t["context"]["spec_versions"]
+        assert [(v["version"], v["source"], v["by"]) for v in versions] == [(1, "generate", ""), (2, "revise", "alice")]
+        assert versions[1]["note"] == conclusion.strip()[:1000] and versions[1]["created_at"]
         assert len(t["context"]["task_chat"]) == 2
         trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
         assert {"spec_chat", "spec_revise"} <= {e["name"] for e in trace if e["stage"] == "spec_review"}
-        # task 15: confirming the unchanged spec would drop what was said in the discussion
+        # task 15: a reply after the latest version is not in the spec yet: confirming asks first
+        await c.post(f"/api/tasks/{tid}/chat", json={"message": "数量上限要不要写？"})
         r = await c.post(f"/api/tasks/{tid}/approve", json={})
         assert r.status_code == 409 and "还没有写进规格" in r.json()["detail"]
-        body = {"comment": "ok", "spec": revised, "spec_source": "revise"}
+        body = {"comment": "ok", "ignore_discussion": True}
         assert (await c.post(f"/api/tasks/{tid}/approve", json=body)).status_code == 200
         t = (await c.get(f"/api/tasks/{tid}")).json()
-        assert t["context"]["spec"]["acceptance"] == revised["acceptance"]
-        versions = t["context"]["spec_versions"]
-        assert [(v["version"], v["source"], v["by"]) for v in versions] == [(1, "generate", ""), (2, "revise", "alice")]
-        assert versions[1]["spec"] == t["context"]["spec"] and versions[1]["created_at"]
+        assert t["context"]["spec"]["acceptance"] == revised["acceptance"] and len(t["context"]["spec_versions"]) == 2
         assert (await c.post(f"/api/tasks/{tid}/spec-revise", json={})).status_code == 409  # spec confirmed
 
         # no node yet -> the task waits for one after passing the static checks
@@ -457,6 +458,13 @@ async def test_python_automation_pipeline(server):
             trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
             used = [e for e in trace if e["kind"] == "rag" and e["name"] == "recipe" and e["stage"] == "generate"]
             assert used and "在几何集中创建坐标点" in json.dumps(used[-1]["output"], ensure_ascii=False)
+            # the task lists the recipes it used and where; the recipe counts the task once, however many stages
+            cited = (await c.get(f"/api/tasks/{tid}")).json()["context"]["recipes_used"]
+            entry = cited[str(recipe["id"])]
+            assert "generate" in entry["stages"] and entry["ref_count"] == 1
+            top = (await c.get("/api/kb/docs", params={"kind": "recipe", "sort": "refs"})).json()
+            counts = [d["ref_count"] for d in top]
+            assert counts == sorted(counts, reverse=True) and {d["id"]: d["ref_count"] for d in top}[recipe["id"]] == 1
             pending = (await c.get("/api/kb/review")).json()
             assert any(d["kind"] == "recipe" and d["task_id"] == tid and "已发布工具" in d["title"] for d in pending)
         finally:

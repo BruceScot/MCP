@@ -541,6 +541,111 @@ internal sealed class RetryFilter : IOleMessageFilter, IDisposable
     public int MessagePending(IntPtr callee, int tickCount, int pendingType) { return 2; }  // PENDINGMSG_WAITDEFPROCESS
 }
 
+// Look of the parameter / tool dialog: Windows visual styles, a crisp font on high-DPI screens, inputs and results
+// in their own groups with aligned columns, buttons of one size.
+internal static class Style
+{
+    [DllImport("user32.dll")]
+    static extern bool SetProcessDPIAware();
+
+    static bool _ready;
+    internal static System.Drawing.Font Font;
+    internal static readonly System.Drawing.Color Ok = System.Drawing.Color.FromArgb(0, 128, 60);
+    internal static readonly System.Drawing.Color Error = System.Drawing.Color.FromArgb(192, 32, 32);
+    internal static readonly System.Drawing.Color Accent = System.Drawing.Color.FromArgb(0, 95, 184);
+
+    internal static void Init()
+    {
+        if (_ready) return;
+        _ready = true;
+        try { SetProcessDPIAware(); } catch (Exception) { }  // not on Windows (tests): ignore
+        try { Application.EnableVisualStyles(); } catch (Exception) { }
+        Font = System.Drawing.SystemFonts.MessageBoxFont;
+        foreach (System.Drawing.FontFamily ff in System.Drawing.FontFamily.Families)
+        {
+            if (ff.Name == "Microsoft YaHei UI") { Font = new System.Drawing.Font(ff, 9f); break; }
+        }
+    }
+
+    internal static TableLayoutPanel Grid()
+    {
+        TableLayoutPanel g = new TableLayoutPanel();
+        g.ColumnCount = 3;  // label | box | 选择…
+        g.RowCount = 0;
+        for (int i = 0; i < 3; i++) g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        g.AutoSize = true;
+        g.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        g.Padding = new Padding(4, 2, 4, 2);
+        return g;
+    }
+
+    internal static TextBox Box(bool readOnly)
+    {
+        TextBox b = new TextBox();
+        b.Width = 240;
+        b.Margin = new Padding(0, 4, 0, 4);
+        if (readOnly)
+        {
+            b.ReadOnly = true;
+            b.TabStop = false;
+            b.BackColor = System.Drawing.SystemColors.Window;
+            b.Font = new System.Drawing.Font(Font, System.Drawing.FontStyle.Bold);
+        }
+        return b;
+    }
+
+    internal static Button Button(string text, int width)
+    {
+        Button b = new Button();
+        b.Text = text;
+        b.Size = new System.Drawing.Size(width, 28);
+        b.Margin = new Padding(8, 3, 0, 3);
+        b.UseVisualStyleBackColor = true;
+        return b;
+    }
+
+    internal static void Row(TableLayoutPanel grid, string label, TextBox box, Control extra)
+    {
+        Label l = new Label();
+        l.Text = label;
+        l.AutoSize = true;
+        l.Anchor = AnchorStyles.Left;
+        l.Margin = new Padding(0, 4, 14, 4);
+        int row = grid.RowCount;
+        grid.RowCount = row + 1;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(l, 0, row);
+        grid.Controls.Add(box, 1, row);
+        if (extra != null) grid.Controls.Add(extra, 2, row);
+    }
+
+    internal static GroupBox Group(string title, Control content, List<Control> lockable)
+    {
+        GroupBox g = new GroupBox();
+        g.Text = title;
+        g.AutoSize = true;
+        g.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        g.Dock = DockStyle.Fill;
+        g.Padding = new Padding(8, 6, 8, 8);
+        g.Margin = new Padding(0, 4, 0, 6);
+        content.Location = new System.Drawing.Point(8, 22);  // below the caption; no docking: AutoSize stays exact
+        g.Controls.Add(content);
+        if (lockable != null) lockable.Add(g);
+        return g;
+    }
+
+    internal static Label Note(string text, System.Drawing.Color color)
+    {
+        Label l = new Label();
+        l.Text = text;
+        l.AutoSize = true;
+        l.MaximumSize = new System.Drawing.Size(420, 0);
+        l.ForeColor = color;
+        l.Margin = new Padding(2, 6, 0, 0);
+        return l;
+    }
+}
+
 internal static class NativeUi
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -569,16 +674,19 @@ internal static class NativeUi
         bool closed = false;
         bool picking = false;
         Form form = null;
-        TableLayoutPanel inputs = null;
+        List<Control> inputs = null;
         Label hint = null;
         Thread t = new Thread(delegate()
         {
+            Style.Init();
             using (Form f = new Form())
             {
                 f.Text = string.IsNullOrEmpty(title) ? "KBE" : title;
+                f.Font = Style.Font;
                 f.FormBorderStyle = FormBorderStyle.FixedDialog;
                 f.MaximizeBox = false;
                 f.MinimizeBox = false;
+                f.ShowIcon = false;
                 f.StartPosition = FormStartPosition.CenterScreen;
                 if (outputs != null && _lastLocation.HasValue)
                 {
@@ -586,117 +694,84 @@ internal static class NativeUi
                     f.Location = _lastLocation.Value;
                 }
                 f.TopMost = true;
-                f.AutoScaleMode = AutoScaleMode.Font;
-                form = f;
-                TableLayoutPanel grid = new TableLayoutPanel();
-                inputs = grid;
-                grid.ColumnCount = 2;
-                grid.AutoSize = true;
-                grid.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-                grid.Padding = new Padding(12);
-                grid.Dock = DockStyle.Fill;
+                f.AutoScaleMode = AutoScaleMode.Dpi;
+                f.Padding = new Padding(14, 10, 14, 12);
+                // page: [输入参数] [计算结果] [status / pick hint] [buttons], one column
+                TableLayoutPanel page = new TableLayoutPanel();
+                page.ColumnCount = 1;
+                page.AutoSize = true;
+                page.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                page.Dock = DockStyle.Fill;
+                List<Control> lockable = new List<Control>();
+                inputs = lockable;
                 List<TextBox> boxes = new List<TextBox>();
+                TableLayoutPanel grid = Style.Grid();
                 foreach (string[] fd in fields)
                 {
-                    Label l = new Label();
-                    l.Text = fd[1];
-                    l.AutoSize = true;
-                    l.Anchor = AnchorStyles.Left;
-                    l.Margin = new Padding(0, 6, 12, 6);
-                    TextBox b = new TextBox();
+                    TextBox b = Style.Box(false);
                     string v;
                     b.Text = current.TryGetValue(fd[0], out v) ? v : fd[2];
-                    b.Width = 220;
-                    b.Margin = new Padding(0, 3, 0, 3);
-                    grid.Controls.Add(l);
                     boxes.Add(b);
-                    if (fd.Length < 4)
+                    Control extra = null;
+                    if (fd.Length >= 4)
                     {
-                        grid.Controls.Add(b);
-                        continue;
+                        Button choose = Style.Button("选择…", 72);
+                        string fieldName = fd[0];
+                        string fieldLabel = fd[1];
+                        TextBox target = b;
+                        choose.Click += delegate
+                        {
+                            picking = true;
+                            foreach (Control c in lockable) c.Enabled = false;
+                            hint.Text = "请在 CATIA 中选择：" + fieldLabel + "（Esc 取消）";
+                            hint.Visible = true;
+                            lock (requests) requests.Enqueue(new KeyValuePair<string, TextBox>(fieldName, target));
+                            signal.Set();
+                        };
+                        extra = choose;
                     }
-                    FlowLayoutPanel row = new FlowLayoutPanel();
-                    row.AutoSize = true;
-                    row.WrapContents = false;
-                    row.Margin = new Padding(0);
-                    b.Width = 160;
-                    Button choose = new Button();
-                    choose.Text = "选择…";
-                    choose.AutoSize = true;
-                    string fieldName = fd[0];
-                    string fieldLabel = fd[1];
-                    TextBox target = b;
-                    choose.Click += delegate
-                    {
-                        picking = true;
-                        foreach (Control c in grid.Controls) if (c != hint) c.Enabled = false;
-                        hint.Text = "请在 CATIA 中选择：" + fieldLabel + "（Esc 取消）";
-                        hint.Visible = true;
-                        lock (requests) requests.Enqueue(new KeyValuePair<string, TextBox>(fieldName, target));
-                        signal.Set();
-                    };
-                    row.Controls.Add(b);
-                    row.Controls.Add(choose);
-                    grid.Controls.Add(row);
+                    Style.Row(grid, fd[1], b, extra);
                 }
-                if (outputs != null)
+                if (fields.Count > 0) page.Controls.Add(Style.Group(outputs != null ? "输入参数" : "参数", grid, lockable));
+                if (outputs != null && outputs.Count > 0)
                 {
+                    TableLayoutPanel results = Style.Grid();
                     foreach (string[] od in outputs)
                     {
-                        Label l = new Label();
-                        l.Text = od[1];
-                        l.AutoSize = true;
-                        l.Anchor = AnchorStyles.Left;
-                        l.Margin = new Padding(0, 6, 12, 6);
-                        TextBox b = new TextBox();
+                        TextBox b = Style.Box(true);
                         string v;
                         b.Text = shown != null && shown.TryGetValue(od[0], out v) ? v : "";
-                        b.ReadOnly = true;
-                        b.Width = 220;
-                        b.Margin = new Padding(0, 3, 0, 3);
-                        grid.Controls.Add(l);
-                        grid.Controls.Add(b);
+                        Style.Row(results, od[1], b, null);
                     }
-                    if (!string.IsNullOrEmpty(status))
-                    {
-                        Label s = new Label();
-                        s.Text = status;
-                        s.AutoSize = true;
-                        s.MaximumSize = new System.Drawing.Size(400, 0);
-                        s.ForeColor = status.StartsWith("出错") ? System.Drawing.Color.DarkRed : System.Drawing.Color.DarkGreen;
-                        s.Margin = new Padding(0, 8, 0, 0);
-                        grid.Controls.Add(s);
-                        grid.SetColumnSpan(s, 2);
-                    }
+                    page.Controls.Add(Style.Group("计算结果", results, null));
                 }
-                hint = new Label();
-                hint.AutoSize = true;
-                hint.MaximumSize = new System.Drawing.Size(400, 0);
-                hint.ForeColor = System.Drawing.Color.DarkBlue;
-                hint.Margin = new Padding(0, 8, 0, 0);
+                if (outputs != null && !string.IsNullOrEmpty(status))
+                {
+                    Label st = Style.Note(status, status.StartsWith("出错") ? Style.Error : Style.Ok);
+                    page.Controls.Add(st);
+                }
+                hint = Style.Note("", Style.Accent);
                 hint.Visible = false;
-                grid.Controls.Add(hint);
-                grid.SetColumnSpan(hint, 2);
+                page.Controls.Add(hint);
                 FlowLayoutPanel buttons = new FlowLayoutPanel();
                 buttons.FlowDirection = FlowDirection.RightToLeft;
                 buttons.AutoSize = true;
                 buttons.Dock = DockStyle.Fill;
-                buttons.Margin = new Padding(0, 10, 0, 0);
-                Button cancel = new Button();
-                cancel.Text = cancelText;
+                buttons.Margin = new Padding(0, 12, 0, 0);
+                Button cancel = Style.Button(cancelText, 88);
                 cancel.DialogResult = DialogResult.Cancel;
-                Button ok = new Button();
-                ok.Text = okText;
+                Button ok = Style.Button(okText, 88);
                 ok.DialogResult = DialogResult.OK;
                 buttons.Controls.Add(cancel);
                 buttons.Controls.Add(ok);
-                grid.Controls.Add(buttons);
-                grid.SetColumnSpan(buttons, 2);
-                f.Controls.Add(grid);
+                lockable.Add(buttons);
+                page.Controls.Add(buttons);
+                f.Controls.Add(page);
                 f.AcceptButton = ok;
                 f.CancelButton = cancel;
                 f.AutoSize = true;
                 f.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                form = f;
                 f.FormClosing += delegate(object sender, FormClosingEventArgs e) { if (picking) e.Cancel = true; };
                 DialogResult answer = f.ShowDialog();
                 if (outputs != null) _lastLocation = f.Location;
@@ -732,7 +807,7 @@ internal static class NativeUi
                     {
                         if (value != null) box.Text = value;
                         hint.Visible = false;
-                        foreach (Control c in inputs.Controls) c.Enabled = true;
+                        foreach (Control c in inputs) c.Enabled = true;
                         picking = false;
                         form.Activate();
                     });

@@ -73,12 +73,17 @@ async def list_docs(
     stack: str | None = None,
     file: str | None = None,
     q: str | None = None,
+    sort: str = "",
     limit: int = 200,
     s: AsyncSession = Depends(get_session),
 ):
-    """file: only the documents of that file (key from /files); q: title keywords (all must match)."""
+    """file: only the documents of that file (key from /files); q: title keywords (all must match);
+    sort=refs: most cited first."""
     words = (q or "").split()
-    q = select(KnowledgeDoc).order_by(KnowledgeDoc.id.desc()).limit(limit)
+    order = [KnowledgeDoc.id.desc()]
+    if sort == "refs":  # most cited first (recipes: tasks that retrieved them)
+        order.insert(0, func.coalesce(KnowledgeDoc.ref_count, 0).desc())
+    q = select(KnowledgeDoc).order_by(*order).limit(limit)
     for w in words:
         q = q.where(KnowledgeDoc.title.ilike(f"%{w}%"))
     if file:

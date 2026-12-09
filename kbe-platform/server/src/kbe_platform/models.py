@@ -159,6 +159,7 @@ class KnowledgeDoc(TimestampMixin, Base):
     stack: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     # Authority 0..3 (auto learned < imported < reviewed / released < official rule); NULL = default by kind/origin.
     authority: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ref_count: Mapped[int | None] = mapped_column(Integer, nullable=True)  # tasks that retrieved it (recipes)
     # Review record: {decision, by, at, comment}
     review: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     chunks: Mapped[list[KnowledgeChunk]] = relationship(back_populates="doc", cascade="all, delete-orphan")

@@ -160,7 +160,6 @@ async function act(path: string, body: any = {}) {
     comment.value = "";
     specText.value = null;
     specBefore.value = null;
-    specRevised.value = false;
     specVersion.value = null;
     load();
   } catch (e: any) {
@@ -179,8 +178,7 @@ async function stop() {
 }
 async function approve() {
   if (task.value.stage === "spec_review" && specText.value !== null) {
-    const source = specRevised.value ? "revise" : "edit";
-    try { return act("approve", { spec: JSON.parse(specText.value), spec_source: source }); } catch { return ElMessage.error("规格 JSON 格式错误"); }
+    try { return act("approve", { spec: JSON.parse(specText.value), spec_source: "edit" }); } catch { return ElMessage.error("规格 JSON 格式错误"); }
   }
   if (task.value.stage === "spec_review" && unappliedReplies.value) {
     // task 15: the answers in the discussion never reached the spec
@@ -209,7 +207,6 @@ const oldSpec = computed(() => {
 });
 const specVersionLabel = (v: any) =>
   `v${v.version} · ${SPEC_SOURCES[v.source] ?? v.source}${v.by ? ` · ${v.by}` : ""}${v.created_at ? ` · ${fmtTime(v.created_at)}` : ""}`;
-const specRevised = ref(false);
 const unappliedReplies = computed(() => {
   const vs = specVersions.value;
   const since = vs.length ? vs[vs.length - 1].created_at ?? "" : "";
@@ -217,13 +214,14 @@ const unappliedReplies = computed(() => {
 });
 // The spec in the editor (with unsaved edits) for the discussion; throws on invalid JSON.
 const editorSpec = () => (specText.value !== null ? JSON.parse(specText.value) : ctx.value.spec);
-function onRevised(spec: any) {
-  specRevised.value = true;
+// The revision is already the current spec (a new version); show what it changed against the spec before it.
+async function onRevised(spec: any) {
   specVersion.value = null;
   specBefore.value = specText.value ?? json(ctx.value.spec);
   specText.value = json(spec);
   tab.value = "spec";
   specMode.value = "json";
+  await load();
 }
 // spec discussions of older tasks were kept apart (spec_chat)
 const chatHistory = computed(() => [...(ctx.value.spec_chat ?? []).map((m: any) => ({ ...m, stage: "spec_review" })), ...(ctx.value.task_chat ?? [])]);
@@ -253,6 +251,7 @@ const SKIP_NOTE: Record<string, string> = {
   review: "不评审，直接发布。",
   publish: "不发布，直接结束任务。",
 };
+const recipesUsed = computed<any[]>(() => Object.values(ctx.value.recipes_used ?? {}));
 const stageTitle = (k: string) => STAGES.find((s) => s.key === k)?.title ?? k;
 async function skip() {
   const stage = task.value.stage;
@@ -367,6 +366,12 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           </template>
         </el-collapse-item>
       </el-collapse>
+      <div v-if="recipesUsed.length" class="gap recipes-used">
+        <span class="muted">命中的配方：</span>
+        <el-tooltip v-for="r in recipesUsed" :key="r.doc_id" :content="`用于：${r.stages.map(stageTitle).join('、')}；知识库累计被 ${r.ref_count ?? 1} 个任务引用`">
+          <router-link :to="`/kb?doc=${r.doc_id}`"><el-tag size="small" type="success">{{ r.title.replace(/^配方：/, "") }} · {{ r.ref_count ?? 1 }}</el-tag></router-link>
+        </el-tooltip>
+      </div>
       <el-alert v-if="task.message" :title="task.message" :type="alertType" show-icon :closable="false" class="gap">
         <template v-if="ctx.blocker?.requests?.length">
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
@@ -500,11 +505,11 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 :title="`正在查看规格 v${oldSpec.version}（不是当前规格）${specMode === 'json' ? '：左为该版本，右为当前规格' : ''}`">
                 <el-button size="small" style="margin-top: 6px" @click="specVersion = null">回到当前规格</el-button>
               </el-alert>
-              <el-alert v-if="specBefore !== null" type="success" :closable="false" style="margin-bottom: 8px" title="根据对话生成的修订版（左：修订前，右：修订后）">
+              <el-alert v-if="specBefore !== null" type="success" :closable="false" style="margin-bottom: 8px" :title="`已按讨论修订，并保存为规格 v${specVersions.length}（左：修订前，右：修订后）`">
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px">
-                  <el-button size="small" type="primary" @click="specBefore = null">采用并继续编辑</el-button>
-                  <el-button size="small" @click="discardRevision">放弃修订</el-button>
-                  <span class="muted" style="font-size: 12px; align-self: center">点“确认规格”即按修订版继续</span>
+                  <el-button size="small" type="primary" @click="specBefore = null">看完了，继续编辑</el-button>
+                  <el-button size="small" @click="discardRevision">撤销修订</el-button>
+                  <span class="muted" style="font-size: 12px; align-self: center">撤销后编辑器回到修订前的内容，确认规格时另存为新版本</span>
                 </div>
               </el-alert>
               <el-empty v-if="!ctx.spec" description="规格生成中" />
@@ -701,6 +706,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .verdict { border-color: var(--el-color-warning-light-5); }
 .approach { border-color: var(--el-color-primary-light-5); }
 .approach-module { margin-right: 4px; }
+.recipes-used { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
 .manual-ops :deep(.el-collapse-item__header) { gap: 8px; }
 .manual-ops-by { font-size: 12px; font-weight: normal; margin-left: 8px; line-height: 1.4; }
 .spec-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }
