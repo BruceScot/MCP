@@ -11,7 +11,7 @@ from kbe_platform.config import Settings
 from kbe_platform.db import init_db
 from kbe_platform.models import Requirement, Task, TraceEvent, User
 from kbe_platform.services import Services
-from kbe_platform.workflow import actions, stages
+from kbe_platform.workflow import actions, failures, stages
 from kbe_platform.workflow.engine import MAX_INTERRUPTIONS, WorkflowEngine
 from kbe_platform.workflow.failures import interactive_blocker, no_progress, run_blocker, transient
 from kbe_platform.workflow.stages import StageContext, Transition, failure_or_stop
@@ -84,12 +84,12 @@ async def svc(tmp_path):
     await svc.aclose()
 
 
-async def _task(svc, **fields) -> int:
+async def _task(svc, language="catscript", **fields) -> int:
     async with svc.sm() as s:
         u = User(username="alice")
         s.add(u)
         await s.flush()
-        r = Requirement(title="t", description="d", language="catscript", created_by=u.id)
+        r = Requirement(title="t", description="d", language=language, created_by=u.id)
         s.add(r)
         await s.flush()
         t = Task(requirement_id=r.id, owner_id=u.id, context={}, **fields)
@@ -352,3 +352,94 @@ def test_the_chosen_route_names_its_catia_apis_for_plan_and_code():
     ctx = {"approach": {"options": opts}, "approach_choice": {"key": "A"}}
     assert approach_apis(ctx) == ["Mechanism.AddJoint", "Mechanisms.Add"]
     assert approach_apis({"approach": {"options": opts}}) == []
+
+
+# ------------------------------------------------------------------ task 13 / 14: keep the chosen route
+_DMU = {
+    "approach": {
+        "options": [
+            {
+                "key": "A",
+                "title": "DMU 运动机构",
+                "how": "建机构驱动",
+                "tools": [
+                    "Kbe.AddMechanism",
+                    "Kbe.AddRevoluteJoint",
+                    "Kbe.DriveAngle",
+                    "Kbe.PickField（选轴）",
+                    "Mechanism.AddJoint",
+                ],
+            },
+            {"key": "B", "title": "改位置", "how": "Rotated", "tools": ["Kbe.Rotated", "Kbe.SetPosition"]},
+        ],
+        "recommended": "A",
+    },
+    "approach_choice": {"key": "A", "note": ""},
+}
+
+
+async def test_code_that_leaves_the_chosen_route_is_a_check_error(svc):
+    """Task 13: the final code moved the part with Rotated + SetPosition although DMU Kinematics was chosen."""
+    tid = await _task(svc, language="csharp", stage="check", status="running")
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = dict(_DMU)
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        assert stages.approach_functions(ctx) == ["AddMechanism", "AddRevoluteJoint", "DriveAngle"]  # PickField: plumbing
+        moved = 'var p = Kbe.Rotated(pos, axis, 5); Kbe.SetPosition(product, "B.1", p);'
+        issue = stages._approach_issue(ctx, moved)
+        assert issue.severity == "error" and "Kbe.AddMechanism、Kbe.AddRevoluteJoint、Kbe.DriveAngle" in issue.message
+        kept = 'var m = Kbe.AddMechanism(p, "A.1"); var j = Kbe.AddRevoluteJoint(m, p); Kbe.DriveAngle(m, 5);'
+        assert stages._approach_issue(ctx, kept) is None
+        t.context = {"approach_choice": {"key": "A"}}  # no route chosen: nothing to compare with
+        assert stages._approach_issue(ctx, moved) is None
+
+
+async def test_review_that_finds_the_route_infeasible_goes_back_to_approach(svc):
+    """Task 13: instead of swapping the route itself, the review says it cannot work and the designer chooses again."""
+    tid = await _task(svc, language="csharp", stage="generate", status="running")
+    original = svc.llm.chat
+
+    async def chat(messages, **kw):
+        if kw.get("purpose") == "code_review":
+            return {"content": "结论：方案不可行\n- 函数库没有按一根轴建旋转副的函数；依据：KBE 函数库\n建议：选方案 B"}
+        return await original(messages, **kw)
+
+    svc.llm.chat = chat
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = dict(_DMU) | {"spec": {"summary": "s", "behaviour": ["旋转 B"]}, "plan": {"approach": "a", "steps": []}}
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        tr = await stages.stage_generate(ctx)
+        assert tr.stage == "approach" and tr.status == "waiting_human" and "方案 A 不可行" in tr.message
+        assert ctx.get("blocker")["category"] == "approach"
+        assert ctx.get("approach_chat")[-1]["role"] == "review" and "按一根轴" in ctx.get("approach_chat")[-1]["text"]
+        assert "代码复查认为方案 A 不可行" in stages._approach_chat(ctx.task.context)
+        cv = await ctx.latest_code()
+        assert cv.version == 1 and "方案不可行" in cv.notes  # the generated code is kept for the designer to read
+        await s.commit()
+    async with svc.sm() as s:  # the designer can choose again right away
+        t = await s.get(Task, tid)
+        t.stage, t.status = tr.stage, tr.status  # as the engine applies the transition
+        await actions.choose_approach(s, t, await s.get(User, t.owner_id), "B")
+        assert t.stage == "plan" and t.context["approach_choice"]["key"] == "B"
+
+
+async def test_same_library_error_in_two_versions_stops(svc):
+    """Task 14: AddCommand inside Kbe.AddRevoluteJoint failed in v3 and v5 (v4 failed elsewhere); 4 repair rounds."""
+    tid = await _task(svc, language="csharp", stage="execute", status="running")
+    lib = "ERROR step=[建机构] KbeException: 给旋转副加角度命令失败：类型不匹配。 (0x80020005 (DISP_E_TYPEMISMATCH))"
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        tr = await failure_or_stop(ctx, {"kind": "runtime", "version": 3, "summary": lib, "detail": lib})
+        assert tr.stage == "repair" and tr.status == "queued"
+        other = "ERROR step=[建机构] KbeException: CreateReferenceFromName failed"
+        tr = await failure_or_stop(ctx, {"kind": "runtime", "version": 4, "summary": other, "detail": other}, True)
+        assert tr.status == "queued"
+        again = lib.replace("类型不匹配", "类型不匹配（第二次）")
+        tr = await failure_or_stop(ctx, {"kind": "designer", "version": 5, "summary": "设计师测试不通过", "detail": again}, True)
+        assert tr.status == "needs_human" and ctx.get("blocker")["category"] == "library"
+        assert "第 3 版、第 5 版" in tr.message and "给旋转副加角度命令失败" in tr.message
+        own = {"kind": "runtime", "version": 6, "summary": "ERROR step=[x] KbeException: 没有选择轴"}  # Kbe.Fail in the code
+        assert failures.library_error(own) == ""

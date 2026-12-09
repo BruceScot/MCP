@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass
+from functools import cache
 from typing import Any
+
+from ..config import ASSETS_DIR
 
 
 @dataclass
 class Blocker:
-    category: str  # environment | verification | interactive | no_progress | capability | interrupted
+    category: str  # environment | verification | interactive | no_progress | capability | interrupted | library | approach
     reason: str  # why automatic repair cannot help
     advice: str  # what the designer should do
 
@@ -127,6 +130,33 @@ def no_progress(previous: dict[str, Any] | None, current: dict[str, Any], versio
         "no_progress",
         f"修复后仍出现同样的错误（{str(current.get('summary', ''))[:200]}），自动修复没有进展",
         "通常是知识库缺少相关 API 说明、案例或修复经验，或需求超出了现有能力。请人工修改代码，或按 KB_GUIDE 补充资料后点“重试”",
+    )
+
+
+@cache
+def _library_messages() -> tuple[str, ...]:
+    """Messages the .NET function library raises around a CATIA call that failed inside it
+    (``throw new KbeException("..." + e.Message)`` in KbeLib.cs): the fixed text before the COM error."""
+    src = (ASSETS_DIR / "dotnet" / "KbeLib.cs").read_text(encoding="utf-8")
+    found = re.findall(r'throw new KbeException\("([^"]+)"\s*\+\s*e\.Message', src)
+    return tuple(sorted({m.rstrip("（(：: ") for m in found if len(m.strip()) >= 4}, key=len, reverse=True))
+
+
+def library_error(failure: dict[str, Any]) -> str:
+    """The library message a run failed with (task 14: AddCommand inside Kbe.AddRevoluteJoint), or ''."""
+    text = f"{failure.get('summary', '')}\n{failure.get('detail', '')}"
+    if "KbeException" not in text:
+        return ""
+    return next((m for m in _library_messages() if f"KbeException: {m}" in text), "")
+
+
+def library_blocker(message: str, versions: list[int]) -> Blocker:
+    shown = "、".join(f"第 {v} 版" for v in versions)
+    return Blocker(
+        "library",
+        f"{shown}运行时都在 KBE 函数库内部同一处出错（{message}）",
+        "错误发生在函数库调用 CATIA 的地方，改生成的代码通常修不好（任务 14：修了 4 轮）。请平台维护人员按 "
+        "docs/M0_POC.md 的待验证清单核对这个函数库函数；如果确认是传入的参数不对，在对话中说明正确做法后点“重试”",
     )
 
 

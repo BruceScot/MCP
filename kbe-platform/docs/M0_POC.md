@@ -49,6 +49,14 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
 - [ ] **.NET 函数库的旋转校核函数**（`Kbe.GetPosition` / `SetPosition` / `Rotated` / `MinDistance` / `LineAxis`，只用 Mono 和替身对象验证过）：`ComDispatch` 方式下 `GetComponents` / `GetPointsOnCurve` 的数组按引用填写；`dynamic` 方式下同样能取到；根产品的 `Parent` 是产品文档（取不到时改用活动文档的 SPA 工作台）。
 - [ ] **DMU Kinematics 自动化接口**（任务 8：现场规范是旋转校核用 DMU Kinematics。已按下面的假设写了 .NET 函数库 `Kbe.AddMechanism` / `AddRevoluteJoint` / `DriveAngle` / `SaveInterference` 和 catia-mcp 只读工具 `catia_list_mechanisms` / `catia_list_clashes`，**只用替身对象和模拟 CATIA 验证过**）。逐项确认：`Mechanism.FixedPart` 可写；`AddJoint("CATKinRevoluteJoint", 数组)` 的连接元素顺序是“直线 1、直线 2、平面 1、平面 2”，数组从 C# 的 `object[]` 传得进去；`AddCommand(joint, "CATKinAngleCmd")` 的参数顺序；`PutCommandValues` 的角度单位是度还是弧度；`PutCommandValues` + `Update()` 之后零件是否真的移动（`catia_list_components` 看位置变化；不移动时要改用 `GetProductMotion` 取位置再 `SetComponents`）；`Joints` / `Commands` / `NbDof` / `Command.CurrentValue` 能否读到（读不到时 `catia_list_mechanisms` 返回 null）；干涉对象 `Name` 能否改名；R34 中能否用 `Product.GetTechnologicalObject("Mechanisms")` 取机构集合、新建机构、加旋转副（Revolute）和角度命令、固定件，按命令值驱动并在每一步做干涉；需要的许可证（KIN）；类型库导出是否包含 KinTypeLib（API 库里查不到就无法给选型和生成代码提供成员说明）；C# 节点的互操作目录中是否有 KinTypeLib 的互操作程序集（没有时只能后期绑定）。
   - **任务 9 现场结果（R34，C# 后期绑定）**：`AddRevoluteJoint` 中 `mechanism.AddCommand(joint, "CATKinAngleCmd")` 报“未能将调用的参数 1 转换为 AddCommand”（动态绑定器按类型库把 joint 转成 Joint 接口失败）。已改为经 IDispatch 调用（`ComDispatch.For(mechanism).AddCommand(...)`），**待现场确认**；仍失败时再查 `AddCommand` 的参数类型和顺序。
+  - **任务 14 现场结果（R34，C#）**：`AddJoint("CATKinRevoluteJoint", [直线1, 直线2, 平面1, 平面2])` 用组件中的元素名（`根/实例/!元素名`）**能建出旋转副**；之后经 IDispatch 调用 `AddCommand(joint, "CATKinAngleCmd")` 报“类型不匹配（DISP_E_TYPEMISMATCH）”。两次都是第 1 个参数的类型不对，待用下面的测试宏确认正确调用方式。
+  - **AddCommand 测试宏**（`kbe-platform/poc/catia/KbeTest_AddCommand.CATScript`，纯 ASCII）：在 CATScript 中（不经过 .NET）每次新建一个机构和旋转副，分别试 `AddCommand(joint, "CATKinAngleCmd")`、参数对调、用 `Joints.Item(n)` 取回的旋转副、类型名 `CATKinAngleCommand` / `Angle`（以及预期失败的 `CATKinLengthCmd`），再用第一种成功的写法 `PutCommandValues(30)` + `Update`，按位置矩阵算出转动件实际转了多少度（30 = 单位是度，81.127 = 单位是弧度，0 = 零件没动）。顺带记录 `FixedPart` 要不要用 `Set` 赋值。结果写到 `%TEMP%\KbeTest_AddCommand.txt`。用法：
+    1. 新建或打开一个测试产品，含两个零件实例（默认 `A.1` 固定、`B.1` 转动），每个零件中有一条在转轴上的直线和一个与转轴垂直、两件重合的平面；
+    2. 用记事本打开宏，按实际改开头 6 个常量（实例名、直线名、平面名，与特征树中一致）；
+    3. 工具 → 宏 → 宏…（Alt+F8）→“选择”这个文件 →“运行”；
+    4. 把日志文件发回来；产品**不要保存**（测试机构留在产品中）。
+    - 判断：CATScript 中第 [1] 种就成功 → 是 .NET 传参的问题，改函数库的调用方式；只有 [2]～[5] 中的某种成功 → 按那种改函数库；全部失败 → 记下报错，再查 KinTypeLib 文档或换 `GetProductMotion` + `SetComponents` 的做法（同时确认 `DMU Kinematics` 中手动建旋转副时勾选“角度驱动”能否成功）。
+    - 录制宏不能代替这个测试：DMU Kinematics 的机构、运动副、命令一般不在宏录制范围内（设计师询问公司大模型得到的说法，待现场确认）。
   - **任务 9**：`Kbe.LineAxis(product, "Part1.1", "AxisLine")`（AxisLine 是几何集中的两点直线）报 `GetPointsOnCurve failed`。待确认：产品上下文中 `CreateReferenceFromName("根/实例/!AxisLine")` 能否引用几何集中未发布的特征（还是要写成 `!零件号/几何集/AxisLine` 或先发布）；同一写法也用于 `AddRevoluteJoint` 的直线和平面、catia-mcp 的 `_component_ref`。报错信息已改为提示改用 3D 直线、实体直边或轴上一点和方向。
 
 ## 2. 宏执行（最关键）

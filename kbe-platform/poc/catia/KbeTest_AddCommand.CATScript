@@ -1,0 +1,205 @@
+' KBE field test: how to add an angle command to a revolute joint (DMU Kinematics, Mechanism.AddCommand).
+'
+' Task 9 / task 14: the .NET library Kbe.AddRevoluteJoint creates the joint, then AddCommand fails
+' ("parameter 1 conversion" / DISP_E_TYPEMISMATCH). This macro tries the same calls from CATScript
+' (no .NET in between) with several argument orders and type names, each on a fresh mechanism, then
+' drives the first one that works by 30 and measures how far the moving part really turned.
+'
+' Usage (see kbe-platform/docs/M0_POC.md, "AddCommand test macro"):
+'   1. Open a test product with two parts, each with a line (axis) and a plane on that axis.
+'   2. Edit the six constants below.
+'   3. Tools > Macro > Macros... > Select this file > Run.
+'   4. Send the log file (path shown at the end) back. Close the product WITHOUT saving.
+'
+' ASCII only on purpose (macro encoding on site not confirmed). Loops end with "Next" only.
+
+Const FIXED_INST = "A.1"          ' instance name of the fixed part (as in the specification tree)
+Const FIXED_LINE = "AxisLine"     ' line / axis element inside the fixed part
+Const FIXED_PLANE = "AxisPlane"   ' plane inside the fixed part, normal to the axis
+Const MOVING_INST = "B.1"         ' instance name of the part that turns
+Const MOVING_LINE = "AxisLine"    ' line in the moving part, on the same axis
+Const MOVING_PLANE = "AxisPlane"  ' plane in the moving part, coincident with FIXED_PLANE
+
+Dim logText
+
+Sub Log(s)
+    logText = logText & s & vbCrLf
+End Sub
+
+Function ErrText()
+    ErrText = "Err " & Err.Number & " (0x" & Hex(Err.Number) & "): " & Err.Description
+End Function
+
+Function Ref(product, instance, element)
+    ' same path as the .NET library (KbeLib.ComponentRef)
+    Set Ref = product.CreateReferenceFromName(product.Name & "/" & instance & "/!" & element)
+End Function
+
+Function NewJoint(product, mechs, mech, label)
+    ' a fresh mechanism with the fixed part and a revolute joint; Nothing when that already fails
+    On Error Resume Next
+    Set NewJoint = Nothing
+    Err.Clear
+    Set mech = mechs.Add()
+    If Err.Number <> 0 Then
+        Log label & "  Mechanisms.Add FAILED  " & ErrText()
+        Exit Function
+    End If
+    Set mech.FixedPart = product.Products.Item(FIXED_INST)
+    If Err.Number <> 0 Then
+        Log label & "  Set FixedPart = ... failed (" & ErrText() & "), trying without Set"
+        Err.Clear
+        mech.FixedPart = product.Products.Item(FIXED_INST)
+        If Err.Number <> 0 Then
+            Log label & "  FixedPart FAILED  " & ErrText()
+            Exit Function
+        End If
+    End If
+    Dim c(3)
+    Set c(0) = Ref(product, FIXED_INST, FIXED_LINE)
+    Set c(1) = Ref(product, MOVING_INST, MOVING_LINE)
+    Set c(2) = Ref(product, FIXED_INST, FIXED_PLANE)
+    Set c(3) = Ref(product, MOVING_INST, MOVING_PLANE)
+    If Err.Number <> 0 Then
+        Log label & "  CreateReferenceFromName FAILED  " & ErrText()
+        Exit Function
+    End If
+    Dim j
+    Set j = mech.AddJoint("CATKinRevoluteJoint", c)
+    If Err.Number <> 0 Then
+        Log label & "  AddJoint FAILED  " & ErrText()
+        Exit Function
+    End If
+    Set NewJoint = j
+End Function
+
+Function Acos(x)
+    If x >= 1 Then
+        Acos = 0
+    ElseIf x <= -1 Then
+        Acos = 4 * Atn(1)
+    Else
+        Acos = Atn(-x / Sqr(-x * x + 1)) + 2 * Atn(1)
+    End If
+End Function
+
+Function TurnedDeg(a, b)
+    ' rotation angle between two 12-number positions (X, Y, Z axis, origin): acos((trace(Ra*Rb^T) - 1) / 2)
+    Dim t, i
+    t = 0
+    For i = 0 To 8
+        t = t + a(i) * b(i)
+    Next
+    TurnedDeg = Acos((t - 1) / 2) * 45 / Atn(1)
+End Function
+
+Sub CATMain()
+    Dim product, mechs, mech, joint, cmd, label, k, firstOk, made(6)
+    logText = ""
+    On Error Resume Next
+    Log "KBE AddCommand test  " & Now
+    Log "CATIA V" & CATIA.SystemConfiguration.Version & " R" & CATIA.SystemConfiguration.Release & _
+        " SP" & CATIA.SystemConfiguration.ServicePack
+    Err.Clear
+    Set product = CATIA.ActiveDocument.Product
+    If Err.Number <> 0 Then
+        MsgBox "Open the test CATProduct first (" & ErrText() & ")"
+        Exit Sub
+    End If
+    Log "Product: " & product.Name & "  fixed: " & FIXED_INST & " " & FIXED_LINE & " " & FIXED_PLANE & _
+        "  moving: " & MOVING_INST & " " & MOVING_LINE & " " & MOVING_PLANE
+    Set mechs = product.GetTechnologicalObject("Mechanisms")
+    If Err.Number <> 0 Then
+        Log "GetTechnologicalObject(""Mechanisms"") FAILED (KIN license?)  " & ErrText()
+        Finish
+        Exit Sub
+    End If
+    Log "Mechanisms before: " & mechs.Count
+    Log ""
+
+    ' attempt k: 1..6, each on a fresh mechanism and joint
+    firstOk = 0
+    For k = 1 To 6
+        Err.Clear
+        Set mech = Nothing
+        Select Case k
+            Case 1: label = "[1] AddCommand(joint, ""CATKinAngleCmd"")            (what the library does)"
+            Case 2: label = "[2] AddCommand(""CATKinAngleCmd"", joint)            (swapped)"
+            Case 3: label = "[3] AddCommand(Joints.Item(n), ""CATKinAngleCmd"")   (joint read back from the list)"
+            Case 4: label = "[4] AddCommand(joint, ""CATKinAngleCommand"")"
+            Case 5: label = "[5] AddCommand(joint, ""Angle"")"
+            Case 6: label = "[6] AddCommand(joint, ""CATKinLengthCmd"")           (length type: expected to fail on a revolute)"
+        End Select
+        Set joint = NewJoint(product, mechs, mech, label)
+        Set made(k) = mech
+        If Not joint Is Nothing Then
+            Err.Clear
+            Set cmd = Nothing
+            Select Case k
+                Case 1: Set cmd = mech.AddCommand(joint, "CATKinAngleCmd")
+                Case 2: Set cmd = mech.AddCommand("CATKinAngleCmd", joint)
+                Case 3: Set cmd = mech.AddCommand(mech.Joints.Item(mech.Joints.Count), "CATKinAngleCmd")
+                Case 4: Set cmd = mech.AddCommand(joint, "CATKinAngleCommand")
+                Case 5: Set cmd = mech.AddCommand(joint, "Angle")
+                Case 6: Set cmd = mech.AddCommand(joint, "CATKinLengthCmd")
+            End Select
+            If Err.Number <> 0 Then
+                Log label & vbCrLf & "      FAILED  " & ErrText()
+            Else
+                Err.Clear
+                Log label & vbCrLf & "      OK  mechanism " & mech.Name & "  commands: " & mech.Commands.Count & _
+                    "  DOF: " & mech.NbDof & "  command: " & cmd.Name
+                If Err.Number <> 0 Then Log "      (reading Commands / NbDof / Name: " & ErrText() & ")"
+                If firstOk = 0 And k <= 5 Then firstOk = k
+            End If
+        End If
+    Next
+    Log ""
+
+    ' drive the mechanism of the first call that worked: 30 degrees or 30 radians?
+    If firstOk > 0 Then
+        Err.Clear
+        Set mech = made(firstOk)
+        Dim inst, before(11), after(11), v(0)
+        Set inst = product.Products.Item(MOVING_INST)
+        inst.Position.GetComponents before
+        v(0) = 30
+        mech.PutCommandValues v
+        If Err.Number <> 0 Then Log "PutCommandValues(30) FAILED  " & ErrText()
+        Err.Clear
+        mech.Update
+        If Err.Number <> 0 Then Log "Mechanism.Update FAILED  " & ErrText()
+        Err.Clear
+        inst.Position.GetComponents after
+        Log "Drive " & mech.Name & " (attempt " & firstOk & ") to 30: " & MOVING_INST & " turned " & _
+            FormatNumber(TurnedDeg(before, after), 3) & " deg"
+        Log "      30 deg -> 30.000 means degrees; 81.127 means radians (30 rad = 278.87 deg); 0 means the part did not move"
+        Err.Clear
+        Dim got
+        got = mech.GetCommandValues()
+        If Err.Number = 0 Then Log "      GetCommandValues: " & got(0) Else Log "      GetCommandValues: " & ErrText()
+        Err.Clear
+        v(0) = 0
+        mech.PutCommandValues v
+        mech.Update
+        Err.Clear
+    Else
+        Log "No AddCommand variant worked: nothing to drive."
+    End If
+    Log ""
+    Log "Mechanisms after: " & mechs.Count & "  (test mechanisms stay in the product: close it WITHOUT saving)"
+    Finish
+End Sub
+
+Sub Finish()
+    Dim path, f, ts
+    On Error Resume Next
+    path = CATIA.SystemService.Environ("TEMP") & "\KbeTest_AddCommand.txt"
+    Err.Clear
+    Set f = CATIA.FileSystem.CreateFile(path, True)
+    Set ts = f.OpenAsTextStream("ForWriting")
+    ts.Write logText
+    ts.Close
+    If Err.Number <> 0 Then path = "(could not write the log file: " & ErrText() & ")"
+    MsgBox Left(logText, 900) & vbCrLf & "Full log: " & path, 0, "KBE AddCommand test"
+End Sub
