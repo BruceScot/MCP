@@ -184,6 +184,17 @@ async def set_approach_mode(s: AsyncSession, task: Task, mode: str) -> None:
         _requeue(task, "approach", f"选型方式改为{APPROACH_MODES[mode]}，重新选型")
 
 
+async def set_manual_ops(s: AsyncSession, task: Task, user: User, text: str) -> None:
+    """The designer corrects the manual-operation reference; at 选型 the routes are worked out again with it."""
+    if task.status in ("running", "queued"):
+        raise ActionError("任务正在自动处理，请等它停下后再修改")
+    ctx = dict(task.context or {})
+    task.context = ctx | {"manual_ops": {"text": text.strip(), "by": user.display_name or user.username}}
+    s.add(Approval(task_id=task.id, stage=task.stage, decision="manual_ops", comment=text.strip()[:4000], user_id=user.id))
+    if task.stage == "approach" and task.status == "waiting_human":
+        _requeue(task, "approach", "按修改后的手动操作参考重新选型")
+
+
 def _waiting_for_approach(task: Task) -> dict[str, Any]:
     ctx = task.context or {}
     if not (task.stage == "approach" and task.status == "waiting_human" and ctx.get("approach")):

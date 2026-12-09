@@ -119,6 +119,13 @@ async function discussApproach() {
 }
 const verdictRun = computed(() => (pendingVerdict.value ? lastRun.value : null));
 const verdictFailed = computed(() => (verdictRun.value?.assertions ?? []).filter((r: any) => !r.ok));
+const manualOpsOpen = ref<string[]>([]);
+const manualOpsText = ref<string | null>(null);
+watch(approach, (a) => { if (a) manualOpsOpen.value = ["m"]; }, { immediate: true });
+async function saveManualOps() {
+  await act("manual-ops", { text: manualOpsText.value ?? "" });
+  manualOpsText.value = null;
+}
 async function setApproachMode(mode: string) {
   await act("approach-mode", { mode });
 }
@@ -304,6 +311,26 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         </el-steps>
       </div>
       <div v-if="chosenApproach && !approach" class="approach-body gap">选型：{{ chosenApproach }}</div>
+      <el-collapse v-if="ctx.manual_ops" v-model="manualOpsOpen" class="gap manual-ops">
+        <el-collapse-item name="m">
+          <template #title>
+            <b>手动操作参考</b>
+            <span class="muted manual-ops-by">{{ ctx.manual_ops.by ? `${ctx.manual_ops.by} 修改过` : "模型知识，未验证；选型、方案、代码都会参考" }}</span>
+          </template>
+          <template v-if="manualOpsText === null">
+            <div class="manual-ops-text">{{ ctx.manual_ops.text.replace(/\*\*/g, "") || "（空）" }}</div>
+            <el-button size="small" :disabled="['running', 'queued'].includes(task.status)" title="改正其中不对的操作；停在选型时会按修改后的内容重新选型"
+              @click="manualOpsText = ctx.manual_ops.text">修改</el-button>
+          </template>
+          <template v-else>
+            <el-input v-model="manualOpsText" type="textarea" :autosize="{ minRows: 6, maxRows: 20 }" maxlength="6000" />
+            <div class="approach-reply">
+              <el-button @click="manualOpsText = null">取消</el-button>
+              <el-button type="primary" @click="saveManualOps">保存</el-button>
+            </div>
+          </template>
+        </el-collapse-item>
+      </el-collapse>
       <el-alert v-if="task.message" :title="task.message" :type="alertType" show-icon :closable="false" class="gap">
         <template v-if="ctx.blocker?.requests?.length">
           查看能力需求：<router-link v-for="rid in ctx.blocker.requests" :key="rid" :to="`/capabilities?id=${rid}`" style="margin-right: 8px">#{{ rid }}</router-link>
@@ -622,6 +649,9 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .verdict { border-color: var(--el-color-warning-light-5); }
 .approach { border-color: var(--el-color-primary-light-5); }
 .approach-module { margin-right: 4px; }
+.manual-ops :deep(.el-collapse-item__header) { gap: 8px; }
+.manual-ops-by { font-size: 12px; font-weight: normal; margin-left: 8px; line-height: 1.4; }
+.manual-ops-text { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.7; margin-bottom: 8px; }
 .approach-options { display: flex; flex-direction: column; align-items: stretch; gap: 8px; width: 100%; }
 .approach-option { height: auto !important; margin: 0 !important; padding: 10px 12px !important; white-space: normal; align-items: flex-start; }
 .approach-option :deep(.el-radio__label) { white-space: normal; line-height: 1.6; }

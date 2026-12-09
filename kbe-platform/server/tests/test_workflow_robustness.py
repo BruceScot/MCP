@@ -415,3 +415,33 @@ async def test_same_library_error_in_two_versions_stops(svc):
         assert "第 3 版、第 5 版" in tr.message and "给旋转副加角度命令失败" in tr.message
         own = {"kind": "runtime", "version": 6, "summary": "ERROR step=[x] KbeException: 没有选择轴"}  # Kbe.Fail in the code
         assert failures.library_error(own) == ""
+
+
+async def test_manual_operation_reference_reaches_later_stages_and_can_be_corrected(svc):
+    """The designer's experience: the model describes the manual CATIA operation well. It is asked once before 选型,
+    goes into every later prompt marked unverified, and the designer can correct it."""
+    tid = await _task(svc, language="csharp", stage="approach", status="running")
+    seen: list[str] = []
+    original = svc.llm.chat
+
+    async def chat(messages, **kw):
+        seen.append(kw.get("purpose"))
+        return await original(messages, **kw)
+
+    svc.llm.chat = chat
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = {"spec": {"summary": "创建坐标点", "behaviour": ["创建点"]}}
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        await stages.stage_approach(ctx)
+        assert seen.count("manual_ops") == 1 and "零件设计" in ctx.get("manual_ops")["text"]
+        system = ctx.system()["content"]
+        assert "## 手动操作参考（模型知识，未验证" in system and "AddNewPointCoord" in system
+        await stages.stage_approach(ctx)  # discussing or choosing again does not ask again
+        assert seen.count("manual_ops") == 1
+        t.stage, t.status = "approach", "waiting_human"
+        await actions.set_manual_ops(s, t, await s.get(User, t.owner_id), "装配设计中手动旋转")
+        assert t.status == "queued" and t.stage == "approach"
+        system = ctx.system()["content"]
+        assert "设计师修改过" in system and "装配设计中手动旋转" in system
+        await s.commit()

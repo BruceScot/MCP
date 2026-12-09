@@ -216,7 +216,10 @@ class StageContext:
         # the designer's instructions from discussions of earlier stops reach every later stage
         system = prompts.load("system", self.stack.key, self.lang.key)
         context = self.task.context or {}
-        return {"role": "system", "content": system + approach_prompt(context) + guidance_prompt(context)}
+        return {
+            "role": "system",
+            "content": system + manual_ops_prompt(context) + approach_prompt(context) + guidance_prompt(context),
+        }
 
     def lang_values(self) -> dict[str, Any]:
         values = {
@@ -366,7 +369,7 @@ async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: 
 
 # =================================================================== spec / plan / generate
 # =================================================================== approach (选型)
-APPROACH_KEYS = ("approach", "approach_choice", "approach_chat")
+APPROACH_KEYS = ("approach", "approach_choice", "approach_chat", "manual_ops")
 
 
 def approach_prompt(context: dict[str, Any]) -> str:
@@ -390,6 +393,34 @@ def approach_prompt(context: dict[str, Any]) -> str:
         tools = f"（核对用 {'、'.join(a['verify_tools'])}）" if a.get("verify_tools") else ""
         lines.append(f"测试做法：{a['test_how']}{tools}")
     return "\n\n## 已确定的实现方案（选型结论：按它实现和测试，修复时也不要换路线）\n" + "\n".join(lines)
+
+
+def manual_ops_prompt(context: dict[str, Any]) -> str:
+    """How a designer would do it by hand in CATIA (asked before 选型; the designer may correct it): the workbench,
+    the commands and what each dialog needs tell plan and code which objects and geometry the API calls need."""
+    text = ((context.get("manual_ops") or {}).get("text") or "").strip()
+    if not text:
+        return ""
+    by = "设计师修改过" if (context.get("manual_ops") or {}).get("by") else "模型知识，未验证"
+    return (
+        f"\n\n## 手动操作参考（{by}：用来理解在 CATIA 中怎样操作、要准备哪些几何；"
+        "对象名、方法名和参数以 KBE 函数库和 API 资料为准）\n" + text
+    )
+
+
+async def ensure_manual_ops(ctx: StageContext) -> None:
+    """Ask once per spec how the task is done by hand (kept when the designer discusses or chooses again)."""
+    if ctx.get("manual_ops") is not None:
+        return
+    user = prompts.render("manual_ops", stack=ctx.stack.key, lang=ctx.lang.key, spec=dumps(ctx.spec))
+    try:
+        msg = await ctx.svc.llm.chat([ctx.system(), {"role": "user", "content": user}], purpose="manual_ops", tracer=ctx.trace)
+    except LLMError as exc:  # a help, not a gate
+        harness.record(ctx.task, ctx.stage, "problem", "没有得到手动操作参考，继续选型", str(exc)[:500])
+        return
+    text = (msg.get("content") or "").strip()[:6000]
+    ctx.update(manual_ops={"text": text, "by": ""})
+    harness.record(ctx.task, ctx.stage, "think", "手动操作参考（模型知识，未验证）", text[:2000])
 
 
 def approach_apis(context: dict[str, Any]) -> list[str]:
@@ -447,6 +478,7 @@ async def stage_approach(ctx: StageContext) -> Transition:
     if ctx.stack.key != "catia" or ctx.lang.is_mcp:
         return Transition("plan", "queued")
     manual = ctx.get("approach_mode", "auto") == "manual"  # manual: always lay out modules and tools for the designer
+    await ensure_manual_ops(ctx)
     q, apis = await ctx.query(spec_query(ctx.spec))
     catalog = await load_catalog(ctx.svc, ctx.node(), ctx.stack.key)
     user = prompts.render(
