@@ -45,6 +45,7 @@ const page = ref(1);
 const PAGE_SIZE = 15;
 const pagedDocs = computed(() => docs.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
 const kindFilter = ref("");
+const keyword = ref("");
 const statusFilter = ref("");
 const searchLang = ref("");
 const searchStack = ref("catia");
@@ -76,13 +77,17 @@ const docCount = computed(() => (stats.value ? Object.values(stats.value.docs as
 async function loadRag() {
   rag.value = await api("/api/kb/rag");
 }
-function load() {
-  api("/api/kb/stats").then((r) => (stats.value = r)).catch((e) => ElMessage.error(e.message));
+function loadDocs() {
   const params = new URLSearchParams({ limit: "2000" });
   if (kindFilter.value) params.set("kind", kindFilter.value);
   if (statusFilter.value) params.set("status", statusFilter.value);
   if (stackFilter.value) params.set("stack", stackFilter.value);
+  if (keyword.value.trim()) params.set("q", keyword.value.trim());
   api<any[]>(`/api/kb/docs?${params}`).then((r) => (docs.value = r));
+}
+function load() {
+  api("/api/kb/stats").then((r) => (stats.value = r)).catch((e) => ElMessage.error(e.message));
+  loadDocs();
   loadRag().catch(() => undefined);
   api("/api/kb/glossary").then((r) => (glossary.value = r)).catch(() => undefined);
   loadFiles();
@@ -98,6 +103,11 @@ onMounted(() => {
 });
 onBeforeUnmount(() => clearInterval(timer));
 watch([kindFilter, statusFilter, stackFilter], () => { page.value = 1; load(); });
+let keywordTimer = 0;
+watch(keyword, () => {
+  clearTimeout(keywordTimer);
+  keywordTimer = window.setTimeout(() => { page.value = 1; loadDocs(); }, 300);
+});
 watch(running, (now, before) => { if (before && !now) load(); });
 
 async function search() {
@@ -456,8 +466,9 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
       <el-card>
         <template #header>
           <div class="toolbar">
-            <span>全部条目 <span class="muted">{{ docCount }} · 包括文件里的内容、手工添加的文本和从任务中沉淀的经验</span></span>
+            <span>全部条目 <span class="muted">{{ keyword.trim() ? `找到 ${docs.length} 条` : docCount }} · 包括文件里的内容、手工添加的文本和从任务中沉淀的经验</span></span>
             <span class="group">
+              <el-input v-model="keyword" clearable placeholder="搜索标题，空格分隔多个词" style="width: 200px" />
               <el-select v-model="kindFilter" clearable placeholder="全部类型" style="width: 120px"><el-option v-for="k in KINDS" :key="k.value" :value="k.value" :label="k.label" /></el-select>
               <el-select v-model="stackFilter" clearable placeholder="全部技术栈" style="width: 120px"><el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" /></el-select>
               <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 110px"><el-option v-for="(v, k) in STATUS" :key="k" :value="k" :label="v.label" /></el-select>

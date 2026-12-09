@@ -318,7 +318,7 @@ public static partial class Kbe
         _fields.Add(new string[] { name, label ?? name, defaultValue ?? "" });
     }
 
-    /// <summary>声明参数对话框中一个“在 CATIA 中选择”的输入项：文本框旁有“选择”按钮，点击后对话框暂时关闭，
+    /// <summary>声明参数对话框中一个“在 CATIA 中选择”的输入项：文本框旁有“选择”按钮，点击后对话框保持显示（输入项暂时变灰），
     /// 用户在 CATIA 中点选一个对象（filter 为 CATIA 选择过滤类型，如 "Product"、"HybridShape"、"Face"），
     /// 对象名称（产品为实例名，如 "Part2.1"）自动填入。之后用 Arg 读取名称。自动测试时取测试给的值。</summary>
     public static void PickField(string name, string label, string filter)
@@ -333,15 +333,9 @@ public static partial class Kbe
         bool ok;
         if (_interactive)
         {
-            while (true)
-            {
-                string pick;
-                Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, out pick, null, null, "", "确定", "取消");
-                ok = values != null;
-                if (ok) foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
-                if (pick == null) break;
-                Pick(pick);
-            }
+            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, Pick, null, null, "", "确定", "取消");
+            ok = values != null;
+            if (ok) foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
         }
         else
         {
@@ -352,12 +346,11 @@ public static partial class Kbe
         return ok;
     }
 
-    // “选择”：对话框已关闭（CATIA 才能接收鼠标），在主线程上选择，然后带着已填的值重新显示对话框
-    static void Pick(string field)
+    // “选择”: runs on the main thread (the one that holds CATIA) while the dialog stays open; null = nothing picked
+    static string Pick(string field)
     {
         string[] fd = _fields.Find(delegate(string[] x) { return x[0] == field; });
-        string picked = PickInCatia(fd[3], fd[1]);
-        if (picked != null) _args[field] = picked;
+        return PickInCatia(fd[3], fd[1]);
     }
 
     /// <summary>声明工具对话框中的一个结果项（名称、说明）：只读显示，计算中 Kbe.Result(同名, 值) 的值显示在这里。</summary>
@@ -388,19 +381,13 @@ public static partial class Kbe
         string status = "";
         while (true)
         {
-            string pick;
-            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, out pick, _outputs, _shown, status, "运行", "关闭");
+            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, Pick, _outputs, _shown, status, "运行", "关闭");
             if (values == null)
             {
                 Log(ran ? "FORM CLOSED" : "CANCELLED");
                 return ran;
             }
             foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
-            if (pick != null)
-            {
-                Pick(pick);
-                continue;
-            }
             Log("FORM " + title);
             _shown.Clear();
             _status = new System.Text.StringBuilder();
@@ -558,18 +545,25 @@ internal static class NativeUi
     }
 
     // One dialog with every declared input (label + text box, prefilled), OK / Cancel. null = cancelled.
-    // A pick field (4th element = selection filter) has a "选择" button: the dialog closes with the values so far
-    // and pick = that field's name; the caller selects in CATIA and shows the dialog again.
-    // Runs on its own STA thread: Windows Forms needs one, whatever the entry point is.
+    // A pick field (4th element = selection filter) has a "选择" button: the dialog stays open with its inputs
+    // disabled (it can still be moved) while the calling thread runs pick(field name) in CATIA; a non-null
+    // result fills the box. Closing is refused while a pick runs.
+    // Runs on its own STA thread: Windows Forms needs one, whatever the entry point is; CATIA calls stay on the caller.
     // Output fields (read-only, values from shown) and a status line make it a tool dialog; it reopens where it was.
     static System.Drawing.Point? _lastLocation;
 
     internal static Dictionary<string, string> ParameterForm(
-        string title, List<string[]> fields, Dictionary<string, string> current, out string pick,
+        string title, List<string[]> fields, Dictionary<string, string> current, Func<string, string> pick,
         List<string[]> outputs, Dictionary<string, string> shown, string status, string okText, string cancelText)
     {
         Dictionary<string, string> result = null;
-        string picked = null;
+        Queue<KeyValuePair<string, TextBox>> requests = new Queue<KeyValuePair<string, TextBox>>();
+        AutoResetEvent signal = new AutoResetEvent(false);
+        bool closed = false;
+        bool picking = false;
+        Form form = null;
+        TableLayoutPanel inputs = null;
+        Label hint = null;
         Thread t = new Thread(delegate()
         {
             using (Form f = new Form())
@@ -586,7 +580,9 @@ internal static class NativeUi
                 }
                 f.TopMost = true;
                 f.AutoScaleMode = AutoScaleMode.Font;
+                form = f;
                 TableLayoutPanel grid = new TableLayoutPanel();
+                inputs = grid;
                 grid.ColumnCount = 2;
                 grid.AutoSize = true;
                 grid.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -621,10 +617,16 @@ internal static class NativeUi
                     choose.Text = "选择…";
                     choose.AutoSize = true;
                     string fieldName = fd[0];
+                    string fieldLabel = fd[1];
+                    TextBox target = b;
                     choose.Click += delegate
                     {
-                        picked = fieldName;
-                        f.DialogResult = DialogResult.Retry;
+                        picking = true;
+                        foreach (Control c in grid.Controls) if (c != hint) c.Enabled = false;
+                        hint.Text = "请在 CATIA 中选择：" + fieldLabel + "（Esc 取消）";
+                        hint.Visible = true;
+                        lock (requests) requests.Enqueue(new KeyValuePair<string, TextBox>(fieldName, target));
+                        signal.Set();
                     };
                     row.Controls.Add(b);
                     row.Controls.Add(choose);
@@ -660,6 +662,14 @@ internal static class NativeUi
                         grid.SetColumnSpan(s, 2);
                     }
                 }
+                hint = new Label();
+                hint.AutoSize = true;
+                hint.MaximumSize = new System.Drawing.Size(400, 0);
+                hint.ForeColor = System.Drawing.Color.DarkBlue;
+                hint.Margin = new Padding(0, 8, 0, 0);
+                hint.Visible = false;
+                grid.Controls.Add(hint);
+                grid.SetColumnSpan(hint, 2);
                 FlowLayoutPanel buttons = new FlowLayoutPanel();
                 buttons.FlowDirection = FlowDirection.RightToLeft;
                 buttons.AutoSize = true;
@@ -680,19 +690,50 @@ internal static class NativeUi
                 f.CancelButton = cancel;
                 f.AutoSize = true;
                 f.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                f.FormClosing += delegate(object sender, FormClosingEventArgs e) { if (picking) e.Cancel = true; };
                 DialogResult answer = f.ShowDialog();
                 if (outputs != null) _lastLocation = f.Location;
-                if (answer == DialogResult.OK || answer == DialogResult.Retry)
+                if (answer == DialogResult.OK)
                 {
                     result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     for (int i = 0; i < fields.Count; i++) result[fields[i][0]] = boxes[i].Text;
                 }
             }
+            closed = true;
+            signal.Set();
         });
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
+        // Pick requests are served here, on the calling thread, while the dialog stays on screen.
+        while (true)
+        {
+            signal.WaitOne();
+            while (true)
+            {
+                KeyValuePair<string, TextBox> request;
+                lock (requests)
+                {
+                    if (requests.Count == 0) break;
+                    request = requests.Dequeue();
+                }
+                string value = null;
+                try { value = pick(request.Key); }
+                finally
+                {
+                    TextBox box = request.Value;
+                    form.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (value != null) box.Text = value;
+                        hint.Visible = false;
+                        foreach (Control c in inputs.Controls) c.Enabled = true;
+                        picking = false;
+                        form.Activate();
+                    });
+                }
+            }
+            if (closed) break;
+        }
         t.Join();
-        pick = result != null ? picked : null;
         return result;
     }
 

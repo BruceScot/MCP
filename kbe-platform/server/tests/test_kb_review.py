@@ -90,6 +90,9 @@ async def test_incremental_index_and_doc_patch(tmp_path):
         assert kb.version == version  # no full rebuild for one document
         assert c.get("/api/kb/search", params={"q": "焊点间距"}).json()[0]["doc_id"] == d["id"]
         assert d["authority"] == 1 and d["status"] == "approved"
+        found = c.get("/api/kb/docs", params={"q": "焊点 规范"}).json()
+        assert [x["id"] for x in found] == [d["id"]]
+        assert not c.get("/api/kb/docs", params={"q": "焊点 不存在"}).json()
         p = c.patch(f"/api/kb/docs/{d['id']}", json={"enabled": False}).json()
         assert not p["enabled"] and not c.get("/api/kb/search", params={"q": "焊点间距"}).json()
         p = c.patch(f"/api/kb/docs/{d['id']}", json={"enabled": True, "authority": 3, "language": "vba"}).json()
