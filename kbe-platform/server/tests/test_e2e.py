@@ -414,6 +414,33 @@ async def test_python_automation_pipeline(server):
         btask = asyncio.create_task(bridge.run_forever())
         try:
             admin = {"X-KBE-User": "dev"}
+            # official samples: approved at once when every member of the chain is in the sample and the recipe is new
+            sample = (
+                "Sub CATMain()\nSet part = CATIA.ActiveDocument.Part\n"
+                "Set p = part.HybridShapeFactory.AddNewPointCoord(1, 2, 3)\nbody.AppendHybridShape p\npart.Update"
+            )
+            full = {"kind": "doc", "title": "CAAGsiPoint.CATScript", "content": sample + "\nSet b = part.HybridBodies.Add()"}
+            short = {"kind": "doc", "title": "CAAGsiPointShort", "content": sample.replace("Sub CATMain()\n", "")}
+            ids = [(await c.post("/api/kb/docs", json=d)).json()["id"] for d in (full, short)]
+            auto = (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": ids, "auto_approve": True}, headers=admin)).json()
+            assert [(a["approved"], a["unsupported"]) for a in auto] == [(True, []), (False, ["HybridBodies", "Add"])]
+            assert auto[0]["recipe"]["status"] == "approved" and auto[1]["recipe"]["status"] == "pending"
+            assert auto[1]["duplicate_of"]["id"] == auto[0]["recipe"]["id"]  # same call chain as the first
+            # which documents have recipes; macro samples (a CATMain entry point); the rest of the filter in one job
+            listed = (await c.get("/api/kb/docs", params={"made": "yes", "kind": "doc"})).json()
+            rids = [a["recipe"]["id"] for a in auto]
+            assert {d["id"]: d["recipes"] for d in listed} == {ids[0]: [rids[0]], ids[1]: [rids[1]]}
+            assert [d["id"] for d in (await c.get("/api/kb/docs", params={"samples": True})).json()] == [ids[0]]
+            job = (await c.post("/api/kb/recipes/from-docs/job", json={"samples": True}, headers=admin)).json()
+            finished = lambda js: js[0]["id"] == job["id"] and js[0]["state"] == "done"  # noqa: E731
+            done = await wait_until(lambda: _json(c, "/api/kb/jobs"), finished)
+            assert done[0]["result"]["skipped"] == 1 and done[0]["result"]["drafted"] == 0  # already has a recipe
+            groups = (await c.get("/api/kb/recipes/duplicates", headers=admin)).json()
+            assert [[r["id"] for r in g] for g in groups] == [[auto[0]["recipe"]["id"], auto[1]["recipe"]["id"]]]
+            assert (await c.post("/api/kb/docs/delete", json={"ids": [auto[1]["recipe"]["id"]]})).status_code == 403
+            gone = (await c.post("/api/kb/docs/delete", json={"ids": [auto[1]["recipe"]["id"]]}, headers=admin)).json()
+            assert gone == {"deleted": 1, "skipped": 0}
+
             macro = {"title": "创建坐标点", "description": "录制：插入点，坐标 10,0,0", "code": RECORDED_MACRO}
             recipe = (await c.post("/api/kb/recipes/from-macro", json=macro)).json()
             assert recipe["kind"] == "recipe" and recipe["status"] == "pending" and "录制宏" in recipe["title"]
@@ -424,17 +451,6 @@ async def test_python_automation_pipeline(server):
             drafts = (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": [doc["id"]]}, headers=admin)).json()
             assert drafts == [{"doc_id": doc["id"], "ok": False, "error": "没有调用链"}]
             assert (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": [doc["id"]]})).status_code == 403
-            # official samples: approved at once when every member of the chain is in the sample
-            sample = (
-                "Set part = CATIA.ActiveDocument.Part\n"
-                "Set p = part.HybridShapeFactory.AddNewPointCoord(1, 2, 3)\nbody.AppendHybridShape p\npart.Update"
-            )
-            full = {"kind": "doc", "title": "CAAGsiPoint.CATScript", "content": sample + "\nSet b = part.HybridBodies.Add()"}
-            short = {"kind": "doc", "title": "CAAGsiPointShort.CATScript", "content": sample}
-            ids = [(await c.post("/api/kb/docs", json=d)).json()["id"] for d in (full, short)]
-            auto = (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": ids, "auto_approve": True}, headers=admin)).json()
-            assert [(a["approved"], a["unsupported"]) for a in auto] == [(True, []), (False, ["HybridBodies", "Add"])]
-            assert auto[0]["recipe"]["status"] == "approved" and auto[1]["recipe"]["status"] == "pending"
             ok = await c.post(f"/api/kb/review/{recipe['id']}", json={"decision": "approve"}, headers=admin)
             assert ok.status_code == 200
 
@@ -463,9 +479,10 @@ async def test_python_automation_pipeline(server):
             used = [e for e in trace if e["kind"] == "rag" and e["name"] == "recipe" and e["stage"] == "generate"]
             assert used and "在几何集中创建坐标点" in json.dumps(used[-1]["output"], ensure_ascii=False)
             # the task lists the recipes it used and where; the recipe counts the task once, however many stages
-            cited = (await c.get(f"/api/tasks/{tid}")).json()["context"]["recipes_used"]
+            cited = (await c.get(f"/api/tasks/{tid}")).json()["context"]["knowledge_used"]
             entry = cited[str(recipe["id"])]
-            assert "generate" in entry["stages"] and entry["ref_count"] == 1
+            assert "generate" in entry["stages"] and entry["ref_count"] == 1 and entry["kind"] == "recipe"
+            assert {"recipe", "rule", "api"} <= {e["kind"] for e in cited.values()}  # other knowledge is listed too
             top = (await c.get("/api/kb/docs", params={"kind": "recipe", "sort": "refs"})).json()
             counts = [d["ref_count"] for d in top]
             assert counts == sorted(counts, reverse=True) and {d["id"]: d["ref_count"] for d in top}[recipe["id"]] == 1
@@ -932,7 +949,7 @@ async def test_the_designer_chooses_the_approach_after_answering_its_questions(s
             note = "点要放进几何集 KBE_Points"
             assert (await c.post(f"/api/tasks/{tid}/approach/choose", json={"key": "A", "note": note})).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
-            assert t["context"]["approach_choice"] == {"key": "A", "note": note}
+            assert t["context"]["approach_choice"] == {"key": "A", "note": note, "by": "hana"}
             plan_in = json.dumps(await _trace_input(c, tid, "plan"), ensure_ascii=False)
             assert "已确定的实现方案" in plan_in and note in plan_in  # the choice reaches the later stages
             assert "选型确定的核对工具" in json.dumps(await _trace_input(c, tid, "testspec"), ensure_ascii=False)
