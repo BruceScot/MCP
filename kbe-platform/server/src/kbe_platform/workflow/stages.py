@@ -46,7 +46,7 @@ from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
-from . import designer_test, harness
+from . import designer_test, harness, spec_versions
 from .code_review import ApproachInfeasible, review_code
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import (
@@ -535,7 +535,8 @@ async def stage_spec(ctx: StageContext) -> Transition:
     spec = await ctx.svc.llm.structured(
         [ctx.system(), {"role": "user", "content": user}], RequirementSpec, purpose="spec", tracer=ctx.trace
     )
-    ctx.update(spec=spec.model_dump())
+    source = "regenerate" if feedback else "generate"
+    ctx.task.context = spec_versions.with_version(ctx.task.context or {}, spec.model_dump(), source, note=feedback or "")
     if "test_mode" not in ctx.task.context:  # dialogs / picking in CATIA: the designer takes part in the test
         ctx.update(test_mode=designer_test.default_mode(dumps(ctx.spec), ctx.lang, ctx.stack.key))
     if ctx.svc.settings.require_spec_approval or spec.open_questions:

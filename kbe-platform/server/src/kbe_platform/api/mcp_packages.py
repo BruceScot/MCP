@@ -62,6 +62,7 @@ async def list_packages(user: User = Depends(current_user), svc: Services = Depe
                 "note": p.note,
                 "uploaded_by": users.get(p.uploaded_by),
                 "created_at": p.created_at.isoformat(),
+                "updated_at": (p.updated_at or p.created_at).isoformat(),
                 "published_at": p.published_at.isoformat() if p.published_at else None,
                 "current": current.get(p.ext_suffix) == p.id,
             }

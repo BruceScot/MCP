@@ -445,3 +445,16 @@ async def test_manual_operation_reference_reaches_later_stages_and_can_be_correc
         system = ctx.system()["content"]
         assert "设计师修改过" in system and "装配设计中手动旋转" in system
         await s.commit()
+
+
+def test_spec_versions_keep_every_different_spec():
+    from kbe_platform.workflow import spec_versions as sv
+
+    old = {"spec": {"title": "a"}}  # a task from before spec versions: its spec becomes v1
+    ctx = sv.with_version(old, {"title": "b"}, "edit", by="alice", note="改标题")
+    got = [(v["version"], v["source"], v["spec"]["title"]) for v in ctx["spec_versions"]]
+    assert got == [(1, "earlier", "a"), (2, "edit", "b")]
+    assert sv.with_version(ctx, {"title": "b"}, "edit")["spec_versions"] == ctx["spec_versions"]  # unchanged: no version
+    chat = [{"role": "user", "stage": "spec_review", "at": "2999-01-01T00:00:00+00:00", "content": "确定"}]
+    assert len(sv.unapplied_discussion(ctx | {"task_chat": chat})) == 1
+    assert sv.unapplied_discussion(ctx | {"task_chat": [chat[0] | {"at": "2000-01-01T00:00:00+00:00"}]}) == []

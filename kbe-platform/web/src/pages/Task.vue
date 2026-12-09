@@ -160,6 +160,8 @@ async function act(path: string, body: any = {}) {
     comment.value = "";
     specText.value = null;
     specBefore.value = null;
+    specRevised.value = false;
+    specVersion.value = null;
     load();
   } catch (e: any) {
     ElMessage.error(e.message);
@@ -175,15 +177,49 @@ async function stop() {
   }
   act("cancel");
 }
-function approve() {
+async function approve() {
   if (task.value.stage === "spec_review" && specText.value !== null) {
-    try { return act("approve", { spec: JSON.parse(specText.value) }); } catch { return ElMessage.error("规格 JSON 格式错误"); }
+    const source = specRevised.value ? "revise" : "edit";
+    try { return act("approve", { spec: JSON.parse(specText.value), spec_source: source }); } catch { return ElMessage.error("规格 JSON 格式错误"); }
+  }
+  if (task.value.stage === "spec_review" && unappliedReplies.value) {
+    // task 15: the answers in the discussion never reached the spec
+    try {
+      await ElMessageBox.confirm(
+        `规格讨论中有 ${unappliedReplies.value} 条您的回复还没有写进规格。要让它们生效，请在讨论区点“生成结论”→“修订规格”，核对修订版后再确认。`,
+        "规格还没有按讨论修改", { confirmButtonText: "忽略讨论，直接确认", cancelButtonText: "先去修订", type: "warning", distinguishCancelAndClose: true },
+      );
+    } catch {
+      return;
+    }
+    return act("approve", { ignore_discussion: true });
   }
   return act("approve");
 }
+// spec versions (context.spec_versions): the latest is the current spec; an older one is shown read-only
+const SPEC_SOURCES: Record<string, string> = {
+  generate: "模型生成", regenerate: "按意见重新生成", edit: "设计师修改", revise: "按讨论修订", skip: "跳过规格阶段", earlier: "之前的规格",
+};
+const specVersions = computed<any[]>(() => ctx.value.spec_versions ?? []);
+const specVersion = ref<number | null>(null);
+const oldSpec = computed(() => {
+  const n = specVersions.value.length;
+  if (specVersion.value === null || !n || specVersion.value === specVersions.value[n - 1].version) return null;
+  return specVersions.value.find((v) => v.version === specVersion.value) ?? null;
+});
+const specVersionLabel = (v: any) =>
+  `v${v.version} · ${SPEC_SOURCES[v.source] ?? v.source}${v.by ? ` · ${v.by}` : ""}${v.created_at ? ` · ${fmtTime(v.created_at)}` : ""}`;
+const specRevised = ref(false);
+const unappliedReplies = computed(() => {
+  const vs = specVersions.value;
+  const since = vs.length ? vs[vs.length - 1].created_at ?? "" : "";
+  return (ctx.value.task_chat ?? []).filter((m: any) => m.stage === "spec_review" && m.role === "user" && (m.at ?? "") >= since).length;
+});
 // The spec in the editor (with unsaved edits) for the discussion; throws on invalid JSON.
 const editorSpec = () => (specText.value !== null ? JSON.parse(specText.value) : ctx.value.spec);
 function onRevised(spec: any) {
+  specRevised.value = true;
+  specVersion.value = null;
   specBefore.value = specText.value ?? json(ctx.value.spec);
   specText.value = json(spec);
   tab.value = "spec";
@@ -448,11 +484,22 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
             <el-col :xs="24" :lg="16">
               <div class="pane-head">
                 <h4>结构化规格 <el-tag v-if="canEditSpec" type="warning" size="small">可编辑 JSON 后确认</el-tag></h4>
-                <el-radio-group v-if="ctx.spec" v-model="specMode" size="small">
-                  <el-radio-button value="read">阅读</el-radio-button>
-                  <el-radio-button value="json">{{ canEditSpec ? "编辑 JSON" : "JSON" }}</el-radio-button>
-                </el-radio-group>
+                <div class="spec-tools">
+                  <el-select v-if="specVersions.length" :model-value="specVersion ?? specVersions[specVersions.length - 1].version" size="small" class="spec-version"
+                    :disabled="specBefore !== null" @change="(v: number) => (specVersion = v)">
+                    <el-option v-for="v in [...specVersions].reverse()" :key="v.version" :value="v.version"
+                      :label="specVersionLabel(v) + (v.version === specVersions[specVersions.length - 1].version ? '（当前）' : '')" />
+                  </el-select>
+                  <el-radio-group v-if="ctx.spec" v-model="specMode" size="small">
+                    <el-radio-button value="read">阅读</el-radio-button>
+                    <el-radio-button value="json">{{ canEditSpec ? "编辑 JSON" : "JSON" }}</el-radio-button>
+                  </el-radio-group>
+                </div>
               </div>
+              <el-alert v-if="oldSpec" type="info" :closable="false" style="margin-bottom: 8px"
+                :title="`正在查看规格 v${oldSpec.version}（不是当前规格）${specMode === 'json' ? '：左为该版本，右为当前规格' : ''}`">
+                <el-button size="small" style="margin-top: 6px" @click="specVersion = null">回到当前规格</el-button>
+              </el-alert>
               <el-alert v-if="specBefore !== null" type="success" :closable="false" style="margin-bottom: 8px" title="根据对话生成的修订版（左：修订前，右：修订后）">
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px">
                   <el-button size="small" type="primary" @click="specBefore = null">采用并继续编辑</el-button>
@@ -461,6 +508,10 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 </div>
               </el-alert>
               <el-empty v-if="!ctx.spec" description="规格生成中" />
+              <template v-else-if="oldSpec">
+                <SpecView v-if="specMode === 'read'" :spec="oldSpec.spec" :manual="[]" />
+                <CodeEditor v-else :model-value="json(ctx.spec)" :original="json(oldSpec.spec)" language="json" :height="460" />
+              </template>
               <template v-else-if="specMode === 'read' && specBefore === null">
                 <el-alert v-if="specText !== null" type="info" :closable="false" style="margin-bottom: 8px" title="JSON 中有未确认的修改，阅读视图显示的是修改后的内容" />
                 <SpecView :spec="specShown" :manual="manualCriteria" />
@@ -496,6 +547,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
               <el-select :model-value="cv.version" style="width: 240px" @change="(v: number) => { version = v; editCode = null; }">
                 <el-option v-for="v in versions" :key="v.version" :value="v.version" :label="`v${v.version}（${sourceName(v.source)}）${v.check ? (v.check.ok ? ' ✓' : ' ✗') : ''}`" />
               </el-select>
+              <span class="muted version-time">创建 {{ fmtTime(cv.created_at) }}<template v-if="cv.updated_at && fmtTime(cv.updated_at) !== fmtTime(cv.created_at)"> · 更新 {{ fmtTime(cv.updated_at) }}</template></span>
               <el-button v-if="prev" @click="diff = !diff">{{ diff ? "查看代码" : `与 v${prev.version} 对比` }}</el-button>
               <el-button v-if="editCode === null" :disabled="task.status === 'running'" @click="diff = false; editCode = cv.code">人工修改</el-button>
               <template v-else>
@@ -651,6 +703,9 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .approach-module { margin-right: 4px; }
 .manual-ops :deep(.el-collapse-item__header) { gap: 8px; }
 .manual-ops-by { font-size: 12px; font-weight: normal; margin-left: 8px; line-height: 1.4; }
+.spec-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }
+.spec-version { width: 300px; max-width: 100%; }
+.version-time { font-size: 12px; }
 .manual-ops-text { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.7; margin-bottom: 8px; }
 .approach-options { display: flex; flex-direction: column; align-items: stretch; gap: 8px; width: 100%; }
 .approach-option { height: auto !important; margin: 0 !important; padding: 10px 12px !important; white-space: normal; align-items: flex-start; }
@@ -680,7 +735,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .facts .ok { color: var(--kbe-green); }
 .facts .bad { color: var(--kbe-red); }
 .chat-card :deep(.task-chat) { margin: 0; border: none; padding: 0; background: none; }
-.pane-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 10px; }
+.pane-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 10px; flex-wrap: wrap; }
 .pane-head h4 { margin: 0; }
 h4 { margin: 0 0 10px; font-size: 14px; }
 .note { font-size: 12px; font-weight: 400; }

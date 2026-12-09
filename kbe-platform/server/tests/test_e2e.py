@@ -110,9 +110,16 @@ async def test_full_pipeline_with_bridge(server):
         assert len(t["context"]["task_chat"]) == 2
         trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
         assert {"spec_chat", "spec_revise"} <= {e["name"] for e in trace if e["stage"] == "spec_review"}
-        assert (await c.post(f"/api/tasks/{tid}/approve", json={"comment": "ok", "spec": revised})).status_code == 200
+        # task 15: confirming the unchanged spec would drop what was said in the discussion
+        r = await c.post(f"/api/tasks/{tid}/approve", json={})
+        assert r.status_code == 409 and "还没有写进规格" in r.json()["detail"]
+        body = {"comment": "ok", "spec": revised, "spec_source": "revise"}
+        assert (await c.post(f"/api/tasks/{tid}/approve", json=body)).status_code == 200
         t = (await c.get(f"/api/tasks/{tid}")).json()
         assert t["context"]["spec"]["acceptance"] == revised["acceptance"]
+        versions = t["context"]["spec_versions"]
+        assert [(v["version"], v["source"], v["by"]) for v in versions] == [(1, "generate", ""), (2, "revise", "alice")]
+        assert versions[1]["spec"] == t["context"]["spec"] and versions[1]["created_at"]
         assert (await c.post(f"/api/tasks/{tid}/spec-revise", json={})).status_code == 409  # spec confirmed
 
         # no node yet -> the task waits for one after passing the static checks

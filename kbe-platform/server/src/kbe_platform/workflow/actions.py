@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..codecheck.languages import get_language
 from ..models import Approval, CodeVersion, Requirement, Task, User, utcnow
+from . import spec_versions
 from .schemas import Plan, RequirementSpec
 
 
@@ -51,14 +52,26 @@ async def approve(
     user: User,
     comment: str = "",
     spec: dict[str, Any] | None = None,
+    spec_source: str = "edit",
+    ignore_discussion: bool = False,
 ) -> None:
     if task.status != "waiting_human":
         raise ActionError(f"任务当前状态为 {task.status}，不需要审批")
+    if task.stage == "spec_review" and spec is None and not ignore_discussion:
+        # task 15: the designer answered the open questions in the discussion and confirmed the unchanged spec
+        pending = spec_versions.unapplied_discussion(task.context or {})
+        if pending:
+            raise ActionError(
+                f"规格讨论中有 {len(pending)} 条您的回复还没有写进规格：请在讨论区点“生成结论”→“修订规格”，"
+                "核对修订版后再确认；确实不需要修改时选择“忽略讨论，直接确认”"
+            )
     s.add(Approval(task_id=task.id, stage=task.stage, decision="approve", comment=comment, user_id=user.id))
     if task.stage == "spec_review":
         ctx = dict(task.context or {})
         if spec is not None:
-            ctx["spec"] = RequirementSpec.model_validate(spec).model_dump()
+            source = spec_source if spec_source in ("edit", "revise") else "edit"
+            new = RequirementSpec.model_validate(spec).model_dump()
+            ctx = spec_versions.with_version(ctx, new, source, by=user.display_name or user.username, note=comment)
         task.context = ctx
         _requeue(task, "approach", "规格已确认")
     elif task.stage == "review":
@@ -284,7 +297,8 @@ async def skip(
     ctx = {k: v for k, v in (task.context or {}).items() if k not in _STALE}
     stage = task.stage
     if stage == "spec":
-        ctx["spec"] = RequirementSpec(title=req.title, summary=req.description[:500]).model_dump()
+        spec = RequirementSpec(title=req.title, summary=req.description[:500]).model_dump()
+        ctx = spec_versions.with_version(ctx, spec, "skip", by=user.display_name or user.username)
         nxt = ("spec_review", "waiting_human") if require_spec_approval else ("approach", "queued")
     elif stage == "spec_review":
         nxt = ("approach", "queued")
@@ -327,7 +341,8 @@ async def restart(s: AsyncSession, task: Task, user: User) -> None:
     if task.status in ("running", "queued"):
         raise ActionError("任务正在运行或排队，请先点“停止”再重新开始")
     s.add(Approval(task_id=task.id, stage=task.stage, decision="restart", comment="从需求规格重新开始", user_id=user.id))
-    task.context = {"journal": (task.context or {}).get("journal") or []}  # the record of what happened stays
+    old = task.context or {}  # the record of what happened stays, and so do the spec versions
+    task.context = {k: old[k] for k in ("journal", "spec_versions") if k in old}
     task.repair_round = 0
     _requeue(task, "spec", "重新开始：从需求规格开始重新运行流水线", f"操作人：{user.username}")
 

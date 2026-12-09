@@ -240,6 +240,10 @@ public static class T { public static int Main() {
   if ((string)k.Connectors[0] != "Asm/Frame.1/!Axis" || (string)k.Connectors[1] != "Asm/Door.1/!Hinge"
       || (string)k.Connectors[2] != "Asm/Frame.1/!xy plane" || (string)k.Connectors[3] != "Asm/Door.1/!Plane.1") return 3;
   Kbe.DriveAngle(m, 30); if (k.Value != 30 || k.Updates != 1) return 4;
+  try { Kbe.AddRevoluteJoint(m, a, "Frame.1", "Axis", "", "Door.1", "Hinge", "Plane.1"); return 8; }
+  catch (KbeException e) { if (!e.Message.Contains("fixedPlane")) return 9; }  // task 15: empty plane
+  Kbe.AddRevoluteJoint(m, a, "Frame.1", "Frame.1/Inputs/Axis", "xy plane", "Door.1", "Door.1/Hinge", "Plane.1");
+  if ((string)k.Connectors[0] != "Asm/Frame.1/!Axis" || (string)k.Connectors[1] != "Asm/Door.1/!Hinge") return 10;
   try { Kbe.AddMechanism(a, "Nope.1"); return 5; } catch (KbeException) { }
   Kbe.CheckInterference(a, new[] { "Door.1" }, new[] { "Frame.1" }, 0);
   if (asm.Clashes.L.Count != 0 || asm.Groups.N != 0) return 6;  // temporary objects removed
