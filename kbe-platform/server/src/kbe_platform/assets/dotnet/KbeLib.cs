@@ -122,7 +122,8 @@ public static partial class Kbe
         {
             if (keepName != null)
             {
-                try { clash.Name = keepName; } catch (Exception) { }  // 名称只为便于查看：改不了名不影响结果
+                try { clash.Name = keepName; g1.Name = keepName + "_G1"; g2.Name = keepName + "_G2"; }
+                catch (Exception) { }  // 名称只为便于查看和清理：改不了名不影响结果
             }
             else
             {
@@ -248,7 +249,8 @@ public static partial class Kbe
         d.ComputationType = 1;  // catDistanceComputationTypeBetweenTwo
         d.MeasureType = 0;      // catDistanceMeasureTypeMinimum
         d.Compute();
-        try { d.Name = name; } catch (Exception) { }  // 名称只为便于查看：改不了名不影响结果
+        try { d.Name = name; g1.Name = name + "_G1"; g2.Name = name + "_G2"; }
+        catch (Exception) { }  // 名称只为便于查看和清理：改不了名不影响结果
         return Convert.ToDouble(d.Value);
     }
 
@@ -439,5 +441,305 @@ public static partial class Kbe
     {
         if (broken.Count >= 10) return;
         try { if (!(bool)part.IsUpToDate(shape)) broken.Add(Convert.ToString(shape.Name)); } catch (Exception) { }
+    }
+
+    // ===================== 第一批扩充（参考 catia-v5-mcp-server，MIT；真实 CATIA 上待验证，见 docs/M0_POC.md） =====================
+
+    // ---------- 文档 ----------
+
+    /// <summary>打开文件（CATPart / CATProduct / CATDrawing 等）；同名文档已经打开时直接返回它，不重复打开。</summary>
+    public static dynamic OpenDocument(string path)
+    {
+        dynamic docs = Catia.Documents;
+        string file = System.IO.Path.GetFileName(path);
+        for (int i = 1; i <= (int)docs.Count; i++)
+        {
+            dynamic d = docs.Item(i);
+            if (string.Equals(Convert.ToString(d.Name), file, StringComparison.OrdinalIgnoreCase)) return d;
+        }
+        if (!System.IO.File.Exists(path)) throw new KbeException("文件不存在：" + path);
+        try { return docs.Open(path); }
+        catch (Exception e) { throw new KbeException("打开文件失败：" + path + "（" + e.Message + "）"); }
+    }
+
+    /// <summary>另存为 path（目录不存在时创建；已有同名文件时覆盖，不弹 CATIA 的确认框）。</summary>
+    public static void SaveAs(dynamic document, string path)
+    {
+        string dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
+        if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+        dynamic catia = Catia;
+        bool alerts = true;
+        try { alerts = (bool)catia.DisplayFileAlerts; catia.DisplayFileAlerts = false; } catch (Exception) { }
+        try { document.SaveAs(path); }
+        catch (Exception e) { throw new KbeException("另存为失败：" + path + "（" + e.Message + "）"); }
+        finally { try { catia.DisplayFileAlerts = alerts; } catch (Exception) { } }
+    }
+
+    /// <summary>导出为其他格式：format 为 "stp"、"igs"、"wrl"、"stl"、"3dxml"、"pdf"（工程图）等，即 ExportData 的类型名。
+    /// 需要对应的导出许可证；已有同名文件时覆盖。</summary>
+    public static void Export(dynamic document, string path, string format)
+    {
+        if (string.IsNullOrEmpty(format)) format = System.IO.Path.GetExtension(path).TrimStart('.');
+        string dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
+        if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+        dynamic catia = Catia;
+        bool alerts = true;
+        try { alerts = (bool)catia.DisplayFileAlerts; catia.DisplayFileAlerts = false; } catch (Exception) { }
+        try { document.ExportData(path, format); }
+        catch (Exception e) { throw new KbeException("导出 " + format + " 失败：" + path + "（" + e.Message + "；检查导出许可证和格式名）"); }
+        finally { try { catia.DisplayFileAlerts = alerts; } catch (Exception) { } }
+    }
+
+    // ---------- 装配 ----------
+
+    /// <summary>把已有文件插入装配，返回新的组件实例。</summary>
+    public static dynamic AddComponent(dynamic product, string path)
+    {
+        if (!System.IO.File.Exists(path)) throw new KbeException("文件不存在：" + path);
+        dynamic products = product.Products;
+        int before = (int)products.Count;
+        try { products.AddComponentsFromFiles(new object[] { path }, "All"); }
+        catch (Exception e) { throw new KbeException("插入组件失败：" + path + "（" + e.Message + "）"); }
+        if ((int)products.Count <= before) throw new KbeException("插入组件后装配中没有新组件：" + path);
+        return products.Item((int)products.Count);
+    }
+
+    /// <summary>在装配中新建一个零件（零件号 partNumber），返回新的组件实例；它的零件是 instance.ReferenceProduct.Parent.Part。</summary>
+    public static dynamic AddNewPart(dynamic product, string partNumber)
+    {
+        try { return product.Products.AddNewComponent("Part", partNumber); }
+        catch (Exception e) { throw new KbeException("新建零件失败：" + partNumber + "（零件号重复时也会失败；" + e.Message + "）"); }
+    }
+
+    // CatConstraintType（装配约束和草图约束同一个枚举）
+    const int CstFix = 0, CstOffset = 1, CstCoincidence = 2, CstAngle = 6, CstContact = 20;
+
+    /// <summary>固定组件（装配约束“固定”），返回约束。</summary>
+    public static dynamic FixComponent(dynamic product, string instance)
+    {
+        dynamic csts = product.Connections("CATIAConstraints");
+        dynamic c;
+        try { c = csts.AddMonoEltCst(CstFix, ComponentRef(product, instance, null)); }
+        catch (Exception e) { throw new KbeException("固定组件失败：" + instance + "（" + e.Message + "）"); }
+        try { c.Name = "Fix." + instance; } catch (Exception) { }
+        return c;
+    }
+
+    /// <summary>两组件元素之间的装配约束，返回约束并更新装配。type：
+    /// "coincidence"（相合：轴线对轴线、面对面）、"contact"（面接触）、"offset"（偏移，value 为距离 mm）、"angle"（角度，value 为度）。
+    /// element 为组件内的元素名（"xy plane"、"几何图形集.1/Line.1" 只取最后一段同样可以）。更新失败（过约束、无法求解）时报错，约束保留。</summary>
+    public static dynamic AddConstraint(dynamic product, string type, string instance1, string element1,
+        string instance2, string element2, double value)
+    {
+        int t;
+        switch ((type ?? "").ToLowerInvariant())
+        {
+            case "coincidence": t = CstCoincidence; break;
+            case "contact": t = CstContact; break;
+            case "offset": t = CstOffset; break;
+            case "angle": t = CstAngle; break;
+            default: throw new KbeException("约束类型只能是 coincidence / contact / offset / angle：" + type);
+        }
+        if (string.IsNullOrEmpty(element1) || string.IsNullOrEmpty(element2))
+            throw new KbeException("装配约束需要两个组件各一个元素（面、轴线或基准面）；要固定整个组件用 FixComponent");
+        dynamic r1 = ComponentRef(product, instance1, element1), r2 = ComponentRef(product, instance2, element2);
+        dynamic c;
+        try { c = product.Connections("CATIAConstraints").AddBiEltCst(t, r1, r2); }
+        catch (Exception e)
+        {
+            throw new KbeException("建 " + type + " 约束失败：" + instance1 + "/" + element1 + " 与 " + instance2 + "/" + element2
+                + "（" + e.Message + "；检查元素名称和类型是否匹配，如相合要求面对面或轴对轴）");
+        }
+        if (t == CstOffset || t == CstAngle) c.Dimension.Value = value;
+        try { product.Update(); }
+        catch (Exception e) { throw new KbeException("约束 " + Convert.ToString(c.Name) + " 已建立，但装配更新失败（可能过约束或无法求解）：" + e.Message); }
+        return c;
+    }
+
+    // ---------- 参数与公式 ----------
+
+    /// <summary>参数的数值（长度 mm、角度度，与 CATIA 界面一致）；找不到时报错并列出相近的参数名。</summary>
+    public static double GetParam(dynamic part, string name)
+    {
+        return Convert.ToDouble(Param(part, name).Value);
+    }
+
+    /// <summary>按带单位的文字设置参数，如 "25mm"、"30deg"、"true"；参数不存在时报错。返回参数对象。</summary>
+    public static dynamic SetParamText(dynamic part, string name, string text)
+    {
+        dynamic p = Param(part, name);
+        try { p.ValuateFromString(text); }
+        catch (Exception e) { throw new KbeException("参数 " + name + " 不能设为 \"" + text + "\"（" + e.Message + "；数值要带单位，如 25mm、30deg）"); }
+        return p;
+    }
+
+    /// <summary>新建或修改角度参数（度）。</summary>
+    public static dynamic SetAngle(dynamic part, string name, double valueDeg)
+    {
+        dynamic p = FindParam(part, name);
+        if (p == null) p = part.Parameters.CreateDimension(name, "ANGLE", valueDeg);
+        else p.Value = valueDeg;
+        return p;
+    }
+
+    /// <summary>公式：参数 target = expression（知识工程语法，如 "Length.1 * 2 + 5mm"）。同名公式已存在时改写表达式。返回公式对象。</summary>
+    public static dynamic AddFormula(dynamic part, string name, string target, string expression)
+    {
+        dynamic rels = part.Relations;
+        dynamic f = null;
+        try { f = rels.Item(name); } catch (Exception) { }
+        try
+        {
+            if (f != null) f.Modify(expression);
+            else f = rels.CreateFormula(name, "", Param(part, target), expression);
+        }
+        catch (KbeException) { throw; }
+        catch (Exception e) { throw new KbeException("公式 " + name + " 无效：" + expression + "（" + e.Message + "；检查参数名和单位）"); }
+        return f;
+    }
+
+    static dynamic Param(dynamic part, string name)
+    {
+        dynamic p = FindParam(part, name);
+        if (p != null) return p;
+        var near = new System.Collections.Generic.List<string>();
+        try
+        {
+            dynamic ps = part.Parameters;
+            for (int i = 1; i <= (int)ps.Count && near.Count < 8; i++)
+            {
+                string n = Convert.ToString(ps.Item(i).Name);
+                if (n.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0) near.Add(n);
+            }
+        }
+        catch (Exception) { }
+        throw new KbeException("找不到参数：" + name + (near.Count > 0 ? "（相近的有：" + string.Join("、", near.ToArray()) + "）" : ""));
+    }
+
+    // ---------- 几何 ----------
+
+    /// <summary>按名称找零件中的几何元素：基准面 "xy plane" / "yz plane" / "zx plane"，或几何图形集（含子集）中的元素。找不到时报错。</summary>
+    public static dynamic FindElement(dynamic part, string name)
+    {
+        string key = (name ?? "").Trim();
+        int slash = key.LastIndexOf('/');
+        if (slash >= 0) key = key.Substring(slash + 1);
+        dynamic origin = part.OriginElements;
+        switch (key.ToLowerInvariant())
+        {
+            case "xy plane": case "xy 平面": return origin.PlaneXY;
+            case "yz plane": case "yz 平面": return origin.PlaneYZ;
+            case "zx plane": case "zx 平面": return origin.PlaneZX;
+        }
+        dynamic sets = part.HybridBodies;
+        for (int i = 1; i <= (int)sets.Count; i++)
+        {
+            dynamic hit = FindIn(sets.Item(i), key);
+            if (hit != null) return hit;
+        }
+        throw new KbeException("零件中找不到几何元素：" + name + "（只查基准面和几何图形集；名称要和特征树一致）");
+    }
+
+    static dynamic FindIn(dynamic set, string name)
+    {
+        dynamic shapes = set.HybridShapes;
+        for (int k = 1; k <= (int)shapes.Count; k++)
+        {
+            dynamic x = shapes.Item(k);
+            if (Convert.ToString(x.Name) == name) return x;
+        }
+        dynamic children = set.HybridBodies;
+        for (int k = 1; k <= (int)children.Count; k++)
+        {
+            dynamic hit = FindIn(children.Item(k), name);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    /// <summary>与平面 basePlane 平行、相距 offsetMm 的平面（basePlane 可以是 FindElement 找到的对象）。</summary>
+    public static dynamic AddPlaneOffset(dynamic part, dynamic geoSet, dynamic basePlane, double offsetMm, string name)
+    {
+        dynamic pl = part.HybridShapeFactory.AddNewPlaneOffset(part.CreateReferenceFromObject(basePlane), offsetMm, false);
+        geoSet.AppendHybridShape(pl);
+        if (!string.IsNullOrEmpty(name)) pl.Name = name;
+        return pl;
+    }
+
+    /// <summary>过点 point、垂直于直线 line 的平面。建旋转副时用它在转轴上做“与转轴垂直”的平面（两个零件各一个、经过同一点）。</summary>
+    public static dynamic AddPlaneNormal(dynamic part, dynamic geoSet, dynamic line, dynamic point, string name)
+    {
+        dynamic pl = part.HybridShapeFactory.AddNewPlaneNormal(part.CreateReferenceFromObject(line), part.CreateReferenceFromObject(point));
+        geoSet.AppendHybridShape(pl);
+        if (!string.IsNullOrEmpty(name)) pl.Name = name;
+        return pl;
+    }
+
+    // ---------- 测量 ----------
+
+    /// <summary>两个组件中两个元素之间的最小距离（mm），如面到面、轴线到点。element 写法同 AddConstraint。</summary>
+    public static double MeasureBetween(dynamic product, string instance1, string element1, string instance2, string element2)
+    {
+        dynamic m = Spa(product).GetMeasurable(ComponentRef(product, instance1, element1));
+        return Convert.ToDouble(m.GetMinimumDistance(ComponentRef(product, instance2, element2)));
+    }
+
+    public sealed class MassProps
+    {
+        public double VolumeMm3;
+        public double AreaMm2;
+        public double MassKg;      // 取自零件的材料；没有赋材料时为 0
+        public double[] CogMm;     // 重心，产品坐标系
+    }
+
+    /// <summary>组件实体（主几何体）的体积、表面积、质量和重心。质量要求零件已赋材料，否则为 0。</summary>
+    public static MassProps GetMassProps(dynamic product, string instance)
+    {
+        dynamic comp = Component(product, instance);
+        try { comp.ActivateDefaultShape(); } catch (Exception) { }
+        dynamic spa = Spa(product);
+        dynamic m = ComDispatch.For((object)spa.GetMeasurable(SolidRef(product, instance)));
+        var r = new MassProps();
+        r.VolumeMm3 = Convert.ToDouble(m.Volume) * 1e9;   // Volume / Area 是国际单位（m³ / m²）
+        r.AreaMm2 = Convert.ToDouble(m.Area) * 1e6;
+        object[] cog = new object[3];
+        m.GetCOG(cog);                                    // 重心坐标是 mm
+        r.CogMm = Doubles(cog);
+        dynamic inertias = null, inertia = null;
+        try
+        {
+            inertias = spa.Inertias;
+            inertia = inertias.Add(comp);
+            r.MassKg = Convert.ToDouble(inertia.Mass);
+        }
+        catch (Exception) { }
+        finally { if (inertia != null) try { inertias.Remove(inertia.Name); } catch (Exception) { } }
+        return r;
+    }
+
+    // ---------- 清理 ----------
+
+    /// <summary>删除产品中名称以 prefix 开头的干涉对象、距离对象和分组（SaveInterference / SaveDistance 留下的），返回删除个数。
+    /// prefix 不能为空，避免误删设计师自己建的分析。</summary>
+    public static int RemoveKbeObjects(dynamic product, string prefix)
+    {
+        if (string.IsNullOrEmpty(prefix)) throw new KbeException("RemoveKbeObjects 需要名称前缀，如 \"Dist_\"");
+        int n = 0;
+        foreach (string kind in new[] { "Clashes", "Distances", "Groups" })
+        {
+            dynamic coll;
+            try { coll = product.GetTechnologicalObject(kind); } catch (Exception) { continue; }
+            var names = new System.Collections.Generic.List<string>();
+            for (int i = 1; i <= (int)coll.Count; i++)
+            {
+                string name = Convert.ToString(coll.Item(i).Name);
+                if (name.StartsWith(prefix, StringComparison.Ordinal)) names.Add(name);
+            }
+            foreach (string name in names)
+            {
+                try { coll.Remove(name); n++; } catch (Exception) { }
+            }
+        }
+        return n;
     }
 }

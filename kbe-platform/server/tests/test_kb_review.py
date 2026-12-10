@@ -216,3 +216,42 @@ def test_repair_queries_by_failure_kind():
     assert "测量体积" in q["case_query"]
     q = repair_queries({"kind": "runtime", "summary": "步骤：创建偏移平面 失败 Method AddNewPlaneOffset failed"}, "s")
     assert "创建偏移平面" in q["api_query"]
+
+
+async def test_library_candidates_rank_api_members_that_keep_failing(tmp_path):
+    from kbe_platform.kb.candidates import library_candidates
+
+    svc = await build(tmp_path)
+    async with svc.sm() as s:
+        u = User(username="u")
+        s.add(u)
+        await s.flush()
+
+        def problem(v: int, detail: str) -> dict:
+            return {"at": f"2026-12-0{v}T10:00:00", "stage": "test", "kind": "problem",
+                    "title": f"运行未通过（第 {v} 版）：出错", "detail": detail}  # fmt: skip
+
+        for i, journal in enumerate(
+            [
+                [problem(1, "CreateReferenceFromName failed: Part1.1/!L1"), problem(2, "Item: no such product")],
+                [problem(1, "KbeException: 测距 GetMinimumDistance 出错"), problem(2, "CreateReferenceFromName failed")],
+                [{"kind": "think", "title": "运行未通过（第 1 版）", "detail": "ExportData"}],  # not a problem entry
+            ]
+        ):
+            r = Requirement(title=f"需求{i}", description="d", language="csharp", created_by=u.id)
+            s.add(r)
+            await s.flush()
+            s.add(Task(requirement_id=r.id, owner_id=u.id, context={"journal": journal}))
+        await svc.kb.add_document(
+            s, kind="errorfix", title="引用名", content="CreateReferenceFromName 要用 根/实例/!元素", origin="auto"
+        )
+        await s.commit()
+        rows = await library_candidates(s, await svc.kb.api_model(s))
+    by = {r["api"]: r for r in rows}
+    ref = by["Part.CreateReferenceFromName"]
+    assert rows[0] is ref and ref["failures"] == 2 and [t["title"] for t in ref["tasks"]] == ["需求0", "需求1"]
+    assert ref["errorfix"] == 1 and ref["suggest"] == "use_wrapper" and "MinDistance" in ref["wrapped_by"]
+    assert "Part1.1/!L1" in ref["example"] or "CreateReferenceFromName failed" in ref["example"]
+    assert by["Measurable.GetMinimumDistance"]["suggest"] == "library"
+    assert not any(r["api"].lower().endswith("item") for r in rows)  # too generic to say anything
+    assert not any("ExportData" in r["api"] for r in rows)

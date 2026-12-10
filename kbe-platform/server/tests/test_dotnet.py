@@ -271,6 +271,141 @@ def test_kinematics_and_saved_interference_helpers(tmp_path):
     assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
 
 
+LIBRARY_BATCH_TEST = """
+using System; using System.Collections.Generic; using System.IO;
+public class Named { public string Name; public Named(string n) { Name = n; } }
+public class Coll<T> where T : Named { public List<T> L = new List<T>(); public int Count { get { return L.Count; } }
+  public T Item(object k) { if (k is int) return L[(int)k - 1]; foreach (T x in L) if (x.Name == (string)k) return x;
+    throw new Exception("no " + k); }
+  public void Remove(string n) { L.RemoveAll(x => x.Name == n); } }
+public class Doc : Named { public string Saved, Exported, Fmt; public Doc(string n) : base(n) { }
+  public Spa Spa = new Spa(); public Spa GetWorkbench(string n) { return Spa; }
+  public void SaveAs(string p) { Saved = p; } public void ExportData(string p, string f) { Exported = p; Fmt = f; } }
+public class Docs : Coll<Doc> { public Doc Open(string p) { Doc d = new Doc(Path.GetFileName(p)); L.Add(d); return d; } }
+public class App { public Docs Documents = new Docs(); public bool DisplayFileAlerts = true; }
+public class Dim { public double Value; }
+public class Cst : Named { public int Type; public object[] Refs; public Dim Dimension = new Dim();
+    public Cst(string n) : base(n) { } }
+public class Csts : Coll<Cst> {
+  public Cst AddMonoEltCst(int t, object r) { Cst c = new Cst("C" + L.Count); c.Type = t; c.Refs = new[] { r };
+    L.Add(c); return c; }
+  public Cst AddBiEltCst(int t, object a, object b) { Cst c = new Cst("C" + L.Count); c.Type = t;
+    c.Refs = new[] { a, b }; L.Add(c); return c; } }
+public class Comp : Named { public Comp(string n) : base(n) { } public void ActivateDefaultShape() {
+    } public Ref ReferenceProduct; }
+public class Comps : Coll<Comp> {
+  public void AddComponentsFromFiles(object[] files, string t) {
+    L.Add(new Comp(Path.GetFileNameWithoutExtension((string)files[0]) + ".1")); }
+  public Comp AddNewComponent(string t, string pn) { Comp c = new Comp(pn + ".1"); L.Add(c); return c; } }
+public class Ref { public object Parent; }
+public class Meas { public string R; public double Volume { get { return 2e-6; } } public double Area { get {
+    return 3e-3; } }
+  public Meas(string r) { R = r; }
+  public double GetMinimumDistance(object o) {
+    return R.EndsWith("!Face.1") && ((string)o).EndsWith("!xy plane") ? 4.5 : -1; }
+  public void GetCOG(object[] a) { a[0] = 1.0; a[1] = 2.0; a[2] = 3.0; } }
+public class Inertia : Named { public double Mass = 0.25; public Inertia() : base("Inertia.1") { } }
+public class Inertias : Coll<Inertia> { public Inertia Add(object c) { Inertia i = new Inertia(); L.Add(i); return i; } }
+public class Spa { public Inertias Inertias = new Inertias(); public Meas GetMeasurable(object r) {
+    return new Meas((string)r); } }
+public class Asm : Named { public Comps Products = new Comps(); public Csts Csts = new Csts();
+    public int Updates; public Doc Parent;
+  public Coll<Named> Clashes = new Coll<Named>(), Distances = new Coll<Named>(), Groups = new Coll<Named>();
+  public Asm() : base("Asm") { Parent = new Doc("Asm.CATProduct"); }
+  public Csts Connections(string n) { return Csts; } public void Update() { Updates++; }
+  public object GetTechnologicalObject(string n) { return n == "Clashes" ? Clashes : n == "Distances" ? Distances : Groups; }
+  public string CreateReferenceFromName(string p) { return p; } }
+public class P : Named { public double Value; public string Text; public P(string n, double v) : base(n) { Value = v; }
+  public void ValuateFromString(string t) { if (!t.EndsWith("mm")) throw new Exception("unit"); Text = t; } }
+public class Ps : Coll<P> { public P CreateDimension(string n, string k, double v) { P p = new P(n, v);
+    L.Add(p); return p; } }
+public class Formula : Named { public string Expr; public object Target; public Formula(string n) : base(n) {
+    } public void Modify(string e) { Expr = e; } }
+public class Rels : Coll<Formula> { public Formula CreateFormula(string n, string c, object t, string e) {
+  Formula f = new Formula(n); f.Target = t; f.Expr = e; L.Add(f); return f; } }
+public class Shape : Named { public Shape(string n) : base(n) { } public object A, B; public double Off; }
+public class Set : Named { public Coll<Shape> HybridShapes = new Coll<Shape>();
+    public Coll<Set> HybridBodies = new Coll<Set>();
+  public Set(string n) : base(n) { } public void AppendHybridShape(Shape s) { HybridShapes.L.Add(s); } }
+public class Origin { public Shape PlaneXY = new Shape("xy plane"), PlaneYZ = new Shape("yz plane"),
+    PlaneZX = new Shape("zx plane"); }
+public class Factory {
+  public Shape AddNewPlaneOffset(object r, double o, bool f) { Shape s = new Shape("Plane.1"); s.A = r;
+    s.Off = o; return s; }
+  public Shape AddNewPlaneNormal(object l, object p) { Shape s = new Shape("Plane.2"); s.A = l; s.B = p; return s; } }
+public class Part { public Ps Parameters = new Ps(); public Rels Relations = new Rels();
+    public Origin OriginElements = new Origin();
+  public Coll<Set> HybridBodies = new Coll<Set>(); public Factory HybridShapeFactory = new Factory();
+  public object CreateReferenceFromObject(object o) { return o; } }
+public static class T { public static int Main() {
+  App app = new App(); var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+  typeof(Kbe).GetField("_catia", flags).SetValue(null, app);
+  string f = Path.GetFullPath("Door.CATPart"); File.WriteAllText(f, "");
+  dynamic d1 = Kbe.OpenDocument(f), d2 = Kbe.OpenDocument(f);
+  if (app.Documents.Count != 1 || (object)d1 != (object)d2) return 1;  // already open: reused
+  Kbe.SaveAs(d1, Path.GetFullPath("out/sub/Door2.CATPart"));
+  if (!Directory.Exists("out/sub") || app.DisplayFileAlerts != true) return 2;
+  Kbe.Export(d1, Path.GetFullPath("out/Door.stp"), ""); if (((Doc)d1).Fmt != "stp") return 3;
+  try { Kbe.OpenDocument("nope.CATPart"); return 4; } catch (KbeException) { }
+  Asm asm = new Asm(); dynamic a = asm;
+  dynamic door = Kbe.AddComponent(a, f); if (door.Name != "Door.1") return 5;
+  Kbe.AddNewPart(a, "Frame");
+  Kbe.FixComponent(a, "Frame.1"); if (asm.Csts.L[0].Type != 0
+      || (string)asm.Csts.L[0].Refs[0] != "Asm/Frame.1/!Asm/Frame.1/") return 6;
+  Kbe.AddConstraint(a, "offset", "Door.1", "Set.1/Face.1", "Frame.1", "xy plane", 12.5);
+  Cst c = asm.Csts.L[1];
+  if (c.Type != 1 || c.Dimension.Value != 12.5 || (string)c.Refs[0] != "Asm/Door.1/!Face.1" || asm.Updates != 1) return 7;
+  Kbe.AddConstraint(a, "coincidence", "Door.1", "Axis", "Frame.1", "Axis", 0); if (asm.Csts.L[2].Type != 2) return 8;
+  try { Kbe.AddConstraint(a, "glue", "Door.1", "A", "Frame.1", "B", 0); return 9; } catch (KbeException) { }
+  try { Kbe.AddConstraint(a, "angle", "Door.1", "", "Frame.1", "B", 0); return 10; } catch (KbeException) { }
+  if (Kbe.MeasureBetween(a, "Door.1", "Face.1", "Frame.1", "xy plane") != 4.5) return 11;
+  Kbe.MassProps m = Kbe.GetMassProps(a, "Door.1");
+  if (Math.Abs(m.VolumeMm3 - 2000) > 1e-6 || Math.Abs(m.AreaMm2 - 3000) > 1e-6 || m.MassKg != 0.25 || m.CogMm[2] != 3) return 12;
+  if (asm.Parent.Spa.Inertias.Count != 0) return 13;  // temporary inertia removed
+  Part part = new Part(); dynamic pt = part;
+  part.Parameters.L.Add(new P("Part1\\\\Length.1", 10));
+  if (Kbe.GetParam(pt, "Length.1") != 10) return 14;
+  try { Kbe.GetParam(pt, "Length"); return 15; } catch (KbeException e) { if (!e.Message.Contains("Length.1")) return 16; }
+  Kbe.SetParamText(pt, "Length.1", "25mm"); if (part.Parameters.L[0].Text != "25mm") return 17;
+  try { Kbe.SetParamText(pt, "Length.1", "25"); return 18; } catch (KbeException) { }
+  Kbe.SetAngle(pt, "Open", 30); if (part.Parameters.Item("Open").Value != 30) return 19;
+  Kbe.AddFormula(pt, "F1", "Length.1", "Open * 2mm");
+  Kbe.AddFormula(pt, "F1", "Length.1", "Open * 3mm");
+    if (part.Relations.Count != 1 || part.Relations.L[0].Expr != "Open * 3mm") return 20;
+  Set g = new Set("Geo"); Set sub = new Set("Sub"); sub.HybridShapes.L.Add(new Shape("Axis"));
+    g.HybridBodies.L.Add(sub); part.HybridBodies.L.Add(g);
+  if ((object)Kbe.FindElement(pt, "xy plane") != part.OriginElements.PlaneXY
+      || Kbe.FindElement(pt, "Geo/Sub/Axis").Name != "Axis") return 21;
+  try { Kbe.FindElement(pt, "Nope"); return 22; } catch (KbeException) { }
+  dynamic pl = Kbe.AddPlaneOffset(pt, g, part.OriginElements.PlaneXY, 5, "P5");
+    if (pl.Off != 5 || pl.Name != "P5") return 23;
+  Kbe.AddPlaneNormal(pt, g, Kbe.FindElement(pt, "Axis"), pl, "N1"); if (g.HybridShapes.Item("N1") == null) return 24;
+  asm.Clashes.L.Add(new Named("Clash_010deg")); asm.Distances.L.Add(new Named("Dist_010deg"));
+  asm.Groups.L.Add(new Named("Dist_010deg_G1")); asm.Groups.L.Add(new Named("Mine"));
+  if (Kbe.RemoveKbeObjects(a, "Dist_") != 2 || asm.Groups.Count != 1 || asm.Clashes.Count != 1) return 25;
+  try { Kbe.RemoveKbeObjects(a, ""); return 26; } catch (KbeException) { }
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_library_batch_helpers(tmp_path):
+    """Documents, assembly constraints, parameters, geometry, measurement and cleanup helpers on stand-in objects."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(LIBRARY_BATCH_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path)
+    assert r.returncode == 0, f"check {r.returncode} failed"
+
+
 TOOL_DIALOG_TEST = """
 using System; using System.IO;
 public static class T { public static int Main() {

@@ -280,6 +280,28 @@ const failed = (err: any) => {
 };
 // ---- files: what the knowledge base was built from
 const tab = ref("files");
+// ---- function library candidates: CATIA API members that keep failing in tasks
+const cand = reactive({ rows: [] as any[], loading: false, loaded: false });
+const SUGGEST: Record<string, { label: string; type: any }> = {
+  wrap: { label: "建议封装", type: "danger" },
+  watch: { label: "观察", type: "info" },
+  use_wrapper: { label: "已有封装", type: "warning" },
+  library: { label: "函数库内部", type: "danger" },
+};
+async function loadCandidates() {
+  cand.loading = true;
+  try {
+    cand.rows = await api("/api/kb/library-candidates");
+    cand.loaded = true;
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    cand.loading = false;
+  }
+}
+watch(tab, (t) => {
+  if (t === "candidates" && !cand.loaded) loadCandidates();
+});
 const route = useRoute();
 const files = ref<any[]>([]);
 const fileQuery = ref("");
@@ -760,6 +782,40 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
         </el-card>
         </template>
       </el-tab-pane>
+      <el-tab-pane label="函数库候选" name="candidates">
+        <el-card>
+          <template #header>
+            <div class="toolbar">
+              <span>函数库候选 <span class="muted">{{ cand.rows.length }} 个 API</span></span>
+              <el-button size="small" :loading="cand.loading" @click="loadCandidates">刷新</el-button>
+            </div>
+          </template>
+          <p class="muted" style="margin-top: 0">
+            从各任务“检查 / 运行未通过”的记录中统计出错的 CATIA 接口成员，按涉及的任务数排序，供平台维护人员决定下一批要封装进 KBE 函数库（Kbe.*）的操作。
+            尚未封装的：涉及 2 个以上任务、或有 2 条以上修复经验的标为“建议封装”，其余“观察”。已有 Kbe 函数调用它的：错误发生在函数库里面的标为“函数库内部”（核对函数库），
+            生成的代码绕过函数库直接调用的标为“已有封装”（在代码约定里提示改用对应的 Kbe 函数）。
+          </p>
+          <el-table v-loading="cand.loading" :data="cand.rows" size="small" empty-text="还没有出错记录">
+            <el-table-column label="CATIA API" min-width="190"><template #default="{ row }"><code>{{ row.api }}</code></template></el-table-column>
+            <el-table-column label="建议" width="108">
+              <template #default="{ row }"><el-tag size="small" :type="SUGGEST[row.suggest].type">{{ SUGGEST[row.suggest].label }}</el-tag></template>
+            </el-table-column>
+            <el-table-column label="任务" min-width="160">
+              <template #default="{ row }">
+                <router-link v-for="t in row.tasks" :key="t.id" :to="`/tasks/${t.id}`" class="cand-task" :title="t.title">#{{ t.id }} {{ t.title }}</router-link>
+              </template>
+            </el-table-column>
+            <el-table-column prop="failures" label="出错次数" width="88" align="right" />
+            <el-table-column prop="errorfix" label="修复经验" width="88" align="right" />
+            <el-table-column label="已封装于" min-width="140">
+              <template #default="{ row }"><span class="muted">{{ row.wrapped_by.slice(0, 3).map((f: string) => "Kbe." + f).join("、") || "—" }}{{ row.wrapped_by.length > 3 ? ` 等 ${row.wrapped_by.length} 个` : "" }}</span></template>
+            </el-table-column>
+            <el-table-column label="最近一次错误" min-width="260" show-overflow-tooltip>
+              <template #default="{ row }"><span class="muted">{{ row.example }}</span></template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+      </el-tab-pane>
     </el-tabs>
 
     <el-dialog v-model="dedup.open" title="配方去重" width="min(760px, 94vw)">
@@ -928,4 +984,5 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
   .job { flex-wrap: wrap; } .job-info { width: 100%; } .rag-tiles { grid-template-columns: repeat(2, 1fr); }
   .overview { grid-template-columns: repeat(2, 1fr); } .add-bar .hint, .spacer { display: none; }
 }
+.cand-task { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
