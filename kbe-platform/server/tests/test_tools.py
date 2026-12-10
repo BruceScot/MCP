@@ -64,6 +64,25 @@ async def test_emulated_tool_calling_loop():
     assert tr.bodies[2]["messages"][-1]["content"].startswith("【工具结果】kb_api（成功）")
 
 
+async def test_emulated_reads_native_call_markup():
+    """DeepSeek sometimes answers the JSON protocol with its own call markup: it is run, not shown as the answer."""
+    calls = []
+    dsml = (
+        '<｜DSML｜ calls>\n<｜DSML｜ invoke name="kb_api">\n'
+        '<｜DSML｜ parameter name="name" string="true">Mechanism</｜DSML｜ parameter>\n'
+        '<｜DSML｜ parameter name="n" string="false">2</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>'
+    )
+    ds = (
+        '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>kb_api\n```json\n{"name": "Part"}\n```'
+        + "<｜tool▁call▁end｜>"
+    )
+    tr = Scripted([dsml, ds, "Mechanism 有 AddJoint"])
+    gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
+    r = await run_agent(gw, [{"role": "user", "content": "旋转副怎么建"}], [tool(calls)], purpose="assistant")
+    assert calls == [{"name": "Mechanism", "n": 2}, {"name": "Part"}]
+    assert r.answer == "Mechanism 有 AddJoint"
+
+
 async def test_emulated_plain_text_is_final_and_max_steps():
     gw = LLMGateway(Settings(), load_profile("maas"), transport=Scripted(["直接回答，不需要工具"]))
     r = await run_agent(gw, [{"role": "user", "content": "hi"}], [tool([])], purpose="assistant")

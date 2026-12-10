@@ -360,7 +360,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         <span class="muted">选型：</span><b>{{ chosen.key }}. {{ chosen.title }}</b>
         <el-tag v-for="m in chosen.modules ?? []" :key="m" size="small" type="info">{{ m }}</el-tag>
         <code v-for="x in chosen.tools ?? []" :key="x">{{ x }}</code>
-        <el-button link type="primary" size="small" @click="tab = 'plan'">详情</el-button>
+        <el-button link type="primary" size="small" @click="tab = 'approach'">详情</el-button>
       </div>
       <el-collapse v-if="ctx.manual_ops" v-model="manualOpsOpen" class="gap manual-ops">
         <el-collapse-item name="m">
@@ -554,22 +554,37 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           </el-row>
         </el-tab-pane>
 
-        <el-tab-pane label="技术方案" name="plan">
-          <div v-if="chosen" class="plan">
-            <h5>选型结论</h5>
-            <p><b>{{ chosen.key }}. {{ chosen.title }}</b><span v-if="chosen.by" class="muted">（{{ chosen.by }}）</span></p>
-            <div class="approach-body">{{ chosen.how }}</div>
-            <div v-if="chosen.modules?.length" class="approach-body">模块：<el-tag v-for="m in chosen.modules" :key="m" size="small" type="info" class="approach-module">{{ m }}</el-tag></div>
-            <div v-if="chosen.tools?.length" class="approach-body">使用：<code v-for="x in chosen.tools" :key="x">{{ x }}</code></div>
-            <div v-if="chosen.risks?.length" class="approach-body bad">需要确认：{{ chosen.risks.join("；") }}</div>
-            <div v-if="chosen.note" class="approach-body">设计师补充：{{ chosen.note }}</div>
-            <div v-if="ctx.approach?.test_how" class="approach-body">测试做法：{{ ctx.approach.test_how }}</div>
-            <div v-if="(ctx.approach?.options?.length ?? 0) > 1" class="approach-body muted">
-              其他候选：{{ ctx.approach.options.filter((o: any) => o.key !== chosen.key).map((o: any) => `${o.key}. ${o.title}`).join("；") }}
+        <el-tab-pane label="选型" name="approach">
+          <div v-if="ctx.approach?.options?.length" class="plan">
+            <p v-if="chosen"><span class="muted">选定：</span><b>{{ chosen.key }}. {{ chosen.title }}</b><span v-if="chosen.by" class="muted">（{{ chosen.by }}）</span></p>
+            <p v-else class="muted">还没有选定，请在上方选型卡片中选择</p>
+            <div v-if="chosen?.note" class="approach-body">设计师补充：{{ chosen.note }}</div>
+            <h5>候选方案</h5>
+            <div v-for="o in ctx.approach.options" :key="o.key" class="approach-option-view" :class="{ picked: chosen?.key === o.key }">
+              <div class="approach-title">
+                <b>{{ o.key }}. {{ o.title }}</b>
+                <el-tag v-if="chosen?.key === o.key" size="small">已选</el-tag>
+                <el-tag v-if="o.key === ctx.approach.recommended" size="small" type="success">推荐</el-tag>
+              </div>
+              <div class="approach-body">{{ o.how }}</div>
+              <div v-if="o.modules?.length" class="approach-body">模块：<el-tag v-for="m in o.modules" :key="m" size="small" type="info" class="approach-module">{{ m }}</el-tag></div>
+              <div v-if="o.tools?.length" class="approach-body">使用：<code v-for="x in o.tools" :key="x">{{ x }}</code></div>
+              <div v-if="o.pros || o.cons" class="approach-body"><span v-if="o.pros" class="ok">优点：{{ o.pros }}</span> <span v-if="o.cons" class="bad">缺点：{{ o.cons }}</span></div>
+              <div v-if="o.risks?.length" class="approach-body bad">需要确认：{{ o.risks.join("；") }}</div>
             </div>
+            <div v-if="ctx.approach.test_how" class="approach-body">测试做法：{{ ctx.approach.test_how }}</div>
+            <template v-if="ctx.manual_ops?.text">
+              <h5>手动操作参考 <span class="muted manual-ops-by">{{ ctx.manual_ops.by ? `${ctx.manual_ops.by} 修改过` : "模型知识，未验证" }}</span></h5>
+              <div class="manual-ops-text">{{ ctx.manual_ops.text.replace(/\*\*/g, "") }}</div>
+            </template>
           </div>
+          <el-empty v-else :description="chosen ? '跳过了选型' : '还没有选型'" />
+        </el-tab-pane>
+
+        <el-tab-pane label="技术方案" name="plan">
+          <p v-if="chosen" class="muted plan-basis">按选型 <b>{{ chosen.key }}. {{ chosen.title }}</b> 实现 <el-button link type="primary" size="small" @click="tab = 'approach'">查看选型</el-button></p>
           <div v-if="ctx.plan" class="plan">
-            <h5 v-if="chosen">实现步骤</h5>
+            <h5>实现步骤</h5>
             <p>{{ ctx.plan.approach }}</p>
             <ol>
               <li v-for="st in ctx.plan.steps" :key="st.id">
@@ -584,7 +599,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
               <ul><li v-for="(r, i) in ctx.plan.risks" :key="i">{{ r }}</li></ul>
             </template>
           </div>
-          <el-empty v-else-if="!chosen" description="还没有技术方案" />
+          <el-empty v-else description="还没有技术方案" />
         </el-tab-pane>
 
         <el-tab-pane :label="`代码（${versions.length}）`" name="code">
@@ -747,6 +762,9 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .verdict { border-color: var(--el-color-warning-light-5); }
 .approach { border-color: var(--el-color-primary-light-5); }
 .approach-module { margin-right: 4px; }
+.approach-option-view { border: 1px solid var(--kbe-line, var(--el-border-color)); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+.approach-option-view.picked { border-color: var(--el-color-primary); }
+.plan-basis { margin: 0 0 8px; }
 .chosen { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
 .chosen code { font-size: 12px; }
 .knowledge-used .kgroup-sum { margin-left: 8px; font-size: 13px; }
