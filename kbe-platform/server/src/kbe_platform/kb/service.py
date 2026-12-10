@@ -182,10 +182,11 @@ class KnowledgeService:
         return bool(down) and time.monotonic() < down["until"]
 
     def _failed(self, what: str, exc: Exception) -> None:
+        error = str(exc)[:300] or type(exc).__name__  # a timeout has no message: name it
         if what not in self.vector_down:
-            log.warning("%s service unavailable, keyword search only: %s", what, exc)
+            log.warning("%s service unavailable, keyword search only for %d s: %s", what, VECTOR_RETRY_S, error)
         self.vector_down[what] = {
-            "error": str(exc)[:300] or type(exc).__name__,
+            "error": error,
             "at": datetime.now(UTC).isoformat(),
             "until": time.monotonic() + VECTOR_RETRY_S,
         }
@@ -411,6 +412,28 @@ class KnowledgeService:
             return info is not None and (wanted is None or info.kind in wanted)
 
         return self.sparse_index.search(qw, allow, limit)
+
+    async def similar_docs(
+        self, s: AsyncSession, text_: str, kinds: list[str] | None, k: int = 3, exclude: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Knowledge in use that looks like this text, for the review queue: keyword recall only, so a long queue
+        does not call the vector and rerank models once per item."""
+        kw, _ = await self._keyword(s, text_, kinds, 30)
+        if not kw:
+            return []
+        score = dict(kw)
+        rows = (
+            await s.execute(
+                select(KnowledgeChunk.id, KnowledgeDoc.id, KnowledgeDoc.title)
+                .join(KnowledgeDoc)
+                .where(KnowledgeChunk.id.in_(list(score)), RETRIEVABLE)
+            )
+        ).all()
+        out: list[dict[str, Any]] = []
+        for cid, did, title in sorted(rows, key=lambda r: -score[r[0]]):
+            if did != exclude and all(x["doc_id"] != did for x in out):
+                out.append({"doc_id": did, "title": title, "score": round(score[cid], 4)})
+        return out[:k]
 
     async def search(
         self,

@@ -274,6 +274,19 @@ async def test_full_pipeline_with_bridge(server):
             hits = (await c.get("/api/kb/search", params={"q": case["text"][:200], "kinds": "case"})).json()
             assert hits and hits[0]["doc_id"] == case["id"] and hits[0]["authority"] == 2
             assert (await c.get("/api/kb/review/count")).json()["pending"] == 1
+            # the queue comes a page at a time, filtered by kind; several items are decided at once
+            r = await c.get("/api/kb/review", params={"kind": "errorfix", "size": 1})
+            assert r.headers["X-Total-Count"] == "1" and [d["kind"] for d in r.json()] == ["errorfix"]
+            assert (await c.get("/api/kb/review", params={"kind": "case"})).json() == []
+            fix_id = r.json()[0]["id"]
+            batch = {"ids": [fix_id], "decision": "reject", "comment": "dup"}
+            assert (await c.post("/api/kb/review/batch", json=batch)).status_code == 403
+            r = await c.post("/api/kb/review/batch", json=batch, headers={"X-KBE-User": "dev"})
+            assert r.json() == {"done": 1, "skipped": 0}
+            assert (await c.get("/api/kb/review/count")).json()["pending"] == 0
+            assert [d["id"] for d in (await c.get("/api/kb/review", params={"status": "rejected"})).json()] == [fix_id]
+            r = await c.post("/api/kb/review/batch", json={**batch, "decision": "approve"}, headers={"X-KBE-User": "dev"})
+            assert r.json()["done"] == 1 and (await c.get("/api/kb/review/count")).json()["pending"] == 0
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
             kinds = {e["kind"] for e in trace}
             assert {"llm", "rag", "check", "tool", "info"} <= kinds

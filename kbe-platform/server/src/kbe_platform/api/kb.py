@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, func, literal, or_, select
@@ -598,29 +598,46 @@ async def delete_docs(
 
 # ------------------------------------------------------------------ review of learned knowledge
 @router.get("/review")
-async def review_queue(status: str = "pending", s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    """Learned cases / repair experience waiting for an administrator, with their text, the task they came from
-    and the most similar knowledge already in use (to spot duplicates)."""
+async def review_queue(
+    response: Response,
+    status: str = "pending",
+    kind: str | None = None,
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+):
+    """Learned cases / repair experience / recipes waiting for an administrator, a page at a time, with their text,
+    the task they came from and look-alike knowledge already in use (to spot duplicates; keyword match only)."""
+    where = [KnowledgeDoc.status == status, *([KnowledgeDoc.kind == kind] if kind else [])]
+    response.headers["X-Total-Count"] = str(await s.scalar(select(func.count()).select_from(KnowledgeDoc).where(*where)))
     docs = (
-        (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.status == status).order_by(KnowledgeDoc.id.desc()).limit(200)))
+        (
+            await s.execute(
+                select(KnowledgeDoc).where(*where).order_by(KnowledgeDoc.id.desc()).offset((page - 1) * size).limit(size)
+            )
+        )
         .scalars()
         .all()
     )
+    texts: dict[int, list[str]] = {d.id: [] for d in docs}
+    for did, t in (
+        await s.execute(
+            select(KnowledgeChunk.doc_id, KnowledgeChunk.text)
+            .where(KnowledgeChunk.doc_id.in_(list(texts)))
+            .order_by(KnowledgeChunk.seq)
+        )
+    ).all():
+        texts[did].append(t)
     out = []
     for d in docs:
-        chunks = (
-            (await s.execute(select(KnowledgeChunk.text).where(KnowledgeChunk.doc_id == d.id).order_by(KnowledgeChunk.seq)))
-            .scalars()
-            .all()
-        )
-        text_ = "\n".join(chunks)
-        similar = await svc.kb.search(s, text_[:600], kinds=[d.kind], k=3, language=d.language)
+        text_ = "\n".join(texts[d.id])
         out.append(
-            ser.kdoc(d, len(chunks))
+            ser.kdoc(d, len(texts[d.id]))
             | {
                 "text": text_,
                 "task_id": (d.meta or {}).get("task_id"),
-                "similar": [{"doc_id": h.doc_id, "title": h.title, "score": round(h.score, 4)} for h in similar],
+                "similar": await svc.kb.similar_docs(s, text_[:600], [d.kind], exclude=d.id),
             }
         )
     return out
@@ -636,6 +653,29 @@ class ReviewIn(BaseModel):
     comment: str = ""
     title: str | None = Field(None, max_length=500)
     content: str | None = None  # edited text (approve after correcting it)
+
+
+class ReviewBatchIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+    decision: Literal["approve", "reject"]
+    comment: str = ""
+
+
+@router.post("/review/batch")
+async def review_batch(
+    body: ReviewBatchIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    admin: User = Depends(require_admin),
+):
+    """Approve or reject several items at once (e.g. recipes drafted from official samples)."""
+    done = 0
+    for d in (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.id.in_(body.ids)))).scalars().all():
+        if d.status in ("pending", "rejected"):
+            await svc.kb.review_doc(s, d, body.decision, admin.username, body.comment)
+            done += 1
+    await s.commit()
+    return {"done": done, "skipped": len(body.ids) - done}
 
 
 @router.post("/review/{did}")
