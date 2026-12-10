@@ -49,6 +49,44 @@ def clean_answer(text: str) -> str:
     return _REASONING.sub("", text or "").strip()
 
 
+# Some models (DeepSeek) answer a tool list with their own native call markup in the text instead of the JSON
+# protocol, e.g. <｜DSML｜invoke name="kb_search"><｜DSML｜parameter name="query" string="true">…</｜DSML｜parameter>
+# or <｜tool▁call▁begin｜>function<｜tool▁sep｜>kb_search ```json {...}``` <｜tool▁call▁end｜>; read the first call.
+_BAR = r"[|｜]"
+_DSML_INVOKE = re.compile(rf"<{_BAR}DSML{_BAR}\s*invoke\s+name=\"([^\"]+)\"\s*>(.*?)(?:</{_BAR}DSML{_BAR}\s*invoke\s*>|$)", re.S)
+_DSML_PARAM = re.compile(
+    rf"<{_BAR}DSML{_BAR}\s*parameter\s+name=\"([^\"]+)\"([^>]*)>(.*?)</{_BAR}DSML{_BAR}\s*parameter\s*>", re.S
+)
+_DS_CALL = re.compile(
+    r"<[|｜]tool▁call▁begin[|｜]>\s*(?:function)?\s*<[|｜]tool▁sep[|｜]>\s*([\w.\-]+)\s*(.*?)(?:<[|｜]tool▁call▁end[|｜]>|$)",
+    re.S,
+)
+
+
+def native_markup_call(text: str) -> tuple[str, dict[str, Any]] | None:
+    """The first tool call written in a model's native markup, or None."""
+    m = _DSML_INVOKE.search(text or "")
+    if m:
+        args: dict[str, Any] = {}
+        for name, attrs, value in _DSML_PARAM.findall(m.group(2)):
+            value = value.strip()
+            if 'string="false"' in attrs:
+                try:
+                    value = json.loads(value)
+                except json.JSONDecodeError:
+                    pass
+            args[name] = value
+        return m.group(1), args
+    m = _DS_CALL.search(text or "")
+    if m:
+        try:
+            args = extract_json(m.group(2))
+        except json.JSONDecodeError:
+            args = {}
+        return m.group(1), args if isinstance(args, dict) else {}
+    return None
+
+
 def announces_action(text: str) -> bool:
     """The model said what it will do next but did not do it (and is not asking the user anything)."""
     tail = clean_answer(text)[-160:]
@@ -240,6 +278,10 @@ async def run_agent(
             data = extract_json(clean_answer(content))
         except json.JSONDecodeError:
             data = None
+        if not isinstance(data, dict) or data.get("action") not in ("call", "final"):
+            native_call = native_markup_call(content)
+            if native_call and native_call[0] in by_name:  # the model's own call markup: run it like the JSON form
+                data = {"action": "call", "tool": native_call[0], "arguments": native_call[1]}
         if not isinstance(data, dict) or data.get("action") not in ("call", "final"):
             # A plain-text reply is taken as the final answer (mid-size models often skip the JSON for it),
             # unless it looks like a broken tool call, or only announces the next step (reminded once).
