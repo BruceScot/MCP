@@ -268,7 +268,9 @@ public static partial class Kbe
             ComponentRef(product, fixedInstance, fixedPlane), ComponentRef(product, movingInstance, movingPlane) };
         dynamic joint;
         try { joint = mechanism.AddJoint("CATKinRevoluteJoint", connectors); }
-        catch (Exception e) { throw new KbeException("建旋转副失败（检查直线和平面的名称）：" + e.Message); }
+        catch (Exception e) { throw new KbeException("建旋转副失败：" + e.Message
+            + "（检查：元素名称正确；直线和平面是独立的线框元素，不是草图里的线；两条直线共线；两个平面都与转轴垂直、且互相重合。"
+            + "平面经过转轴（包含转轴）时也会失败）"); }
         // Mechanism.AddCommand(commandType, joint): the type comes first (Dassault sample CAAKiiMechanismCreation);
         // tasks 9 and 14 failed with the arguments swapped. IDispatch keeps the joint a plain object.
         dynamic byDispatch = ComDispatch.For((object)mechanism);

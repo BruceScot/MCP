@@ -1335,7 +1335,7 @@ async def setup_failure(ctx: StageContext, mcp: McpClient, ts: TestSpec, setup: 
                 + (f"。当前打开的文档：{'、'.join(docs[:20])}" if docs else ""),
             ),
         )
-    feedback = dumps(setup)[:3000] + _setup_params(mcp, ts)
+    feedback = _setup_feedback(setup, ts) + _setup_params(mcp, ts)
     harness.record(ctx.task, ctx.stage, "problem", "测试模型准备失败", feedback)
     if not harness.spend_test_round(ctx, f"测试模型准备失败：{feedback[:1200]}"):
         # the test design keeps failing: hand the code to the reviewer, not back again
@@ -1769,6 +1769,27 @@ async def _close_test_documents(ctx: StageContext, mcp: McpClient, opened: set[s
             await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": f"测试打开的文档没能关闭：{left}"})
     except McpError as exc:
         await ctx.trace({"kind": "error", "name": "cleanup", "ok": False, "output": str(exc)})
+
+
+def _setup_feedback(setup: dict[str, Any], ts: TestSpec) -> str:
+    """Which preparation steps failed, with their arguments and errors, before the list of those that worked.
+    The raw result used to be cut at 3000 characters: a failing last step (task 21: catia_update with
+    document "product") never reached the next test design, which repeated it."""
+    results = setup.get("results") or []
+    args = {i: st.args for i, st in enumerate(ts.setup, 1)}
+    failed = [r for r in results if r.get("ok") is False]
+    lines = [f"准备步骤 {len(results)}/{setup.get('planned', len(ts.setup))} 步已执行，{len(failed)} 步失败。"]
+    if setup.get("error") and not failed:
+        lines.append(f"错误：{str(setup['error'])[:800]}")
+    for r in failed:
+        lines.append(
+            f"失败：第 {r.get('step')} 步 {r.get('tool')}，参数 {dumps(args.get(r.get('step'), {}))[:400]}\n"
+            f"  错误：{str(r.get('error') or r.get('result') or '')[:800]}"
+        )
+    done = [f"{r.get('step')}.{r.get('tool')}" for r in results if r.get("ok") is not False]
+    if done:
+        lines.append("成功的步骤：" + "、".join(done))
+    return "\n".join(lines)
 
 
 def _setup_params(mcp: McpClient, ts: TestSpec) -> str:

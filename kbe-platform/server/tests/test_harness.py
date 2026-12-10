@@ -181,3 +181,19 @@ async def test_the_test_model_is_made_active_before_the_program_runs(svc):
         t, r = await _task(s, "execute", {})
         await stages._activate_test_model(StageContext(svc, s, t, r), mcp, setup)
     assert mcp.calls == [("catia_activate_document", {"document": "Asm.CATProduct"})]
+
+
+def test_setup_feedback_names_the_failed_step_first():
+    """Task 21: the failing last preparation step was cut off the feedback, so the next design repeated it."""
+    from kbe_platform.workflow.schemas import Assertion, SetupStep, TestSpec
+    from kbe_platform.workflow.stages import _setup_feedback
+
+    steps = [SetupStep(tool="catia_gsd_point", args={"x": i, "y": 0, "z": 0, "name": f"P{i}"}) for i in range(1, 40)]
+    steps.append(SetupStep(tool="catia_update", args={"document": "product"}))
+    ts = TestSpec(setup=steps, assertions=[Assertion(type="macro_ok")])
+    results = [{"step": i, "tool": "catia_gsd_point", "ok": True, "result": {"ok": True, "name": f"P{i}"}} for i in range(1, 40)]
+    results.append({"step": 40, "tool": "catia_update", "ok": False, "error": "Document 'product' is not open."})
+    text = _setup_feedback({"ok": False, "executed": 40, "planned": 40, "failed": 1, "results": results}, ts)
+    head = text[:1200]  # what the next test design is given
+    assert "失败：第 40 步 catia_update" in head and '"document": "product"' in head and "is not open" in head
+    assert "成功的步骤：1.catia_gsd_point" in text
