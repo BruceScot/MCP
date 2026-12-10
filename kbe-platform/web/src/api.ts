@@ -28,7 +28,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+export async function api<T = any>(path: string, init: RequestInit = {}, onResponse?: (r: Response) => void): Promise<T> {
   const headers = new Headers(init.headers);
   for (const [k, v] of Object.entries(authHeaders())) headers.set(k, v);
   if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
@@ -43,7 +43,15 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
     }
     throw new ApiError(r.status, msg);
   }
+  onResponse?.(r);
   return r.json();
+}
+
+// a list endpoint that sends its full length in X-Total-Count
+export async function apiPage<T = any>(path: string): Promise<{ items: T[]; total: number }> {
+  let total = 0;
+  const items = await api<T[]>(path, {}, (r) => (total = Number(r.headers.get("X-Total-Count") ?? 0)));
+  return { items, total: total || items.length };
 }
 
 export const post = <T = any>(path: string, body?: unknown) =>
