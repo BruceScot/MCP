@@ -37,7 +37,6 @@ const PAGE_SIZE = 15;
 const pagedDocs = computed(() => docs.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
 const kindFilter = ref("");
 const keyword = ref("");
-const autoApprove = ref(false);
 const sortBy = ref("new");
 // macro samples / whether a recipe was drafted from the document
 const recipeFilter = ref("");
@@ -221,31 +220,24 @@ async function delSelected() {
   }
   load();
 }
-// textbook / manual sections -> operation recipe drafts (C# / Python call chains), reviewed on 知识审核
+// textbook / manual sections -> operation recipe drafts (C# / Python call chains), reviewed on 知识审核.
+// Always a background job: its progress and result stay on the page after switching pages and coming back.
 const drafting = ref(false);
-const redo = ref(false);
+const remembered = (key: string) => { try { return localStorage.getItem(key) === "1"; } catch { return false; } };
+const remember = (key: string, on: boolean) => { try { localStorage.setItem(key, on ? "1" : "0"); } catch { /* blocked */ } };
+const autoApprove = ref(remembered("kbe.kb.recipeAuto"));
+const redo = ref(remembered("kbe.kb.recipeRedo"));
+watch(autoApprove, (v) => remember("kbe.kb.recipeAuto", v));
+watch(redo, (v) => remember("kbe.kb.recipeRedo", v));
 async function draftRecipes() {
   const ids = recipeSources.value.map((d) => d.id);
   drafting.value = true;
   try {
-    if (ids.length > 10) {  // many documents: a background job (progress under 检索管道)
-      await post("/api/kb/recipes/from-docs/job", { doc_ids: ids, auto_approve: autoApprove.value, redo: redo.value });
-      ElMessage({ type: "success", message: `已开始整理 ${ids.length} 份资料（已做过配方的${redo.value ? "也重做" : "会跳过"}），进度见下方`, duration: 6000 });
-      loadRag();
-      return;
-    }
-    const out = await post<any[]>("/api/kb/recipes/from-docs", { doc_ids: ids, auto_approve: autoApprove.value });
-    const made = out.filter((r) => r.ok).length;
-    const approved = out.filter((r) => r.approved).length;
-    const dups = out.filter((r) => r.duplicate_of).length;
-    const none = out.length - made;
-    const message = (autoApprove.value
-      ? `生成 ${made} 份配方：${approved} 份已自动采纳，${made - approved} 份留待知识审核（用了原资料中没有的成员，或与已有配方重复）`
-      : `生成 ${made} 份配方草稿（待知识审核）`) + `；${none} 份没有可整理的调用链` + (dups ? `；${dups} 份与已有配方相似，审核时请对照` : "");
-    ElMessage({ type: made ? "success" : "warning", message, duration: 6000 });
-    load();
+    await post("/api/kb/recipes/from-docs/job", { doc_ids: ids, auto_approve: autoApprove.value, redo: redo.value });
+    ElMessage({ type: "success", message: `已开始整理 ${ids.length} 份资料（已做过配方的${redo.value ? "也重做" : "会跳过"}），进度和结果见下方，可以离开本页`, duration: 6000 });
+    await loadRag();
   } catch (e: any) {
-    ElMessage.error(e.status === 403 ? "只有管理员可以整理配方" : e.message);
+    ElMessage.error(e.status === 403 ? "只有管理员可以整理配方" : e.status === 409 ? "已有整理任务在运行，请等它完成" : e.message);
   } finally {
     drafting.value = false;
   }
@@ -552,7 +544,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
         <div class="add-bar">
           <el-button @click="adding = true">新增文本</el-button>
           <el-tooltip content="把勾选的文档（教材、手册章节、示例宏）整理成与语言无关的 CATIA 调用链，供 C# / Python 程序生成参考；超过 10 份时在后台整理，已做过配方的资料默认跳过">
-            <el-button :disabled="!recipeSources.length" :loading="drafting" @click="draftRecipes">整理成配方{{ recipeSources.length ? `（${recipeSources.length}）` : "" }}</el-button>
+            <el-button :disabled="!recipeSources.length" :loading="drafting || recipeJob?.state === 'running'" @click="draftRecipes">整理成配方{{ recipeSources.length ? `（${recipeSources.length}）` : "" }}</el-button>
           </el-tooltip>
           <el-tooltip content="适合官方示例等可靠资料：调用链中的对象和方法都能在原资料中找到、且与已有配方不重复时直接采纳；否则仍放到“知识审核”">
             <el-checkbox v-model="autoApprove">自动采纳</el-checkbox>

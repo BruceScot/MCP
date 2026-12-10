@@ -58,6 +58,7 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
     - pywin32 早绑定（gen_py）会让 `AddCommand` 拒收 joint 指针、`PutCommandValues` 报 Catastrophic failure，要用后期绑定；这与任务 9 的 C# 现象相似；
     - 它驱动后不调用 `Update`，读 `Commands.Item(1).CurrentValue` 核对。
     以上是别人的 R2020 结果，R34 仍以测试宏为准。
+  - **组件间最小距离要测主几何体**（任务 19、20）：两个零件拉开后，`Kbe.MinDistance` 和 `catia_measure_components` 仍然每步都是 0，而同一时刻干涉检查是“无冲突”。原因判断为：整个组件的引用（`根/实例/!根/实例/`）会把零件的基准平面、轴线也算进去，这些元素无限延伸，旋转副的两条轴线又重合，所以距离总是 0。现在改为测两个零件的主几何体：引用 `根/实例/!<MainBody.Name>`（名称从零件读取，中文版是“零件几何体”）；读不到主几何体（子装配、零件未加载）时仍测整个组件。**待现场确认**：① `CreateReferenceFromName("根/实例/!零件几何体")` 能建出引用，`GetMinimumDistance` 返回真实距离；② 实体不在主几何体里（在其他几何体或曲面几何集中）时会测不到，需要时再扩展。
   - **AddCommand 测试宏**（`kbe-platform/poc/catia/KbeTest_AddCommand.CATScript`，纯 ASCII）：在 CATScript 中（不经过 .NET）每次新建一个机构和旋转副，分别试 `AddCommand(joint, "CATKinAngleCmd")`、参数对调、用 `Joints.Item(n)` 取回的旋转副、类型名 `CATKinAngleCommand` / `Angle`（以及预期失败的 `CATKinLengthCmd`），再用第一种成功的写法 `PutCommandValues(30)` + `Update`，按位置矩阵算出转动件实际转了多少度（30 = 单位是度，81.127 = 单位是弧度，0 = 零件没动）。顺带记录 `FixedPart` 要不要用 `Set` 赋值。结果写到 `%TEMP%\KbeTest_AddCommand.txt`。用法：
     1. 新建或打开一个测试产品，含两个零件实例（默认 `A.1` 固定、`B.1` 转动），每个零件中有一条在转轴上的直线和一个与转轴垂直、两件重合的平面；
     2. 用记事本打开宏，按实际改开头 6 个常量（实例名、直线名、平面名，与特征树中一致）；

@@ -496,7 +496,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
     </el-card>
 
     <el-card class="chat-card">
-      <TaskChat :task-id="id" :history="chatHistory" :stage="task.stage" :guidance="ctx.user_guidance ?? []" :current-spec="editorSpec" :retest="redoTest"
+      <TaskChat :key="id" :task-id="id" :history="chatHistory" :stage="task.stage" :guidance="ctx.user_guidance ?? []" :current-spec="editorSpec" :retest="redoTest"
         :journal="ctx.journal ?? []" :can-chat="canDiscuss" @revised="onRevised" @changed="load" />
     </el-card>
 
