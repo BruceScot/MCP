@@ -171,18 +171,22 @@ class StageContext:
         self.stack = get_stack(self.lang.stack)
         self.events: list[dict[str, Any]] = []  # flushed by the engine in the stage's own transaction
         self.cards = ""  # module cards of the chosen approach (load_modules)
+        self.code_kbe: list[str] = []  # Kbe.* functions the latest code calls (load_modules)
 
     @property
     def modules(self) -> list[str]:
         """CATIA modules of the chosen approach (empty before 选型, and for other stacks)."""
-        if self.stack.key != "catia" or self.lang.is_mcp:
-            return []
+        if self.stack.key != "catia" or self.lang.is_mcp or self.stage in ("spec", "approach"):
+            return []  # the approach stage chooses afresh: no bias from an earlier choice
         catalogue = self.lang.toolkit.helpers() if self.lang.is_dotnet else {}
         return catalog_modules.from_approach(self.task.context or {}, catalogue)
 
     async def load_modules(self) -> None:
         """The cards of the chosen modules (the designer may have edited them in the knowledge base)."""
         self.cards = await self.svc.kb.module_cards(self.s, self.modules)
+        cv = await self.latest_code() if self.modules else None
+        if cv is not None:  # review / repair: functions the code already uses keep their full entries
+            self.code_kbe = sorted(set(re.findall(r"\bKbe\.(\w+)", cv.code or "")))
 
     async def trace(self, ev: dict[str, Any]) -> None:
         self.events.append(ev)
@@ -252,7 +256,7 @@ class StageContext:
             "lang_name": self.lang.label,
             "fence": self.lang.fence,
             "contract": self.lang.contract,
-            "funclib": self.lang.funclib(self.modules),
+            "funclib": self.lang.funclib(self.modules, self.code_kbe),
             "rules": self.lang.rules(self.build_caps()),
         }
         if self.lang.is_mcp:  # what the model learns about catia-mcp, read from its source

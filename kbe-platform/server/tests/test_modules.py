@@ -44,6 +44,9 @@ def test_function_library_is_cut_to_the_chosen_modules():
     assert "Kbe.AddPrismaticJoint(" in cut and "Kbe.Log(" in cut and "Kbe.SaveAs(" in cut  # runtime + documents
     assert "Kbe.AddSectionView(" not in cut and "AddSectionView" in cut  # other modules: names only
     assert len(cut) < len(full) / 2
+    # review / repair: functions the code already uses keep their full entries
+    kept = cs.funclib(["kin"], ["AddSectionView"])
+    assert "Kbe.AddSectionView(" in kept and "Kbe.AddDetailView(" not in kept
     index = cs.funclib(index=True)
     assert "DMU 运动机构（kin）：AddMechanism、AddRevoluteJoint" in index and "Kbe.AddMechanism(" not in index
     # VBA's library has no module tags: always the whole list

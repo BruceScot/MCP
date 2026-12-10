@@ -56,10 +56,11 @@ class Language:
         """Module with lint / parse_compiler_output / add_api_hints / build_files / deliverables for the family."""
         return java if self.family == "java" else dotnet
 
-    def funclib(self, modules: list[str] | None = None, index: bool = False) -> str:
+    def funclib(self, modules: list[str] | None = None, used: list[str] | None = None, index: bool = False) -> str:
         """The function library for a prompt. A catalogue tagged by CATIA module (.NET) can be cut down:
         index = names grouped by module only (the approach chooses modules); modules = full entries of those
-        modules (plus runtime and documents), and only the names of the others."""
+        modules (plus runtime and documents) and of the functions the current code already uses (used), and
+        only the names of the others."""
         if self.is_mcp:
             return "（catia-mcp 工具不使用 KBE 函数库，使用下方的 catia-mcp 内部接口）"
         if self.is_compiled or self.family == "python":
@@ -72,7 +73,7 @@ class Language:
             if tagged and modules:
                 keep = set(modules) | set(catalog_modules.ALWAYS)
             for name, h in catalogue.items():
-                if keep is not None and h.get("module") not in keep:
+                if keep is not None and h.get("module") not in keep and name not in (used or ()):
                     continue
                 if h["params"] is None:
                     rows.append(f"- `Kbe.{name}`（属性，{h['returns']}）：{h['doc']}")
