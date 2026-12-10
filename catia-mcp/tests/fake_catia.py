@@ -8,6 +8,7 @@ Volumes are tracked per body so the volume checks in FeatureBuilder can be teste
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 
 class ComErr(Exception):
@@ -779,6 +780,8 @@ class RefProduct:
         self.DescriptionRef = ""
         self.Source = 0
         self.UserRefProperties = UserProps(self)
+        # its part document (localized main body name, as in a Chinese CATIA)
+        self.Parent = SimpleNamespace(Part=SimpleNamespace(MainBody=SimpleNamespace(Name="零件几何体")))
 
 
 class Material(Obj):
@@ -1077,6 +1080,8 @@ class ProductMeasurable:
         self.ref = ref
 
     def GetMinimumDistance(self, other):
+        if self.ref.element is None or other.element is None:
+            return 0.0  # whole components: their reference planes and axis lines meet (as in CATIA)
         return max(0.0, box_gap(self.ref.comp.box(), other.comp.box()))
 
     def GetAngleBetween(self, other):

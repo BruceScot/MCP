@@ -212,7 +212,7 @@ public static partial class Kbe
         return product.CreateReferenceFromName(path);
     }
 
-    /// <summary>两个组件之间的最小距离（mm，产品坐标系）；0 表示接触或干涉，要区分时再用 CheckInterference。
+    /// <summary>两个组件实体（主几何体）之间的最小距离（mm，产品坐标系）；0 表示接触或干涉，要区分时再用 CheckInterference。
     /// 与 catia-mcp 的 catia_measure_components 同一做法。</summary>
     public static double MinDistance(dynamic product, string instance1, string instance2)
     {
@@ -220,8 +220,19 @@ public static partial class Kbe
         {
             try { Component(product, n).ActivateDefaultShape(); } catch (KbeException) { throw; } catch (Exception) { }
         }
-        dynamic m = Spa(product).GetMeasurable(ComponentRef(product, instance1, null));
-        return Convert.ToDouble(m.GetMinimumDistance(ComponentRef(product, instance2, null)));
+        dynamic m = Spa(product).GetMeasurable(SolidRef(product, instance1));
+        return Convert.ToDouble(m.GetMinimumDistance(SolidRef(product, instance2)));
+    }
+
+    // tasks 19 / 20: measured as a whole, a component's reference planes and axis lines (infinite, and shared with the
+    // other part through a revolute joint) meet the other component's, so the distance always read 0: measure the main body
+    static dynamic SolidRef(dynamic product, string instance)
+    {
+        string body = null;
+        try { body = Convert.ToString(Component(product, instance).ReferenceProduct.Parent.Part.MainBody.Name); }
+        catch (KbeException) { throw; }
+        catch (Exception) { }  // a sub-assembly or an unloaded part: the whole component
+        return ComponentRef(product, instance, string.IsNullOrEmpty(body) ? null : body);
     }
 
     /// <summary>DMU Kinematics：在产品中新建机构，fixedInstance 为固定件（需要 KIN 许可证）。之后用 AddRevoluteJoint 加旋转副、

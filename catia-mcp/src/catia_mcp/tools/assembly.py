@@ -267,6 +267,17 @@ def _component_ref(product: Any, instance: str, element: str | None) -> Any:
     return _ref(product, instance, element)
 
 
+def _solid_ref(product: Any, instance: str) -> Any:
+    """The component's main body, for distances: measured as a whole, a component's reference planes and axis lines
+    (infinite, and shared with the other part through a joint) meet the other component's, so the distance reads 0."""
+    comp = _instance(product, instance)
+    try:
+        body = str(comp.ReferenceProduct.Parent.Part.MainBody.Name)  # localized: PartBody / 零件几何体
+    except Exception:  # noqa: BLE001 - a sub-assembly or an unloaded part: the whole component
+        return _ref(product, instance, None)
+    return _ref(product, instance, body)
+
+
 @tool("measure", tier="read")
 def catia_measure_components(
     s: Session,
@@ -281,13 +292,14 @@ def catia_measure_components(
 ) -> dict:
     """Assembly: minimum distance (mm) between two components or elements of them; angle when both are planar/linear.
 
+    Without elements the components' main bodies (solids) are measured, not their planes and wireframe.
     Distance 0 means touching or interfering: use catia_check_interference to tell which.
     Returns 'a', 'b', 'distance_mm' and 'angle_deg' (when an angle applies).
     """
     doc, product = s.product_doc()
     _load_shapes(product)
-    r1 = _component_ref(product, instance1, element1)
-    r2 = _component_ref(product, instance2, element2)
+    r1 = _component_ref(product, instance1, element1) if element1 else _solid_ref(product, instance1)
+    r2 = _component_ref(product, instance2, element2) if element2 else _solid_ref(product, instance2)
     m = s.spa(doc).GetMeasurable(r1)
     out: dict[str, Any] = {"a": [instance1, element1], "b": [instance2, element2]}
     out["distance_mm"] = round(float(m.GetMinimumDistance(r2)), 6)
@@ -599,8 +611,8 @@ def catia_rotation_sweep(
     def probe(angle: float, with_depth: bool = True) -> dict[str, Any]:
         nonlocal clashes, groups, clash
         comp.Position.SetComponents(_rotated(pos, direction, angle, center))
-        m = s.spa(doc).GetMeasurable(_component_ref(product, instance, None))
-        d = float(m.GetMinimumDistance(_component_ref(product, target, None)))
+        m = s.spa(doc).GetMeasurable(_solid_ref(product, instance))
+        d = float(m.GetMinimumDistance(_solid_ref(product, target)))
         out: dict[str, Any] = {"angle_deg": round(angle, 6), "distance_mm": round(d, 6), "penetration_mm": 0.0}
         state = "clear" if d > clearance + 1e-9 else ("clearance" if d > 1e-6 else "contact")
         if state == "contact" and penetration and with_depth:

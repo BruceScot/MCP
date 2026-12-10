@@ -7,6 +7,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { fmtTime, post, STAGES } from "../api";
+import { taskChatState } from "../taskChatState";
 
 type Action = { name: string; label: string; note?: string; done?: string };
 type Msg = { role: "user" | "assistant"; content: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[]; action?: Action };
@@ -27,9 +28,13 @@ const stageName = (key: string) => STAGES.find((s) => s.key === key)?.title ?? k
 const emit = defineEmits<{ (e: "changed"): void; (e: "revised", spec: any): void }>();
 
 const msgs = ref<Msg[]>([...props.history]);
-const input = ref("");
-const busy = ref<"" | "chat" | "conclude" | "send" | "action">("");
-const conclusion = ref<string | null>(null);
+// kept outside the page: leaving and coming back keeps the message being answered, the draft and the conclusion
+const st = taskChatState(props.taskId);
+const input = computed({ get: () => st.input, set: (v: string) => (st.input = v) });
+const busy = computed({ get: () => st.busy, set: (v) => (st.busy = v) });
+const conclusion = computed({ get: () => st.conclusion, set: (v: string | null) => (st.conclusion = v) });
+// the message being answered shows until the answer (with it) comes back
+const shown = computed<Msg[]>(() => (st.busy === "chat" && st.sent ? [...msgs.value, st.sent] : msgs.value));
 const list = ref<HTMLDivElement>();
 const KIND: Record<string, { label: string; cls: string }> = {
   think: { label: "分析", cls: "think" },
@@ -45,7 +50,7 @@ const time = (at?: string) => (at ? Date.parse(at) || 0 : 0);
 const items = computed<Item[]>(() => {
   const out: Item[] = [];
   if (view.value !== "chat") (props.journal ?? []).forEach((e, i) => out.push({ type: "entry", at: e.at, stage: e.stage, entry: e, key: `j${i}` }));
-  if (view.value !== "process") msgs.value.forEach((m, index) => out.push({ type: "msg", at: m.at, stage: m.stage, msg: m, index }));
+  if (view.value !== "process") shown.value.forEach((m, index) => out.push({ type: "msg", at: m.at, stage: m.stage, msg: m, index }));
   return out.map((x, i) => ({ x, i })).sort((a, b) => time(a.x.at) - time(b.x.at) || a.i - b.i).map(({ x }) => x);
 });
 const failedResult = (e: Entry) => e.kind === "result" && /未通过|失败|出错/.test(e.title);
@@ -71,17 +76,17 @@ async function send() {
   if (!text || busy.value) return;
   const spec = editorSpec();
   if (!spec) return;
-  msgs.value = [...msgs.value, { role: "user", content: text, stage: props.stage, at: new Date().toISOString() }];
+  st.sent = { role: "user", content: text, stage: props.stage, at: new Date().toISOString() };
   input.value = "";
   busy.value = "chat";
   try {
     msgs.value = (await post(`/api/tasks/${props.taskId}/chat`, { message: text, ...spec })).history;
     emit("changed");
   } catch (e: any) {
-    msgs.value = msgs.value.slice(0, -1);
-    input.value = text;
+    if (!input.value) input.value = text;
     ElMessage.error(e.message);
   } finally {
+    st.sent = null;
     busy.value = "";
   }
 }
