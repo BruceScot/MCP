@@ -120,6 +120,16 @@ class Factory2D:
         g.Radius = r
         return self._add(g)
 
+    def CreateControlPoint(self, x, y):
+        g = Geom("Control Point", "ControlPoint2D")
+        g.xy = (x, y)
+        return self._add(g)
+
+    def CreateSpline(self, ctl):
+        g = Geom("Spline", "Spline2D")
+        g.control_points = [c.xy for c in ctl]
+        return self._add(g)
+
     def CreateCircle(self, cx, cy, r, a0, a1):
         g = Geom("Circle", "Circle2D")
         g.arc = (cx, cy, r, a0, a1)
@@ -373,6 +383,11 @@ class HybridShapeFactory:
         loft.AddGuide = loft.guides.append
         return loft
 
+    def AddNewBlend(self):
+        bl = HShape("Blend", curves={})
+        bl.SetCurve = lambda i, r: bl.curves.__setitem__(i, r)
+        return bl
+
     def AddNewHybridSplit(self, elem, cutting, orientation):
         return HShape("Split", elem=elem, cutting=cutting, orientation=orientation)
 
@@ -433,6 +448,55 @@ class ShapeFactory:
         body = self._body()
         return self._add(Feature("Mirror", body, self.part, volume_delta=body.volume()))
 
+    def _bool(self, kind, tool, sign):
+        """Boolean of a body into the in-work body: its volume moves over (sign +1 add, -1 remove, 0 none)."""
+        f = Feature(kind, self._body(), self.part, volume_delta=sign * tool.volume())
+        f.tool = tool
+        return self._add(f)
+
+    def AddNewAdd(self, tool):
+        return self._bool("Add", tool, 1)
+
+    def AddNewRemove(self, tool):
+        return self._bool("Remove", tool, -1)
+
+    def AddNewAssemble(self, tool):
+        return self._bool("Assemble", tool, 1)
+
+    def AddNewUnionTrim(self, tool):
+        return self._bool("Trim", tool, 1)
+
+    def AddNewUserPattern(self, feat, n):
+        f = Feature("UserPattern", self._body(), self.part)
+        f.positions = []
+        f.AddFeatureToLocatePositions = lambda sk: f.positions.append(sk)
+        return self._add(f)
+
+    def AddNewDraft(self, face, neutral, mode, parting, dx, dy, dz, mode2, angle, mode3):
+        f = Feature("Draft", self._body(), self.part, volume_delta=-10.0 * angle)
+        f.direction, f.angle, f.faces = (dx, dy, dz), angle, [face]
+        f.DraftDomains = Coll(f)
+        f.DraftDomains._add(SimpleNamespace(AddFaceToDraft=f.faces.append))
+        return self._add(f)
+
+    def AddNewThickness(self, face, offset):
+        f = Feature("Thickness", self._body(), self.part, volume_delta=1000.0 * offset)
+        f.faces = [face]
+        f.AddFaceToThicken = f.faces.append
+        return self._add(f)
+
+    def AddNewSplit(self, cutter, side):
+        body = self._body()
+        f = Feature("Split", body, self.part, volume_delta=-body.volume() / 2)
+        f.side = side
+        return self._add(f)
+
+    def AddNewThickSurface(self, surface, orientation, t1, t2):
+        return self._add(Feature("ThickSurface", self._body(), self.part, volume_delta=1000.0 * (t1 + t2)))
+
+    def AddNewCloseSurface(self, surface):
+        return self._add(Feature("CloseSurface", self._body(), self.part, volume_delta=5000.0))
+
 
 class OriginElements:
     def __init__(self):
@@ -461,6 +525,74 @@ class Parameters(Coll):
 
     def CreateReal(self, name, value):
         return self._add(Parameter(f"Part1\\{name}", value))
+
+    def CreateInteger(self, name, value):
+        p = self._add(Parameter(f"Part1\\{name}", value))
+        p._type_name = "IntParam"
+        return p
+
+    def CreateString(self, name, value):
+        p = self._add(Parameter(f"Part1\\{name}", value))
+        p._type_name = "StrParam"
+        return p
+
+    def CreateBoolean(self, name, value):
+        p = self._add(Parameter(f"Part1\\{name}", value))
+        p._type_name = "BoolParam"
+        return p
+
+
+class Formula(Obj):
+    _type_name = "Formula"
+
+    def __init__(self, name, target, expr):
+        super().__init__("Formula")
+        if name:
+            self.Name = name
+        self.Value, self.Comment, self.Activated, self.target = expr, "", True, target
+
+
+class DesignTable(Obj):
+    _type_name = "DesignTable"
+
+    def __init__(self, name, path):
+        super().__init__("DesignTable")
+        self.Name = name
+        self.path = path
+        with open(path, encoding="utf-8") as f:
+            lines = [ln.rstrip("\n").split("\t") for ln in f if ln.strip()]
+        self.header, self.rows = lines[0], lines[1:]
+        self.ConfigurationsNb = len(self.rows)
+        self.assoc = {}
+        self.Value, self.Comment, self.Activated = None, "", True
+
+    def AddAssociation(self, param, column):
+        if column not in self.header:
+            raise ComErr(E_FAIL, f"no column {column}")
+        self.assoc[column] = param
+
+    @property
+    def Configuration(self):
+        return self._row
+
+    @Configuration.setter
+    def Configuration(self, row):
+        if not 1 <= row <= len(self.rows):
+            raise ComErr(E_FAIL, "bad configuration")
+        self._row = row
+        for col, p in self.assoc.items():
+            p.Value = float(self.rows[row - 1][self.header.index(col)])
+
+
+class Relations(Coll):
+    def CreateFormula(self, name, comment, target, expr):
+        return self._add(Formula(name, target, expr))
+
+    def CreateDesignTable(self, name, comment, copy, path):
+        return self._add(DesignTable(name, path))
+
+    def Remove(self, name):
+        self._remove(self.Item(name))
 
 
 class Bodies(Coll):
@@ -491,6 +623,7 @@ class Part:
         self.HybridShapeFactory = HybridShapeFactory()
         self.OriginElements = OriginElements()
         self.Parameters = Parameters(self)
+        self.Relations = Relations(self)
         self.update_count = 0
         self.material = None
         self.fail_update_when = None  # callable(part) -> bool
@@ -646,6 +779,9 @@ class SystemService:
             return (0.0, 0.0, 0.0)
         if "GetComponents" in code:
             return tuple(args[0]._m)
+        if "GetInertia" in code:
+            m = args[0].Mass
+            return (m, 0.0, 0.0, 0.0, m, 0.0, 0.0, 0.0, m)
         if "GetGravityCenter" in code:
             return tuple(args[0].cog)
         if "GetPoint" in code:
@@ -698,6 +834,10 @@ class Documents(Coll):
         self.app = app
 
     def Add(self, kind):
+        if kind == "Drawing":
+            doc = self._add(DrawingDocument(self.app, len(self._items) + 1))
+            self.app.ActiveDocument = doc
+            return doc
         if kind == "Product":
             doc = self._add(ProductDocument(self.app, len(self._items) + 1))
             self.app.ActiveDocument = doc
@@ -995,7 +1135,7 @@ class TechColl(Coll):
 
 class KinJoint(Obj):
     def __init__(self, kind, connectors):
-        super().__init__("Revolute" if kind == "CATKinRevoluteJoint" else "Joint")
+        super().__init__({"CATKinRevoluteJoint": "Revolute", "CATKinPrismaticJoint": "Prismatic"}.get(kind, "Joint"))
         self.Type, self.connectors = kind, connectors
 
 
@@ -1038,7 +1178,11 @@ class Mechanism(Obj):
             pos = self.start.setdefault(comp.Name, list(comp.Position._m))
             p, q = (comp.to_product(x) for x in comp.lines[line.element])
             d = [q[i] - p[i] for i in range(3)]
-            comp.Position._m = rotate_position(pos, p, d, c.CurrentValue)
+            if c.Type == "CATKinLengthCmd":
+                n = math.sqrt(sum(x * x for x in d))
+                comp.Position._m = pos[:9] + [pos[9 + i] + c.CurrentValue * d[i] / n for i in range(3)]
+            else:
+                comp.Position._m = rotate_position(pos, p, d, c.CurrentValue)
 
 
 def rotate_position(pos, point, direction, angle_deg):
@@ -1079,6 +1223,15 @@ class Product:
         self.groups = TechColl(self, Group)
         self.mechanisms = TechColl(self, lambda: Mechanism(self))
         self.distances = TechColl(self, Distance)
+        self.constraints = Coll(self)
+        self.work_mode = None
+
+    def Connections(self, name):
+        assert name == "CATIAConstraints"
+        return self.constraints
+
+    def ApplyWorkMode(self, mode):
+        self.work_mode = mode
 
     def add_box(self, name, size, origin=(0.0, 0.0, 0.0)):
         comp = self.Products._add(Component(self, name, size))
@@ -1136,6 +1289,125 @@ class ProductDocument:
     def GetWorkbench(self, name):
         assert name == "SPAWorkbench"
         return ProductSPA()
+
+    def Activate(self):
+        self.app.ActiveDocument = self
+
+    def Close(self):
+        self.app.Documents._remove(self)
+
+
+# ---------------------------------------------------------------- drafting
+class GenBehavior:
+    def __init__(self):
+        self.Document = None
+        self.definition = None
+        self.updated = False
+
+    def DefineFrontView(self, *v):
+        self.definition = ("front", v)
+
+    def DefineIsometricView(self, *v):
+        self.definition = ("iso", v)
+
+    def DefineProjectionView(self, parent, kind):
+        self.definition = ("projection", parent, kind)
+
+    def DefineSectionView(self, profile, kind, mode, side, parent):
+        self.definition = ("section", list(profile), kind, parent)
+
+    def DefineCircularDetailView(self, x, y, r, parent):
+        self.definition = ("detail", (x, y, r), parent)
+
+    def Update(self):
+        if self.Document is None:
+            raise ComErr(E_FAIL, "no 3D document")
+        self.updated = True
+
+
+class DimValue:
+    def __init__(self, v):
+        self.Value = v
+
+
+class DrwDimension(Obj):
+    def __init__(self, kind, geoms, value):
+        super().__init__("Dimension")
+        self.DimType, self.geoms, self._value = kind, geoms, value
+
+    def GetValue(self):
+        return DimValue(self._value)
+
+
+class Dimensions(Coll):
+    def Add(self, kind, geoms, points, mode):
+        return self._add(DrwDimension(kind, list(geoms), 10.0 * len(geoms)))
+
+
+class DrwTable(Obj):
+    def __init__(self, rows, cols):
+        super().__init__("Table")
+        self.cells = {}
+        self.size = (rows, cols)
+
+    def SetCellString(self, r, c, text):
+        if not (1 <= r <= self.size[0] and 1 <= c <= self.size[1]):
+            raise ComErr(E_FAIL, "bad cell")
+        self.cells[(r, c)] = text
+
+
+class DrwTexts(Coll):
+    def Add(self, text, x, y):
+        t = self._add(Obj("Text"))
+        t.Text, t.xy = text, (x, y)
+        return t
+
+
+class DrwTables(Coll):
+    def Add(self, x, y, rows, cols, h, w):
+        return self._add(DrwTable(rows, cols))
+
+
+class DrwView:
+    def __init__(self, name):
+        self.Name = name
+        self.X = self.Y = 0.0
+        self.Scale = 1.0
+        self.GenerativeBehavior = GenBehavior()
+        self.Dimensions = Dimensions(self)
+        self.GeometricElements = Coll(self)
+        self.Texts = DrwTexts(self)
+        self.Tables = DrwTables(self)
+
+
+class DrwViews(Coll):
+    def Add(self, name):
+        return self._add(DrwView(name))
+
+
+class Sheet:
+    def __init__(self):
+        self.Name = "Sheet.1"
+        self.PaperSize = None
+        self.Views = DrwViews(self)
+        self.Views._add(DrwView("Main View"))
+        self.Views._add(DrwView("Background View"))
+
+    def GenerateDimensions(self):
+        for v in self.Views._items:
+            if v.GenerativeBehavior.Document is not None:
+                v.Dimensions.Add(0, [], [], 0)
+
+
+class DrawingDocument:
+    _type_name = "DrawingDocument"
+
+    def __init__(self, app, n):
+        self.Name = f"Drawing{n}.CATDrawing"
+        self.FullName = self.Name
+        self.Saved = True
+        self.app = app
+        self.Sheets = SimpleNamespace(ActiveSheet=Sheet())
 
     def Activate(self):
         self.app.ActiveDocument = self

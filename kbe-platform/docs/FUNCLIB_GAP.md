@@ -3,6 +3,26 @@
 参考项目：[daiemon12/catia-v5-mcp-server](https://github.com/daiemon12/catia-v5-mcp-server)（MIT，111 个工具，在 V5R20 / R2020 上实测过一部分）。
 对照日期：2026-12-10，本项目提交 `32730d2` 之后。
 
+## 补齐结果（2026-12-10，第二次更新）
+
+下文对照表里标 ✗ 和 ◐ 的项都已补上（标“—”的两项不需要，没有加）。**全部只用模拟对象测过，没有在真实 CATIA 上跑过**，待验证的枚举和参数顺序见 `M0_POC.md`。
+
+| 类别 | catia-mcp 新增 / 扩充 | Kbe 函数库新增 |
+|---|---|---|
+| 装配 | `catia_list_constraints` | `TranslateComponent` `ListComponents` `ListConstraints` |
+| 文档 / 视图 | — | `NewPart` `NewProduct` `Save` `CloseDocument` `ListDocuments` `FitAll` `SetView` `CaptureImage` |
+| 工程图 | `catia_new_drawing` `catia_drawing_add_view` `catia_drawing_projection_view` `catia_drawing_section_view` `catia_drawing_detail_view` `catia_drawing_generate_dimensions` `catia_drawing_add_dimension` `catia_drawing_list_dimensions` `catia_drawing_list_view_geometry` `catia_drawing_add_text` `catia_drawing_add_table` | `NewDrawing` `AddView` `AddProjectionView` `AddSectionView` `AddDetailView` `GenerateDimensions` `ListDimensions` `ViewGeometry` `AddDimension` `AddText` `AddTable` `UpdateDrawing` |
+| 曲面 | `catia_gsd_blend` | `AddLinePtDir` `AddPlane3Points` `AddSpline` `AddCircle` `Project` `Intersect` `AddLoft` `AddSweep` `Extrude` `Revolve` `Fill` `Blend` `OffsetSurface` `Join` `Split` `Trim` `Symmetry` |
+| 运动机构 | `catia_kin_create_mechanism` `catia_kin_add_joint`（旋转副 / 移动副）`catia_kin_drive`（角度 / 长度） | `AddPrismaticJoint` `DriveLength` `DriveCommands` `ListJoints` |
+| 知识工程 | `catia_list_relations` `catia_delete_relation` `catia_create_design_table`（`catia_create_parameter` 原来就支持整数 / 字符串 / 布尔，对照表写错了） | `SetInteger` `SetString` `SetBoolean` `ListRelations` `DeleteRelation` `AddDesignTable` `SetDesignTableRow` |
+| 测量 | `catia_bounding_box`；`catia_measure_component` 加惯性矩阵 | `MeasureInPart` `BoundingBox`；`MassProps.InertiaMatrix` |
+| 零件设计 | `catia_user_pattern` `catia_draft` `catia_thickness` `catia_split_solid` `catia_thick_surface` `catia_close_surface`；`catia_boolean` 加 assemble / union_trim | `NewBody` `SetInWork` `ListFeatures` `DeleteObject` `Edges` `Faces` `Pad` `Pocket` `Shaft` `Groove` `Fillet` `Chamfer` `Hole` `RectPattern` `CircPattern` `UserPattern` `Mirror` `Shell` `Draft` `Thickness` `SplitSolid` `ThickSurface` `CloseSurface` `Boolean` |
+| 草图 | 草图元素加 `spline` | `SketchBegin` `SketchEnd` `SketchLine` `SketchRectangle` `SketchCenteredRectangle` `SketchCircle` `SketchArc` `SketchPoint` `SketchSpline` `SketchConstraint` `ListSketchGeometry` |
+
+现在 catia-mcp 共 127 个工具，Kbe 函数库目录共 146 项（每项标了所属模块 `module`）。
+
+下面是补齐前的对照，保留作记录。
+
 本项目有两层，分开对照：
 
 - **catia-mcp**：平台测试、设计助手直接操作 CATIA 用的工具（现有 101 个）。

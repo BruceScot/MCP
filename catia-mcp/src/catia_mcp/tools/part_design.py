@@ -409,22 +409,36 @@ def catia_set_in_work(s: Session, name: Annotated[str, Field(description="Body, 
 @tool("part", tier="write")
 def catia_boolean(
     s: Session,
-    operation: Literal["add", "remove", "intersect"],
+    operation: Literal["add", "remove", "intersect", "assemble", "union_trim"],
     body: Annotated[str, Field(description="Body to combine (consumed by the operation).")],
     target: Annotated[Optional[str], Field(description="Receiving body. Default: the in-work body.")] = None,
     name: NewName = None,
 ) -> dict:
-    """Boolean operation of a body into the target body (Add / Remove / Intersect)."""
+    """Boolean operation of a body into the target body (Add / Remove / Intersect / Assemble / Union Trim).
+
+    Assemble keeps the signs of the body's features (a body of pockets removes material); Union Trim adds
+    the body and trims it against the target (the faces to keep / remove are then edited in CATIA).
+    """
     doc, part = s.part_doc()
     tool_body = s.find(part, body)
     if target:
         part.InWorkObject = s.find(part, target)
     if str(s.work_body(part).Name) == str(tool_body.Name):
         raise ValidationError_("The body to combine is the in-work body; set a different target.")
-    expect = {"add": "add", "remove": "remove", "intersect": "change"}[operation]
-    with FeatureBuilder(s, doc, part, label=operation.capitalize(), name=name, expect=expect) as fb:
+    expect = {"add": "add", "remove": "remove", "intersect": "change", "assemble": None, "union_trim": None}[operation]
+    label = {"union_trim": "UnionTrim"}.get(operation, operation.capitalize())
+    with FeatureBuilder(s, doc, part, label=label, name=name, expect=expect) as fb:
         sf = part.ShapeFactory
-        method = {"add": sf.AddNewAdd, "remove": sf.AddNewRemove, "intersect": sf.AddNewIntersect}[operation]
+        method = getattr(
+            sf,
+            {
+                "add": "AddNewAdd",
+                "remove": "AddNewRemove",
+                "intersect": "AddNewIntersect",
+                "assemble": "AddNewAssemble",
+                "union_trim": "AddNewUnionTrim",
+            }[operation],
+        )
         fb.track(method(tool_body))
         return fb.commit(operation=operation, combined_body=body)
 
@@ -482,3 +496,113 @@ def catia_rotate_body(
         hs.Axis = axis_ref
         hs.AngleValue = angle
         return fb.commit(axis=axis, angle=angle)
+
+
+@tool("part", tier="write")
+def catia_user_pattern(
+    s: Session,
+    feature: Annotated[str, Field(description="Feature to copy, e.g. 'Hole.1'.")],
+    positions: Annotated[str, Field(description="Sketch whose points locate the copies, e.g. 'Sketch.3'.")],
+    name: NewName = None,
+) -> dict:
+    """User pattern: copy a feature onto every point of a sketch (bolt holes, irregular layouts)."""
+    doc, part = s.part_doc()
+    feat = s.find(part, feature)
+    sketch = s.find(part, positions)
+    with FeatureBuilder(s, doc, part, label="UserPattern", name=name, expect=None) as fb:
+        pat = fb.track(part.ShapeFactory.AddNewUserPattern(feat, 1))
+        pat.AddFeatureToLocatePositions(sketch)
+        return fb.commit(feature=feature, positions=positions)
+
+
+@tool("part", tier="write")
+def catia_draft(
+    s: Session,
+    faces: Annotated[RefList, Field(description="Faces to draft, e.g. ['face@40,0,10'].")],
+    neutral: Annotated[Ref, Field(description="Neutral element: a plane or planar face that keeps its size.")],
+    angle: Annotated[float, Field(gt=0, lt=90, description="Draft angle in degrees.")],
+    pulling_direction: Annotated[
+        list[float], Field(min_length=3, max_length=3, description="Pulling direction [dx,dy,dz] (mould opening).")
+    ] = [0.0, 0.0, 1.0],  # noqa: B006
+    name: NewName = None,
+) -> dict:
+    """Draft (taper) faces by an angle about a neutral element, for moulded or cast parts."""
+    doc, part = s.part_doc()
+    face_refs = refs.resolve_many(s, doc, part, faces)
+    neutral_ref = refs.resolve(s, doc, part, neutral)
+    d = pulling_direction
+    if not any(d):
+        raise ValidationError_("pulling_direction must not be zero.")
+    with FeatureBuilder(s, doc, part, label="Draft", name=name, expect="change") as fb:
+        dr = fb.track(part.ShapeFactory.AddNewDraft(face_refs[0], neutral_ref, 0, None, d[0], d[1], d[2], 0, angle, 0))
+        domain = dr.DraftDomains.Item(1)
+        for r in face_refs[1:]:
+            domain.AddFaceToDraft(r)
+        return fb.commit(faces=len(face_refs), angle_deg=angle)
+
+
+@tool("part", tier="write")
+def catia_thickness(
+    s: Session,
+    faces: Annotated[RefList, Field(description="Faces to offset.")],
+    offset: Annotated[float, Field(description="mm; positive adds material, negative removes it.")],
+    name: NewName = None,
+) -> dict:
+    """Thickness: offset faces of the solid outwards (add material) or inwards (remove material)."""
+    if offset == 0:
+        raise ValidationError_("offset must not be 0.")
+    doc, part = s.part_doc()
+    face_refs = refs.resolve_many(s, doc, part, faces)
+    expect = "add" if offset > 0 else "remove"
+    with FeatureBuilder(s, doc, part, label="Thickness", name=name, expect=expect) as fb:
+        th = fb.track(part.ShapeFactory.AddNewThickness(face_refs[0], offset))
+        for r in face_refs[1:]:
+            th.AddFaceToThicken(r)
+        return fb.commit(faces=len(face_refs), offset_mm=offset)
+
+
+@tool("part", tier="write")
+def catia_split_solid(
+    s: Session,
+    cutter: Annotated[Ref, Field(description="Plane or surface that cuts the solid.")],
+    keep: Annotated[
+        Literal["positive", "negative"], Field(description="Side kept; if the wrong side remains, use the other.")
+    ] = "positive",
+    name: NewName = None,
+) -> dict:
+    """Split the solid with a plane or surface and keep one side (removes material)."""
+    doc, part = s.part_doc()
+    cut = refs.resolve(s, doc, part, cutter)
+    with FeatureBuilder(s, doc, part, label="Split", name=name, expect="remove") as fb:
+        fb.track(part.ShapeFactory.AddNewSplit(cut, 0 if keep == "positive" else 1))
+        return fb.commit(keep=keep)
+
+
+@tool("part", tier="write")
+def catia_thick_surface(
+    s: Session,
+    surface: Annotated[Ref, Field(description="Surface to thicken, e.g. 'Extrude.1'.")],
+    thickness: Annotated[float, Field(gt=0, description="Thickness in the first direction (mm).")],
+    thickness2: Annotated[float, Field(ge=0, description="Thickness in the opposite direction (mm).")] = 0.0,
+    name: NewName = None,
+) -> dict:
+    """Thick surface: turn a surface into a solid of the given thickness (in the in-work body)."""
+    doc, part = s.part_doc()
+    r = refs.resolve(s, doc, part, surface)
+    with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add") as fb:
+        fb.track(part.ShapeFactory.AddNewThickSurface(r, 0, thickness, thickness2))
+        return fb.commit(surface=surface)
+
+
+@tool("part", tier="write")
+def catia_close_surface(
+    s: Session,
+    surface: Annotated[Ref, Field(description="Closed (watertight) surface, e.g. a Join of all faces.")],
+    name: NewName = None,
+) -> dict:
+    """Close surface: fill a closed surface to make a solid (in the in-work body)."""
+    doc, part = s.part_doc()
+    r = refs.resolve(s, doc, part, surface)
+    with FeatureBuilder(s, doc, part, label="CloseSurface", name=name, expect="add") as fb:
+        fb.track(part.ShapeFactory.AddNewCloseSurface(r))
+        return fb.commit(surface=surface)

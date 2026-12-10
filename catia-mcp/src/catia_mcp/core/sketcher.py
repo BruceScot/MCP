@@ -120,8 +120,15 @@ class PointEl(_El):
     y: float
 
 
+class SplineEl(_El):
+    """Spline through control points (in order)."""
+
+    type: Literal["spline"]
+    points: list[Annotated[list[float], Field(min_length=2, max_length=2)]] = Field(min_length=2)
+
+
 Element = Annotated[
-    Union[LineEl, CircleEl, ArcEl, RectangleEl, PolylineEl, SlotEl, PointEl], Field(discriminator="type")
+    Union[LineEl, CircleEl, ArcEl, RectangleEl, PolylineEl, SlotEl, PointEl, SplineEl], Field(discriminator="type")
 ]
 
 CstType = Literal[
@@ -309,6 +316,11 @@ class Drawer:
             p = self.f2d.CreatePoint(el.x, el.y)
             self._finish(p, c)
             parts = {"_": p}
+        elif isinstance(el, SplineEl):
+            ctl = [self.f2d.CreateControlPoint(x, y) for x, y in el.points]
+            sp = self.f2d.CreateSpline(ctl)
+            self._finish(sp, c)
+            parts = {"_": sp}
         else:  # pragma: no cover - guarded by the discriminated union
             raise ValidationError_(f"Unknown element {el!r}")
         if el.id:

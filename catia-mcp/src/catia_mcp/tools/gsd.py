@@ -220,6 +220,25 @@ def catia_gsd_fill(
     return _build(s, "Fill", name, geo_set, make)
 
 
+@tool("gsd", tier="write")
+def catia_gsd_blend(
+    s: Session,
+    curve1: Annotated[Ref, Field(description="First curve or surface edge.")],
+    curve2: Annotated[Ref, Field(description="Second curve or surface edge.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Blend surface bridging two curves."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        bl = f.AddNewBlend()
+        bl.SetCurve(1, refs.resolve(s, d, p, curve1))
+        bl.SetCurve(2, refs.resolve(s, d, p, curve2))
+        return bl
+
+    return _build(s, "Blend", name, geo_set, make)
+
+
 # ---------------------------------------------------------------- reference elements on existing geometry
 Direction = Annotated[
     Union[Annotated[list[float], Field(min_length=3, max_length=3)], str],

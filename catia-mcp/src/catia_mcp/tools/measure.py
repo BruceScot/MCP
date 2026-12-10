@@ -228,3 +228,31 @@ def catia_list_faces(s: Session, scope: Scope = None, limit: Limit = 200) -> dic
             item["error"] = describe_exception(exc)
         items.append(item)
     return {"scope": scope or str(safe_get(s.work_body(part), "Name", "")), "total": len(all_refs), "faces": items}
+
+
+@tool("measure", tier="read")
+def catia_bounding_box(s: Session, scope: Scope = None) -> dict:
+    """Axis-aligned bounding box of a body (part coordinates), from the end and mid points of its edges.
+
+    Exact for bodies bounded by planes; a curved face may bulge slightly beyond its edges.
+    Returns 'min' [x, y, z], 'max' [x, y, z], 'size' [dx, dy, dz] (mm) and 'edges' (edges sampled).
+    """
+    doc, part = s.part_doc()
+    all_refs = refs.topology(s, doc, part, "edge", scope, unique=True)
+    if not all_refs:
+        raise FeatureError("The body has no edges: it is empty or bounded by closed surfaces only.")
+    spa = s.spa(doc)
+    lo, hi = [math.inf] * 3, [-math.inf] * 3
+    for r in all_refs[:5000]:
+        pts = s.vbs_array(spa.GetMeasurable(r), "GetPointsOnCurve", 9)
+        for k in (0, 3, 6):
+            for i in range(3):
+                lo[i] = min(lo[i], pts[k + i])
+                hi[i] = max(hi[i], pts[k + i])
+    return {
+        "scope": scope or str(safe_get(s.work_body(part), "Name", "")),
+        "min": _round(lo),
+        "max": _round(hi),
+        "size": _round([hi[i] - lo[i] for i in range(3)]),
+        "edges": len(all_refs),
+    }

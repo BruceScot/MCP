@@ -1,0 +1,194 @@
+"""Tools that close the gaps against the reference CATIA MCP server: kinematics, knowledgeware, measurement,
+part design, surfaces, sketch splines and drafting (fake CATIA)."""
+
+import pytest
+
+from catia_mcp.core.errors import DocumentError, ValidationError_
+
+from .conftest import call
+from .test_modeling import _block
+
+
+@pytest.fixture
+def slide(tools, s, app):
+    """Product with a fixed rail and a carriage, both with a line along x and a plane containing it."""
+    call(tools, s, "catia_new_product")
+    prod = app.ActiveDocument.Product
+    rail = prod.add_box("Rail.1", (100, 10, 10))
+    rail.lines["Guide"] = ((0, 0, 0), (100, 0, 0))
+    cart = prod.add_box("Cart.1", (10, 10, 10), (0, 0, 10))
+    cart.lines["Track"] = ((0, 0, 0), (10, 0, 0))
+    return prod, cart
+
+
+def test_prismatic_joint_driven_by_length(tools, s, slide):
+    prod, cart = slide
+    m = call(tools, s, "catia_kin_create_mechanism", fixed_instance="Rail.1", name="Slide")
+    assert m["mechanism"] == "Slide" and prod.work_mode == 0
+    j = call(
+        tools,
+        s,
+        "catia_kin_add_joint",
+        kind="prismatic",
+        fixed_instance="Rail.1",
+        fixed_line="Rail.1/Inputs/Guide",
+        fixed_plane="xy",
+        moving_instance="Cart.1",
+        moving_line="Track",
+        moving_plane="xy",
+    )
+    assert j["joint"].startswith("Prismatic") and j["dof"] == 0
+    r = call(tools, s, "catia_kin_drive", values=[40])
+    assert r["commands"][0]["type"] == "CATKinLengthCmd" and r["commands"][0]["value"] == 40
+    assert cart.Position._m[9:12] == pytest.approx([40, 0, 10])
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_kin_drive", values=[1, 2])
+    [mech] = call(tools, s, "catia_list_mechanisms")["mechanisms"]
+    assert mech["fixed_part"] == "Rail.1" and mech["joints"][0]["type"] == "CATKinPrismaticJoint"
+
+
+def test_joint_needs_a_mechanism(tools, s, slide):
+    with pytest.raises(DocumentError):
+        call(tools, s, "catia_kin_drive", values=[1])
+
+
+def test_relations_and_design_table(tools, s, app, tmp_path):
+    _block(tools, s)
+    s.cfg.workdir = tmp_path
+    part = app.ActiveDocument.Part
+    call(tools, s, "catia_create_parameter", name="Count", kind="integer", value=4)
+    call(tools, s, "catia_create_parameter", name="Label", kind="string", value="A")
+    call(tools, s, "catia_create_parameter", name="Width", kind="length", value=10)
+    assert [p._type_name for p in part.Parameters._items] == ["IntParam", "StrParam", "Length"]
+    sheet = tmp_path / "sizes.txt"
+    sheet.write_text("W\tN\n20\t3\n30\t5\n", encoding="utf-8")
+    r = call(tools, s, "catia_create_design_table", path="sizes.txt", associations={"W": "Width", "N": "Count"}, row=2)
+    assert r["configurations"] == 2 and r["row"] == 2
+    assert part.Parameters.Item("Part1\\Width").Value == 30 and part.Parameters.Item("Part1\\Count").Value == 5
+    call(tools, s, "catia_create_formula", target="Count", expression="Width / 10")
+    rels = call(tools, s, "catia_list_relations")["relations"]
+    assert [x["type"] for x in rels] == ["DesignTable", "Formula"] and rels[1]["expression"] == "Width / 10"
+    call(tools, s, "catia_delete_relation", name=rels[1]["name"])
+    assert len(call(tools, s, "catia_list_relations")["relations"]) == 1
+    with pytest.raises(DocumentError):
+        call(tools, s, "catia_delete_relation", name="Nope")
+
+
+def test_bounding_box_and_inertia(tools, s, app):
+    _block(tools, s)  # 80 x 50 x 20 block centred on xy
+    from .fake_catia import add_box_topology
+
+    add_box_topology(app.ActiveDocument.Part.MainBody, 80, 50, 20)
+    r = call(tools, s, "catia_bounding_box")
+    assert r["min"][1:] == [-25, 0] and r["max"][1:] == [25, 20] and r["edges"] == 12
+    call(tools, s, "catia_new_product")
+    app.ActiveDocument.Product.add_box("A.1", (10, 10, 10))
+    m = call(tools, s, "catia_measure_component", instance="A.1")
+    assert len(m["inertia_matrix"]) == 9 and m["inertia_matrix"][0] == m["mass_kg"]
+
+
+def test_assembly_constraints_are_listed(tools, s, app):
+    call(tools, s, "catia_new_product")
+    prod = app.ActiveDocument.Product
+    from types import SimpleNamespace
+
+    el = SimpleNamespace(DisplayName="A.1/xy plane")
+    c = SimpleNamespace(Name="Offset.1", Type=1, Status=0, Dimension=SimpleNamespace(Value=5.0))
+    c.GetConstraintElement = lambda i: el
+    prod.constraints._add(c)
+    [x] = call(tools, s, "catia_list_constraints")["constraints"]
+    assert x == {
+        "name": "Offset.1",
+        "type": "offset",
+        "type_code": 1,
+        "status": 0,
+        "value": 5.0,
+        "elements": ["A.1/xy plane", "A.1/xy plane"],
+    }
+
+
+def test_new_part_design_features(tools, s, app):
+    _block(tools, s)
+    part = app.ActiveDocument.Part
+    face = "face#1"
+    from .fake_catia import add_box_topology
+
+    add_box_topology(part.MainBody, 80, 50, 20)
+    assert call(tools, s, "catia_thickness", faces=[face], offset=2)["volume_mm3"]["delta"] == 2000
+    assert call(tools, s, "catia_draft", faces=[face, "face#2"], neutral="xy", angle=3)["verified"] is True
+    assert part.MainBody.Shapes._items[-1].faces[1] is not None
+    r = call(tools, s, "catia_split_solid", cutter="yz", keep="negative")
+    assert r["volume_mm3"]["delta"] < 0 and part.MainBody.Shapes._items[-1].side == 1
+    call(tools, s, "catia_create_sketch", support="xy", elements=[{"type": "point", "x": 5, "y": 5}], name="Pts")
+    call(tools, s, "catia_user_pattern", feature="Block", positions="Pts", name="UP")
+    assert part.MainBody.Shapes.Item("UP").positions[0].Name == "Pts"
+    call(tools, s, "catia_new_body", name="Tool")
+    call(tools, s, "catia_create_sketch", support="xy", elements=[{"type": "circle", "cx": 0, "cy": 0, "r": 5}])
+    tool_sketch = part.Bodies.Item("Tool").Sketches._items[0].Name
+    call(tools, s, "catia_pad", sketch=tool_sketch, length=5)
+    r = call(tools, s, "catia_boolean", operation="union_trim", body="Tool", target="PartBody")
+    assert part.MainBody.Shapes.Item(r["name"]).tool.Name == "Tool"
+
+
+def test_surface_to_solid_and_blend(tools, s, app):
+    call(tools, s, "catia_new_part")
+    for name, xyz in (("P1", (0, 0, 0)), ("P2", (100, 0, 0)), ("P3", (0, 50, 0)), ("P4", (100, 50, 0))):
+        call(tools, s, "catia_gsd_point", x=xyz[0], y=xyz[1], z=xyz[2], name=name, geo_set="Inputs")
+    call(tools, s, "catia_gsd_line", start="P1", end="P2", name="L1", geo_set="Inputs")
+    call(tools, s, "catia_gsd_line", start="P3", end="P4", name="L2", geo_set="Inputs")
+    r = call(tools, s, "catia_gsd_blend", curve1="L1", curve2="L2", name="B")
+    shapes = app.ActiveDocument.Part.HybridBodies.Item("Inputs").HybridShapes
+    assert r["name"] == "B" and set(shapes.Item("B").curves) == {1, 2}
+    assert call(tools, s, "catia_thick_surface", surface="B", thickness=2)["volume_mm3"]["delta"] == 2000
+    assert call(tools, s, "catia_close_surface", surface="B")["verified"] is True
+
+
+def test_sketch_spline(tools, s, app):
+    call(tools, s, "catia_new_part")
+    r = call(
+        tools,
+        s,
+        "catia_create_sketch",
+        elements=[{"type": "spline", "points": [[0, 0], [10, 5], [20, 0]]}],
+        name="Curve",
+    )
+    assert r["elements_drawn"] == 1
+    sk = app.ActiveDocument.Part.MainBody.Sketches.Item("Curve")
+    [sp] = [g for g in sk.GeometricElements._items if hasattr(g, "control_points")]
+    assert sp.control_points == [(0, 0), (10, 5), (20, 0)]
+
+
+def test_drawing_step_by_step(tools, s, app):
+    _block(tools, s)
+    part_doc = app.ActiveDocument.Name
+    d = call(tools, s, "catia_new_drawing", sheet_size="A3")
+    assert d["document"].endswith(".CATDrawing")
+    v = call(tools, s, "catia_drawing_add_view", source=part_doc, plane="front_xz", x=100, y=150, name="Front view")
+    assert v["view"] == "Front view"
+    call(tools, s, "catia_drawing_projection_view", parent="Front view", direction="top", x=100, y=60)
+    call(tools, s, "catia_drawing_section_view", parent="Front view", profile=[0, -30, 0, 30], x=250, y=150)
+    call(tools, s, "catia_drawing_detail_view", parent="Front view", center_x=0, center_y=0, radius=10, x=250, y=60)
+    sheet = app.ActiveDocument.Sheets.ActiveSheet
+    defs = {v.Name: v.GenerativeBehavior.definition[0] for v in sheet.Views._items[2:]}
+    assert defs == {"Front view": "front", "Top view": "projection", "Section view": "section", "Detail view": "detail"}
+    assert sheet.Views.Item("Top view").GenerativeBehavior.definition[2] == 2
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_drawing_add_view", source=part_doc, name="Front view")
+    g = call(tools, s, "catia_drawing_generate_dimensions")
+    assert g["dimensions"]["Front view"] == 1
+    assert call(tools, s, "catia_drawing_list_dimensions", view="Front view")["dimensions"][0]["value"] == 0.0
+    view = sheet.Views.Item("Front view")
+    from .fake_catia import Obj
+
+    view.GeometricElements._add(Obj("Line"))
+    [el] = call(tools, s, "catia_drawing_list_view_geometry", view="Front view")["elements"]
+    dim = call(
+        tools, s, "catia_drawing_add_dimension", view="Front view", kind="length", elements=[el["name"]], x=0, y=0
+    )
+    assert dim["value"] == 10.0
+    call(tools, s, "catia_drawing_add_text", text="KBE", x=10, y=10)
+    assert sheet.Views.Item("Background View").Texts._items[0].Text == "KBE"
+    t = call(tools, s, "catia_drawing_add_table", cells=[["Part", "Qty"], ["Block", "1"]], x=300, y=20)
+    assert t["rows"] == 2 and sheet.Views.Item("Background View").Tables._items[0].cells[(2, 1)] == "Block"
+    with pytest.raises(DocumentError):
+        call(tools, s, "catia_drawing_list_dimensions", view="Nope")

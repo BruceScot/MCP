@@ -318,7 +318,8 @@ def catia_measure_component(
 ) -> dict:
     """Assembly: volume, wet area, mass and centre of gravity of one component (product frame).
 
-    Returns 'instance', 'position', 'volume_mm3', 'area_mm2', 'mass_kg' and 'center_of_gravity' [x, y, z].
+    Returns 'instance', 'position', 'volume_mm3', 'area_mm2', 'mass_kg', 'center_of_gravity' [x, y, z]
+    and 'inertia_matrix' (3x3 by rows, kg*m2, about the centre of gravity) when CATIA gives it.
     """
     _, product = s.product_doc()
     comp = _instance(product, instance)
@@ -334,6 +335,10 @@ def catia_measure_component(
             out[key] = round(float(v), 6)
     try:
         out["center_of_gravity"] = [round(v, 4) for v in s.vbs_array(an, "GetGravityCenter", 3)]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["inertia_matrix"] = [round(v, 9) for v in s.vbs_array(an, "GetInertia", 9)]
     except Exception:  # noqa: BLE001
         pass
     return out
@@ -729,3 +734,37 @@ def catia_rotation_sweep(
         worst = max(clashed, key=lambda p: p["penetration_mm"])
         out["max_penetration"] = {"angle_deg": worst["angle_deg"], "penetration_mm": worst["penetration_mm"]}
     return out
+
+
+_CST_TYPES = {0: "fix", 1: "offset", 2: "coincidence", 6: "angle", 20: "surface_contact"}
+
+
+@tool("assembly", tier="read")
+def catia_list_constraints(s: Session) -> dict:
+    """Assembly constraints of the active product: name, type, status, value and the elements they join.
+
+    Use it to check that constraints were created and are satisfied ('status' 0 = OK).
+    Returns 'constraints' [{name, type, type_code, status, value, elements}].
+    """
+    _, product = s.product_doc()
+    out = []
+    for c in iter_collection(product.Connections("CATIAConstraints")):
+        code = safe_get(c, "Type")
+        dim = safe_get(c, "Dimension")
+        elements = []
+        for i in (1, 2):
+            try:
+                elements.append(str(c.GetConstraintElement(i).DisplayName))
+            except Exception:  # noqa: BLE001 - mono-element constraint
+                break
+        out.append(
+            {
+                "name": str(safe_get(c, "Name", "")),
+                "type": _CST_TYPES.get(code, str(code)),
+                "type_code": code,
+                "status": safe_get(c, "Status"),
+                "value": safe_get(dim, "Value") if dim is not None else None,
+                "elements": elements,
+            }
+        )
+    return {"product": str(product.Name), "constraints": out}
