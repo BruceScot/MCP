@@ -394,7 +394,30 @@ async function viewFile(f: any) {
   if (f.doc_id) return openDoc(f.doc_id);
   viewer.entries = await api(`/api/kb/docs?file=${encodeURIComponent(f.key)}&limit=5000`);
 }
+// Edit a generated / hand-added entry (recipe, case, ...); file imports are rewritten by the next folder scan
+const editor = reactive({ on: false, title: "", content: "", saving: false });
+const canEdit = (d: any) => d && d.kind !== "api" && d.origin !== "import";
+function startEdit() {
+  // each chunk starts with the title line (added again on save): edit only the body
+  const t = viewer.doc.title;
+  const body = viewer.doc.chunks_text.map((c: string) => (c.startsWith(t + "\n") ? c.slice(t.length + 1) : c));
+  Object.assign(editor, { on: true, title: t, content: body.join("\n\n") });
+}
+async function saveEdit() {
+  editor.saving = true;
+  try {
+    await post(`/api/kb/review/${viewer.doc.id}`, { decision: "approve", title: editor.title, content: editor.content, comment: "在知识库中修改" });
+    editor.on = false;
+    viewer.title = editor.title;
+    await openDoc(viewer.doc.id);
+    ElMessage.success("已保存，检索立即使用新内容");
+    await load();
+  } finally {
+    editor.saving = false;
+  }
+}
 function viewDoc(d: any) {
+  editor.on = false;
   Object.assign(viewer, { open: true, title: d.title, file: null, entries: [], doc: null });
   openDoc(d.id);
 }
@@ -775,7 +798,20 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             {{ kindLabel(viewer.doc.kind) }} · {{ stackText(viewer.doc.stack) }}<template v-if="viewer.doc.language"> · {{ langLabel(viewer.doc.language) }}</template>
             · {{ AUTHORITY[viewer.doc.authority] }} · {{ viewer.doc.chunks }} 个片段<template v-if="!viewer.doc.enabled"> · 已停用</template>
           </p>
-          <div v-for="(t, i) in viewer.doc.chunks_text" :key="i" class="chunk"><span class="chunk-no">#{{ i + 1 }}</span><pre>{{ t }}</pre></div>
+          <template v-if="editor.on">
+            <el-input v-model="editor.title" placeholder="标题" style="margin-bottom: 8px" />
+            <el-input v-model="editor.content" type="textarea" :autosize="{ minRows: 12, maxRows: 30 }" class="mono" />
+            <div style="margin-top: 8px; text-align: right">
+              <el-button @click="editor.on = false">取消</el-button>
+              <el-button type="primary" :loading="editor.saving" :disabled="!editor.content.trim()" @click="saveEdit">保存</el-button>
+            </div>
+          </template>
+          <template v-else>
+            <div v-if="canEdit(viewer.doc)" style="text-align: right; margin-bottom: 6px">
+              <el-button size="small" @click="startEdit">编辑</el-button>
+            </div>
+            <div v-for="(t, i) in viewer.doc.chunks_text" :key="i" class="chunk"><span class="chunk-no">#{{ i + 1 }}</span><pre>{{ t }}</pre></div>
+          </template>
         </template>
       </div>
     </el-drawer>

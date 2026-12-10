@@ -258,3 +258,22 @@ def test_stored_clashes_and_kinematics_mechanisms_are_listed(tools, s, app):
     assert m["commands"][0]["type"] == "CATKinAngleCmd" and m["commands"][0]["value"] == -45.0
     [c] = call(tools, s, "catia_list_clashes")["clashes"]
     assert c["counts"]["clash"] == 1 and c["conflicts"] == 1
+
+
+def test_list_distances_reads_kept_distance_objects(tools, s, app):
+    call(tools, s, "catia_new_product")
+    prod = app.ActiveDocument.Product
+    a = prod.add_box("A.1", (10, 10, 10))
+    b = prod.add_box("B.1", (10, 10, 10), (25, 0, 0))
+    assert call(tools, s, "catia_list_distances")["distances"] == []
+    groups = prod.GetTechnologicalObject("Groups")
+    g1, g2 = groups.Add(), groups.Add()
+    g1.AddExplicit(a)
+    g2.AddExplicit(b)
+    d = prod.GetTechnologicalObject("Distances").Add()
+    d.FirstGroup, d.SecondGroup, d.ComputationType = g1, g2, 1
+    d.Compute()
+    d.Name = "Dist_000deg"
+    [r] = call(tools, s, "catia_list_distances")["distances"]
+    assert r["name"] == "Dist_000deg" and r["value_mm"] == 15.0
+    assert r["first"] == ["A.1"] and r["second"] == ["B.1"] and r["computation_type"] == 1

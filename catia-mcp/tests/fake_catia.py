@@ -924,6 +924,12 @@ class Group(Obj):
     def AddExplicit(self, comp):
         self.members.append(comp)
 
+    def CountExplicit(self):
+        return len(self.members)
+
+    def ItemExplicit(self, i):
+        return self.members[i - 1]
+
 
 class Conflict:
     def __init__(self, kind, value, a, b):
@@ -957,6 +963,22 @@ class Clash(Obj):
                 self.Conflicts._add(Conflict(1, 0.0, a, b))
             elif self.InterferenceType == 1 and g < self.Clearance:
                 self.Conflicts._add(Conflict(2, g, a, b))
+
+
+class Distance(Obj):
+    """SPA distance analysis: minimum gap between the solids of two groups (kept in the product)."""
+
+    def __init__(self):
+        super().__init__("Distance")
+        self.FirstGroup = self.SecondGroup = None
+        self.ComputationType = 0
+        self.MeasureType = 0
+        self.Value = 0.0
+
+    def Compute(self):
+        self.Value = min(
+            max(0.0, box_gap(a.box(), b.box())) for a in self.FirstGroup.members for b in self.SecondGroup.members
+        )
 
 
 class TechColl(Coll):
@@ -1056,6 +1078,7 @@ class Product:
         self.clashes = TechColl(self, lambda: Clash(self))
         self.groups = TechColl(self, Group)
         self.mechanisms = TechColl(self, lambda: Mechanism(self))
+        self.distances = TechColl(self, Distance)
 
     def add_box(self, name, size, origin=(0.0, 0.0, 0.0)):
         comp = self.Products._add(Component(self, name, size))
@@ -1066,7 +1089,12 @@ class Product:
         pass
 
     def GetTechnologicalObject(self, name):
-        return {"Clashes": self.clashes, "Groups": self.groups, "Mechanisms": self.mechanisms}[name]
+        return {
+            "Clashes": self.clashes,
+            "Groups": self.groups,
+            "Mechanisms": self.mechanisms,
+            "Distances": self.distances,
+        }[name]
 
     def CreateReferenceFromName(self, path):
         inst = path.split("/")[1]

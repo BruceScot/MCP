@@ -689,7 +689,8 @@ async def review_decide(
     d = await s.get(KnowledgeDoc, did)
     if d is None:
         raise HTTPException(404)
-    if d.status not in ("pending", "rejected", "approved"):
+    edit = body.decision == "approve" and bool(body.title or body.content)
+    if d.status not in ("pending", "rejected", "approved") and not (edit and d.kind != "api" and d.origin != "import"):
         raise HTTPException(409, "这份资料不需要审核")
     await svc.kb.review_doc(s, d, body.decision, admin.username, body.comment, body.title, body.content)
     await s.commit()

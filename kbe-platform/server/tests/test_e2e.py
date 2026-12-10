@@ -287,6 +287,11 @@ async def test_full_pipeline_with_bridge(server):
             assert [d["id"] for d in (await c.get("/api/kb/review", params={"status": "rejected"})).json()] == [fix_id]
             r = await c.post("/api/kb/review/batch", json={**batch, "decision": "approve"}, headers={"X-KBE-User": "dev"})
             assert r.json()["done"] == 1 and (await c.get("/api/kb/review/count")).json()["pending"] == 0
+            # an approved entry is corrected later from the knowledge page: new text, still approved
+            edit = {"decision": "approve", "title": "修正后的经验", "content": "修正后的内容 FixedNote", "comment": "edit"}
+            r = await c.post(f"/api/kb/review/{fix_id}", json=edit, headers={"X-KBE-User": "dev"})
+            assert r.status_code == 200 and r.json()["status"] == "approved" and r.json()["title"] == "修正后的经验"
+            assert (await c.get(f"/api/kb/docs/{fix_id}")).json()["chunks_text"] == ["修正后的经验\n修正后的内容 FixedNote"]
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
             kinds = {e["kind"] for e in trace}
             assert {"llm", "rag", "check", "tool", "info"} <= kinds

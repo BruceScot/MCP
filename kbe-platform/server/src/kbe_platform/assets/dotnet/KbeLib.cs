@@ -224,6 +224,34 @@ public static partial class Kbe
         return Convert.ToDouble(m.GetMinimumDistance(SolidRef(product, instance2)));
     }
 
+    /// <summary>同 MinDistance，但用 DMU 空间分析的“距离”对象（命名为 name）测量，并把它和两个分组留在产品中：
+    /// 特征树中可以看到，3D 中显示最短距离线和数值。需求要求在 CATIA 中显示每一步的距离时用它（每一步一个名称，如 "Dist_030deg"），
+    /// 不要找 3D 文字标注接口。返回最短距离（mm）。</summary>
+    public static double SaveDistance(dynamic product, string instance1, string instance2, string name)
+    {
+        if (string.IsNullOrEmpty(name)) throw new KbeException("SaveDistance 需要距离对象的名称");
+        dynamic first = Component(product, instance1), second = Component(product, instance2);
+        foreach (dynamic c in new object[] { first, second })
+        {
+            try { c.ActivateDefaultShape(); } catch (Exception) { }
+        }
+        dynamic distances;
+        try { distances = product.GetTechnologicalObject("Distances"); }
+        catch (Exception e) { throw new KbeException("取不到 DMU 距离分析对象（需要 SPA 许可证）：" + e.Message); }
+        dynamic groups = product.GetTechnologicalObject("Groups");
+        dynamic g1 = groups.Add(), g2 = groups.Add();
+        g1.AddExplicit(first);
+        g2.AddExplicit(second);
+        dynamic d = distances.Add();
+        d.FirstGroup = g1;
+        d.SecondGroup = g2;
+        d.ComputationType = 1;  // catDistanceComputationTypeBetweenTwo
+        d.MeasureType = 0;      // catDistanceMeasureTypeMinimum
+        d.Compute();
+        try { d.Name = name; } catch (Exception) { }  // 名称只为便于查看：改不了名不影响结果
+        return Convert.ToDouble(d.Value);
+    }
+
     // tasks 19 / 20: measured as a whole, a component's reference planes and axis lines (infinite, and shared with the
     // other part through a revolute joint) meet the other component's, so the distance always read 0: measure the main body
     static dynamic SolidRef(dynamic product, string instance)

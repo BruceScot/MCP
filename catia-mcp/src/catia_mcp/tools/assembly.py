@@ -467,6 +467,47 @@ def catia_list_clashes(s: Session) -> dict:
 
 
 @tool("assembly", tier="read")
+def catia_list_distances(s: Session) -> dict:
+    """Distance analysis objects (DMU Space Analysis) stored in the active product, with their last computed value.
+
+    Use it to check that a tool kept one distance object per step (Kbe.SaveDistance) and that the values are right.
+    Nothing is recomputed. Returns 'distances' [{name, value_mm, computation_type, measure_type, first, second}]
+    where first / second are the member names of the two groups.
+    """
+    _, product = s.product_doc()
+    try:
+        distances = product.GetTechnologicalObject("Distances")
+    except Exception as exc:  # noqa: BLE001
+        raise DocumentError(
+            f"Cannot read the distance analyses of {product.Name!r}: {describe_exception(exc)}",
+            hint="Distance analysis needs the DMU Space Analysis (SPA) licence.",
+        ) from exc
+
+    def members(group) -> list[str]:
+        if group is None:
+            return []
+        try:
+            return [str(safe_get(group.ItemExplicit(i), "Name", "")) for i in range(1, int(group.CountExplicit()) + 1)]
+        except Exception:  # noqa: BLE001 - the members are not exposed on every version
+            return []
+
+    out = []
+    for d in iter_collection(distances):
+        value = safe_get(d, "Value")
+        out.append(
+            {
+                "name": str(safe_get(d, "Name", "")),
+                "value_mm": None if value is None else round(float(value), 4),
+                "computation_type": safe_get(d, "ComputationType"),
+                "measure_type": safe_get(d, "MeasureType"),
+                "first": members(safe_get(d, "FirstGroup")),
+                "second": members(safe_get(d, "SecondGroup")),
+            }
+        )
+    return {"product": str(product.Name), "distances": out}
+
+
+@tool("assembly", tier="read")
 def catia_list_mechanisms(s: Session) -> dict:
     """DMU Kinematics mechanisms of the active product: fixed part, joints and commands.
 
