@@ -690,6 +690,7 @@ public static partial class Kbe
         public double AreaMm2;
         public double MassKg;      // 取自零件的材料；没有赋材料时为 0
         public double[] CogMm;     // 重心，产品坐标系
+        public double[] InertiaMatrix;  // 惯性矩阵 3×3（按行，kg·m²），读不到时为 null
     }
 
     /// <summary>组件实体（主几何体）的体积、表面积、质量和重心。质量要求零件已赋材料，否则为 0。</summary>
@@ -711,6 +712,10 @@ public static partial class Kbe
             inertias = spa.Inertias;
             inertia = inertias.Add(comp);
             r.MassKg = Convert.ToDouble(inertia.Mass);
+            object[] im = new object[9];
+            dynamic di = ComDispatch.For((object)inertia);
+            di.GetInertiaMatrix(im);
+            r.InertiaMatrix = Doubles(im);
         }
         catch (Exception) { }
         finally { if (inertia != null) try { inertias.Remove(inertia.Name); } catch (Exception) { } }
@@ -741,5 +746,955 @@ public static partial class Kbe
             }
         }
         return n;
+    }
+}
+
+// ===================== 第二批扩充：补齐与 catia-v5-mcp-server 对照中缺少的操作（只用替身对象测过，真实 CATIA 上待验证） =====================
+public static partial class Kbe
+{
+    // ---------- 通用 ----------
+
+    static dynamic Ref(dynamic part, object obj)
+    {
+        if (obj == null) throw new KbeException("对象参数为空（传入的几何元素或特征不存在）");
+        if (obj is string) obj = FindElement(part, (string)obj);
+        return part.CreateReferenceFromObject(obj);
+    }
+
+    static dynamic Finish(dynamic part, dynamic geoSet, dynamic shape, string name)
+    {
+        geoSet.AppendHybridShape(shape);
+        if (!string.IsNullOrEmpty(name)) shape.Name = name;
+        return shape;
+    }
+
+    static dynamic Solid(dynamic part, dynamic feature, string name)
+    {
+        if (!string.IsNullOrEmpty(name)) feature.Name = name;
+        return feature;
+    }
+
+    static dynamic Selection(dynamic part)
+    {
+        return part.Parent.Selection;  // Part 的 Parent 是零件文档
+    }
+
+    // ---------- 文档 ----------
+
+    /// <summary>新建零件文档，零件号 partNumber（空串时用 CATIA 默认名）。返回零件文档；零件是 返回值.Part。</summary>
+    public static dynamic NewPart(string partNumber)
+    {
+        dynamic doc = Catia.Documents.Add("Part");
+        if (!string.IsNullOrEmpty(partNumber))
+        {
+            try { doc.Part.Name = partNumber; doc.Product.PartNumber = partNumber; }
+            catch (Exception e) { throw new KbeException("零件号 " + partNumber + " 设置失败（可能与已打开的文档重复）：" + e.Message); }
+        }
+        return doc;
+    }
+
+    /// <summary>新建装配文档，零件号 partNumber。返回装配文档；根产品是 返回值.Product。</summary>
+    public static dynamic NewProduct(string partNumber)
+    {
+        dynamic doc = Catia.Documents.Add("Product");
+        if (!string.IsNullOrEmpty(partNumber))
+        {
+            try { doc.Product.PartNumber = partNumber; }
+            catch (Exception e) { throw new KbeException("零件号 " + partNumber + " 设置失败（可能与已打开的文档重复）：" + e.Message); }
+        }
+        return doc;
+    }
+
+    /// <summary>保存已有文件的文档（新文档要用 SaveAs）。</summary>
+    public static void Save(dynamic document)
+    {
+        try { document.Save(); }
+        catch (Exception e) { throw new KbeException("保存 " + Convert.ToString(document.Name) + " 失败（新文档请用 SaveAs）：" + e.Message); }
+    }
+
+    /// <summary>关闭文档；save 为 true 时先保存。不弹“是否保存”的确认框（save 为 false 时放弃修改）。</summary>
+    public static void CloseDocument(dynamic document, bool save)
+    {
+        if (save) Save(document);
+        dynamic catia = Catia;
+        bool alerts = true;
+        try { alerts = (bool)catia.DisplayFileAlerts; catia.DisplayFileAlerts = false; } catch (Exception) { }
+        try { document.Close(); }
+        finally { try { catia.DisplayFileAlerts = alerts; } catch (Exception) { } }
+    }
+
+    /// <summary>已打开文档的名称。</summary>
+    public static System.Collections.Generic.List<string> ListDocuments()
+    {
+        var r = new System.Collections.Generic.List<string>();
+        dynamic docs = Catia.Documents;
+        for (int i = 1; i <= (int)docs.Count; i++) r.Add(Convert.ToString(docs.Item(i).Name));
+        return r;
+    }
+
+    // ---------- 装配 ----------
+
+    /// <summary>把组件平移 (dx, dy, dz) mm（产品坐标系，相对当前位置）。</summary>
+    public static void TranslateComponent(dynamic product, string instance, double dx, double dy, double dz)
+    {
+        double[] p = GetPosition(product, instance);
+        p[9] += dx; p[10] += dy; p[11] += dz;
+        SetPosition(product, instance, p);
+    }
+
+    /// <summary>装配下一层组件的实例名。</summary>
+    public static System.Collections.Generic.List<string> ListComponents(dynamic product)
+    {
+        var r = new System.Collections.Generic.List<string>();
+        dynamic ps = product.Products;
+        for (int i = 1; i <= (int)ps.Count; i++) r.Add(Convert.ToString(ps.Item(i).Name));
+        return r;
+    }
+
+    public sealed class ConstraintInfo
+    {
+        public string Name;
+        public int Type;      // CatConstraintType：0 固定、1 偏移、2 相合、6 角度、20 面接触 ...
+        public int Status;    // CatConstraintStatus：0 正常，其余为未满足 / 断开等
+        public double Value;  // 偏移 mm、角度度；没有数值的约束为 NaN
+    }
+
+    /// <summary>装配约束清单（名称、类型、状态、数值），核对约束是否建好时用。</summary>
+    public static System.Collections.Generic.List<ConstraintInfo> ListConstraints(dynamic product)
+    {
+        var r = new System.Collections.Generic.List<ConstraintInfo>();
+        dynamic csts = product.Connections("CATIAConstraints");
+        for (int i = 1; i <= (int)csts.Count; i++)
+        {
+            dynamic c = csts.Item(i);
+            var ci = new ConstraintInfo { Name = Convert.ToString(c.Name), Value = double.NaN };
+            try { ci.Type = (int)c.Type; } catch (Exception) { }
+            try { ci.Status = (int)c.Status; } catch (Exception) { }
+            try { ci.Value = Convert.ToDouble(c.Dimension.Value); } catch (Exception) { }
+            r.Add(ci);
+        }
+        return r;
+    }
+
+    // ---------- 运动机构 ----------
+
+    /// <summary>DMU Kinematics 移动副（直线运动）：两个零件各一条沿运动方向的直线和一个平行于运动方向的平面，自动加长度命令。
+    /// 之后用 DriveLength 驱动。元素写法同 AddRevoluteJoint。</summary>
+    public static dynamic AddPrismaticJoint(dynamic mechanism, dynamic product,
+        string fixedInstance, string fixedLine, string fixedPlane, string movingInstance, string movingLine, string movingPlane)
+    {
+        foreach (string s in new[] { fixedLine, fixedPlane, movingLine, movingPlane })
+            if (string.IsNullOrEmpty(s)) throw new KbeException("移动副需要两个零件各一条直线和一个平面");
+        object[] refs = {
+            ComponentRef(product, fixedInstance, fixedLine), ComponentRef(product, movingInstance, movingLine),
+            ComponentRef(product, fixedInstance, fixedPlane), ComponentRef(product, movingInstance, movingPlane) };
+        dynamic joint;
+        try { joint = mechanism.AddJoint("CATKinPrismaticJoint", refs); }
+        catch (Exception e) { throw new KbeException("建移动副失败：" + e.Message + "（检查：两条直线共线、两个平面重合，都是独立的线框元素）"); }
+        try { mechanism.AddCommand("CATKinLengthCmd", joint); }
+        catch (Exception e) { throw new KbeException("给移动副加长度命令失败：" + e.Message); }
+        return joint;
+    }
+
+    /// <summary>把机构的长度命令设为 mm 并更新（绝对值，从建立移动副时的位置算起）。机构只有一个命令时用。</summary>
+    public static void DriveLength(dynamic mechanism, double mm)
+    {
+        DriveCommands(mechanism, new[] { mm });
+    }
+
+    /// <summary>机构有多个命令时，按命令顺序一次给出所有值（角度为度、长度为 mm）并更新。</summary>
+    public static void DriveCommands(dynamic mechanism, double[] values)
+    {
+        object[] v = new object[values.Length];
+        for (int i = 0; i < values.Length; i++) v[i] = values[i];
+        try { mechanism.PutCommandValues(v); mechanism.Update(); }
+        catch (Exception e) { throw new KbeException("驱动机构失败（值的个数要与命令个数相同）：" + e.Message); }
+    }
+
+    /// <summary>机构中运动副的名称。</summary>
+    public static System.Collections.Generic.List<string> ListJoints(dynamic mechanism)
+    {
+        var r = new System.Collections.Generic.List<string>();
+        dynamic js = mechanism.Joints;
+        for (int i = 1; i <= (int)js.Count; i++) r.Add(Convert.ToString(js.Item(i).Name));
+        return r;
+    }
+
+    // ---------- 知识工程 ----------
+
+    /// <summary>新建或修改整数参数。</summary>
+    public static dynamic SetInteger(dynamic part, string name, int value)
+    {
+        dynamic p = FindParam(part, name);
+        if (p == null) p = part.Parameters.CreateInteger(name, value);
+        else p.Value = value;
+        return p;
+    }
+
+    /// <summary>新建或修改字符串参数。</summary>
+    public static dynamic SetString(dynamic part, string name, string value)
+    {
+        dynamic p = FindParam(part, name);
+        if (p == null) p = part.Parameters.CreateString(name, value);
+        else p.Value = value;
+        return p;
+    }
+
+    /// <summary>新建或修改布尔参数。</summary>
+    public static dynamic SetBoolean(dynamic part, string name, bool value)
+    {
+        dynamic p = FindParam(part, name);
+        if (p == null) p = part.Parameters.CreateBoolean(name, value);
+        else p.Value = value;
+        return p;
+    }
+
+    public sealed class RelationInfo
+    {
+        public string Name;
+        public string Body;     // 公式表达式 / 规则脚本；读不到时为空
+        public string Comment;
+    }
+
+    /// <summary>零件中的关系：公式、规则、检查、设计表。</summary>
+    public static System.Collections.Generic.List<RelationInfo> ListRelations(dynamic part)
+    {
+        var r = new System.Collections.Generic.List<RelationInfo>();
+        dynamic rels = part.Relations;
+        for (int i = 1; i <= (int)rels.Count; i++)
+        {
+            dynamic x = rels.Item(i);
+            var ri = new RelationInfo { Name = Convert.ToString(x.Name), Body = "", Comment = "" };
+            try { ri.Body = Convert.ToString(x.Value); } catch (Exception) { }
+            try { ri.Comment = Convert.ToString(x.Comment); } catch (Exception) { }
+            r.Add(ri);
+        }
+        return r;
+    }
+
+    /// <summary>删除关系（公式、规则、检查、设计表），name 是 ListRelations 给出的名称。</summary>
+    public static void DeleteRelation(dynamic part, string name)
+    {
+        try { part.Relations.Remove(name); }
+        catch (Exception e) { throw new KbeException("删除关系 " + name + " 失败：" + e.Message); }
+    }
+
+    /// <summary>设计表：从 Excel / 文本表格（设计师电脑上的绝对路径）建立，并把列 columns[i] 关联到参数 parameters[i]；
+    /// 之后用 SetDesignTableRow 选行（配置）。返回设计表。</summary>
+    public static dynamic AddDesignTable(dynamic part, string name, string sheetPath, string[] columns, string[] parameters)
+    {
+        if (!System.IO.File.Exists(sheetPath)) throw new KbeException("设计表文件不存在：" + sheetPath);
+        if (columns == null || parameters == null || columns.Length != parameters.Length)
+            throw new KbeException("设计表的列名和参数名要一一对应");
+        dynamic dt;
+        try { dt = part.Relations.CreateDesignTable(name, "", false, sheetPath); }
+        catch (Exception e) { throw new KbeException("建设计表失败：" + sheetPath + "（" + e.Message + "）"); }
+        for (int i = 0; i < columns.Length; i++)
+        {
+            try { dt.AddAssociation(Param(part, parameters[i]), columns[i]); }
+            catch (KbeException) { throw; }
+            catch (Exception e) { throw new KbeException("设计表列 " + columns[i] + " 关联参数 " + parameters[i] + " 失败：" + e.Message); }
+        }
+        return dt;
+    }
+
+    /// <summary>设计表选用第 row 行（从 1 开始）并更新零件。</summary>
+    public static void SetDesignTableRow(dynamic part, dynamic designTable, int row)
+    {
+        designTable.Configuration = row;
+        Update(part);
+    }
+
+    // ---------- 测量 ----------
+
+    /// <summary>零件内两个元素之间的最小距离（mm）；元素可以是对象或 FindElement 能找到的名称。</summary>
+    public static double MeasureInPart(dynamic part, object element1, object element2)
+    {
+        dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        return Convert.ToDouble(spa.GetMeasurable(Ref(part, element1)).GetMinimumDistance(Ref(part, element2)));
+    }
+
+    /// <summary>零件主几何体的包围盒 {xmin, ymin, zmin, xmax, ymax, zmax}（mm），由实体所有顶点求得：
+    /// 平面围成的实体是精确的，曲面可能超出顶点范围；完全由曲面围成（没有顶点）时报错。</summary>
+    public static double[] BoundingBox(dynamic part)
+    {
+        dynamic body = part.MainBody;
+        dynamic sel = Selection(part);
+        var refs = new System.Collections.Generic.List<object>();
+        try
+        {
+            sel.Clear();
+            sel.Add(body);
+            sel.Search("Topology.Vertex,sel");
+            for (int i = 1; i <= (int)sel.Count && i <= 2000; i++) refs.Add(sel.Item(i).Reference);
+        }
+        finally { try { sel.Clear(); } catch (Exception) { } }
+        if (refs.Count == 0) throw new KbeException("主几何体没有顶点（完全由曲面围成或为空），求不出包围盒");
+        dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        double[] b = { double.MaxValue, double.MaxValue, double.MaxValue, double.MinValue, double.MinValue, double.MinValue };
+        foreach (object r in refs)
+        {
+            dynamic m = ComDispatch.For((object)spa.GetMeasurable(r));
+            object[] p = new object[3];
+            m.GetPoint(p);
+            for (int k = 0; k < 3; k++)
+            {
+                double v = Convert.ToDouble(p[k]);
+                b[k] = Math.Min(b[k], v);
+                b[k + 3] = Math.Max(b[k + 3], v);
+            }
+        }
+        return b;
+    }
+
+    // ---------- 线框与曲面 ----------
+
+    /// <summary>过点 point、沿方向 (dx, dy, dz) 长 lengthMm 的直线。</summary>
+    public static dynamic AddLinePtDir(dynamic part, dynamic geoSet, object point, double dx, double dy, double dz, double lengthMm, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        dynamic dir = f.AddNewDirectionByCoord(dx, dy, dz);
+        return Finish(part, geoSet, f.AddNewLinePtDir(Ref(part, point), dir, 0.0, lengthMm, false), name);
+    }
+
+    /// <summary>三点平面。</summary>
+    public static dynamic AddPlane3Points(dynamic part, dynamic geoSet, object p1, object p2, object p3, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlane3Points(Ref(part, p1), Ref(part, p2), Ref(part, p3)), name);
+    }
+
+    /// <summary>过各点的样条线（points 为点对象或名称，按顺序）。</summary>
+    public static dynamic AddSpline(dynamic part, dynamic geoSet, object[] points, string name)
+    {
+        if (points == null || points.Length < 2) throw new KbeException("样条线至少要 2 个点");
+        dynamic sp = part.HybridShapeFactory.AddNewSpline();
+        foreach (object p in points) sp.AddPoint(Ref(part, p));
+        return Finish(part, geoSet, sp, name);
+    }
+
+    /// <summary>圆心 center、支持面 support（平面）上半径 radiusMm 的整圆。</summary>
+    public static dynamic AddCircle(dynamic part, dynamic geoSet, object center, object support, double radiusMm, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewCircleCtrRad(Ref(part, center), Ref(part, support), false, radiusMm), name);
+    }
+
+    /// <summary>把点或曲线沿法向投影到支持面上。</summary>
+    public static dynamic Project(dynamic part, dynamic geoSet, object element, object support, string name)
+    {
+        dynamic pr = part.HybridShapeFactory.AddNewProject(Ref(part, element), Ref(part, support));
+        try { pr.Normal = true; } catch (Exception) { }
+        return Finish(part, geoSet, pr, name);
+    }
+
+    /// <summary>两个元素的相交（面与面得曲线，线与面得点）。</summary>
+    public static dynamic Intersect(dynamic part, dynamic geoSet, object element1, object element2, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewIntersection(Ref(part, element1), Ref(part, element2)), name);
+    }
+
+    /// <summary>多截面曲面：sections 按顺序（至少 2 个），guides 可以为 null。</summary>
+    public static dynamic AddLoft(dynamic part, dynamic geoSet, object[] sections, object[] guides, string name)
+    {
+        if (sections == null || sections.Length < 2) throw new KbeException("多截面曲面至少要 2 个截面");
+        dynamic lf = part.HybridShapeFactory.AddNewLoft();
+        foreach (object s in sections) lf.AddSectionToLoft(Ref(part, s), 1, Nothing);
+        if (guides != null) foreach (object g in guides) lf.AddGuide(Ref(part, g));
+        return Finish(part, geoSet, lf, name);
+    }
+
+    /// <summary>扫掠：轮廓 profile 沿引导线 guide（显式扫掠）。</summary>
+    public static dynamic AddSweep(dynamic part, dynamic geoSet, object profile, object guide, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewSweepExplicit(Ref(part, profile), Ref(part, guide)), name);
+    }
+
+    /// <summary>拉伸曲面：轮廓沿方向 (dx, dy, dz) 向两侧拉伸 limit1 / limit2 mm。</summary>
+    public static dynamic Extrude(dynamic part, dynamic geoSet, object profile, double dx, double dy, double dz, double limit1, double limit2, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        return Finish(part, geoSet, f.AddNewExtrude(Ref(part, profile), limit1, limit2, f.AddNewDirectionByCoord(dx, dy, dz)), name);
+    }
+
+    /// <summary>旋转曲面：轮廓绕轴线 axis 从 angle1 到 angle2 度。</summary>
+    public static dynamic Revolve(dynamic part, dynamic geoSet, object profile, object axis, double angle1, double angle2, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewRevol(Ref(part, profile), angle1, angle2, Ref(part, axis)), name);
+    }
+
+    /// <summary>由封闭边界曲线（一条或首尾相接的多条）填充曲面。</summary>
+    public static dynamic Fill(dynamic part, dynamic geoSet, object[] boundaries, string name)
+    {
+        dynamic fl = part.HybridShapeFactory.AddNewFill();
+        foreach (object b in boundaries) fl.AddBound(Ref(part, b));
+        return Finish(part, geoSet, fl, name);
+    }
+
+    /// <summary>桥接曲面：连接两条曲线。</summary>
+    public static dynamic Blend(dynamic part, dynamic geoSet, object curve1, object curve2, string name)
+    {
+        dynamic bl = part.HybridShapeFactory.AddNewBlend();
+        bl.SetCurve(1, Ref(part, curve1));
+        bl.SetCurve(2, Ref(part, curve2));
+        return Finish(part, geoSet, bl, name);
+    }
+
+    /// <summary>偏移曲面 offsetMm。</summary>
+    public static dynamic OffsetSurface(dynamic part, dynamic geoSet, object surface, double offsetMm, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewOffset(Ref(part, surface), offsetMm, false, 0.0), name);
+    }
+
+    /// <summary>接合两个以上的曲线或曲面。</summary>
+    public static dynamic Join(dynamic part, dynamic geoSet, object[] elements, string name)
+    {
+        if (elements == null || elements.Length < 2) throw new KbeException("接合至少要 2 个元素");
+        dynamic j = part.HybridShapeFactory.AddNewJoin(Ref(part, elements[0]), Ref(part, elements[1]));
+        for (int i = 2; i < elements.Length; i++) j.AddElement(Ref(part, elements[i]));
+        return Finish(part, geoSet, j, name);
+    }
+
+    /// <summary>用 cutter 分割 element，保留一侧；keepOtherSide 为 true 时保留另一侧。</summary>
+    public static dynamic Split(dynamic part, dynamic geoSet, object element, object cutter, bool keepOtherSide, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewHybridSplit(Ref(part, element), Ref(part, cutter), keepOtherSide ? 1 : -1), name);
+    }
+
+    /// <summary>两个相交的曲线或曲面互相修剪成一个元素；reverse1 / reverse2 翻转各自保留的一侧。</summary>
+    public static dynamic Trim(dynamic part, dynamic geoSet, object element1, object element2, bool reverse1, bool reverse2, string name)
+    {
+        return Finish(part, geoSet,
+            part.HybridShapeFactory.AddNewHybridTrim(Ref(part, element1), reverse1 ? -1 : 1, Ref(part, element2), reverse2 ? -1 : 1), name);
+    }
+
+    /// <summary>关于平面的对称（镜像）副本。</summary>
+    public static dynamic Symmetry(dynamic part, dynamic geoSet, object element, object plane, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewSymmetry(Ref(part, element), Ref(part, plane)), name);
+    }
+
+    // ---------- 零件设计 ----------
+
+    /// <summary>新建几何体并设为工作对象（之后的草图和特征建在其中）。</summary>
+    public static dynamic NewBody(dynamic part, string name)
+    {
+        dynamic b = part.Bodies.Add();
+        if (!string.IsNullOrEmpty(name)) b.Name = name;
+        part.InWorkObject = b;
+        return b;
+    }
+
+    /// <summary>设定工作对象（几何体、几何图形集或特征）：之后的特征插在它后面 / 建在它里面。</summary>
+    public static void SetInWork(dynamic part, dynamic obj)
+    {
+        part.InWorkObject = obj;
+    }
+
+    /// <summary>几何体中特征的名称（按特征树顺序）；body 为 null 时取主几何体。</summary>
+    public static System.Collections.Generic.List<string> ListFeatures(dynamic part, dynamic body)
+    {
+        if (body == null) body = part.MainBody;
+        var r = new System.Collections.Generic.List<string>();
+        dynamic shapes = body.Shapes;
+        for (int i = 1; i <= (int)shapes.Count; i++) r.Add(Convert.ToString(shapes.Item(i).Name));
+        return r;
+    }
+
+    /// <summary>删除零件中的对象（特征、草图、几何元素），依赖它的特征会报错，删除后请 Update 检查。</summary>
+    public static void DeleteObject(dynamic part, dynamic obj)
+    {
+        dynamic sel = Selection(part);
+        sel.Clear();
+        sel.Add(obj);
+        try { sel.Delete(); }
+        catch (Exception e) { throw new KbeException("删除失败：" + e.Message); }
+        finally { try { sel.Clear(); } catch (Exception) { } }
+    }
+
+    static System.Collections.Generic.List<object> Topology(dynamic part, dynamic body, string kind)
+    {
+        if (body == null) body = part.MainBody;
+        dynamic sel = Selection(part);
+        var r = new System.Collections.Generic.List<object>();
+        try
+        {
+            sel.Clear();
+            sel.Add(body);
+            sel.Search("Topology." + kind + ",sel");
+            for (int i = 1; i <= (int)sel.Count; i++) r.Add(sel.Item(i).Reference);
+        }
+        finally { try { sel.Clear(); } catch (Exception) { } }
+        return r;
+    }
+
+    /// <summary>几何体实体的所有边（Reference 列表，顺序同 CATIA 拓扑）；body 为 null 时取主几何体。倒圆角、倒角用。</summary>
+    public static System.Collections.Generic.List<object> Edges(dynamic part, dynamic body)
+    {
+        return Topology(part, body, "Edge");
+    }
+
+    /// <summary>几何体实体的所有面（Reference 列表）；body 为 null 时取主几何体。抽壳、拔模、加厚、打孔用。</summary>
+    public static System.Collections.Generic.List<object> Faces(dynamic part, dynamic body)
+    {
+        return Topology(part, body, "Face");
+    }
+
+    /// <summary>草图凸台，长度 lengthMm（建在当前工作几何体中）。</summary>
+    public static dynamic Pad(dynamic part, dynamic sketch, double lengthMm, string name)
+    {
+        return Solid(part, part.ShapeFactory.AddNewPad(sketch, lengthMm), name);
+    }
+
+    /// <summary>草图凹槽，深度 depthMm。</summary>
+    public static dynamic Pocket(dynamic part, dynamic sketch, double depthMm, string name)
+    {
+        return Solid(part, part.ShapeFactory.AddNewPocket(sketch, depthMm), name);
+    }
+
+    /// <summary>旋转体：草图轮廓绕 axis（直线对象或名称）转 angleDeg 度。</summary>
+    public static dynamic Shaft(dynamic part, dynamic sketch, object axis, double angleDeg, string name)
+    {
+        dynamic s = part.ShapeFactory.AddNewShaft(sketch);
+        s.RevoluteAxis = Ref(part, axis);
+        s.FirstAngle.Value = angleDeg;
+        return Solid(part, s, name);
+    }
+
+    /// <summary>旋转槽：草图轮廓绕 axis 转 angleDeg 度去除材料。</summary>
+    public static dynamic Groove(dynamic part, dynamic sketch, object axis, double angleDeg, string name)
+    {
+        dynamic g = part.ShapeFactory.AddNewGroove(sketch);
+        g.RevoluteAxis = Ref(part, axis);
+        g.FirstAngle.Value = angleDeg;
+        return Solid(part, g, name);
+    }
+
+    /// <summary>等半径倒圆角：edges 为 Edges() 中选出的边（Reference）。</summary>
+    public static dynamic Fillet(dynamic part, object[] edges, double radiusMm, string name)
+    {
+        if (edges == null || edges.Length == 0) throw new KbeException("倒圆角至少要一条边（用 Kbe.Edges 取边）");
+        dynamic f = part.ShapeFactory.AddNewSolidEdgeFilletWithConstantRadius(edges[0], 1, radiusMm);
+        for (int i = 1; i < edges.Length; i++) f.AddObjectToFillet(edges[i]);
+        return Solid(part, f, name);
+    }
+
+    /// <summary>倒角：长度 lengthMm、角度 angleDeg（常用 45）。</summary>
+    public static dynamic Chamfer(dynamic part, object[] edges, double lengthMm, double angleDeg, string name)
+    {
+        if (edges == null || edges.Length == 0) throw new KbeException("倒角至少要一条边（用 Kbe.Edges 取边）");
+        dynamic c = part.ShapeFactory.AddNewChamfer(edges[0], 0, 1, 0, lengthMm, angleDeg);
+        for (int i = 1; i < edges.Length; i++) c.AddElementToChamfer(edges[i]);
+        return Solid(part, c, name);
+    }
+
+    /// <summary>在平面 face（Faces() 中的面）上点 (x, y, z) 处打孔：直径 diameterMm、深度 depthMm，垂直于面。</summary>
+    public static dynamic Hole(dynamic part, object face, double x, double y, double z, double diameterMm, double depthMm, string name)
+    {
+        dynamic h = part.ShapeFactory.AddNewHoleFromPoint(x, y, z, face, depthMm);
+        h.Diameter.Value = diameterMm;
+        return Solid(part, h, name);
+    }
+
+    /// <summary>矩形阵列：特征 feature 沿 dir1 / dir2（直线、边或平面，对象或名称）各 n1 / n2 个（含原特征），间距 step1 / step2 mm。</summary>
+    public static dynamic RectPattern(dynamic part, dynamic feature, int n1, double step1, object dir1, int n2, double step2, object dir2, string name)
+    {
+        dynamic p = part.ShapeFactory.AddNewRectPattern(feature, n1, n2, step1, step2, 1, 1,
+            Ref(part, dir1), dir2 == null ? Ref(part, dir1) : Ref(part, dir2), false, false, 0.0);
+        return Solid(part, p, name);
+    }
+
+    /// <summary>圆形阵列：特征绕 axis 均布 count 个（含原特征），角度间隔 stepDeg。</summary>
+    public static dynamic CircPattern(dynamic part, dynamic feature, object axis, int count, double stepDeg, string name)
+    {
+        dynamic r = Ref(part, axis);
+        dynamic p = part.ShapeFactory.AddNewCircPattern(feature, 1, count, 0.0, stepDeg, 1, 1, r, r, false, 0.0, true);
+        return Solid(part, p, name);
+    }
+
+    /// <summary>用户阵列：特征复制到草图 pointsSketch 中的每个点上（孔位、螺栓布置）。</summary>
+    public static dynamic UserPattern(dynamic part, dynamic feature, dynamic pointsSketch, string name)
+    {
+        dynamic p = part.ShapeFactory.AddNewUserPattern(feature, 1);
+        p.AddFeatureToLocatePositions(pointsSketch);
+        return Solid(part, p, name);
+    }
+
+    /// <summary>以平面为镜像面镜像当前工作几何体（保留原几何）。</summary>
+    public static dynamic Mirror(dynamic part, object plane, string name)
+    {
+        return Solid(part, part.ShapeFactory.AddNewMirror(Ref(part, plane)), name);
+    }
+
+    /// <summary>抽壳：去掉面 removeFaces，壁厚 insideMm（向内）/ outsideMm（向外）。</summary>
+    public static dynamic Shell(dynamic part, object[] removeFaces, double insideMm, double outsideMm, string name)
+    {
+        if (removeFaces == null || removeFaces.Length == 0) throw new KbeException("抽壳至少要去掉一个面（用 Kbe.Faces 取面）");
+        dynamic s = part.ShapeFactory.AddNewShell(removeFaces[0], insideMm, outsideMm);
+        for (int i = 1; i < removeFaces.Length; i++) s.AddFaceToRemove(removeFaces[i]);
+        return Solid(part, s, name);
+    }
+
+    /// <summary>拔模：面 faces 以中性面 neutral 为基准，沿拔模方向 (dx, dy, dz) 拔 angleDeg 度。</summary>
+    public static dynamic Draft(dynamic part, object[] faces, object neutral, double dx, double dy, double dz, double angleDeg, string name)
+    {
+        if (faces == null || faces.Length == 0) throw new KbeException("拔模至少要一个面（用 Kbe.Faces 取面）");
+        dynamic d = part.ShapeFactory.AddNewDraft(faces[0], Ref(part, neutral), 0, Nothing, dx, dy, dz, 0, angleDeg, 0);
+        for (int i = 1; i < faces.Length; i++) d.DraftDomains.Item(1).AddFaceToDraft(faces[i]);
+        return Solid(part, d, name);
+    }
+
+    /// <summary>加厚（offsetMm 为正）或减薄（为负）实体的面。</summary>
+    public static dynamic Thickness(dynamic part, object face, double offsetMm, string name)
+    {
+        return Solid(part, part.ShapeFactory.AddNewThickness(face, offsetMm), name);
+    }
+
+    /// <summary>用平面或曲面 cutter 分割当前实体，keepPositiveSide 决定保留哪一侧（不对时取反）。</summary>
+    public static dynamic SplitSolid(dynamic part, object cutter, bool keepPositiveSide, string name)
+    {
+        return Solid(part, part.ShapeFactory.AddNewSplit(Ref(part, cutter), keepPositiveSide ? 0 : 1), name);
+    }
+
+    /// <summary>曲面加厚成实体（第一 / 第二方向厚度 mm）。</summary>
+    public static dynamic ThickSurface(dynamic part, object surface, double thickness1, double thickness2, string name)
+    {
+        return Solid(part, part.ShapeFactory.AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
+    }
+
+    /// <summary>封闭曲面（无缝隙）转为实体。</summary>
+    public static dynamic CloseSurface(dynamic part, object surface, string name)
+    {
+        return Solid(part, part.ShapeFactory.AddNewCloseSurface(Ref(part, surface)), name);
+    }
+
+    /// <summary>几何体之间的布尔运算：tool 并入 target。operation：add / remove / intersect / assemble / union_trim。</summary>
+    public static dynamic Boolean(dynamic part, dynamic target, dynamic tool, string operation)
+    {
+        part.InWorkObject = target;
+        dynamic f = part.ShapeFactory;
+        switch ((operation ?? "").ToLowerInvariant())
+        {
+            case "add": return f.AddNewAdd(tool);
+            case "remove": return f.AddNewRemove(tool);
+            case "intersect": return f.AddNewIntersect(tool);
+            case "assemble": return f.AddNewAssemble(tool);
+            case "union_trim": return f.AddNewUnionTrim(tool);
+        }
+        throw new KbeException("布尔运算只能是 add / remove / intersect / assemble / union_trim：" + operation);
+    }
+
+    // ---------- 草图 ----------
+
+    static readonly System.Collections.Generic.Dictionary<object, object> _sketchFactories =
+        new System.Collections.Generic.Dictionary<object, object>();
+
+    static dynamic Factory2D(dynamic sketch)
+    {
+        object f;
+        if (!_sketchFactories.TryGetValue((object)sketch, out f))
+            throw new KbeException("草图没有处于编辑状态：先用 Kbe.SketchBegin 新建草图，画完后 Kbe.SketchEnd");
+        return f;
+    }
+
+    /// <summary>在平面 plane（"xy plane" 等名称或平面对象）上新建草图并打开编辑，建在工作几何体 body 中（null 为主几何体）。
+    /// 之后用 SketchLine / SketchRectangle / SketchCircle ... 画图（坐标为草图 H/V 方向的 mm），最后 SketchEnd。</summary>
+    public static dynamic SketchBegin(dynamic part, dynamic body, object plane)
+    {
+        if (body == null) body = part.MainBody;
+        part.InWorkObject = body;
+        dynamic sk = body.Sketches.Add(Ref(part, plane));
+        _sketchFactories[(object)sk] = sk.OpenEdition();
+        return sk;
+    }
+
+    /// <summary>结束草图编辑并更新零件。</summary>
+    public static void SketchEnd(dynamic part, dynamic sketch)
+    {
+        _sketchFactories.Remove((object)sketch);
+        sketch.CloseEdition();
+        Update(part);
+    }
+
+    /// <summary>草图直线（坐标为草图 H/V 方向的 mm）。</summary>
+    public static dynamic SketchLine(dynamic sketch, double x1, double y1, double x2, double y2)
+    {
+        return Factory2D(sketch).CreateLine(x1, y1, x2, y2);
+    }
+
+    /// <summary>两个对角点的矩形（四条线首尾相接），返回四条线。</summary>
+    public static dynamic[] SketchRectangle(dynamic sketch, double x1, double y1, double x2, double y2)
+    {
+        dynamic f = Factory2D(sketch);
+        return new dynamic[] {
+            f.CreateLine(x1, y1, x2, y1), f.CreateLine(x2, y1, x2, y2), f.CreateLine(x2, y2, x1, y2), f.CreateLine(x1, y2, x1, y1) };
+    }
+
+    /// <summary>中心 (cx, cy)、宽 width、高 height 的矩形。</summary>
+    public static dynamic[] SketchCenteredRectangle(dynamic sketch, double cx, double cy, double width, double height)
+    {
+        return SketchRectangle(sketch, cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2);
+    }
+
+    /// <summary>草图整圆：圆心 (cx, cy)、半径 mm。</summary>
+    public static dynamic SketchCircle(dynamic sketch, double cx, double cy, double radius)
+    {
+        return Factory2D(sketch).CreateClosedCircle(cx, cy, radius);
+    }
+
+    /// <summary>圆弧：圆心、半径、起止角（度，从 H 轴逆时针）。</summary>
+    public static dynamic SketchArc(dynamic sketch, double cx, double cy, double radius, double startDeg, double endDeg)
+    {
+        return Factory2D(sketch).CreateCircle(cx, cy, radius, startDeg * Math.PI / 180, endDeg * Math.PI / 180);
+    }
+
+    /// <summary>草图点（用户阵列的定位点、样条控制点等）。</summary>
+    public static dynamic SketchPoint(dynamic sketch, double x, double y)
+    {
+        return Factory2D(sketch).CreatePoint(x, y);
+    }
+
+    /// <summary>过 xy（x1, y1, x2, y2, ...）各点的草图样条。</summary>
+    public static dynamic SketchSpline(dynamic sketch, double[] xy)
+    {
+        if (xy == null || xy.Length < 4 || xy.Length % 2 != 0) throw new KbeException("草图样条要至少两个点（x1, y1, x2, y2 ...）");
+        dynamic f = Factory2D(sketch);
+        object[] ctl = new object[xy.Length / 2];
+        for (int i = 0; i < ctl.Length; i++) ctl[i] = f.CreateControlPoint(xy[2 * i], xy[2 * i + 1]);
+        return f.CreateSpline(ctl);
+    }
+
+    /// <summary>草图约束。type：fix / coincidence / distance / length / radius / angle / horizontal / vertical / parallel / perpendicular / tangent；
+    /// 单元素约束 element2 传 null；有尺寸的约束 value 为 mm 或度（否则传 0）。返回约束。</summary>
+    public static dynamic SketchConstraint(dynamic part, dynamic sketch, string type, dynamic element1, dynamic element2, double value)
+    {
+        int t;
+        switch ((type ?? "").ToLowerInvariant())
+        {
+            case "fix": t = 0; break;
+            case "distance": t = 1; break;
+            case "coincidence": t = 2; break;
+            case "tangent": t = 4; break;
+            case "length": t = 5; break;
+            case "angle": t = 6; break;
+            case "parallel": t = 8; break;
+            case "horizontal": t = 10; break;
+            case "perpendicular": t = 11; break;
+            case "vertical": t = 13; break;
+            case "radius": t = 14; break;
+            default: throw new KbeException("草图约束类型不支持：" + type);
+        }
+        dynamic csts = sketch.Constraints;
+        dynamic c = element2 == null
+            ? csts.AddMonoEltCst(t, part.CreateReferenceFromObject(element1))
+            : csts.AddBiEltCst(t, part.CreateReferenceFromObject(element1), part.CreateReferenceFromObject(element2));
+        if (t == 1 || t == 5 || t == 6 || t == 14) c.Dimension.Value = value;
+        return c;
+    }
+
+    /// <summary>草图中几何元素的名称。</summary>
+    public static System.Collections.Generic.List<string> ListSketchGeometry(dynamic sketch)
+    {
+        var r = new System.Collections.Generic.List<string>();
+        dynamic g = sketch.GeometricElements;
+        for (int i = 1; i <= (int)g.Count; i++) r.Add(Convert.ToString(g.Item(i).Name));
+        return r;
+    }
+
+    // ---------- 视图与截图 ----------
+
+    /// <summary>当前窗口全屏显示（Fit All）。</summary>
+    public static void FitAll()
+    {
+        Catia.ActiveWindow.ActiveViewer.Reframe();
+    }
+
+    /// <summary>标准视角：front / back / top / bottom / left / right / iso，然后全屏显示。</summary>
+    public static void SetView(string view)
+    {
+        double[] sight, up;
+        switch ((view ?? "").ToLowerInvariant())
+        {
+            case "front": sight = new double[] { 0, 1, 0 }; up = new double[] { 0, 0, 1 }; break;
+            case "back": sight = new double[] { 0, -1, 0 }; up = new double[] { 0, 0, 1 }; break;
+            case "top": sight = new double[] { 0, 0, -1 }; up = new double[] { 0, 1, 0 }; break;
+            case "bottom": sight = new double[] { 0, 0, 1 }; up = new double[] { 0, 1, 0 }; break;
+            case "left": sight = new double[] { 1, 0, 0 }; up = new double[] { 0, 0, 1 }; break;
+            case "right": sight = new double[] { -1, 0, 0 }; up = new double[] { 0, 0, 1 }; break;
+            case "iso": sight = new double[] { -1, -1, -1 }; up = new double[] { -1, -1, 2 }; break;
+            default: throw new KbeException("视角只能是 front / back / top / bottom / left / right / iso：" + view);
+        }
+        dynamic viewer = Catia.ActiveWindow.ActiveViewer;
+        dynamic vp = viewer.Viewpoint3D;
+        vp.PutSightDirection(new object[] { sight[0], sight[1], sight[2] });
+        vp.PutUpDirection(new object[] { up[0], up[1], up[2] });
+        viewer.Reframe();
+    }
+
+    /// <summary>把当前 3D 窗口截图存为 path（.jpg / .bmp / .tif；CATIA V5 不能存 PNG）。</summary>
+    public static void CaptureImage(string path)
+    {
+        string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+        int fmt = ext == ".bmp" ? 4 : (ext == ".tif" || ext == ".tiff") ? 2 : (ext == ".jpg" || ext == ".jpeg") ? 5 : -1;
+        if (fmt < 0) throw new KbeException("截图只能存为 .jpg / .bmp / .tif：" + path);
+        string dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
+        if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
+        Catia.ActiveWindow.ActiveViewer.CaptureToFile(fmt, path);
+    }
+
+    // ---------- 工程图 ----------
+
+    /// <summary>新建工程图文档（空白图纸），返回工程图文档。</summary>
+    public static dynamic NewDrawing()
+    {
+        return Catia.Documents.Add("Drawing");
+    }
+
+    static dynamic ActiveSheet(dynamic drawing) { return drawing.Sheets.ActiveSheet; }
+
+    /// <summary>在当前图纸上为零件 / 装配文档 source 生成视图：plane 为 "xy" / "yz" / "zx"（投影平面），位置 (x, y) mm、比例 scale。
+    /// 返回视图，作为投影视图、剖视图、局部放大图的父视图。</summary>
+    public static dynamic AddView(dynamic drawing, dynamic source, string plane, double x, double y, double scale, string name)
+    {
+        dynamic v = ActiveSheet(drawing).Views.Add(string.IsNullOrEmpty(name) ? "Front view" : name);
+        v.x = x; v.y = y; v.Scale = scale;
+        dynamic gb = v.GenerativeBehavior;
+        try { gb.Document = source.Product; } catch (Exception) { gb.Document = source.Part; }
+        switch ((plane ?? "").ToLowerInvariant())
+        {
+            case "xy": gb.DefineFrontView(1, 0, 0, 0, 1, 0); break;
+            case "yz": gb.DefineFrontView(0, 1, 0, 0, 0, 1); break;
+            case "zx": gb.DefineFrontView(1, 0, 0, 0, 0, 1); break;
+            default: throw new KbeException("视图平面只能是 xy / yz / zx：" + plane);
+        }
+        gb.Update();
+        return v;
+    }
+
+    /// <summary>由父视图生成投影视图：direction 为 left / right / top / bottom / rear，放在 (x, y) mm。</summary>
+    public static dynamic AddProjectionView(dynamic drawing, dynamic parent, string direction, double x, double y, string name)
+    {
+        int t;
+        switch ((direction ?? "").ToLowerInvariant())
+        {
+            case "left": t = 0; break;
+            case "right": t = 1; break;
+            case "top": t = 2; break;
+            case "bottom": t = 3; break;
+            case "rear": t = 4; break;
+            default: throw new KbeException("投影方向只能是 left / right / top / bottom / rear：" + direction);
+        }
+        dynamic v = ActiveSheet(drawing).Views.Add(string.IsNullOrEmpty(name) ? direction + " view" : name);
+        v.x = x; v.y = y;
+        dynamic gb = v.GenerativeBehavior;
+        gb.Document = parent.GenerativeBehavior.Document;
+        gb.DefineProjectionView(parent.GenerativeBehavior, t);
+        gb.Update();
+        return v;
+    }
+
+    /// <summary>剖视图：剖切线为父视图坐标系中的折线 profile（x1, y1, x2, y2, ...，mm），放在 (x, y)。cutOnly 为 true 时只要断面（Section Cut）。</summary>
+    public static dynamic AddSectionView(dynamic drawing, dynamic parent, double[] profile, double x, double y, bool cutOnly, string name)
+    {
+        if (profile == null || profile.Length < 4 || profile.Length % 2 != 0) throw new KbeException("剖切线至少两个点（x1, y1, x2, y2 ...）");
+        dynamic v = ActiveSheet(drawing).Views.Add(string.IsNullOrEmpty(name) ? "Section view" : name);
+        v.x = x; v.y = y;
+        dynamic gb = v.GenerativeBehavior;
+        gb.Document = parent.GenerativeBehavior.Document;
+        object[] p = new object[profile.Length];
+        for (int i = 0; i < p.Length; i++) p[i] = profile[i];
+        gb.DefineSectionView(p, cutOnly ? "SectionCut" : "SectionView", "Offset", 0, parent.GenerativeBehavior);
+        gb.Update();
+        return v;
+    }
+
+    /// <summary>圆形局部放大图：父视图中圆心 (cx, cy)、半径 radius 的区域，放在 (x, y)，比例 scale。</summary>
+    public static dynamic AddDetailView(dynamic drawing, dynamic parent, double cx, double cy, double radius, double x, double y, double scale, string name)
+    {
+        dynamic v = ActiveSheet(drawing).Views.Add(string.IsNullOrEmpty(name) ? "Detail view" : name);
+        v.x = x; v.y = y; v.Scale = scale;
+        dynamic gb = v.GenerativeBehavior;
+        gb.Document = parent.GenerativeBehavior.Document;
+        gb.DefineCircularDetailView(cx, cy, radius, parent.GenerativeBehavior);
+        gb.Update();
+        return v;
+    }
+
+    /// <summary>按零件 3D 约束自动生成当前图纸各视图的尺寸。</summary>
+    public static void GenerateDimensions(dynamic drawing)
+    {
+        try { ActiveSheet(drawing).GenerateDimensions(); }
+        catch (Exception e) { throw new KbeException("自动生成尺寸失败：" + e.Message); }
+    }
+
+    public sealed class DimensionInfo
+    {
+        public string Name;
+        public double Value;  // mm 或度
+    }
+
+    /// <summary>视图中的尺寸（名称、数值）。</summary>
+    public static System.Collections.Generic.List<DimensionInfo> ListDimensions(dynamic view)
+    {
+        var r = new System.Collections.Generic.List<DimensionInfo>();
+        dynamic ds = view.Dimensions;
+        for (int i = 1; i <= (int)ds.Count; i++)
+        {
+            dynamic d = ds.Item(i);
+            var di = new DimensionInfo { Name = Convert.ToString(d.Name), Value = double.NaN };
+            try { di.Value = Convert.ToDouble(d.GetValue().Value); } catch (Exception) { }
+            r.Add(di);
+        }
+        return r;
+    }
+
+    /// <summary>视图中手工绘制的 2D 几何元素（AddDimension 的输入），不含生成的投影几何。</summary>
+    public static System.Collections.Generic.List<dynamic> ViewGeometry(dynamic view)
+    {
+        var r = new System.Collections.Generic.List<dynamic>();
+        dynamic g = view.GeometricElements;
+        for (int i = 1; i <= (int)g.Count; i++) r.Add(g.Item(i));
+        return r;
+    }
+
+    /// <summary>在视图中给 2D 元素标尺寸：type 为 distance / length / angle / radius / diameter；element2 可以为 null；尺寸线放在 (x, y)。</summary>
+    public static dynamic AddDimension(dynamic view, string type, dynamic element1, dynamic element2, double x, double y)
+    {
+        int t;
+        switch ((type ?? "").ToLowerInvariant())
+        {
+            case "distance": t = 0; break;
+            case "length": t = 1; break;
+            case "angle": t = 2; break;
+            case "radius": t = 3; break;
+            case "diameter": t = 4; break;
+            default: throw new KbeException("尺寸类型只能是 distance / length / angle / radius / diameter：" + type);
+        }
+        object[] geoms = element2 == null ? new object[] { element1 } : new object[] { element1, element2 };
+        object[] pts = element2 == null ? new object[] { x, y } : new object[] { x, y, x, y };
+        try { return view.Dimensions.Add(t, geoms, pts, 0); }
+        catch (Exception e) { throw new KbeException("标尺寸失败（只能标手工绘制的 2D 元素）：" + e.Message); }
+    }
+
+    /// <summary>在视图中 (x, y) mm 处加文字（标题栏文字加在图纸的 Background 视图中）。</summary>
+    public static dynamic AddText(dynamic view, string text, double x, double y)
+    {
+        return view.Texts.Add(text, x, y);
+    }
+
+    /// <summary>在视图中 (x, y) 处加表格并填入 cells（行、列从 0 开始），行高 / 列宽 mm。标题栏、明细表用。</summary>
+    public static dynamic AddTable(dynamic view, double x, double y, string[,] cells, double rowHeight, double columnWidth)
+    {
+        int rows = cells.GetLength(0), cols = cells.GetLength(1);
+        dynamic t = view.Tables.Add(x, y, rows, cols, rowHeight, columnWidth);
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+                if (!string.IsNullOrEmpty(cells[r, c])) t.SetCellString(r + 1, c + 1, cells[r, c]);
+        return t;
+    }
+
+    /// <summary>更新工程图（3D 模型改动后刷新各视图）。</summary>
+    public static void UpdateDrawing(dynamic drawing)
+    {
+        try { drawing.Update(); }
+        catch (Exception e) { throw new KbeException("工程图更新失败：" + e.Message); }
     }
 }

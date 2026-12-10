@@ -406,6 +406,125 @@ def test_library_batch_helpers(tmp_path):
     assert r.returncode == 0, f"check {r.returncode} failed"
 
 
+RECORDER_TEST = r"""
+using System; using System.Collections.Generic; using System.Dynamic; using System.IO; using System.Linq;
+using System.Reflection;
+public class R : DynamicObject, IConvertible {
+  public static List<string> Log = new List<string>();
+  public R() { }
+  public override bool TryGetMember(GetMemberBinder b, out object r) {
+    if (b.Name == "Count") r = 1; else if (b.Name == "Name") r = "P"; else r = new R(); return true; }
+  public override bool TrySetMember(SetMemberBinder b, object v) { Log.Add("set " + b.Name + "=" + v); return true; }
+  public override bool TryInvokeMember(InvokeMemberBinder b, object[] a, out object r) {
+    foreach (object x in a) { object[] arr = x as object[]; if (arr != null && arr.Length > 0 && arr[0] == null)
+      for (int i = 0; i < arr.Length; i++) arr[i] = 1.0; }
+    Log.Add(b.Name + "(" + string.Join(",", a.Select(x => x is R ? "R" : x is Array ? "[" + ((Array)x).Length + "]"
+      : Convert.ToString(x))) + ")");
+    r = new R(); return true; }
+  public override bool TryConvert(ConvertBinder b, out object r) {
+    Type t = b.Type; r = t == typeof(int) ? (object)1 : t == typeof(double) ? 1.0 : t == typeof(bool) ? (object)true
+      : t == typeof(string) ? "P" : (object)this; return true; }
+  public void GetPoint(object[] p) { Log.Add("GetPoint"); for (int i = 0; i < 3; i++) p[i] = (double)(i + Log.Count % 2); }
+  public void GetInertiaMatrix(object[] m) { Log.Add("GetInertiaMatrix"); for (int i = 0; i < 9; i++) m[i] = 1.0; }
+  public void GetCOG(object[] p) { for (int i = 0; i < 3; i++) p[i] = 0.0; }
+  public double Volume { get { return 1e-6; } } public double Area { get { return 1e-3; } }
+  public override string ToString() { return "P"; }
+  public TypeCode GetTypeCode() { return TypeCode.Object; }
+  public bool ToBoolean(IFormatProvider p) { return true; } public double ToDouble(IFormatProvider p) { return 1; }
+  public int ToInt32(IFormatProvider p) { return 1; } public string ToString(IFormatProvider p) { return "P"; }
+  public char ToChar(IFormatProvider p) { throw new InvalidCastException(); }
+  public sbyte ToSByte(IFormatProvider p) { return 1; } public byte ToByte(IFormatProvider p) { return 1; }
+  public short ToInt16(IFormatProvider p) { return 1; } public ushort ToUInt16(IFormatProvider p) { return 1; }
+  public uint ToUInt32(IFormatProvider p) { return 1; } public long ToInt64(IFormatProvider p) { return 1; }
+  public ulong ToUInt64(IFormatProvider p) { return 1; } public float ToSingle(IFormatProvider p) { return 1; }
+  public decimal ToDecimal(IFormatProvider p) { return 1; }
+  public DateTime ToDateTime(IFormatProvider p) { throw new InvalidCastException(); }
+  public object ToType(Type t, IFormatProvider p) { return Convert.ChangeType(1, t); } }
+public static class T {
+  static int failed = 0;
+  static void Do(string what, Action a) { try { a(); } catch (Exception e) {
+    failed++; Console.WriteLine("FAIL " + what + ": " + e); } }
+  public static int Main() {
+    typeof(Kbe).GetField("_catia", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, new R());
+    dynamic part = new R(), gs = new R(), prod = new R(), mech = new R(), sk = null, doc = new R();
+    File.WriteAllText("dt.txt", "P\n1\n");
+    Do("documents", () => { Kbe.NewPart("PN"); Kbe.NewProduct("AS"); Kbe.Save(doc); Kbe.CloseDocument(doc, false);
+      Kbe.ListDocuments(); });
+    Do("assembly", () => { Kbe.ListComponents(prod); Kbe.ListConstraints(prod); });
+    Do("kinematics", () => { Kbe.AddPrismaticJoint(mech, prod, "A.1", "L1", "P1", "B.1", "L2", "P2");
+      Kbe.DriveLength(mech, 5); Kbe.ListJoints(mech); });
+    Do("knowledge", () => { Kbe.SetInteger(part, "N", 3); Kbe.SetString(part, "S", "x"); Kbe.SetBoolean(part, "B", true);
+      Kbe.ListRelations(part); Kbe.DeleteRelation(part, "F1");
+      dynamic dt = Kbe.AddDesignTable(part, "DT", Path.GetFullPath("dt.txt"), new[] { "P" }, new[] { "P" });
+      Kbe.SetDesignTableRow(part, dt, 2); });
+    Do("measure", () => { Kbe.MeasureInPart(part, new R(), new R()); double[] b = Kbe.BoundingBox(part);
+      if (b.Length != 6 || b[0] > b[3]) throw new Exception("box"); });
+    Do("gsd", () => { object p = new R(); Kbe.AddLinePtDir(part, gs, p, 0, 0, 1, 10, "L");
+      Kbe.AddPlane3Points(part, gs, p, p, p, "PL");
+      Kbe.AddSpline(part, gs, new[] { p, p }, "S"); Kbe.AddCircle(part, gs, p, p, 5, "C"); Kbe.Project(part, gs, p, p, "PR");
+      Kbe.Intersect(part, gs, p, p, "I"); Kbe.AddLoft(part, gs, new[] { p, p }, null, "LF"); Kbe.AddSweep(part, gs, p, p, "SW");
+      Kbe.Extrude(part, gs, p, 0, 0, 1, 5, 0, "E"); Kbe.Revolve(part, gs, p, p, 0, 360, "RV");
+      Kbe.Fill(part, gs, new[] { p }, "F");
+      Kbe.Blend(part, gs, p, p, "BL"); Kbe.OffsetSurface(part, gs, p, 2, "O"); Kbe.Join(part, gs, new[] { p, p, p }, "J");
+      Kbe.Split(part, gs, p, p, false, "SP"); Kbe.Trim(part, gs, p, p, false, true, "T"); Kbe.Symmetry(part, gs, p, p, "SY"); });
+    Do("part", () => { object p = new R(); dynamic f = new R();
+      Kbe.NewBody(part, "Body.2"); Kbe.SetInWork(part, f); Kbe.ListFeatures(part, null); Kbe.DeleteObject(part, f);
+      object[] edges = Kbe.Edges(part, null).ToArray(); object[] faces = Kbe.Faces(part, null).ToArray();
+      Kbe.Pad(part, f, 10, "Pad"); Kbe.Pocket(part, f, 5, "Pocket"); Kbe.Shaft(part, f, p, 360, "Shaft");
+      Kbe.Groove(part, f, p, 360, "Groove"); Kbe.Fillet(part, edges, 2, "Fillet"); Kbe.Chamfer(part, edges, 1, 45, "Ch");
+      Kbe.Hole(part, faces[0], 0, 0, 0, 6, 10, "Hole"); Kbe.RectPattern(part, f, 3, 10, p, 2, 10, null, "RP");
+      Kbe.CircPattern(part, f, p, 6, 60, "CP"); Kbe.UserPattern(part, f, f, "UP"); Kbe.Mirror(part, p, "M");
+      Kbe.Shell(part, faces, 1, 0, "Sh"); Kbe.Draft(part, faces, p, 0, 0, 1, 3, "D"); Kbe.Thickness(part, faces[0], 1, "Th");
+      Kbe.SplitSolid(part, p, true, "Sp"); Kbe.ThickSurface(part, p, 1, 0, "TS"); Kbe.CloseSurface(part, p, "CS");
+      foreach (string op in new[] { "add", "remove", "intersect", "assemble", "union_trim" }) Kbe.Boolean(part, f, f, op); });
+    Do("sketch", () => { sk = Kbe.SketchBegin(part, null, "xy plane"); Kbe.SketchLine(sk, 0, 0, 1, 1);
+      Kbe.SketchRectangle(sk, 0, 0, 2, 2); Kbe.SketchCenteredRectangle(sk, 0, 0, 2, 2); Kbe.SketchCircle(sk, 0, 0, 1);
+      Kbe.SketchArc(sk, 0, 0, 1, 0, 90); Kbe.SketchPoint(sk, 1, 1); Kbe.SketchSpline(sk, new double[] { 0, 0, 1, 1, 2, 0 });
+      Kbe.SketchConstraint(part, sk, "length", new R(), null, 10); Kbe.ListSketchGeometry(sk); Kbe.SketchEnd(part, sk); });
+    Do("sketch closed", () => { try { Kbe.SketchLine(sk, 0, 0, 1, 1); } catch (KbeException) { return; }
+      throw new Exception("drawing in a closed sketch must fail"); });
+    Do("view", () => { Kbe.FitAll(); Kbe.SetView("iso"); Kbe.CaptureImage(Path.GetFullPath("shots/a.jpg")); });
+    Do("drawing", () => { dynamic d = Kbe.NewDrawing(); dynamic v = Kbe.AddView(d, new R(), "xy", 100, 100, 1, "Front");
+      Kbe.AddProjectionView(d, v, "right", 200, 100, null);
+      Kbe.AddSectionView(d, v, new double[] { 0, 0, 10, 0 }, 100, 200, false, null);
+      Kbe.AddDetailView(d, v, 0, 0, 5, 200, 200, 2, null); Kbe.GenerateDimensions(d); Kbe.ListDimensions(v);
+      Kbe.ViewGeometry(v); Kbe.AddDimension(v, "distance", new R(), new R(), 10, 10); Kbe.AddText(v, "KBE", 5, 5);
+      Kbe.AddTable(v, 0, 0, new string[,] { { "a", "b" }, { "c", "" } }, 8, 30); Kbe.UpdateDrawing(d); });
+    Do("mass", () => { var m = Kbe.GetMassProps(prod, "A.1"); if (m.InertiaMatrix == null || m.InertiaMatrix.Length != 9)
+      throw new Exception("inertia"); });
+    string log = string.Join("\n", R.Log);
+    foreach (string want in new[] { "AddJoint(CATKinPrismaticJoint,[4])", "AddCommand(CATKinLengthCmd,R)",
+        "PutCommandValues([1])",
+        "CreateInteger(N,3)", "CreateDesignTable(DT,,False,", "set Configuration=2", "Search(Topology.Vertex,sel)",
+        "AddNewLinePtDir(R,R,0,10,False)", "AddNewHybridSplit(R,R,-1)", "AddNewHybridTrim(R,1,R,-1)", "AddNewPad(R,10)",
+        "AddNewSolidEdgeFilletWithConstantRadius(R,1,2)", "AddNewUnionTrim(R)", "OpenEdition()", "CloseEdition()",
+        "CreateClosedCircle(0,0,1)", "AddMonoEltCst(5,R)", "set Value=10", "CaptureToFile(5,", "Reframe()",
+        "DefineProjectionView(R,1)", "DefineSectionView([4],SectionView,Offset,0,R)", "DefineCircularDetailView(0,0,5,R)",
+        "SetCellString(2,1,c)", "GetInertiaMatrix" })
+      if (!log.Contains(want)) { failed++; Console.WriteLine("MISSING " + want); }
+    if (failed > 0) Console.WriteLine(log);
+    return failed; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_library_second_batch_calls_the_expected_catia_methods(tmp_path):
+    """Every second-batch helper runs on a recording stand-in and makes the CATIA calls it is written to make."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(RECORDER_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-6000:]
+
+
 TOOL_DIALOG_TEST = """
 using System; using System.IO;
 public static class T { public static int Main() {
