@@ -762,3 +762,42 @@ async def dismiss_candidate(zh: str, s: AsyncSession = Depends(get_session), _ad
     await kb_glossary.save(s, data)
     await s.commit()
     return kb_glossary.view(data)
+
+
+@router.get("/funclib")
+async def function_libraries(user: User = Depends(current_user)):
+    """The KBE function libraries exactly as the prompts and the static checks read them (one per language family)."""
+    from ..codecheck import dotnet, pyauto
+    from ..codecheck.apimodel import load_helpers
+    from ..kb import modules as catalog_modules
+
+    names = {"runtime": "运行时", **{k: m.name for k, m in catalog_modules.MODULES.items()}}
+
+    def rows(catalogue: dict, prefix: str) -> list[dict]:
+        out = []
+        for name, h in catalogue.items():
+            if h.get("returns") == "class":
+                kind, sig = "class", f"{prefix}{name} {{ {', '.join(h.get('fields') or [])} }}"
+            elif h.get("params") is None:
+                kind, sig = "property", f"{prefix}{name}"
+            else:
+                kind, sig = "function", f"{prefix}{name}({', '.join(h['params'])})"
+            tag = h.get("module") or ""
+            out.append(
+                {
+                    "name": name,
+                    "kind": kind,
+                    "signature": sig,
+                    "returns": h.get("returns") or "",
+                    "doc": h.get("doc", ""),
+                    "module": tag,
+                    "module_name": names.get(tag, ""),
+                }
+            )
+        return out
+
+    return [
+        {"key": "dotnet", "label": "C# / VB.NET", "items": rows(dotnet.helpers(), "Kbe.")},
+        {"key": "python", "label": "Python", "items": rows(pyauto.helpers(), "Kbe.")},
+        {"key": "vba", "label": "CATScript / VBA", "items": rows(load_helpers(), "")},
+    ]

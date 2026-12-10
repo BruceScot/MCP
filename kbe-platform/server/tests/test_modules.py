@@ -83,3 +83,18 @@ async def test_retrieval_prefers_chunks_of_the_chosen_modules(tmp_path):
         assert {h.doc_id for h in plain} == {a.id, b.id}  # a boost, never a filter
         assert by_kin[0].doc_id == a.id and by_product[0].doc_id == b.id
         assert by_kin[0].score > by_kin[1].score
+
+
+def test_function_libraries_are_listed(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from kbe_platform.config import Settings
+    from kbe_platform.main import create_app
+
+    st = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/k.db", data_dir=tmp_path, llm_provider="fake")
+    with TestClient(create_app(st, start_engine=False)) as c:
+        sets = {x["key"]: x for x in c.get("/api/kb/funclib").json()}
+    assert len(sets["dotnet"]["items"]) == len(dotnet.helpers())
+    joint = next(x for x in sets["dotnet"]["items"] if x["name"] == "AddRevoluteJoint")
+    assert joint["module"] == "kin" and joint["signature"].startswith("Kbe.AddRevoluteJoint(")
+    assert sets["vba"]["items"] and sets["python"]["items"]

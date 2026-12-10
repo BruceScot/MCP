@@ -18,6 +18,7 @@ const trace = ref<any[]>([]);
 const tab = ref("spec");
 const version = ref<number | null>(null);
 const diff = ref(false);
+const manualOpen = ref(false); // manual acceptance checks: collapsed (often long)
 const editCode = ref<string | null>(null);
 const specText = ref<string | null>(null);
 const specBefore = ref<string | null>(null); // set while a revision from the discussion is shown as a diff
@@ -457,8 +458,14 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         </div>
       </el-card>
       <el-alert v-if="queueText" :title="queueText" :type="task.catia_queue.state === 'running' ? 'success' : 'info'" show-icon :closable="false" class="gap" />
-      <el-alert v-if="ctx.test_spec?.manual_checks?.length" type="warning" :closable="false" class="gap" title="以下验收标准没有自动验证，评审时请人工核对">
-        <ul style="margin: 4px 0 0; padding-left: 18px">
+      <el-alert v-if="ctx.test_spec?.manual_checks?.length" type="warning" :closable="false" class="gap">
+        <template #title>
+          <span class="manual-head" @click="manualOpen = !manualOpen">
+            {{ ctx.test_spec.manual_checks.length }} 条验收标准没有自动验证，评审时请人工核对
+            <el-link type="primary" :underline="false" style="margin-left: 6px">{{ manualOpen ? "收起" : "展开" }}</el-link>
+          </span>
+        </template>
+        <ul v-if="manualOpen" style="margin: 4px 0 0; padding-left: 18px">
           <li v-for="(m, i) in ctx.test_spec.manual_checks" :key="i">
             <span v-for="n in m.criteria" :key="n">{{ acceptanceText(n) }}；</span>{{ m.how }}<span v-if="m.reason" class="muted">（{{ m.reason }}）</span>
           </li>
@@ -744,6 +751,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 </template>
 
 <style scoped>
+.manual-head { cursor: pointer; }
 .reject-label { font-size: 13px; color: var(--kbe-text-2); margin-bottom: 8px; }
 .reject-targets { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 12px; }
 .reject-targets .el-radio { height: auto; margin: 0; padding: 8px 12px; white-space: normal; align-items: flex-start; }

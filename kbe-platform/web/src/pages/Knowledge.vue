@@ -299,8 +299,45 @@ async function loadCandidates() {
     cand.loading = false;
   }
 }
+// ---- the KBE function libraries as the prompts and checks read them
+const lib = reactive({ sets: [] as any[], lang: "dotnet", module: "", q: "", loading: false, loaded: false });
+async function loadLib() {
+  lib.loading = true;
+  try {
+    lib.sets = await api("/api/kb/funclib");
+    lib.loaded = true;
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    lib.loading = false;
+  }
+}
+const libSet = computed(() => lib.sets.find((x) => x.key === lib.lang) || { items: [] });
+const libModules = computed(() => {
+  const m = new Map<string, { key: string; name: string; n: number }>();
+  for (const it of libSet.value.items) {
+    if (!it.module) continue;
+    const x = m.get(it.module) || { key: it.module, name: it.module_name || it.module, n: 0 };
+    x.n++;
+    m.set(it.module, x);
+  }
+  return [...m.values()];
+});
+const libRows = computed(() => {
+  const q = lib.q.trim().toLowerCase();
+  return libSet.value.items.filter(
+    (it: any) =>
+      (!lib.module || it.module === lib.module) && (!q || it.name.toLowerCase().includes(q) || (it.doc || "").toLowerCase().includes(q)),
+  );
+});
+const LIB_KIND: Record<string, string> = { function: "函数", property: "属性", class: "结果类" };
+watch(
+  () => lib.lang,
+  () => (lib.module = ""),
+);
 watch(tab, (t) => {
   if (t === "candidates" && !cand.loaded) loadCandidates();
+  if (t === "funclib" && !lib.loaded) loadLib();
 });
 const route = useRoute();
 const files = ref<any[]>([]);
@@ -781,6 +818,37 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           </div>
         </el-card>
         </template>
+      </el-tab-pane>
+      <el-tab-pane label="KBE 函数库" name="funclib">
+        <el-card>
+          <template #header>
+            <div class="toolbar">
+              <span>KBE 函数库 <span class="muted">{{ libSet.items.length }} 项 · 找到 {{ libRows.length }} 项</span></span>
+              <el-button size="small" :loading="lib.loading" @click="loadLib">刷新</el-button>
+            </div>
+          </template>
+          <p class="muted" style="margin-top: 0">
+            平台随附的 Kbe.* 函数（运行时 + 对 CATIA 常用操作的封装），这里列出的全部生效：生成、修复时放进 Prompt，静态检查按它核对函数名。没有启用 / 停用开关；
+            增减函数要改平台代码（见“函数库候选”）。选型选定模块后，后续阶段只完整列出所选模块（加运行时和文档）的函数，其他模块只列名称。
+          </p>
+          <div class="toolbar" style="justify-content: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 10px">
+            <el-radio-group v-model="lib.lang" size="small">
+              <el-radio-button v-for="x in lib.sets" :key="x.key" :value="x.key">{{ x.label }}（{{ x.items.length }}）</el-radio-button>
+            </el-radio-group>
+            <el-select v-model="lib.module" size="small" clearable placeholder="全部模块" style="width: 190px" :disabled="!libModules.length">
+              <el-option v-for="m in libModules" :key="m.key" :value="m.key" :label="`${m.name}（${m.n}）`" />
+            </el-select>
+            <el-input v-model="lib.q" size="small" clearable placeholder="搜索函数名或说明" style="width: 220px" />
+          </div>
+          <el-table v-loading="lib.loading" :data="libRows" size="small" empty-text="没有匹配的函数">
+            <el-table-column label="函数" min-width="260">
+              <template #default="{ row }"><code style="word-break: break-all">{{ row.signature }}</code></template>
+            </el-table-column>
+            <el-table-column label="返回" width="140"><template #default="{ row }"><span class="muted">{{ row.kind === "function" ? row.returns || "—" : LIB_KIND[row.kind] }}</span></template></el-table-column>
+            <el-table-column label="模块" width="120"><template #default="{ row }"><span class="muted">{{ row.module_name || "—" }}</span></template></el-table-column>
+            <el-table-column label="说明" min-width="320"><template #default="{ row }">{{ row.doc }}</template></el-table-column>
+          </el-table>
+        </el-card>
       </el-tab-pane>
       <el-tab-pane label="函数库候选" name="candidates">
         <el-card>
