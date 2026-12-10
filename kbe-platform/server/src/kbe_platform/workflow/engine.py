@@ -192,6 +192,7 @@ class WorkflowEngine:
                 tr = Transition(stage, "failed", f"阶段 {stage} 不能自动执行")
             else:
                 try:
+                    await ctx.load_modules()
                     tr = await handler(ctx)
                 except asyncio.CancelledError:
                     raise

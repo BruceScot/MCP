@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..config import ASSETS_DIR
+from ..kb import modules as catalog_modules
 from . import dotnet, java, pyauto
 from .apimodel import load_helpers
 
@@ -55,16 +56,35 @@ class Language:
         """Module with lint / parse_compiler_output / add_api_hints / build_files / deliverables for the family."""
         return java if self.family == "java" else dotnet
 
-    def funclib(self) -> str:
+    def funclib(self, modules: list[str] | None = None, index: bool = False) -> str:
+        """The function library for a prompt. A catalogue tagged by CATIA module (.NET) can be cut down:
+        index = names grouped by module only (the approach chooses modules); modules = full entries of those
+        modules (plus runtime and documents), and only the names of the others."""
         if self.is_mcp:
             return "（catia-mcp 工具不使用 KBE 函数库，使用下方的 catia-mcp 内部接口）"
         if self.is_compiled or self.family == "python":
             rows = []
-            for name, h in (pyauto.helpers() if self.family == "python" else self.toolkit.helpers()).items():
+            catalogue = pyauto.helpers() if self.family == "python" else self.toolkit.helpers()
+            tagged = any(h.get("module") for h in catalogue.values())
+            if tagged and index:
+                return catalog_modules.catalogue_index(catalogue)
+            keep = None
+            if tagged and modules:
+                keep = set(modules) | set(catalog_modules.ALWAYS)
+            for name, h in catalogue.items():
+                if keep is not None and h.get("module") not in keep:
+                    continue
                 if h["params"] is None:
                     rows.append(f"- `Kbe.{name}`（属性，{h['returns']}）：{h['doc']}")
                 else:
                     rows.append(f"- `Kbe.{name}({', '.join(h['params'])})` → {h['returns']}：{h['doc']}")
+            if keep is not None:
+                others = catalog_modules.catalogue_index(catalogue, sorted(keep))
+                if others:
+                    rows.append(
+                        "\n其他模块的函数（选型没有用到，只列名称；确实需要时可以调用，参数按名称含义，编译报错时再修正）：\n"
+                        + others
+                    )
             return "\n".join(rows)
         rows = []
         for name, h in load_helpers().items():

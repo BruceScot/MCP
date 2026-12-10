@@ -33,6 +33,7 @@ from ..codecheck.checker import CheckResult, Issue
 from ..codecheck.languages import Language, get_language
 from ..codecheck.pycom import unknown_members
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
+from ..kb import modules as catalog_modules
 from ..kb import recipes
 from ..kb.recipes import RECIPE_LANGS
 from ..llm.gateway import LLMError
@@ -169,6 +170,19 @@ class StageContext:
         self.lang: Language = get_language(req.language)
         self.stack = get_stack(self.lang.stack)
         self.events: list[dict[str, Any]] = []  # flushed by the engine in the stage's own transaction
+        self.cards = ""  # module cards of the chosen approach (load_modules)
+
+    @property
+    def modules(self) -> list[str]:
+        """CATIA modules of the chosen approach (empty before 选型, and for other stacks)."""
+        if self.stack.key != "catia" or self.lang.is_mcp:
+            return []
+        catalogue = self.lang.toolkit.helpers() if self.lang.is_dotnet else {}
+        return catalog_modules.from_approach(self.task.context or {}, catalogue)
+
+    async def load_modules(self) -> None:
+        """The cards of the chosen modules (the designer may have edited them in the knowledge base)."""
+        self.cards = await self.svc.kb.module_cards(self.s, self.modules)
 
     async def trace(self, ev: dict[str, Any]) -> None:
         self.events.append(ev)
@@ -226,7 +240,11 @@ class StageContext:
         context = self.task.context or {}
         return {
             "role": "system",
-            "content": system + manual_ops_prompt(context) + approach_prompt(context) + guidance_prompt(context),
+            "content": system
+            + manual_ops_prompt(context)
+            + approach_prompt(context)
+            + module_cards_prompt(self.cards)
+            + guidance_prompt(context),
         }
 
     def lang_values(self) -> dict[str, Any]:
@@ -234,7 +252,7 @@ class StageContext:
             "lang_name": self.lang.label,
             "fence": self.lang.fence,
             "contract": self.lang.contract,
-            "funclib": self.lang.funclib(),
+            "funclib": self.lang.funclib(self.modules),
             "rules": self.lang.rules(self.build_caps()),
         }
         if self.lang.is_mcp:  # what the model learns about catia-mcp, read from its source
@@ -270,6 +288,7 @@ class StageContext:
             language=self.lang.key,
             stack=self.stack.key,
             hits_out=hits,
+            modules=self.modules,
         )
         await self.cite(hits)
         return text
@@ -320,6 +339,7 @@ class StageContext:
             tracer=self.trace,
             stack=self.stack.key,
             hits_out=hits,
+            modules=self.modules,
         )
         await self.cite(hits)
         return text
@@ -449,6 +469,15 @@ def approach_prompt(context: dict[str, Any]) -> str:
     return "\n\n## 已确定的实现方案（选型结论：按它实现和测试，修复时也不要换路线）\n" + "\n".join(lines)
 
 
+def module_cards_prompt(cards: str) -> str:
+    """Cards of the modules the approach chose: what each module can do, where to enter, the known pitfalls."""
+    if not cards:
+        return ""
+    return (
+        "\n\n## 所选方案用到的 CATIA 模块（模块卡片：先在这些模块里找做法；卡片中的函数和接口以函数库、API 资料为准）\n" + cards
+    )
+
+
 def manual_ops_prompt(context: dict[str, Any]) -> str:
     """How a designer would do it by hand in CATIA (asked before 选型; the designer may correct it): the workbench,
     the commands and what each dialog needs tell plan and code which objects and geometry the API calls need."""
@@ -547,7 +576,8 @@ async def stage_approach(ctx: StageContext) -> Transition:
         cases=await ctx.cases(q, k=3),
         tools=catalog.prompt(q, tier="read", k=8) if catalog else ctx.stack.verifiable_default,
         chat=_approach_chat(ctx.task.context or {}),
-        **ctx.lang_values(),
+        module_list="\n".join(f"- {m.name}（{', '.join(m.libraries)}）" for m in catalog_modules.MODULES.values()),
+        **(ctx.lang_values() | {"funclib": ctx.lang.funclib(index=True)}),
     )
     if manual:
         user += "\n" + prompts.render("approach_manual")

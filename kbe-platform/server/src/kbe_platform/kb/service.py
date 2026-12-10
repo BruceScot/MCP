@@ -33,6 +33,7 @@ from ..codecheck.apimodel import ApiModel, Member, load_helpers
 from ..config import ASSETS_DIR, Settings
 from ..models import ApiInterface, ApiMember, KnowledgeChunk, KnowledgeDoc, SystemMeta, TraceEvent
 from ..stacks import COMMON, STACKS
+from . import modules as catalog_modules
 from .chunking import split_code, split_text
 from .embed import Embedder, Reranker, SparseEncoder, cosine
 from .textindex import SparseIndex, TextIndex, index_terms
@@ -44,7 +45,7 @@ log = logging.getLogger(__name__)
 VECTOR_RETRY_S = 60
 QUERY_TIMEOUT_S = 10
 
-KINDS = ("api", "doc", "funclib", "case", "errorfix", "rule", "code", "recipe")
+KINDS = ("api", "doc", "funclib", "case", "errorfix", "rule", "code", "recipe", "module")
 LANGUAGES = ("catscript", "vba", "csharp", "vbnet", "tcjava", "pyauto")
 AUTHORITY_FACTOR = {0: 0.9, 1: 1.0, 2: 1.1, 3: 1.2}
 _FAMILY = {"catscript": "vbs", "vba": "vbs", "csharp": "cs", "vbnet": "vbnet", "tcjava": "java", "pyauto": "py"}
@@ -58,7 +59,7 @@ RETRIEVABLE = and_(KnowledgeDoc.enabled.is_(True), or_(KnowledgeDoc.status.is_(N
 def default_authority(kind: str, origin: str, status: str | None) -> int:
     if kind == "rule":
         return 3
-    if kind in ("api", "funclib"):
+    if kind in ("api", "funclib", "module"):
         return 2
     if origin == "auto":
         return 2 if status == "approved" else 0
@@ -444,10 +445,12 @@ class KnowledgeService:
         tracer=None,
         language: str | None = None,
         stack: str | None = None,
+        modules: list[str] | None = None,
     ) -> list[Hit]:
         """Hybrid search over the built-in knowledge base, merged with the company RAG (MCP) when configured.
         language = the task's target language (cases / code / fixes in other languages rank lower);
-        stack = the task's technology stack (only its knowledge and 'common' knowledge; None = no filter)."""
+        stack = the task's technology stack (only its knowledge and 'common' knowledge; None = no filter);
+        modules = the CATIA modules the task's approach chose: chunks about them rank higher (never filtered)."""
         if not query.strip():
             return []
         pool = max(k * 4, 20)
@@ -466,10 +469,15 @@ class KnowledgeService:
         for ranking in (kw, vec, sp):
             for rank, (cid, _) in enumerate(ranking):
                 fused[cid] = fused.get(cid, 0.0) + 1.0 / (60 + rank)
-        for cid in fused:  # authority x usage feedback x language of the task
+        marks = catalog_modules.keywords(modules or [])
+        boosted: set[int] = set()
+        for cid in fused:  # authority x usage feedback x language of the task x chosen modules
             info = self.index.chunks.get(cid)
             if info is not None:
                 fused[cid] *= info.prior * language_weight(info.lang, language)
+                if marks and marks.intersection(info.terms):
+                    fused[cid] *= catalog_modules.BOOST
+                    boosted.add(cid)
         for cid in exact:  # an exact API identifier from the query beats fuzzy similarity
             if cid in fused:
                 fused[cid] += 0.05
@@ -520,7 +528,7 @@ class KnowledgeService:
         scores = await self._rerank(query, hits, k, tracer)
         if scores:
             for h, sc in zip(hits, scores, strict=True):
-                h.score = sc
+                h.score = sc * (catalog_modules.RERANK_BOOST if h.chunk_id in boosted else 1.0)
             # a chunk containing an API name the query spells out stays ahead of fuzzy matches after reranking
             hits.sort(key=lambda h: (h.chunk_id not in exact, -h.score))
         return hits[:k]
@@ -1010,7 +1018,43 @@ class KnowledgeService:
                 language="tcjava",
             )
             done.append("funclib:teamcenter")
+        has_cards = (
+            await s.execute(select(func.count()).select_from(KnowledgeDoc).where(KnowledgeDoc.kind == "module"))
+        ).scalar_one()
+        if not has_cards:  # editable afterwards: origin manual, never overwritten by a rescan
+            cards = catalog_modules.parse_cards((ASSETS_DIR / "module_cards.md").read_text(encoding="utf-8"))
+            for key, (title, body) in cards.items():
+                await self.add_document(
+                    s,
+                    kind="module",
+                    title=f"模块卡片：{title}",
+                    content=body,
+                    source=f"builtin:module:{key}",
+                    origin="manual",
+                    stack="catia",
+                    chunks=[f"模块卡片：{title}\n{body}"],
+                )
+            done.append("modules")
         return done
+
+    async def module_cards(self, s: AsyncSession, keys: list[str]) -> str:
+        """The (possibly edited) cards of the given modules, in the order given."""
+        if not keys:
+            return ""
+        rows = (
+            await s.execute(
+                select(KnowledgeDoc.id, KnowledgeDoc.source, KnowledgeDoc.title, KnowledgeChunk.text)
+                .join(KnowledgeChunk)
+                .where(KnowledgeDoc.kind == "module", KnowledgeDoc.enabled.is_(True))
+                .order_by(KnowledgeChunk.seq)
+            )
+        ).all()
+        by_key: dict[str, list[str]] = {}
+        for _, source, _title, text_ in rows:
+            key = catalog_modules.card_key(source or "")
+            if key:
+                by_key.setdefault(key, []).append(text_)
+        return "\n\n".join("\n".join(by_key[k]) for k in keys if k in by_key)
 
 
 def merge_api_cards(hits: list[Hit]) -> list[Hit]:

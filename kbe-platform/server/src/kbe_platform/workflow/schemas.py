@@ -50,7 +50,7 @@ class ApproachOption(BaseModel):
     title: str = Field(description="一句话说明这条路线")
     how: str = Field(description="怎么实现：主要步骤")
     modules: list[str] = Field(
-        default_factory=list, description="用到的 CATIA 核心模块 / 工作台（如 DMU 空间分析、装配设计、零件设计）"
+        default_factory=list, description="用到的 CATIA 模块：从模块清单中选模块名（如 DMU 运动机构、空间分析、装配设计）"
     )
     tools: list[str] = Field(
         default_factory=list,

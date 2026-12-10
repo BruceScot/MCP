@@ -352,7 +352,7 @@ async def replace_file(key: str, file: UploadFile, s: AsyncSession = Depends(get
 class DocPatch(BaseModel):
     enabled: bool | None = None
     title: str | None = None
-    kind: Literal["doc", "funclib", "case", "errorfix", "rule", "code", "recipe"] | None = None
+    kind: Literal["doc", "funclib", "case", "errorfix", "rule", "code", "recipe", "module"] | None = None
     language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", "pyauto", ""] | None = None  # "" = language neutral
     stack: Literal["catia", "teamcenter", "common"] | None = None
     authority: int | None = Field(None, ge=-1, le=3)  # -1 = back to the default for the kind / origin

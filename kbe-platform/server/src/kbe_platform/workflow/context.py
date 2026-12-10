@@ -29,6 +29,7 @@ def spec_query(spec: dict[str, Any]) -> str:
 # has been checked by a person.
 KIND_LABELS = {
     "rule": "规范｜必须遵守",
+    "module": "模块卡片｜能做什么、入口和常见的坑",
     "funclib": "KBE 函数库｜可直接调用",
     "api": "API 参考",
     "case": "案例｜参考写法",
@@ -74,6 +75,7 @@ async def api_context(
     tracer=None,
     stack: str = "catia",
     hits_out: list[Hit] | None = None,
+    modules: list[str] | None = None,
 ) -> str:
     """Exact members for the names the plan/checker mentions + semantic search over the API docs.
     The API tables (exact member lookup) hold the CATIA type library; other stacks use the API documents only.
@@ -92,7 +94,7 @@ async def api_context(
             seen.add(sig)
             lines.append(f"- {lib(m.interface)}`{sig}`" + (f"：{m.doc}" if m.doc else ""))
     if query:
-        hits = await kb.search(s, query, kinds=["api"], k=profile.rag_api_k, stack=stack)
+        hits = await kb.search(s, query, kinds=["api"], k=profile.rag_api_k, stack=stack, modules=modules)
         if hits_out is not None:
             hits_out.extend(hits)
         for h in hits:
@@ -142,10 +144,13 @@ async def doc_context(
     language: str | None = None,
     stack: str | None = None,
     hits_out: list[Hit] | None = None,
+    modules: list[str] | None = None,
 ) -> str:
     """Retrieved material as labelled sections, rules first: 【规范｜必须遵守】 / 【案例｜C#｜已审核】 ...
     hits_out, when given, receives the hits."""
-    hits = await kb.search(s, query, kinds=kinds, k=k or profile.rag_doc_k, tracer=tracer, language=language, stack=stack)
+    hits = await kb.search(
+        s, query, kinds=kinds, k=k or profile.rag_doc_k, tracer=tracer, language=language, stack=stack, modules=modules
+    )
     if hits_out is not None:
         hits_out.extend(hits)
     if tracer:
@@ -153,13 +158,13 @@ async def doc_context(
             {
                 "kind": "rag",
                 "name": ",".join(kinds),
-                "input": {"query": query, "language": language, "stack": stack},
+                "input": {"query": query, "language": language, "stack": stack, "modules": modules},
                 "output": trace_hits(hits),
             }
         )
     if not hits:
         return "（无）"
-    order = {"rule": 0, "funclib": 1, "api": 2, "errorfix": 3, "recipe": 4, "case": 5, "code": 6, "doc": 7}
+    order = {"rule": 0, "module": 1, "funclib": 2, "api": 3, "errorfix": 4, "recipe": 5, "case": 6, "code": 7, "doc": 8}
     hits = sorted(hits, key=lambda h: order.get(h.kind, 9))  # stable: keeps the ranking inside a kind
     per = max(400, profile.prompt_char_budget // (4 * max(1, len(hits))))
     return "\n\n".join(f"### 【{hit_label(h)}】{h.title}\n{clip(h.text, per)}" for h in hits)
@@ -217,7 +222,7 @@ def dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=1)
 
 
-_KINDS = ["api", "doc", "funclib", "case", "errorfix", "rule", "code", "recipe"]
+_KINDS = ["api", "doc", "funclib", "case", "errorfix", "rule", "code", "recipe", "module"]
 
 
 def kb_tools(kb: KnowledgeService, s: AsyncSession, k: int) -> list[ToolDef]:

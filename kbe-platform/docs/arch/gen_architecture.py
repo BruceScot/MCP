@@ -102,11 +102,13 @@ checks = table(["检查", "适用", "实现", "内容"], [
 kinds = table(["类型 kind", "来源", "默认权威度", "说明"], [
     [code("rule"), "assets/coding_rules.md、rules_csharp.md、rules_vbnet.md；手工", "3 官方规范", "编码约定，代码生成时整段注入并参与检索"],
     [code("api"), "类型库导出 JSON（import-api）、CHM（ingest-chm）", "2", "每个接口成员一张卡片；同时写入 api_interfaces / api_members 两张表"],
+    [code("module"), "assets/module_cards.md（首次启动写入，可编辑）", "2", "模块卡片：一个 CATIA 模块能做什么、入口、核心接口、常见的坑；选型定模块后放进后续阶段的系统提示，检索按模块加权"],
     [code("funclib"), "kbe_lib.json", "2", "KBE 函数库说明"],
     [code("doc"), "md / txt / html / docx / pdf 上传或 ingest", "1", "设计规范、操作说明等"],
     [code("code"), ".bas / .CATScript / .cs / .vb", "1", "按过程切分，片段头附所在文件、模块声明、调用与被调用关系"],
     [code("case"), "发布时自动沉淀；手工", "自动：待审核 0 → 采纳后 2", "需求 + 规格 + 最终代码"],
     [code("errorfix"), "发布时自动沉淀（修复回路中出现过的错误）", "同上", "错误 → 原因 → 修复"],
+    [code("recipe"), "录制宏、文档整理成配方、发布时整理", "同上", "操作配方：一项操作的调用链，与语言无关"],
 ])
 
 stagerag = table(["阶段", "检索内容", "查询"], [

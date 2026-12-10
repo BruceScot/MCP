@@ -1,6 +1,7 @@
 // Knowledge kinds in priority order: the order the platform puts them into a prompt (workflow/context.py)
 export const KINDS = [
   { value: "rule", label: "规范" },
+  { value: "module", label: "模块卡片" },
   { value: "funclib", label: "函数库" },
   { value: "api", label: "CATIA API" },
   { value: "errorfix", label: "修复经验" },
