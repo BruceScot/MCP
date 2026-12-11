@@ -197,3 +197,16 @@ def test_setup_feedback_names_the_failed_step_first():
     head = text[:1200]  # what the next test design is given
     assert "失败：第 40 步 catia_update" in head and '"document": "product"' in head and "is not open" in head
     assert "成功的步骤：1.catia_gsd_point" in text
+
+
+def test_long_decision_keeps_its_whole_text():
+    from kbe_platform.models import Task
+    from kbe_platform.workflow import harness
+
+    t = Task(context={})
+    text = "按讨论修订：" + "旋转副的两个平面由用户选择；" * 40
+    harness.record(t, "review", "action", text, "补充说明")
+    e = t.context["journal"][-1]
+    assert e["title"].endswith("……") and len(e["title"]) <= harness.TITLE_MAX + 2
+    assert e["detail"].startswith(text) and e["detail"].endswith("补充说明")
+    assert harness.same_title(e, text)

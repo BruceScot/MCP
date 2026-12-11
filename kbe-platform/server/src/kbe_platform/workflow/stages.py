@@ -376,7 +376,7 @@ async def stop_with(ctx: StageContext, stage: str, blocker: Blocker, status: str
     if blocker.category == "no_progress" and ctx.stack.key == "catia" and not (await ctx.svc.kb.api_model(ctx.s)).complete:
         blocker = Blocker(blocker.category, blocker.reason, blocker.advice + API_SAMPLE_NOTE)
     ctx.update(blocker=blocker.to_dict() | {"stage": stage})
-    harness.record(ctx.task, ctx.stage, "action", f"停止自动处理：{blocker.reason[:200]}", blocker.advice)
+    harness.record(ctx.task, ctx.stage, "action", f"停止自动处理：{blocker.reason}", blocker.advice)
     await ctx.trace({"kind": "info", "name": "blocked", "ok": False, "output": blocker.to_dict()})
     return Transition(stage, status, blocker.message())
 

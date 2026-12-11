@@ -261,7 +261,7 @@ async def run_agent(
                 if done:
                     return done
                 msgs.append({"role": "tool", "tool_call_id": call.get("id", fn.get("name", "")), "content": text})
-        return AgentResult("（已达到工具调用次数上限）", steps, stopped=True)
+        return await _answer_at_limit(llm, msgs, steps, purpose, tracer, max_steps)
 
     # ---- emulated ------------------------------------------------------------------------
     protocol = EMULATED_PROTOCOL.format(tools="\n".join(t.prompt_line() for t in tools) or "（无）")
@@ -315,4 +315,31 @@ async def run_agent(
         if done:
             return done
         msgs.append({"role": "user", "content": f"【工具结果】{name}（{'成功' if ok else '失败'}）：\n{text}"})
-    return AgentResult("（已达到工具调用次数上限）", steps, stopped=True)
+    return await _answer_at_limit(llm, msgs, steps, purpose, tracer, max_steps)
+
+
+async def _answer_at_limit(
+    llm: LLMGateway, msgs: list[Message], steps: list[dict[str, Any]], purpose: str, tracer: Tracer | None, max_steps: int
+) -> AgentResult:
+    """The tool budget is spent: one more call without tools, so the reply uses what was found instead of being lost."""
+    msgs = [
+        *[m for m in msgs if m["role"] != "tool" and not m.get("tool_calls")],
+        {
+            "role": "user",
+            "content": f"工具调用次数已用完（{max_steps} 次）。不要再调用工具，根据上面已经查到的内容直接回答；"
+            "没查清的地方明确说出来。只输出回答正文。",
+        },
+    ]
+    msg = await llm.chat(msgs, purpose=purpose, tracer=tracer)
+    answer = clean_answer(msg.get("content") or "").strip()
+    try:  # an emulated-protocol habit: {"action": "final", "answer": ...}
+        data = extract_json(answer)
+        if isinstance(data, dict) and data.get("action") == "final":
+            answer = clean_answer(str(data.get("answer", ""))).strip()
+    except json.JSONDecodeError:
+        pass
+    note = f"（查资料用完了 {max_steps} 次工具调用，以下根据已查到的内容回答）"
+    if not answer:
+        answer = "（已达到工具调用次数上限，没有得到回答，请换个问法或缩小问题）"
+        return AgentResult(answer, steps, stopped=True)
+    return AgentResult(f"{note}\n{answer}", steps, stopped=True)

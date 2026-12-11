@@ -91,7 +91,7 @@ async def test_emulated_plain_text_is_final_and_max_steps():
     gw = LLMGateway(Settings(), load_profile("maas"), transport=Scripted([quoting]))
     r = await run_agent(gw, [{"role": "user", "content": "hi"}], [tool([])], purpose="assistant")
     assert r.answer == quoting  # an answer that quotes JSON is not a format error (it used to be re-asked and cut)
-    loop = Scripted(['{"action": "call", "tool": "nope", "arguments": {}}'] * 3)
+    loop = Scripted(['{"action": "call", "tool": "nope", "arguments": {}}'] * 3 + ["根据已查到的内容：Mechanism 有 AddJoint"])
     r = await run_agent(
         LLMGateway(Settings(), load_profile("maas"), transport=loop),
         [{"role": "user", "content": "x"}],
@@ -100,6 +100,8 @@ async def test_emulated_plain_text_is_final_and_max_steps():
         max_steps=3,
     )
     assert r.stopped and all(not s["ok"] for s in r.steps)
+    # at the limit the model answers once more without tools: the reply is kept, not replaced by a notice
+    assert "Mechanism 有 AddJoint" in r.answer and "3 次工具调用" in r.answer
 
 
 async def test_native_tool_calling():

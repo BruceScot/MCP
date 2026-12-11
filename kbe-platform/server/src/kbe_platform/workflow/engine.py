@@ -214,9 +214,9 @@ class WorkflowEngine:
                     tr = Transition(stage, "failed", f"{stage} 阶段出错：{str(exc) or repr(exc)}")
             journal = (task.context or {}).get("journal") or []
             if tr.status == "failed":
-                harness.record(task, stage, "problem", tr.message[:300])
-            elif len(journal) == noted and tr.message and (not journal or journal[-1]["title"] != tr.message[:300]):
-                harness.record(task, stage, "action", tr.message[:300])  # stages without entries of their own
+                harness.record(task, stage, "problem", tr.message)
+            elif len(journal) == noted and tr.message and not (journal and harness.same_title(journal[-1], tr.message)):
+                harness.record(task, stage, "action", tr.message)  # stages without entries of their own
             elif len(journal) == noted and not tr.message and tr.stage != stage:
                 harness.record(task, stage, "result", f"{STAGE_NAMES.get(stage, stage)}完成")
             await ctx.trace(

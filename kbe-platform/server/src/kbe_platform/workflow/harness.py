@@ -27,6 +27,7 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+TITLE_MAX = 300
 DETAIL_MAX = 20000  # the task page showed long model answers cut off at the old 4000
 
 
@@ -34,6 +35,10 @@ def _clip_detail(text: str) -> str:
     return (
         text if len(text) <= DETAIL_MAX else text[:DETAIL_MAX] + f"\n……（后面还有 {len(text) - DETAIL_MAX} 字，见导出的任务记录）"
     )
+
+
+def same_title(entry: dict[str, Any], title: str) -> bool:
+    return entry.get("title") in (title, title[:TITLE_MAX] + "……")
 
 
 def record(task: Task, stage: str, kind: str, title: str, detail: Any = "") -> None:
@@ -44,7 +49,10 @@ def record(task: Task, stage: str, kind: str, title: str, detail: Any = "") -> N
         import json
 
         detail = json.dumps(detail, ensure_ascii=False, default=str, indent=1)
-    entry = {"at": _now(), "stage": stage, "kind": kind, "title": title[:300], "detail": _clip_detail(detail or "")}
+    if len(title) > TITLE_MAX:  # a long decision keeps all of its text: the head as title, the whole in the detail
+        detail = title + ("\n\n" + detail if detail else "")
+        title = title[:TITLE_MAX] + "……"
+    entry = {"at": _now(), "stage": stage, "kind": kind, "title": title, "detail": _clip_detail(detail or "")}
     ctx = dict(task.context or {})
     ctx["journal"] = [*(ctx.get("journal") or []), entry][-JOURNAL_MAX:]
     task.context = ctx
