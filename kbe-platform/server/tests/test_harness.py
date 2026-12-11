@@ -210,3 +210,23 @@ def test_long_decision_keeps_its_whole_text():
     assert e["title"].endswith("……") and len(e["title"]) <= harness.TITLE_MAX + 2
     assert e["detail"].startswith(text) and e["detail"].endswith("补充说明")
     assert harness.same_title(e, text)
+
+
+def test_setup_rejected_before_running_names_the_bad_arguments():
+    """Task 23: catia-mcp rejected the whole setup (circle given as x / y / radius) and the next design only saw
+    "0 steps run, 0 failed"."""
+    from kbe_platform.workflow.schemas import TestSpec
+    from kbe_platform.workflow.stages import _setup_feedback
+
+    ts = TestSpec.model_validate(
+        {
+            "setup": [
+                {"tool": "catia_new_part", "args": {}},
+                {"tool": "catia_create_sketch", "args": {"elements": [{"type": "circle", "x": 0, "y": 0, "radius": 10}]}},
+            ],
+            "assertions": [{"type": "macro_ok"}],
+        }
+    )
+    errors = [{"step": 2, "tool": "catia_create_sketch", "error": "elements.0.circle.cx: Field required"}]
+    text = _setup_feedback({"ok": False, "executed": 0, "validation_errors": errors}, ts)
+    assert "第 2 步 catia_create_sketch" in text and '"radius": 10' in text and "circle.cx: Field required" in text

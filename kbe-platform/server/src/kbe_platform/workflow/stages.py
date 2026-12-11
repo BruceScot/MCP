@@ -132,7 +132,9 @@ SETUP_TOOL_HELP = {
     "catia_new_geometrical_set": '新建几何集 {"name": "Inputs"}',
     "catia_create_sketch": (
         '在平面上画草图 {"support": "xy", "name": "Sk", "elements": '
-        '[{"type": "rectangle", "x": 0, "y": 0, "width": 80, "height": 50, "centered": true}]}'
+        '[{"type": "rectangle", "x": 0, "y": 0, "width": 80, "height": 50, "centered": true}]}；'
+        'elements 中的其他图形：圆 {"type": "circle", "cx": 0, "cy": 0, "r": 10}，'
+        '直线 {"type": "line", "x1": 0, "y1": 0, "x2": 10, "y2": 0}，点 {"type": "point", "x": 0, "y": 0}'
     ),
     "catia_pad": '凸台 {"sketch": "Sk", "length": 20, "name": "Base"}',
     "catia_gsd_point": '坐标点 {"x": 0, "y": 0, "z": 0, "geo_set": "Inputs", "name": "P1"}',
@@ -724,8 +726,11 @@ _PLUMBING = {
 }
 
 
-def approach_functions(ctx: StageContext) -> list[str]:
-    """Function library functions the chosen route is built on (from its tools, e.g. Kbe.AddMechanism)."""
+def approach_functions(ctx: StageContext) -> list[list[str]]:
+    """Function library functions the chosen route is built on, as groups of alternatives (one of each group must be
+    called). Taken from the option's title and how (the route itself); its tools list only when those name none.
+    Task 23: tools listed Kbe.DriveAngle and Kbe.DriveCommands as two ways to drive the joint, both were required,
+    and the repairs swapped one for the other round after round. "Kbe.A / Kbe.B" (or "A 或 B") is one group."""
     if ctx.stack.key != "catia" or not (ctx.lang.is_compiled or ctx.lang.family == "python"):
         return []
     a, choice = ctx.get("approach") or {}, ctx.get("approach_choice") or {}
@@ -733,18 +738,38 @@ def approach_functions(ctx: StageContext) -> list[str]:
     if opt is None:
         return []
     lib = pyauto.helpers() if ctx.lang.family == "python" else ctx.lang.toolkit.helpers()
-    names: list[str] = []
-    for tool in opt.get("tools") or []:
-        for name in re.findall(r"\bKbe\.(\w+)", tool):
-            if name in lib and name.replace("_", "").lower() not in _PLUMBING and name not in names:
-                names.append(name)
-    return names
+
+    def core(name: str) -> bool:
+        return name in lib and name.replace("_", "").lower() not in _PLUMBING
+
+    def groups(texts: list[str], bare: bool = False) -> list[list[str]]:
+        out: list[list[str]] = []
+        name = r"(?:Kbe\.)?[A-Za-z_][A-Za-z0-9_]*" if bare else r"Kbe\.[A-Za-z_][A-Za-z0-9_]*"
+        for text in texts:
+            for m in re.finditer(rf"{name}(?:\s*(?:/|／|或)\s*{name})*", text):
+                names = [n for n in re.findall(r"(?:Kbe\.)?([A-Za-z_][A-Za-z0-9_]*)", m.group(0)) if core(n)]
+                if not bare:
+                    names = [n for n in re.findall(r"Kbe\.(\w+)", m.group(0)) if core(n)]
+                if names and not any(set(names) & set(g) for g in out):
+                    out.append(list(dict.fromkeys(names)))
+        return out
+
+    route = groups([opt.get("how") or ""]) + groups([opt.get("title") or ""], bare=True)
+    merged: list[list[str]] = []
+    for g in route:
+        if not any(set(g) & set(m) for m in merged):
+            merged.append(g)
+    return merged or groups(opt.get("tools") or [])
 
 
 def _approach_issue(ctx: StageContext, code: str) -> Issue | None:
     """Task 13: the code review swapped the chosen DMU Kinematics route for moving the component, and nothing
     noticed. A version that leaves out the route's core functions is not the chosen route."""
-    missing = [n for n in approach_functions(ctx) if not re.search(rf"\bKbe\.{n}\b", code)]
+    missing = [
+        " 或 ".join(f"Kbe.{n}" for n in g)
+        for g in approach_functions(ctx)
+        if not any(re.search(rf"\bKbe\.{n}\b", code) for n in g)
+    ]
     if not missing:
         return None
     key = (ctx.get("approach_choice") or {}).get("key", "")
@@ -752,7 +777,7 @@ def _approach_issue(ctx: StageContext, code: str) -> Issue | None:
         "error",
         "approach",
         1,
-        f"没有按选型实现：方案 {key} 要用 " + "、".join(f"Kbe.{n}" for n in missing) + "，代码中没有调用",
+        f"没有按选型实现：方案 {key} 要用 " + "、".join(missing) + "，代码中没有调用",
         "按“已确定的实现方案”实现，不要换路线；这个方案确实做不到时，由设计师重新选型",
     )
 
@@ -1815,6 +1840,11 @@ def _setup_feedback(setup: dict[str, Any], ts: TestSpec) -> str:
     lines = [f"准备步骤 {len(results)}/{setup.get('planned', len(ts.setup))} 步已执行，{len(failed)} 步失败。"]
     if setup.get("error") and not failed:
         lines.append(f"错误：{str(setup['error'])[:800]}")
+    for v in setup.get("validation_errors") or []:  # rejected before anything ran (task 23: circle given as x / y / radius)
+        lines.append(
+            f"参数不合法（catia-mcp 在执行前拒绝了整个准备过程）：第 {v.get('step')} 步 {v.get('tool')}，"
+            f"参数 {dumps(args.get(v.get('step'), {}))[:400]}\n  错误：{str(v.get('error') or '')[:800]}"
+        )
     for r in failed:
         lines.append(
             f"失败：第 {r.get('step')} 步 {r.get('tool')}，参数 {dumps(args.get(r.get('step'), {}))[:400]}\n"

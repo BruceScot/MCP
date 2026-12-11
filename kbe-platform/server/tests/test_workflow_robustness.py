@@ -385,7 +385,8 @@ async def test_code_that_leaves_the_chosen_route_is_a_check_error(svc):
         t = await s.get(Task, tid)
         t.context = dict(_DMU)
         ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
-        assert stages.approach_functions(ctx) == ["AddMechanism", "AddRevoluteJoint", "DriveAngle"]  # PickField: plumbing
+        # how names no Kbe function: the tools list decides (PickField: plumbing)
+        assert stages.approach_functions(ctx) == [["AddMechanism"], ["AddRevoluteJoint"], ["DriveAngle"]]
         moved = 'var p = Kbe.Rotated(pos, axis, 5); Kbe.SetPosition(product, "B.1", p);'
         issue = stages._approach_issue(ctx, moved)
         assert issue.severity == "error" and "Kbe.AddMechanism、Kbe.AddRevoluteJoint、Kbe.DriveAngle" in issue.message
@@ -393,6 +394,25 @@ async def test_code_that_leaves_the_chosen_route_is_a_check_error(svc):
         assert stages._approach_issue(ctx, kept) is None
         t.context = {"approach_choice": {"key": "A"}}  # no route chosen: nothing to compare with
         assert stages._approach_issue(ctx, moved) is None
+        # task 23: how names the route, alternatives with "/"; tools listing both drive functions no longer requires both
+        opt = {
+            "key": "A",
+            "title": "DMU：建旋转副 + DriveAngle 驱动",
+            "how": "Kbe.AddMechanism 建机构，Kbe.AddRevoluteJoint 建旋转副，每步 Kbe.MinDistance/Kbe.SaveDistance 测距",
+            "tools": ["Kbe.AddMechanism", "Kbe.AddRevoluteJoint", "Kbe.DriveAngle", "Kbe.DriveCommands", "Kbe.SetPosition"],
+        }
+        t.context = {"approach": {"options": [opt]}, "approach_choice": {"key": "A"}}
+        assert stages.approach_functions(ctx) == [
+            ["AddMechanism"],
+            ["AddRevoluteJoint"],
+            ["MinDistance", "SaveDistance"],
+            ["DriveAngle"],
+        ]
+        code = 'var m = Kbe.AddMechanism(p, "A.1"); Kbe.AddRevoluteJoint(m, p); Kbe.DriveAngle(m, 5);'
+        code += " Kbe.SaveDistance(p, a, b, n);"
+        assert stages._approach_issue(ctx, code) is None
+        issue = stages._approach_issue(ctx, code.replace("Kbe.SaveDistance", "Measure"))
+        assert "Kbe.MinDistance 或 Kbe.SaveDistance" in issue.message
 
 
 async def test_review_that_finds_the_route_infeasible_goes_back_to_approach(svc):
