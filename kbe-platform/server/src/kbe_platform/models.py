@@ -33,6 +33,23 @@ class User(TimestampMixin, Base):
     username: Mapped[str] = mapped_column(String(100), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(200), default="")
     roles: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # Password login (KBE_AUTH_MODE=password). Nullable: users from header / local mode have none until set.
+    password_hash: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    disabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class UserSession(TimestampMixin, Base):
+    """A browser login (cookie). Only the hash of the cookie value is stored."""
+
+    __tablename__ = "user_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    user_agent: Mapped[str] = mapped_column(String(200), default="")
+    ip: Mapped[str] = mapped_column(String(64), default="")
 
 
 class BridgeToken(TimestampMixin, Base):
@@ -286,4 +303,34 @@ class McpPackage(TimestampMixin, UpdatedMixin, Base):
     manifest: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     note: Mapped[str] = mapped_column(Text, default="")
     uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PromptVersion(TimestampMixin, UpdatedMixin, Base):
+    """Prompt templates edited on the web (admin). status 'published': a released version (content None = back to
+    the built-in file); 'draft': the one work-in-progress copy per template, version 0."""
+
+    __tablename__ = "prompt_versions"
+    __table_args__ = (UniqueConstraint("name", "status", "version"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), index=True)  # e.g. generate.md, csharp/generate.md
+    status: Mapped[str] = mapped_column(String(20))  # draft | published
+    version: Mapped[int] = mapped_column(Integer)
+    content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class BridgePackage(TimestampMixin, UpdatedMixin, Base):
+    """A packaged KBE Bridge for Windows (deploy/windows/build-bridge.ps1), released only with kbe-admin on the
+    server. Users download it from the nodes page; bridges started by the launcher update themselves."""
+
+    __tablename__ = "bridge_packages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    version: Mapped[str] = mapped_column(String(50))
+    sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    size: Mapped[int] = mapped_column(Integer)
+    path: Mapped[str] = mapped_column(String(500))
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    note: Mapped[str] = mapped_column(Text, default="")
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

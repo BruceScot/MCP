@@ -1,9 +1,11 @@
-"""FastAPI dependencies: services, DB session, current user.
+"""FastAPI dependencies: services, DB session, current user and role checks.
 
-Authentication (phase 1, development mode): the user name comes from the ``X-KBE-User``
-header (default ``KBE_DEV_DEFAULT_USER``) and users are created on first use. The local
-edition (KBE_LOCAL_MODE) always uses ``KBE_DEV_DEFAULT_USER``: its bridge token belongs to
-the OS user, and a name typed in the browser must not become a task owner without a node.
+Authentication by KBE_AUTH_MODE:
+- password (server default): a browser session cookie from the login page (auth.py); no session = 401.
+- header (development and tests): the user name comes from the ``X-KBE-User`` header (default
+  ``KBE_DEV_DEFAULT_USER``) and users are created on first use.
+The local edition (KBE_LOCAL_MODE) always uses ``KBE_DEV_DEFAULT_USER``: its bridge token belongs to the OS user,
+and a name typed in the browser must not become a task owner without a node.
 SSO is planned as an OIDC mode behind the same ``current_user`` dependency, so routes do not change.
 """
 
@@ -16,6 +18,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import auth
 from ..models import User
 from ..services import Services
 
@@ -33,10 +36,16 @@ _USER = re.compile(r"^[A-Za-z0-9_.@-]{1,100}$")
 
 
 async def current_user(
+    request: Request,
     x_kbe_user: str | None = Header(default=None),
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
 ) -> User:
+    if password_login(svc):
+        user = await auth.session_user(s, request.cookies.get(auth.COOKIE, ""))
+        if user is None:
+            raise HTTPException(401, "请先登录")
+        return user
     username = svc.settings.dev_default_user if svc.settings.local_mode else x_kbe_user or svc.settings.dev_default_user
     username = username.strip()
     if not _USER.match(username):
@@ -49,8 +58,27 @@ async def current_user(
     return user
 
 
+def password_login(svc: Services) -> bool:
+    return svc.settings.auth_mode == "password" and not svc.settings.local_mode
+
+
 def is_admin(user: User, svc: Services) -> bool:
-    return svc.settings.local_mode or user.username in svc.settings.admin_users or "admin" in (user.roles or [])
+    if svc.settings.local_mode:
+        return True
+    if not password_login(svc) and user.username in svc.settings.admin_users:
+        return True
+    return "admin" in (user.roles or [])
+
+
+def role(user: User, svc: Services) -> str:
+    return "admin" if is_admin(user, svc) else auth.role_of(user)
+
+
+async def require_developer(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:
+    """Development pipeline, knowledge base, assistant: developers and admins (not 普通用户)."""
+    if role(user, svc) in ("admin", "developer"):
+        return user
+    raise HTTPException(403, "需要开发人员权限")
 
 
 async def require_admin(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:

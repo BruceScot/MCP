@@ -4,13 +4,16 @@ import McpPackages from "../components/McpPackages.vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, fmtTime, post, stackLabel, stackTag } from "../api";
+import { me } from "../session";
 
 const nodes = ref<any[]>([]);
 const tokens = ref<any[]>([]);
 const name = ref("我的电脑");
 const created = ref<string | null>(null);
+const bridge = ref<any>(null); // the released KBE Bridge package
 const load = () => {
   api<any[]>("/api/nodes").then((r) => (nodes.value = r)).catch((e) => ElMessage.error(e.message));
+  api("/api/bridge-package").then((r) => (bridge.value = r.current)).catch(() => undefined);
   api<any[]>("/api/bridge-tokens").then((r) => (tokens.value = r)).catch(() => undefined);
 };
 let timer = 0;
@@ -22,6 +25,21 @@ async function create() {
   created.value = `server_url = "${wsUrl()}"\ntoken = "${r.token}"`;
   load();
 }
+// bridge.toml with a fresh token: the browser saves it, the user puts it next to install.cmd
+async function downloadConfig() {
+  const r = await fetch("/api/bridge-config", { method: "POST" });
+  if (!r.ok) return ElMessage.error("生成配置文件失败");
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "bridge.toml";
+  a.click();
+  URL.revokeObjectURL(url);
+  ElMessage.success("已下载 bridge.toml（内含新的连接令牌，请勿发给别人）");
+  load();
+}
+const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
+const UPDATE: Record<string, string> = { ok: "", waiting: "warning", installing: "warning", restarting: "warning", manual: "danger", failed: "danger", none: "" };
 async function revoke(t: any) {
   await ElMessageBox.confirm("吊销后使用它的 Bridge 将无法再连接。", "吊销令牌", { type: "warning" });
   await api(`/api/bridge-tokens/${t.id}`, { method: "DELETE" });
@@ -43,8 +61,22 @@ const compiler = (n: any) => {
 <template>
   <div class="page">
     <PageHeader title="执行节点" subtitle="运行 KBE Bridge 的电脑：CATIA 节点是设计师电脑，Teamcenter 节点连接测试服务器。本地版（kbe-local）会自动连接本机" />
+    <el-card v-if="!me?.local">
+      <template #header><b>安装 KBE Bridge</b><span class="muted sub">使用平台前在自己的电脑上装一次；不用安装 Python，以后平台发布新版本会自动更新</span></template>
+      <ol class="steps">
+        <li>
+          下载安装包
+          <el-button v-if="bridge" type="primary" size="small" tag="a" href="/api/bridge-package/download">下载 KBE Bridge {{ bridge.version }}</el-button>
+          <span v-if="bridge" class="cell-sub">{{ mb(bridge.size) }} · {{ fmtTime(bridge.published_at) }} 发布{{ bridge.python ? ` · 含 Python ${bridge.python}` : "" }}</span>
+          <el-tag v-else type="info" size="small">管理员还没有发布安装包</el-tag>
+        </li>
+        <li>下载我的配置文件 <el-button size="small" @click="downloadConfig">下载 bridge.toml</el-button><span class="cell-sub">内含连接平台的令牌，每台电脑下载一份</span></li>
+        <li>解压安装包，把 bridge.toml 放进解压出的文件夹，双击 <code>install.cmd</code></li>
+        <li>启动 CATIA，双击桌面上的“KBE Bridge”，下面的节点列表出现您的电脑即可</li>
+      </ol>
+    </el-card>
     <el-card>
-      <template #header><b>节点</b><span class="muted sub">{{ nodes.filter((n) => n.online).length }} 个在线 / 共 {{ nodes.length }} 个</span></template>
+      <template #header><b>{{ me?.is_admin ? "节点" : "我的电脑" }}</b><span class="muted sub">{{ nodes.filter((n) => n.online).length }} 个在线 / 共 {{ nodes.length }} 个</span></template>
       <el-table :data="nodes" empty-text="还没有节点连接过：在下方创建令牌，配置并启动 KBE Bridge">
         <el-table-column label="节点" min-width="150">
           <template #default="{ row }"><b>{{ row.hostname }}</b><div class="cell-sub">{{ row.user }}</div></template>
@@ -67,11 +99,19 @@ const compiler = (n: any) => {
             <span v-else>-</span>
           </template>
         </el-table-column>
+        <el-table-column label="Bridge 版本" min-width="150">
+          <template #default="{ row }">
+            {{ row.live?.bridge_version ?? row.info?.bridge_version ?? "-" }}
+            <div v-if="row.bridge_update && row.bridge_update.state !== 'ok'" class="cell-sub">
+              <el-tag size="small" :type="UPDATE[row.bridge_update.state] || 'info'">{{ row.bridge_update.detail }}</el-tag>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="编译" min-width="150"><template #default="{ row }">{{ compiler(row) }}</template></el-table-column>
         <el-table-column label="最后在线" width="168"><template #default="{ row }">{{ fmtTime(row.last_seen_at) }}</template></el-table-column>
       </el-table>
     </el-card>
-    <McpPackages />
+    <McpPackages v-if="me?.is_admin" />
     <el-card>
       <template #header>
         <div class="toolbar"><span><b>我的 Bridge 令牌</b><span class="muted sub">Bridge 用它连接平台；每台电脑一个</span></span><span class="token-new"><el-input v-model="name" placeholder="电脑名称" /><el-button type="primary" @click="create">创建令牌</el-button></span></div>
@@ -98,5 +138,8 @@ const compiler = (n: any) => {
 .warn { color: var(--kbe-orange); }
 .sub { margin-left: 10px; font-size: 12.5px; font-weight: 400; }
 .token-new { display: flex; gap: 8px; }
+.steps { margin: 0; padding-left: 20px; line-height: 2.2; font-size: 14px; }
+.steps li .el-button, .steps li .el-tag { margin: 0 8px; }
+.cell-sub :deep(.el-tag) { white-space: normal; height: auto; line-height: 1.4; padding: 2px 6px; }
 .token-new .el-input { width: 160px; }
 </style>

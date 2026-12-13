@@ -9,7 +9,7 @@ from ..models import BridgeToken, Node, User
 from ..nodes.hub import hash_token, new_token
 from ..services import Services
 from . import serializers as ser
-from .deps import current_user, get_session, get_svc
+from .deps import current_user, get_session, get_svc, is_admin
 
 router = APIRouter(tags=["nodes"])
 
@@ -20,20 +20,27 @@ async def bridge_ws(ws: WebSocket):
 
 
 @router.get("/api/nodes")
-async def list_nodes(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    rows = (await s.execute(select(Node).order_by(Node.id))).scalars().all()
+async def list_nodes(
+    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
+):
+    """All nodes for admins; one's own PCs for everybody else."""
+    q = select(Node).order_by(Node.id)
+    if not is_admin(user, svc):
+        q = q.where(Node.user_id == user.id)
+    rows = (await s.execute(q)).scalars().all()
     users = {u.id: u.username for u in (await s.execute(select(User))).scalars()}
     out = []
     for n in rows:
         conn = svc.hub.conns.get(n.id)
-        out.append(ser.node(n, conn.summary() if conn else None) | {"user": users.get(n.user_id)})
+        update = svc.extras["bridges"].status.get(n.id) if conn else None
+        out.append(ser.node(n, conn.summary() if conn else None) | {"user": users.get(n.user_id), "bridge_update": update})
     return out
 
 
 @router.get("/api/nodes/{nid}/tools")
-async def node_tools(nid: int, svc: Services = Depends(get_svc)):
+async def node_tools(nid: int, svc: Services = Depends(get_svc), user: User = Depends(current_user)):
     conn = svc.hub.conns.get(nid)
-    if conn is None:
+    if conn is None or (conn.user_id != user.id and not is_admin(user, svc)):
         raise HTTPException(404, "node offline")
     return [{"name": t["name"], "description": t.get("description", "")} for t in conn.mcp.tools]
 

@@ -250,10 +250,10 @@ async def test_full_pipeline_with_bridge(server):
 
             assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 200
             t = await wait_status(c, tid, {"done"})
-            rel = (await c.get("/api/releases")).json()[0]
+            rel = (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json()[0]
             assert set(rel["files"]) >= {"README.md", "test_spec.json"} and any(f.endswith(".bas") for f in rel["files"])
             bas = next(f for f in rel["files"] if f.endswith(".bas"))
-            body = (await c.get(f"/api/releases/{rel['id']}/files/{bas}")).text
+            body = (await c.get(f"/api/releases/{rel['id']}/files/{bas}", headers={"X-KBE-User": "dev"})).text
             assert body.lstrip("﻿").startswith("Attribute VB_Name")
 
             stats = (await c.get("/api/kb/stats")).json()
@@ -388,7 +388,7 @@ async def test_dotnet_pipeline(server, language):
 
             await c.post(f"/api/tasks/{tid}/approve", json={})
             await wait_status(c, tid, {"done"})
-            rel = next(r for r in (await c.get("/api/releases")).json() if r["task_id"] == tid)
+            rel = next(r for r in (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json() if r["task_id"] == tid)
             ext = "vb" if language == "vbnet" else "cs"
             assert {f"KbeTool.{ext}", "KbeRuntime.cs", "build.cmd", "KbeTool.exe", "Kbe.Runtime.dll"} <= set(rel["files"])
         finally:
@@ -491,7 +491,7 @@ async def test_python_automation_pipeline(server):
 
             await c.post(f"/api/tasks/{tid}/approve", json={})
             await wait_status(c, tid, {"done"})
-            rel = next(r for r in (await c.get("/api/releases")).json() if r["task_id"] == tid)
+            rel = next(r for r in (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json() if r["task_id"] == tid)
             assert set(rel["files"]) >= {"KbeTool.py", "README.md"}
             trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
             used = [e for e in trace if e["kind"] == "rag" and e["name"] == "recipe" and e["stage"] == "generate"]
@@ -558,7 +558,7 @@ async def test_catia_mcp_tool_pipeline(server):
             assert [(x["module"], x["status"], x["tool_names"]) for x in tools] == [
                 (f"gen_req{req_id}", "approved", ["catia_count_geoset_elements"])
             ]
-            rel = next(r for r in (await c.get("/api/releases")).json() if r["task_id"] == tid)
+            rel = next(r for r in (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json() if r["task_id"] == tid)
             assert {f"gen_req{req_id}.py", "README.md"} <= set(rel["files"])
         finally:
             btask.cancel()
@@ -625,7 +625,7 @@ async def test_skip_stages_and_restart(server):
             # skipping the review publishes, skipping publish would end without a release
             assert (await c.post(f"/api/tasks/{tid}/skip", json={})).status_code == 200
             t = await wait_status(c, tid, {"done"})
-            assert any(r["task_id"] == tid for r in (await c.get("/api/releases")).json())
+            assert any(r["task_id"] == tid for r in (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json())
             r = await c.post(f"/api/tasks/{tid}/skip", json={})
             assert r.status_code == 409  # nothing left to skip
         finally:
@@ -689,7 +689,8 @@ async def test_assistant_emulated_tools_without_node(server):
         ).json()
         assert r["mode"] == "emulated"
         assert r["steps"][0]["tool"] == "kb_api" and "AddNewPointCoord" in r["steps"][0]["result"]
-        info = (await c.get("/api/system")).json()
+        assert (await c.get("/api/system")).status_code == 403  # the System page is for admins
+        info = (await c.get("/api/system", headers={"X-KBE-User": "dev"})).json()
         assert info["embedding"]["provider"] == "none" and info["llm"]["profile"]["name"] == "maas"
 
 
@@ -770,10 +771,14 @@ async def test_a_failed_assertion_is_checked_against_the_model_before_repair(ser
                 ("result", "第 2 版测试通过：断言 7/7 条通过"),
             ]
             # export: one task as JSON, the stopped ones as a zip with an index
-            data = (await c.get(f"/api/tasks/{tid}/export")).json()
+            assert (await c.get(f"/api/tasks/{tid}/export")).status_code == 403  # holds the code: admins only
+            admin = {"X-KBE-User": "dev"}
+            data = (await c.get(f"/api/tasks/{tid}/export", headers=admin)).json()
             assert data["format"] == "kbe-task-export/1" and data["summary"]["test_runs"] == 2
             assert data["summary"]["test_design_rounds"] == 1 and data["trace"][0]["input"] is not None
-            z = zipfile.ZipFile(io.BytesIO((await c.get("/api/tasks/export", params={"status": "waiting_human"})).content))
+            z = zipfile.ZipFile(
+                io.BytesIO((await c.get("/api/tasks/export", params={"status": "waiting_human"}, headers=admin)).content)
+            )
             index = json.loads(z.read("index.json"))
             assert [i["task"] for i in index] == [tid] and f"task_{tid}.json" in z.namelist()
         finally:

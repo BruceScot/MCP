@@ -2,7 +2,8 @@
 import PageHeader from "../components/PageHeader.vue";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { api, fmtTime, langLabel, STACKS, stackLabel, stackTag } from "../api";
+import { api, fmtTime, langLabel, post, STACKS, stackLabel, stackTag } from "../api";
+import { me } from "../session";
 
 const rows = ref<any[]>([]);
 const loading = ref(true);
@@ -17,11 +18,31 @@ const shown = computed(() => (stack.value ? rows.value.filter((r) => r.stack ===
 // what each file is for, so the designer knows which one to take
 const KIND: Record<string, string> = { CATScript: "宏", bas: "VBA 模块", exe: "程序", dll: "运行库", md: "说明", json: "测试设计", cmd: "脚本", cs: "源码", vb: "源码", java: "源码", py: "源码" };
 const kind = (f: string) => KIND[f.split(".").pop() ?? ""] ?? "文件";
+const admin = computed(() => !!me.value?.is_admin);
+const developer = computed(() => me.value?.role !== "user");
+
+// run on the user's own CATIA through their KBE Bridge; the dialog opens in front of CATIA
+const running = ref<number | null>(null);
+const result = ref<any>(null);
+async function run(row: any) {
+  running.value = row.id;
+  ElMessage.info("已发送到您的电脑：请切换到 CATIA，在弹出的对话框中操作");
+  try {
+    result.value = { row, ...(await post(`/api/releases/${row.id}/run`)) };
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    running.value = null;
+  }
+}
 </script>
 
 <template>
   <div class="page">
-    <PageHeader title="工具库" subtitle="通过自动测试和人工评审后发布的 KBE 工具，可直接下载使用" />
+    <PageHeader
+      title="工具库"
+      :subtitle="admin ? '通过自动测试和人工评审后发布的 KBE 工具：点“运行”在您的 CATIA 中使用，管理员可下载文件' : '通过自动测试和人工评审后发布的 KBE 工具：启动 CATIA 和 KBE Bridge 后，点“运行”在您的 CATIA 中使用'"
+    />
     <el-card>
       <div class="toolbar">
         <el-radio-group v-model="stack" size="small">
@@ -43,7 +64,15 @@ const kind = (f: string) => KIND[f.split(".").pop() ?? ""] ?? "文件";
             <div class="sub">{{ langLabel(row.language) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="下载" min-width="300">
+        <el-table-column label="使用" width="130">
+          <template #default="{ row }">
+            <el-button v-if="row.runnable" type="primary" size="small" :loading="running === row.id" :disabled="running !== null && running !== row.id" @click="run(row)">运行</el-button>
+            <el-tooltip v-else content="这类工具暂时不能在网页上运行（目前只支持 C# / VB.NET 程序）" placement="top">
+              <span class="sub">暂不支持网页运行</span>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="admin" label="下载（管理员）" min-width="280">
           <template #default="{ row }">
             <div class="files">
               <a v-for="f in row.files" :key="f" :href="`/api/releases/${row.id}/files/${encodeURIComponent(f)}`" class="file">
@@ -52,7 +81,7 @@ const kind = (f: string) => KIND[f.split(".").pop() ?? ""] ?? "文件";
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="来源" width="150">
+        <el-table-column v-if="developer" label="来源" width="150">
           <template #default="{ row }">
             <router-link :to="`/tasks/${row.task_id}`">需求 #{{ row.requirement_id }} · 任务 #{{ row.task_id }}</router-link>
           </template>
@@ -62,6 +91,17 @@ const kind = (f: string) => KIND[f.split(".").pop() ?? ""] ?? "文件";
         </el-table-column>
       </el-table>
     </el-card>
+    <el-dialog :model-value="!!result" :title="result ? `运行结果：${result.row.title || result.row.name}` : ''" width="min(640px, 94vw)" @close="result = null">
+      <template v-if="result">
+        <el-alert :type="result.ok ? 'success' : 'error'" :closable="false" show-icon :title="result.ok ? `运行完成（${result.duration_s} 秒）` : `运行出错：${result.error || '退出码 ' + result.exit_code}`" />
+        <el-descriptions v-if="Object.keys(result.results || {}).length" :column="1" border size="small" class="res">
+          <el-descriptions-item v-for="(v, k) in result.results" :key="k" :label="String(k)">{{ v }}</el-descriptions-item>
+        </el-descriptions>
+        <el-collapse class="res">
+          <el-collapse-item title="运行日志"><pre class="log">{{ result.log || "（无）" }}</pre></el-collapse-item>
+        </el-collapse>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -76,5 +116,7 @@ const kind = (f: string) => KIND[f.split(".").pop() ?? ""] ?? "文件";
   background: var(--kbe-fill-2); color: var(--kbe-text); text-decoration: none;
 }
 .file:hover { background: var(--kbe-accent-soft); color: var(--kbe-accent); }
+.res { margin-top: 12px; }
+.log { white-space: pre-wrap; font-size: 12px; max-height: 320px; overflow: auto; margin: 0; }
 .kind { font-size: 11px; background: var(--kbe-surface); border-radius: 980px; padding: 0 7px; color: var(--kbe-text-2); }
 </style>

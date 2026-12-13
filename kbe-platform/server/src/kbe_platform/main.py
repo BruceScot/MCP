@@ -8,20 +8,35 @@ import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, capabilities, settings_store
-from .api import assistant, kb, mcp_packages, nodes, releases, requirements, semantics, system, tasks, toolgen
+from . import __version__, capabilities, prompt_store, settings_store
+from .api import (
+    assistant,
+    auth,
+    bridge_packages,
+    kb,
+    mcp_packages,
+    nodes,
+    prompts,
+    releases,
+    requirements,
+    semantics,
+    system,
+    tasks,
+    toolgen,
+)
 from .api import capabilities as capabilities_api
+from .api.deps import current_user, require_developer
 from .config import Settings, get_settings
 from .db import init_db
 from .kb import glossary as kb_glossary
 from .kb import library
 from .models import SystemMeta
-from .nodes import catalog
+from .nodes import catalog, updates
 from .nodes.packages import PackageRollout
 from .services import Services, start_kb_job
 from .workflow.engine import WorkflowEngine
@@ -61,6 +76,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
             svc.extras["settings_base"] = {k: getattr(svc.settings, k) for k in settings_store.KEYS}
             applied = await settings_store.load_and_apply(svc.settings, s)
             await kb_glossary.load(s)  # custom glossary terms (Knowledge page) before anything is tokenised
+            await prompt_store.reload(s)  # prompt versions published on the web
             seeded = await svc.kb.seed(s)
             await s.commit()
             backfilled = await svc.kb.backfill_terms(s)
@@ -86,6 +102,9 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         svc.hub.tools_listeners.append(lambda tools: capabilities.on_node_tools(svc.sm, tools))
         svc.extras["packages"] = rollout = PackageRollout(svc)
         svc.hub.ready_listeners.append(rollout.ensure)
+        svc.extras["bridges"] = bridges = updates.BridgeRollout(svc)
+        svc.hub.ready_listeners.append(bridges.ensure)
+        svc.extras["release_watch"] = asyncio.create_task(updates.watch(svc), name="kbe-release-watch")
         if start_engine:
             await engine.start()
             svc.extras["library_loop"] = asyncio.create_task(library.run_forever(svc), name="kb-library")
@@ -99,28 +118,35 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         try:
             yield
         finally:
-            if loop := svc.extras.get("library_loop"):
-                loop.cancel()
-                await asyncio.gather(loop, return_exceptions=True)
+            for key in ("library_loop", "release_watch"):
+                if loop := svc.extras.get(key):
+                    loop.cancel()
+                    await asyncio.gather(loop, return_exceptions=True)
             await engine.stop()
             await svc.aclose()
 
     app = FastAPI(title="KBE Platform", version=__version__, lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
-    for r in (
-        system.router,
-        requirements.router,
-        tasks.router,
-        nodes.router,
-        kb.router,
-        releases.router,
-        assistant.router,
-        capabilities_api.router,
-        mcp_packages.router,
-        semantics.router,
-        toolgen.router,
+    # who may call what (api/deps.py): developer routers need 开发人员 or 管理员; the rest check per route
+    developer = [Depends(require_developer)]
+    login = [Depends(current_user)]
+    for r, deps in (
+        (system.router, []),
+        (auth.router, []),
+        (requirements.router, developer),
+        (tasks.router, developer),
+        (nodes.router, []),
+        (kb.router, developer),
+        (releases.router, login),
+        (assistant.router, developer),
+        (capabilities_api.router, developer),
+        (mcp_packages.router, []),
+        (semantics.router, []),
+        (toolgen.router, []),
+        (prompts.router, []),
+        (bridge_packages.router, []),
     ):
-        app.include_router(r)
+        app.include_router(r, dependencies=deps)
 
     dist = settings.web_dist
     if dist and Path(dist).is_dir():

@@ -14,7 +14,16 @@ from ..models import BridgeToken, McpPackage, User
 from ..nodes.hub import hash_token
 from ..nodes.packages import PackageInvalid, PackageRollout, load_packages, read_manifest
 from ..services import Services
-from .deps import current_user, get_session, get_svc, is_admin, require_admin
+from .deps import current_user, get_session, get_svc, is_admin, password_login, require_admin
+
+SERVER_ONLY = "程序只能在平台服务器上发布：在服务器上运行 kbe-admin release mcp <包文件或 --id 编号>"
+
+
+def server_only(svc: Services) -> None:
+    """Production (password login): catia-mcp packages are registered and released with kbe-admin only."""
+    if password_login(svc):
+        raise HTTPException(403, SERVER_ONLY)
+
 
 router = APIRouter(prefix="/api", tags=["mcp-packages"])
 
@@ -49,6 +58,7 @@ async def list_packages(user: User = Depends(current_user), svc: Services = Depe
         )
     return {
         "admin": is_admin(user, svc),
+        "server_only": password_login(svc),
         "packages": [
             {
                 "id": p.id,
@@ -80,6 +90,7 @@ async def upload(
     admin: User = Depends(require_admin),
     svc: Services = Depends(get_svc),
 ):
+    server_only(svc)
     data = await file.read()
     try:
         manifest = read_manifest(data)
@@ -116,6 +127,7 @@ def add_package(s: AsyncSession, svc: Services, data: bytes, manifest: dict, not
 async def publish(
     pid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin), svc: Services = Depends(get_svc)
 ):
+    server_only(svc)
     if await s.get(McpPackage, pid) is None:
         raise HTTPException(404, "没有这个包")
     await rollout(svc).publish(pid)

@@ -18,7 +18,7 @@ from ..models import GeneratedTool, User
 from ..nodes.packages import PackageInvalid, read_manifest
 from ..services import Services
 from .deps import get_session, get_svc, require_admin
-from .mcp_packages import add_package, rollout
+from .mcp_packages import add_package, rollout, server_only
 
 router = APIRouter(prefix="/api/toolgen", tags=["toolgen"])
 log = logging.getLogger("kbe.toolgen")
@@ -102,6 +102,8 @@ async def build(
     svc: Services = Depends(get_svc),
 ):
     """Build a catia-mcp package with every approved module (in the background)."""
+    if body.publish:
+        server_only(svc)  # building is fine; releasing to the PCs only with kbe-admin on the server
     src = _src(svc)
     state = _build_state(svc)
     if state["state"] == "running":

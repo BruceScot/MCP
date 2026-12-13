@@ -32,6 +32,7 @@ from .files import safe_path
 # Kbe.Runtime.dll: dynamic CATIA objects and the parameter dialog (Kbe.ShowForm)
 RUNTIME_REFS = ["Microsoft.CSharp.dll", "System.Core.dll", "System.Windows.Forms.dll", "System.Drawing.dll"]
 
+
 @dataclass
 class Toolchain:
     csc: str | None = None
@@ -169,9 +170,7 @@ async def build(workdir: Path, tc: Toolchain, args: dict[str, Any], timeout: flo
     result["runtime_ok"] = True
     if not rt_dll.exists():
         cache.mkdir(parents=True, exist_ok=True)
-        code, text = await _run(
-            _args(tc, tc.csc, "library", rt_dll, RUNTIME_REFS, rt_sources), src, timeout
-        )
+        code, text = await _run(_args(tc, tc.csc, "library", rt_dll, RUNTIME_REFS, rt_sources), src, timeout)
         if code != 0 or not rt_dll.exists():
             result.update(runtime_ok=False, runtime_output=text[-6000:], error="Kbe.Runtime.dll failed to compile")
             return result

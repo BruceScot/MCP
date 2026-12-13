@@ -70,7 +70,32 @@ def admin() -> None:
     p = sub.add_parser("search", help="query the knowledge base")
     p.add_argument("query")
     p.add_argument("--kinds")
+    p = sub.add_parser("user-add", help="create a user (or give an existing one a password and a role)")
+    p.add_argument("username")
+    p.add_argument("--role", required=True, choices=["admin", "developer", "user"])
+    p.add_argument("--display", default="")
+    p = sub.add_parser("user-password", help="set a user's password (closes their logins)")
+    p.add_argument("username")
+    p = sub.add_parser("user-role", help="change a user's role")
+    p.add_argument("username")
+    p.add_argument("role", choices=["admin", "developer", "user"])
+    sub.add_parser("user-list", help="list users and roles")
+    p = sub.add_parser("release", help="release a program to the users' PCs (only possible here, on the server)")
+    p.add_argument("what", choices=["mcp", "bridge"], help="mcp: catia-mcp package; bridge: KBE Bridge package")
+    p.add_argument("path", nargs="?", type=Path, help="package zip (or --id of one already registered)")
+    p.add_argument("--id", type=int)
+    p.add_argument("--note", default="")
+    sub.add_parser("release-list", help="registered and released packages")
     args = ap.parse_args()
+    if args.cmd == "release" and (args.path is None) == (args.id is None):
+        ap.error("release: give a package file or --id, not both")
+    password = None
+    if args.cmd in ("user-add", "user-password"):
+        import getpass
+
+        password = getpass.getpass("新密码：")
+        if password != getpass.getpass("再输入一次："):
+            sys.exit("两次输入的密码不一样")
 
     if args.cmd == "export-typelib":
         from .kb.typelib_export import main as export_main
@@ -109,6 +134,24 @@ def admin() -> None:
         if cmd == "rag-status":
             await svc.kb.backfill_terms(s)
             return await svc.kb.rag_status(s)
+        if cmd.startswith("user-") or cmd.startswith("release"):
+            from . import admin_ops as ops
+
+            data_dir = Path(svc.settings.data_dir)
+            calls = {
+                "user-add": lambda: ops.user_add(s, args.username, getattr(args, "role", ""), password, args.display),
+                "user-password": lambda: ops.user_password(s, args.username, password),
+                "user-role": lambda: ops.user_role(s, args.username, args.role),
+                "user-list": lambda: ops.user_list(s),
+                "release-list": lambda: ops.release_list(s),
+            }
+            try:
+                if cmd == "release":
+                    fn = ops.release_mcp if args.what == "mcp" else ops.release_bridge
+                    return await fn(s, data_dir, args.path, args.id, args.note)
+                return await calls[cmd]()
+            except ops.AdminError as exc:
+                sys.exit(str(exc))
         hits = await svc.kb.search(s, args.query, args.kinds.split(",") if args.kinds else None, 8)
         return [{"score": round(h.score, 4), "kind": h.kind, "title": h.title, "text": h.text[:200]} for h in hits]
 

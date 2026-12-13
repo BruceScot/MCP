@@ -131,6 +131,9 @@ class BridgeConfig:
                 env.setdefault("TC_MCP_USER", "kbe")  # the simulator's account
                 env.setdefault("TC_MCP_PASSWORD", "kbe")
             return env
+        bundled = Path(sys.executable).parent / "python" / "python.exe"  # packaged bridge with Python for .py tools
+        if getattr(sys, "frozen", False) and bundled.is_file() and not env.get("CATIA_MCP_PYTHON"):
+            env["CATIA_MCP_PYTHON"] = str(bundled)
         env.update(
             {
                 "CATIA_MCP_WORKDIR": str(self.workdir),

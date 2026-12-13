@@ -21,6 +21,8 @@ from .consent import ask
 from .files import FileOpError, file_get, file_put
 from .javabuild import build_java, discover_java
 from .packages import PackageStore, download, ext_suffix, http_base
+from .selfupdate import UpdateRestart, stage
+from .selfupdate import home as update_home
 
 log = logging.getLogger("kbe.bridge")
 LINE_LIMIT = 64 * 1024 * 1024  # screenshots / big trees come back as one JSON line
@@ -44,6 +46,7 @@ class Bridge:
         self.packages = PackageStore(cfg.packages_dir)
         self.stderr_tail: deque[str] = deque(maxlen=8)  # reported when catia-mcp exits
         self.dev_tools = False  # catia-mcp runs with the generated tool modules under test (never after a restart)
+        self.restart_for_update = False  # a new bridge is staged: leave so that the launcher installs it
 
     def package(self) -> dict[str, Any] | None:
         return self.packages.current() if self.cfg.uses_packages else None
@@ -167,6 +170,8 @@ class Bridge:
                 result = await self.load_dev_tools(args.get("modules") or {})
             elif op == "mcp_install":
                 result = await self.install_package(args)
+            elif op == "bridge_update":
+                result = await self.update_bridge(args)
             elif op == "mcp_rollback":
                 previous = self.packages.rollback()
                 await self.stop_mcp()
@@ -175,6 +180,10 @@ class Bridge:
             else:
                 raise FileOpError(f"unknown op {op!r}")
             await self.send({"type": "res", "id": rid, "ok": True, "result": result})
+            if op == "bridge_update":
+                await asyncio.sleep(1)  # let the reply reach the platform, then hand over to the launcher
+                if self.ws is not None:
+                    await self.ws.close()
         except Exception as exc:  # noqa: BLE001 - report to the server
             log.warning("request %s failed: %s", op, exc)
             await self.send({"type": "res", "id": rid, "ok": False, "error": str(exc)})
@@ -192,6 +201,18 @@ class Bridge:
         await self.stop_mcp()
         await self.start_mcp()
         return {"package": {"version": entry["version"], "sha256": entry["sha256"]}}
+
+    async def update_bridge(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Download and stage a new bridge; the launcher swaps it in after this process exits."""
+        root = update_home()
+        if root is None:
+            raise FileOpError("这个 Bridge 不是用 kbe-bridge.cmd 启动的，不能自动更新，请重新下载安装")
+        url = http_base(self.cfg.server_url) + args["path"]
+        data = await asyncio.to_thread(download, url, self.cfg.token)
+        version = await asyncio.to_thread(stage, root, data, args["sha256"])
+        self.restart_for_update = True
+        log.info("KBE Bridge %s staged; restarting through the launcher", version)
+        return {"staged": version}
 
     @property
     def dev_dir(self) -> Path:
@@ -241,6 +262,7 @@ class Bridge:
                         "packages": self.cfg.uses_packages,
                         "ext_suffix": ext_suffix(),
                         "mcp_dev": self.cfg.stack == "catia",
+                        "self_update": update_home() is not None,
                     },
                 }
             )
@@ -272,10 +294,14 @@ class Bridge:
             try:
                 await self.session()
                 delay = 1.0
+                if self.restart_for_update:
+                    raise UpdateRestart
             except Rejected as exc:
                 log.error("server rejected the bridge: %s (check the token)", exc)
                 raise
             except (OSError, websockets.exceptions.WebSocketException, TimeoutError) as exc:
+                if self.restart_for_update:
+                    raise UpdateRestart from exc
                 log.warning("connection lost: %s; reconnecting in %.0f s", exc, delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30.0)

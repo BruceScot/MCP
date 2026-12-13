@@ -14,7 +14,7 @@ const STATE: Record<string, { type: TagType; text: string }> = {
   unknown: { type: "info", text: "-" },
 };
 
-const data = ref<any>({ admin: false, packages: [], nodes: [] });
+const data = ref<any>({ admin: false, server_only: false, packages: [], nodes: [] });
 const uploading = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 const load = () => api("/api/mcp-packages").then((r) => (data.value = r)).catch(() => undefined);
@@ -71,7 +71,8 @@ async function retry(n: any) {
     <template #header>
       <div class="toolbar">
         <span><b>catia-mcp 版本</b><span class="muted small">　编译后下发，设计师电脑上没有源码；发布后自动更新，无需停机</span></span>
-        <span v-if="data.admin">
+        <span v-if="data.admin && data.server_only" class="muted small">发布新版本：在平台服务器上运行 <code>kbe-admin release mcp 包文件.zip</code></span>
+        <span v-else-if="data.admin">
           <input ref="fileInput" type="file" accept=".zip" hidden @change="upload" />
           <el-button type="primary" :loading="uploading" @click="fileInput?.click()">上传包</el-button>
         </span>
@@ -102,7 +103,7 @@ async function retry(n: any) {
       <el-table-column label="上传" min-width="170"><template #default="{ row }">{{ row.uploaded_by }} · {{ fmtTime(row.created_at) }}</template></el-table-column>
       <el-table-column label="发布时间" min-width="150"><template #default="{ row }">{{ fmtTime(row.published_at) }}</template></el-table-column>
       <el-table-column label="更新时间" min-width="150"><template #default="{ row }">{{ fmtTime(row.updated_at) }}</template></el-table-column>
-      <el-table-column v-if="data.admin" width="90">
+      <el-table-column v-if="data.admin && !data.server_only" width="90">
         <template #default="{ row }"><el-button v-if="!row.current" size="small" type="primary" plain @click="publish(row)">发布</el-button></template>
       </el-table-column>
     </el-table>

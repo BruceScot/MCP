@@ -20,7 +20,7 @@ from ..workflow import actions, task_chat
 from ..workflow.export import export_task
 from ..workflow.manual_run import ManualRunError, manual_run
 from . import serializers as ser
-from .deps import current_user, get_session, get_svc, is_admin
+from .deps import current_user, get_session, get_svc, is_admin, require_admin
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -49,8 +49,11 @@ STUCK = "needs_human,waiting_human,failed"
 
 
 @router.get("/export")
-async def export_tasks(s: AsyncSession = Depends(get_session), status: str = STUCK, limit: int = 50):
-    """Several tasks (by default the ones that stopped) as a zip of exports, plus an index to sort them by."""
+async def export_tasks(
+    s: AsyncSession = Depends(get_session), status: str = STUCK, limit: int = 50, _: User = Depends(require_admin)
+):
+    """Several tasks (by default the ones that stopped) as a zip of exports, plus an index to sort them by.
+    Admins only: the export holds every code version."""
     rows = (
         (await s.execute(select(Task).where(Task.status.in_(status.split(","))).order_by(Task.updated_at.desc()).limit(limit)))
         .scalars()
@@ -70,8 +73,8 @@ async def export_tasks(s: AsyncSession = Depends(get_session), status: str = STU
 
 
 @router.get("/{tid}/export")
-async def export_one(tid: int, s: AsyncSession = Depends(get_session)):
-    """One task as a JSON file (for analysing where and why it stopped)."""
+async def export_one(tid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+    """Admins only. One task as a JSON file (for analysing where and why it stopped)."""
     data = await export_task(s, await _task(s, tid))
     body = json.dumps(data, ensure_ascii=False, indent=1, default=str)
     disposition = f'attachment; filename="kbe_task_{tid}.json"'

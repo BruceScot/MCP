@@ -106,11 +106,14 @@ def main(argv: list[str] | None = None) -> None:
     if not cfg.token:
         sys.exit("no token configured: create one in the platform (执行节点) and put it into the config")
     from .relay import Bridge, Rejected
+    from .selfupdate import RESTART_CODE, UpdateRestart
 
     try:
         asyncio.run(Bridge(cfg).run_forever())
     except Rejected:
         sys.exit(2)
+    except UpdateRestart:
+        sys.exit(RESTART_CODE)  # kbe-bridge.cmd installs the staged version and starts it
     except KeyboardInterrupt:
         pass
 

@@ -104,5 +104,5 @@ def test_settings_need_admin(tmp_path):
         assert r.status_code == 403
         assert c.post("/api/system/llm-test", headers={"X-KBE-User": "designer1"}).status_code == 403
         assert c.delete("/api/system/settings", headers={"X-KBE-User": "designer1"}).status_code == 403
-        assert c.get("/api/system/settings", headers={"X-KBE-User": "designer1"}).status_code == 200
+        assert c.get("/api/system/settings", headers={"X-KBE-User": "designer1"}).status_code == 403  # admin page
         assert c.put("/api/system/settings", json={"max_repair_rounds": 3}).status_code == 200  # 'dev' is admin

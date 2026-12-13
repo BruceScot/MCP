@@ -1,0 +1,37 @@
+@echo off
+rem KBE Bridge launcher. Starts app\kbe-bridge.exe; when the bridge exits with code 3 it has downloaded
+rem a new version into staged\ (staged.ok present): swap it in, keep app.old, and start again.
+rem If a freshly installed version fails at once, the previous one is restored.
+setlocal
+set "KBE_BRIDGE_HOME=%~dp0"
+if "%KBE_BRIDGE_HOME:~-1%"=="\" set "KBE_BRIDGE_HOME=%KBE_BRIDGE_HOME:~0,-1%"
+set "H=%KBE_BRIDGE_HOME%"
+set UPDATED=0
+
+:start
+if exist "%H%\staged.ok" (
+  if exist "%H%\app.old" rmdir /s /q "%H%\app.old"
+  move "%H%\app" "%H%\app.old" >nul
+  move "%H%\staged" "%H%\app" >nul
+  del "%H%\staged.ok"
+  set UPDATED=1
+  echo KBE Bridge updated.
+)
+"%H%\app\kbe-bridge.exe" run
+set CODE=%ERRORLEVEL%
+if "%CODE%"=="3" goto start
+if "%CODE%"=="2" goto end
+if "%CODE%"=="0" goto end
+if "%UPDATED%"=="1" if exist "%H%\app.old" (
+  echo The new KBE Bridge failed to start, going back to the previous version.
+  rmdir /s /q "%H%\app"
+  move "%H%\app.old" "%H%\app" >nul
+  set UPDATED=0
+  goto start
+)
+
+:end
+if exist "%H%\kbe-bridge.cmd.new" move /y "%H%\kbe-bridge.cmd.new" "%H%\kbe-bridge.cmd" >nul
+echo KBE Bridge stopped (exit code %CODE%).
+pause
+endlocal

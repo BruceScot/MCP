@@ -94,9 +94,11 @@ class Settings(BaseSettings):
     dotnet_build_timeout_s: float = 180.0
 
     # --- auth / web ---------------------------------------------------------
+    # password: register / log in on the web page (production, several users at once). header: the user name comes
+    # from the X-KBE-User header (development and tests only: anyone can claim any name). kbe-local ignores it.
+    auth_mode: Literal["password", "header"] = "password"
     dev_default_user: str = "dev"
-    # Who may change runtime settings on the System page (plus users with the 'admin' role).
-    # kbe-local sets it to the OS user; on a server set e.g. KBE_ADMIN_USERS='["zhangsan"]'.
+    # header mode only: user names that count as admin (with password login only the 'admin' role counts).
     admin_users: list[str] = ["dev"]
     # Local edition (kbe-local, one person on one PC): every user counts as admin.
     local_mode: bool = False

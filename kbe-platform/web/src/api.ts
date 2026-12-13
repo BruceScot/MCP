@@ -1,4 +1,5 @@
-// Fetch wrapper. Phase 1 auth: optional X-KBE-User header (server default user otherwise; kbe-local = OS user).
+// Fetch wrapper. Server edition: the login cookie goes along by itself. Development (KBE_AUTH_MODE=header):
+// optional X-KBE-User header (server default user otherwise). kbe-local: the OS user.
 
 export function currentUser(): string {
   try {
@@ -22,6 +23,12 @@ export function authHeaders(): Record<string, string> {
   return u ? { "X-KBE-User": u } : {};
 }
 
+// called when the server says "not signed in" (main.ts sends the page to /login)
+let unauthorized: () => void = () => {};
+export function onUnauthorized(fn: () => void) {
+  unauthorized = fn;
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -33,6 +40,7 @@ export async function api<T = any>(path: string, init: RequestInit = {}, onRespo
   for (const [k, v] of Object.entries(authHeaders())) headers.set(k, v);
   if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
   const r = await fetch(path, { ...init, headers });
+  if (r.status === 401 && !path.startsWith("/api/auth/") && path !== "/api/me") unauthorized();
   if (!r.ok) {
     let msg = r.statusText;
     try {

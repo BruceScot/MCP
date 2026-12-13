@@ -145,9 +145,9 @@ class NodeConnection:
             self._init_task.cancel()
 
     def busy_text(self) -> str:
-        if self.updating:
-            return "正在更新 catia-mcp"
-        return f"正在{self.holder['label']}" if self.holder else f"正在运行任务 {self.busy_task}"
+        if self.holder:
+            return f"正在{self.holder['label']}"
+        return "正在更新" if self.updating else f"正在运行任务 {self.busy_task}"
 
     @asynccontextmanager
     async def use(self, label: str, kind: str, task_id: int | None = None, wait_s: float | None = None) -> AsyncIterator[None]:
@@ -221,6 +221,8 @@ class NodeHub:
                 return None
             row.last_used_at = utcnow()
             user = await s.get(User, row.user_id)
+            if user is None or user.disabled:
+                return None
             hostname = str(hello.get("hostname") or "unknown")[:200]
             node = (await s.execute(select(Node).where(Node.user_id == user.id, Node.hostname == hostname))).scalar_one_or_none()
             if node is None:

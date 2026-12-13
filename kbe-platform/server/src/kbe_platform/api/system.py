@@ -8,13 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import __version__, settings_store
+from .. import __version__, auth, settings_store
 from ..llm import models_file
 from ..llm.profiles import BUILTIN, load_profile
 from ..models import Task, ToolRelease, User
 from ..services import Services
 from ..settings_store import RuntimeSettings
-from .deps import current_user, get_session, get_svc, is_admin, require_admin
+from .deps import current_user, get_session, get_svc, password_login, require_admin, role
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -26,24 +26,42 @@ async def health(svc: Services = Depends(get_svc)):
 
 @router.get("/me")
 async def me(user: User = Depends(current_user), svc: Services = Depends(get_svc)):
+    r = role(user, svc)
     return {
         "id": user.id,
         "username": user.username,
         "display_name": user.display_name,
         "roles": user.roles,
-        "is_admin": is_admin(user, svc),
+        "role": r,
+        "role_name": auth.ROLES[r],
+        "is_admin": r == "admin",
         "local": svc.settings.local_mode,
+        "login": password_login(svc),
+        **release_info(svc),
     }
 
 
+def release_info(svc: Services) -> dict:
+    """What the browser compares to notice a platform update (new server version or a rebuilt web app)."""
+    build = ""
+    if svc.settings.web_dist:
+        index = svc.settings.web_dist / "index.html"
+        try:
+            st = index.stat()
+            build = f"{int(st.st_mtime)}-{st.st_size}"
+        except OSError:
+            pass
+    return {"version": __version__, "web_build": build}
+
+
 @router.get("/system/external-mcp")
-async def external_status(svc: Services = Depends(get_svc)):
+async def external_status(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
     """Connectivity and tool list of each configured external MCP server."""
     return await svc.external.status()
 
 
 @router.get("/system/settings")
-async def get_settings_view(svc: Services = Depends(get_svc)):
+async def get_settings_view(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
     """Effective settings for the System page (the API key itself is never returned)."""
     return _view(svc)
 
@@ -255,7 +273,9 @@ def _ms(t0: float) -> int:
 
 
 @router.get("/system")
-async def system_info(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+async def system_info(
+    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)
+):
     st = svc.settings
     by_status = dict((await s.execute(select(Task.status, func.count()).group_by(Task.status))).all())
     releases = (await s.execute(select(func.count()).select_from(ToolRelease))).scalar_one()

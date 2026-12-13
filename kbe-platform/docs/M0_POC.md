@@ -154,6 +154,17 @@ End Sub
 - [ ] 平台服务器上直接构建（“AI 生成工具 → 构建”）：服务器 Python 与 kbe-bridge.exe 的 Python 版本一致，Nuitka + MSVC 在服务账户下能运行（编译耗时、杀毒软件）。
 - [ ] AI 生成的工具在真实 R34 上的正确率：用 3～5 个真实能力需求试生成，记录通过检查的比例、管理员修改量、在 CATIA 中实际运行的结果。
 
+## 4.2 多用户版：Bridge 安装包、自动更新、登录（只在 Linux 上用替身验证过）
+
+- [ ] `deploy\windows\build-bridge.ps1` 在 Windows 构建机上生成 `kbe-bridge-版本.zip`（PyInstaller `--onedir`），解压后 `app\kbe-bridge.exe` 能启动。
+- [ ] `-WithPython`：嵌入式 Python 修改 `._pth`（`import site`、`Lib\site-packages`）后能 `import win32com.client`，pywin32 的 DLL（`pywintypes3x.dll`）不需要 `pywin32_postinstall` 也能加载；Python 工具经 `CATIA_MCP_PYTHON` 运行正常。
+- [ ] `install.cmd` 在普通用户权限下运行（不需要管理员），桌面“KBE Bridge”能启动；放进“启动”文件夹后开机自启。
+- [ ] 启动器 `kbe-bridge.cmd`：收到更新后退出码 3 → 换上 `staged`、保留 `app.old` → 新版本连接成功；把新版本故意做坏（启动即退出），确认自动回滚到旧版本。杀毒软件是否拦截替换 exe。
+- [ ] 更新时机：CATIA 正在执行测试或工具时不更新，空闲后才更新；更新期间平台任务进入 `waiting_node`，Bridge 重连后继续。
+- [ ] 内网 HTTP（无 https）下登录 Cookie 正常保存（SameSite=Lax，不带 Secure）；接 nginx + https 后带 `X-Forwarded-Proto: https` 时 Cookie 带 Secure。
+- [ ] 工具库“运行”：普通用户在自己的电脑上运行 C# 工具（平台下发代码、Bridge 本机编译），对话框显示在 CATIA 之上，结果回到网页。
+- [ ] 多人同时使用：两三个用户同时跑流水线和运行工具，各自的任务只用自己的电脑（`hub.for_user`），不会占用别人的 CATIA。
+
 ## 5. 模型
 
 - [ ] 运行 `kbe-local check`（或使用相同配置），确认对话、JSON 结构化输出、平台模拟的工具调用三项都通过。MaaS 不支持 guided decoding 和 function calling，档案使用 `maas`。

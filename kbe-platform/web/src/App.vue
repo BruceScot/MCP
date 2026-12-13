@@ -1,56 +1,83 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
-import { Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Stamp, Bell, DataAnalysis, Menu as MenuIcon } from "@element-plus/icons-vue";
-import { api, currentUser, setCurrentUser } from "./api";
+import { useRoute, useRouter } from "vue-router";
+import { ElMessage, ElMessageBox } from "element-plus";
+import {
+  Grid, CirclePlus, ChatDotRound, Tools, Reading, Monitor, Setting, Stamp, Bell, DataAnalysis, Menu as MenuIcon, EditPen, User as UserIcon,
+} from "@element-plus/icons-vue";
+import { currentUser, post, setCurrentUser } from "./api";
 import { pendingReviews, refreshReviewCount, unreadNotes } from "./review";
+import { allows, loadMe, me, updateReady, type Role } from "./session";
 
 const route = useRoute();
-const user = ref(currentUser());
-const local = ref(false);
+const router = useRouter();
+const devUser = ref(currentUser()); // development mode (X-KBE-User) only
 const drawer = ref(false);
-const groups = [
+const allGroups: { title: string; items: { path: string; title: string; icon: any; role?: Role }[] }[] = [
   { title: "开发", items: [
-    { path: "/", title: "需求工作台", icon: Grid },
-    { path: "/new", title: "提交需求", icon: CirclePlus },
-    { path: "/assistant", title: "设计助手", icon: ChatDotRound },
+    { path: "/", title: "需求工作台", icon: Grid, role: "developer" },
+    { path: "/new", title: "提交需求", icon: CirclePlus, role: "developer" },
+    { path: "/assistant", title: "设计助手", icon: ChatDotRound, role: "developer" },
   ] },
   { title: "资源", items: [
     { path: "/releases", title: "工具库", icon: Tools },
-    { path: "/kb", title: "知识库", icon: Reading },
-    { path: "/review", title: "知识审核", icon: Stamp },
+    { path: "/kb", title: "知识库", icon: Reading, role: "developer" },
+    { path: "/review", title: "知识审核", icon: Stamp, role: "admin" },
   ] },
   { title: "管理", items: [
-    { path: "/capabilities", title: "能力需求与通知", icon: Bell },
-    { path: "/semantics", title: "语义复盘", icon: DataAnalysis },
+    { path: "/capabilities", title: "能力需求与通知", icon: Bell, role: "developer" },
+    { path: "/semantics", title: "语义复盘", icon: DataAnalysis, role: "admin" },
     { path: "/nodes", title: "执行节点", icon: Monitor },
-    { path: "/system", title: "系统", icon: Setting },
+    { path: "/prompts", title: "提示词", icon: EditPen, role: "admin" },
+    { path: "/users", title: "用户", icon: UserIcon, role: "admin" },
+    { path: "/system", title: "系统", icon: Setting, role: "admin" },
   ] },
 ];
+const groups = computed(() =>
+  allGroups.map((g) => ({ ...g, items: g.items.filter((i) => allows(i.role)) })).filter((g) => g.items.length),
+);
+const bare = computed(() => route.path === "/login");
+const developer = computed(() => allows("developer"));
 const active = computed(() => (route.path.startsWith("/tasks") ? "/" : "/" + (route.path.split("/")[1] ?? "")));
-const saveUser = () => setCurrentUser(user.value.trim());
+const saveUser = async () => {
+  setCurrentUser(devUser.value.trim());
+  await loadMe();
+};
+const counters = () => developer.value && refreshReviewCount();
 let timer = 0;
-onMounted(async () => {
-  refreshReviewCount();
-  timer = window.setInterval(refreshReviewCount, 30000);
-  try {
-    const me = await api("/api/me");
-    if (me.local) {
-      // local edition: the identity is the OS user (the bridge's user); a stored name would own no node
-      local.value = true;
-      user.value = me.username;
-      setCurrentUser("");
-    }
-  } catch {
-    /* server unreachable: keep what we have */
-  }
+onMounted(() => {
+  counters();
+  timer = window.setInterval(() => {
+    counters();
+    if (me.value) loadMe().catch(() => {}); // notices a platform update
+  }, 60000);
 });
 onBeforeUnmount(() => clearInterval(timer));
-watch(() => route.path, refreshReviewCount);
+watch(() => route.path, () => counters());
+
+const reload = () => window.location.reload();
+
+async function logout() {
+  await post("/api/auth/logout");
+  me.value = null;
+  router.replace("/login");
+}
+
+async function changePassword() {
+  try {
+    const { value: old } = await ElMessageBox.prompt("原密码", "修改密码", { inputType: "password", confirmButtonText: "下一步" });
+    const { value: pw } = await ElMessageBox.prompt("新密码（至少 8 位，包含字母和数字）", "修改密码", { inputType: "password" });
+    await post("/api/auth/password", { old, new: pw });
+    ElMessage.success("密码已修改，其他设备上的登录已退出");
+  } catch (e: any) {
+    if (e !== "cancel" && e !== "close") ElMessage.error(e.message ?? String(e));
+  }
+}
 </script>
 
 <template>
-  <div class="shell">
+  <router-view v-if="bare" />
+  <div v-else class="shell">
     <aside class="sidebar hidden-sm">
       <div class="brand"><span class="logo">K</span><div><b>KBE</b><small>智能开发平台</small></div></div>
       <nav>
@@ -64,9 +91,24 @@ watch(() => route.path, refreshReviewCount);
         </template>
       </nav>
       <div class="user">
-        <span class="avatar">{{ (user || "我").slice(0, 1).toUpperCase() }}</span>
-        <el-input v-if="!local" v-model="user" size="small" placeholder="默认用户" @change="saveUser" />
-        <span v-else class="user-name">{{ user }}</span>
+        <span class="avatar">{{ (me?.display_name || me?.username || "我").slice(0, 1).toUpperCase() }}</span>
+        <template v-if="me?.login">
+          <div class="who">
+            <span class="user-name">{{ me.display_name || me.username }}</span>
+            <small>{{ me.role_name }}</small>
+          </div>
+          <el-dropdown trigger="click">
+            <el-button text size="small">账号</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item @click="changePassword">修改密码</el-dropdown-item>
+                <el-dropdown-item divided @click="logout">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </template>
+        <el-input v-else-if="me && !me.local" v-model="devUser" size="small" placeholder="默认用户" @change="saveUser" />
+        <span v-else class="user-name">{{ me?.username }}</span>
       </div>
     </aside>
     <el-drawer v-model="drawer" direction="ltr" size="240px" :with-header="false" class="sidebar-drawer">
@@ -86,10 +128,23 @@ watch(() => route.path, refreshReviewCount);
         <el-button :icon="MenuIcon" circle @click="drawer = true" />
         <b>KBE</b>
         <span style="flex: 1" />
-        <router-link to="/capabilities" class="bell"><el-badge :value="unreadNotes" :hidden="!unreadNotes"><el-icon><Bell /></el-icon></el-badge></router-link>
-        <el-input v-if="!local" v-model="user" size="small" style="width: 120px" placeholder="默认用户" @change="saveUser" />
-        <span v-else class="user-name">{{ user }}</span>
+        <router-link v-if="developer" to="/capabilities" class="bell"><el-badge :value="unreadNotes" :hidden="!unreadNotes"><el-icon><Bell /></el-icon></el-badge></router-link>
+        <el-dropdown v-if="me?.login" trigger="click">
+          <el-button text size="small">{{ me.display_name || me.username }}</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item disabled>{{ me.role_name }}</el-dropdown-item>
+              <el-dropdown-item @click="changePassword">修改密码</el-dropdown-item>
+              <el-dropdown-item divided @click="logout">退出登录</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-input v-else-if="me && !me.local" v-model="devUser" size="small" style="width: 120px" placeholder="默认用户" @change="saveUser" />
+        <span v-else class="user-name">{{ me?.username }}</span>
       </header>
+      <el-alert v-if="updateReady" type="info" show-icon :closable="false" class="update-bar">
+        <template #title>平台已更新，<el-button link type="primary" @click="reload">刷新页面</el-button>后使用新版本。</template>
+      </el-alert>
       <main class="main"><router-view :key="route.fullPath" /></main>
     </div>
   </div>
@@ -123,6 +178,9 @@ nav { flex: 1; overflow-y: auto; }
   background: var(--kbe-red); color: #fff; font-size: 11px; font-weight: 600; display: grid; place-items: center;
 }
 .user { display: flex; align-items: center; gap: 8px; padding: 12px 6px 0; border-top: 1px solid var(--kbe-sep); }
+.who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.who small { font-size: 11px; color: var(--kbe-text-3); }
+.update-bar { border-radius: 0; }
 .avatar {
   width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 600;
   background: var(--kbe-fill); color: var(--kbe-text);

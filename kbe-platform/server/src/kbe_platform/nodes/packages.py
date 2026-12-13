@@ -89,13 +89,7 @@ class PackageRollout:
 
     async def publish(self, package_id: int) -> None:
         async with self.svc.sm() as s:
-            pkg = await s.get(McpPackage, package_id)
-            row = await s.get(SystemMeta, CURRENT_KEY)
-            if row is None:
-                row = SystemMeta(key=CURRENT_KEY, value={})
-                s.add(row)
-            row.value = {**(row.value or {}), pkg.ext_suffix: pkg.id}
-            pkg.published_at = utcnow()
+            await mark_published(s, await s.get(McpPackage, package_id))
             await s.commit()
         self.failed = {f for f in self.failed if f[1] != package_id}
         for conn in list(self.svc.hub.conns.values()):
@@ -169,6 +163,20 @@ class PackageRollout:
                 self._set(conn, "failed", f"安装 {pkg.version} 失败：{detail}", pkg.id)
             finally:
                 conn.updating = False
+
+
+async def mark_published(s: Any, pkg: McpPackage) -> None:
+    """Make a package the current one of its Python tag (the caller commits). Also used by ``kbe-admin release``
+    in another process: the server notices the new release epoch and rolls it out (updates.watch)."""
+    from .updates import bump_epoch
+
+    row = await s.get(SystemMeta, CURRENT_KEY)
+    if row is None:
+        row = SystemMeta(key=CURRENT_KEY, value={})
+        s.add(row)
+    row.value = {**(row.value or {}), pkg.ext_suffix: pkg.id}
+    pkg.published_at = utcnow()
+    await bump_epoch(s)
 
 
 async def load_packages(svc: Any) -> list[McpPackage]:

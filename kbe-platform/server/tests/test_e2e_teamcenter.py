@@ -120,9 +120,9 @@ async def test_teamcenter_pipeline(server):  # noqa: F811 - pytest fixture
 
             assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 200
             await wait_status(c, tid, {"done"})
-            rel = (await c.get("/api/releases")).json()[0]
+            rel = (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json()[0]
             assert {"KbeTool.java", "Kbe.java", "KbeMain.java", "build.cmd", "run.cmd", "README.md"} <= set(rel["files"])
-            readme = (await c.get(f"/api/releases/{rel['id']}/files/README.md")).text
+            readme = (await c.get(f"/api/releases/{rel['id']}/files/README.md", headers={"X-KBE-User": "dev"})).text
             assert "KBE_TC_USER" in readme
             queue = (await c.get("/api/kb/review")).json()
             case = next(d for d in queue if d["kind"] == "case")
