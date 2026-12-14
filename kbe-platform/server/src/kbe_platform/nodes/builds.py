@@ -7,7 +7,9 @@ A finished build is registered and released like `kbe-admin release`, so the bri
 from __future__ import annotations
 
 import asyncio
+import locale
 import logging
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -132,7 +134,11 @@ class Builder:
                 f.write("$ " + " ".join(cmd) + "\n\n")
                 f.flush()
                 proc = await asyncio.create_subprocess_exec(
-                    *cmd, stdout=f, stderr=asyncio.subprocess.STDOUT, cwd=str(mcp_src if b.what == "mcp" else REPO_ROOT)
+                    *cmd,
+                    stdout=f,
+                    stderr=asyncio.subprocess.STDOUT,
+                    cwd=str(mcp_src if b.what == "mcp" else REPO_ROOT),
+                    env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
                 )
                 code = await proc.wait()
             if code != 0:
@@ -165,5 +171,15 @@ class Builder:
         b = next((x for x in self.builds if x.id == build_id), None)
         if b is None or b.log_path is None or not b.log_path.is_file():
             return ""
-        text = b.log_path.read_text("utf-8", errors="replace")
-        return text[-tail:]
+        return decode(b.log_path.read_bytes()[-tail:])
+
+
+def decode(data: bytes) -> str:
+    """Python writes UTF-8 (PYTHONUTF8); PowerShell and Windows tools write the console code page (e.g. GBK)."""
+    out = []
+    for line in data.splitlines(keepends=True):
+        try:
+            out.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            out.append(line.decode(locale.getpreferredencoding(False) or "gbk", errors="replace"))
+    return "".join(out)

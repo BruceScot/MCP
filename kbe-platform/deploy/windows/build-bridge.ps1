@@ -34,9 +34,12 @@ if ($LASTEXITCODE -ne 0) { throw "python -m venv failed" }
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 $version = (& "$work\venv\Scripts\python" -c "import kbe_bridge; print(kbe_bridge.__version__)").Trim()
 
+# mcp.cli is left out: it needs the optional typer and exits on import, which stops PyInstaller
 Push-Location $bridge
 & "$work\venv\Scripts\pyinstaller" --noconfirm --onedir --name kbe-bridge --distpath "$work\pyi" --workpath "$work\build" `
-  --exclude-module catia_mcp --collect-submodules mcp --collect-submodules pydantic pyinstaller_entry.py
+  --exclude-module catia_mcp --exclude-module mcp.cli --collect-submodules mcp.server --collect-submodules mcp.client `
+  --collect-submodules mcp.shared --collect-submodules mcp.os --hidden-import mcp.types --collect-submodules pydantic `
+  pyinstaller_entry.py
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw "PyInstaller failed" }
