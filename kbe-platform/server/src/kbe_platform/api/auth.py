@@ -6,11 +6,25 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import auth
-from ..models import Node, User
+from ..models import (
+    Approval,
+    BridgeToken,
+    CapabilityRequest,
+    GeneratedTool,
+    McpPackage,
+    Node,
+    Notification,
+    PromptVersion,
+    Requirement,
+    Task,
+    ToolRelease,
+    User,
+    UserSession,
+)
 from ..services import Services
 from . import serializers as ser
 from .deps import current_user, get_session, get_svc, password_login, require_admin, role
@@ -75,13 +89,9 @@ async def register(
 ):
     """Self registration creates a 普通用户; an admin gives developer or admin rights."""
     _need_password_mode(svc)
-    name = body.username.strip()
-    if not _NAME.match(name):
-        raise HTTPException(422, "用户名只能用字母、数字和 _ . @ -，2～100 个字符")
+    name = await _free_name(s, body.username)
     if problem := auth.password_problem(body.password):
         raise HTTPException(422, problem)
-    if (await s.execute(select(User).where(func.lower(User.username) == name.lower()))).scalar_one_or_none():
-        raise HTTPException(409, "这个用户名已被使用")
     user = User(
         username=name,
         display_name=body.display_name.strip() or name,
@@ -162,6 +172,18 @@ async def change_password(
     return {"ok": True}
 
 
+async def _free_name(s: AsyncSession, username: str, without: int | None = None) -> str:
+    name = username.strip()
+    if not _NAME.match(name):
+        raise HTTPException(422, "用户名只能用字母、数字和 _ . @ -，2～100 个字符")
+    q = select(User).where(func.lower(User.username) == name.lower())
+    if without is not None:
+        q = q.where(User.id != without)
+    if (await s.execute(q)).scalar_one_or_none():
+        raise HTTPException(409, "这个用户名已被使用")
+    return name
+
+
 def _ip(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for", "")
     return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
@@ -175,7 +197,39 @@ async def list_users(s: AsyncSession = Depends(get_session), svc: Services = Dep
     return [user_view(u, svc) | {"nodes": nodes.get(u.id, 0)} for u in users]
 
 
+class UserCreate(BaseModel):
+    username: str = Field(min_length=2, max_length=100)
+    display_name: str = Field(default="", max_length=200)
+    role: str = "user"
+    password: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/users")
+async def create_user(
+    body: UserCreate,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    _: User = Depends(require_admin),
+):
+    if body.role not in auth.ROLES:
+        raise HTTPException(422, "角色只能是 admin / developer / user")
+    name = await _free_name(s, body.username)
+    if problem := auth.password_problem(body.password):
+        raise HTTPException(422, problem)
+    u = User(
+        username=name,
+        display_name=body.display_name.strip() or name,
+        roles=[body.role],
+        password_hash=auth.hash_password(body.password),
+        disabled=False,
+    )
+    s.add(u)
+    await s.commit()
+    return user_view(u, svc) | {"nodes": 0}
+
+
 class UserPatch(BaseModel):
+    username: str | None = Field(default=None, max_length=100)
     role: str | None = None
     disabled: bool | None = None
     display_name: str | None = Field(default=None, max_length=200)
@@ -210,10 +264,65 @@ async def patch_user(
         u.disabled = body.disabled
         if body.disabled:
             await auth.close_all_sessions(s, u.id)
+    if body.username is not None and body.username.strip() != u.username:
+        u.username = await _free_name(s, body.username, without=u.id)
     if body.display_name is not None:
         u.display_name = body.display_name.strip() or u.username
     await s.commit()
     return user_view(u, svc)
+
+
+# Records that name a user as author; a user who has any of them is disabled instead of deleted.
+_WORK = (
+    (Requirement.created_by, "需求"),
+    (Task.owner_id, "任务"),
+    (Approval.user_id, "审批记录"),
+    (ToolRelease.released_by, "工具发布"),
+    (CapabilityRequest.requested_by, "能力需求"),
+    (CapabilityRequest.resolved_by, "能力需求处理"),
+    (GeneratedTool.created_by, "AI 生成工具"),
+    (McpPackage.uploaded_by, "catia-mcp 包"),
+    (PromptVersion.created_by, "提示词版本"),
+)
+
+
+@router.delete("/users/{uid}")
+async def delete_user(
+    uid: int,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    admin: User = Depends(require_admin),
+):
+    """Delete an account that has no work records; its logins, bridge tokens, computers and notices go with it."""
+    u = await s.get(User, uid)
+    if u is None:
+        raise HTTPException(404, "没有这个用户")
+    if u.id == admin.id:
+        raise HTTPException(409, "不能删除自己的账号")
+    if "admin" in (u.roles or []) and not await _admins_left(s, u.id):
+        raise HTTPException(409, "至少要保留一个可用的管理员")
+    used = []
+    for col, label in _WORK:
+        n = (await s.execute(select(func.count()).where(col == u.id))).scalar_one()
+        if n:
+            used.append(f"{label} {n} 条")
+    if used:
+        raise HTTPException(409, f"该用户有{'、'.join(used)}，删除会丢失这些记录的作者。请改为停用账号")
+    node_ids = (await s.execute(select(Node.id).where(Node.user_id == u.id))).scalars().all()
+    for nid in node_ids:
+        if conn := svc.hub.conns.pop(nid, None):
+            conn.close()
+            try:
+                await conn.ws.close()
+            except Exception:  # noqa: BLE001 - the socket may already be gone
+                pass
+    if node_ids:
+        await s.execute(update(Task).where(Task.node_id.in_(node_ids)).values(node_id=None))
+    for model in (UserSession, BridgeToken, Node, Notification):
+        await s.execute(delete(model).where(model.user_id == u.id))
+    await s.delete(u)
+    await s.commit()
+    return {"ok": True}
 
 
 class ResetIn(BaseModel):

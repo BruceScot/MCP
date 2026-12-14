@@ -289,3 +289,37 @@ def test_bridges_started_by_the_launcher_update_themselves(client, tmp_path):
     op, args = old.requests[0]
     assert op == "bridge_update" and args["path"].startswith("/api/bridge/bridge-packages/")
     assert manual.requests == [] and fresh.requests == []
+
+
+def test_admin_creates_edits_and_deletes_users(client):
+    c = client
+    login(c, "boss")
+    new = {"username": "wang", "display_name": "王五", "role": "developer", "password": PW}
+    r = c.post("/api/users", json=new)
+    assert r.status_code == 200 and r.json()["role"] == "developer"
+    uid = r.json()["id"]
+    assert c.post("/api/users", json=new | {"username": "WANG"}).status_code == 409
+    assert c.post("/api/users", json=new | {"username": "x1", "role": "boss"}).status_code == 422
+    assert c.post("/api/users", json=new | {"username": "x2", "password": "12345678"}).status_code == 422
+    r = c.patch(f"/api/users/{uid}", json={"username": "wang5", "display_name": "王五五", "role": "user"})
+    assert r.json()["username"] == "wang5" and r.json()["role"] == "user"
+    assert c.patch(f"/api/users/{uid}", json={"username": "boss"}).status_code == 409
+    assert c.post(f"/api/users/{uid}/password", json={"password": "newpass123"}).status_code == 200
+    me = c.get("/api/me").json()
+    assert c.delete(f"/api/users/{me['id']}").status_code == 409  # not yourself
+    # a user with work records is disabled, not deleted
+    c.post("/api/auth/register", json={"username": "zhao", "password": PW})
+    zhao = c.get("/api/me").json()["id"]
+    run_db(c, lambda s: _add_requirement(s, zhao))
+    login(c, "boss")
+    r = c.delete(f"/api/users/{zhao}")
+    assert r.status_code == 409 and "停用" in r.json()["detail"]
+    login(c, "wang5", "newpass123")
+    login(c, "boss")
+    assert c.delete(f"/api/users/{uid}").status_code == 200
+    assert all(u["id"] != uid for u in c.get("/api/users").json())
+    assert c.post("/api/auth/login", json={"username": "wang5", "password": "newpass123"}).status_code == 401
+
+
+async def _add_requirement(s, uid: int) -> None:
+    s.add(Requirement(title="t", description="t", created_by=uid))

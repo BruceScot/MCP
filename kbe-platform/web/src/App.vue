@@ -29,7 +29,7 @@ const allGroups: { title: string; items: { path: string; title: string; icon: an
     { path: "/semantics", title: "语义复盘", icon: DataAnalysis, role: "admin" },
     { path: "/nodes", title: "执行节点", icon: Monitor },
     { path: "/prompts", title: "提示词", icon: EditPen, role: "admin" },
-    { path: "/users", title: "用户", icon: UserIcon, role: "admin" },
+    { path: "/users", title: "用户管理", icon: UserIcon, role: "admin" },
     { path: "/system", title: "系统", icon: Setting, role: "admin" },
   ] },
 ];

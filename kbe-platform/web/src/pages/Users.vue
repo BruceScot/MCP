@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// User administration (admin): roles, disable an account, set a new password.
+// User administration (admin): create, edit, delete users; roles, disable an account, set a new password.
 import PageHeader from "../components/PageHeader.vue";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -36,6 +36,55 @@ async function patch(u: any, body: Record<string, unknown>) {
   }
 }
 
+// Create / edit dialog
+const dlg = ref({ open: false, id: 0, username: "", display_name: "", role: "user", enabled: true, password: "", password2: "", saving: false });
+function openCreate() {
+  dlg.value = { open: true, id: 0, username: "", display_name: "", role: "user", enabled: true, password: "", password2: "", saving: false };
+}
+function openEdit(u: any) {
+  dlg.value = { open: true, id: u.id, username: u.username, display_name: u.display_name, role: u.role, enabled: !u.disabled, password: "", password2: "", saving: false };
+}
+async function save() {
+  const d = dlg.value;
+  if (!d.username.trim()) return ElMessage.warning("请填写用户名");
+  if ((!d.id || d.password) && d.password !== d.password2) return ElMessage.warning("两次输入的密码不一致");
+  if (!d.id && !d.password) return ElMessage.warning("请设置初始密码");
+  d.saving = true;
+  try {
+    if (!d.id) {
+      await post("/api/users", { username: d.username, display_name: d.display_name, role: d.role, password: d.password });
+      ElMessage.success("已创建");
+    } else {
+      const body: Record<string, unknown> = { username: d.username, display_name: d.display_name, role: d.role };
+      if (d.id !== me.value?.id) body.disabled = !d.enabled;
+      await api(`/api/users/${d.id}`, { method: "PATCH", body: JSON.stringify(body) });
+      if (d.password) await post(`/api/users/${d.id}/password`, { password: d.password });
+      ElMessage.success(d.password ? "已保存，新密码生效，该用户需要重新登录" : "已保存");
+    }
+    d.open = false;
+    load();
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    d.saving = false;
+  }
+}
+
+async function remove(u: any) {
+  try {
+    await ElMessageBox.confirm(`删除 ${u.display_name}（${u.username}）？该用户的登录、电脑（Bridge 令牌）和通知会一起删除，不能恢复。有需求、任务等记录的用户不能删除，请改为停用。`, "删除用户", {
+      type: "warning",
+      confirmButtonText: "删除",
+      confirmButtonClass: "el-button--danger",
+    });
+    await api(`/api/users/${u.id}`, { method: "DELETE" });
+    ElMessage.success("已删除");
+    load();
+  } catch (e: any) {
+    if (e !== "cancel" && e !== "close") ElMessage.error(e.message ?? String(e));
+  }
+}
+
 async function resetPassword(u: any) {
   try {
     const { value } = await ElMessageBox.prompt(`给 ${u.display_name}（${u.username}）设置新密码，告诉对方后让其登录后自己修改`, "重设密码", {
@@ -52,7 +101,7 @@ async function resetPassword(u: any) {
 
 <template>
   <div class="page">
-    <PageHeader title="用户" subtitle="注册的用户默认是普通用户；在这里开通开发人员或管理员权限、停用账号、重设密码" />
+    <PageHeader title="用户管理" subtitle="新建、编辑、删除用户，分配角色，停用账号，修改密码。自行注册的用户默认是普通用户" />
     <div class="roles">
       <div v-for="r in ROLES" :key="r.value" class="role">
         <b>{{ r.label }}</b><span class="num">{{ counts[r.value] ?? 0 }}</span>
@@ -62,7 +111,7 @@ async function resetPassword(u: any) {
     <el-card>
       <div class="toolbar">
         <el-input v-model="q" placeholder="搜索用户名或名称" clearable style="max-width: 260px" />
-        <span class="muted small">共 {{ shown.length }} 人</span>
+        <span class="right"><span class="muted small">共 {{ shown.length }} 人</span><el-button type="primary" @click="openCreate">新建用户</el-button></span>
       </div>
       <el-table v-loading="loading" :data="shown" empty-text="没有用户">
         <el-table-column label="用户" min-width="170">
@@ -84,10 +133,42 @@ async function resetPassword(u: any) {
         <el-table-column label="最近登录" width="150">
           <template #default="{ row }">{{ row.last_login_at ? fmtTime(row.last_login_at) : row.has_password ? "从未登录" : "未设置密码" }}</template>
         </el-table-column>
-        <el-table-column label="注册" width="150"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
-        <el-table-column width="100"><template #default="{ row }"><el-button size="small" @click="resetPassword(row)">重设密码</el-button></template></el-table-column>
+        <el-table-column label="创建" width="150"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
+        <el-table-column label="操作" width="200" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button size="small" link type="primary" @click="resetPassword(row)">修改密码</el-button>
+            <el-button size="small" link type="danger" :disabled="row.id === me?.id" @click="remove(row)">删除</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
+
+    <el-dialog v-model="dlg.open" :title="dlg.id ? '编辑用户' : '新建用户'" width="min(440px, calc(100vw - 32px))">
+      <el-form label-position="top" @submit.prevent="save">
+        <el-form-item label="用户名（登录用）"><el-input v-model="dlg.username" placeholder="字母、数字和 _ . @ -" autocomplete="off" /></el-form-item>
+        <el-form-item label="显示名称"><el-input v-model="dlg.display_name" placeholder="例如：张三（留空则用用户名）" /></el-form-item>
+        <el-form-item label="角色">
+          <el-radio-group v-model="dlg.role">
+            <el-radio-button v-for="r in ROLES" :key="r.value" :value="r.value">{{ r.label }}</el-radio-button>
+          </el-radio-group>
+          <div class="muted small" style="width: 100%">{{ ROLES.find((r) => r.value === dlg.role)?.desc }}</div>
+        </el-form-item>
+        <el-form-item v-if="dlg.id" label="状态">
+          <el-switch v-model="dlg.enabled" :disabled="dlg.id === me?.id" active-text="可用" inactive-text="停用" />
+        </el-form-item>
+        <el-form-item :label="dlg.id ? '新密码（不改就留空）' : '初始密码'">
+          <el-input v-model="dlg.password" type="password" show-password placeholder="至少 8 位，包含字母和数字" autocomplete="new-password" />
+        </el-form-item>
+        <el-form-item v-if="dlg.password || !dlg.id" label="再输入一次">
+          <el-input v-model="dlg.password2" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dlg.open = false">取消</el-button>
+        <el-button type="primary" :loading="dlg.saving" @click="save">{{ dlg.id ? "保存" : "创建" }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -97,5 +178,6 @@ async function resetPassword(u: any) {
 .num { float: right; font-size: 20px; font-weight: 600; color: var(--kbe-accent); }
 .small { font-size: 12.5px; margin-top: 4px; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.right { display: flex; align-items: center; gap: 12px; }
 .sub { font-size: 12px; color: var(--kbe-text-3); }
 </style>
