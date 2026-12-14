@@ -176,10 +176,15 @@ class Builder:
 
 def decode(data: bytes) -> str:
     """Python writes UTF-8 (PYTHONUTF8); PowerShell and Windows tools write the console code page (e.g. GBK)."""
+    tries = ["utf-8", locale.getpreferredencoding(False) or "utf-8", "gbk"]
     out = []
     for line in data.splitlines(keepends=True):
-        try:
-            out.append(line.decode("utf-8"))
-        except UnicodeDecodeError:
-            out.append(line.decode(locale.getpreferredencoding(False) or "gbk", errors="replace"))
+        for enc in tries:
+            try:
+                out.append(line.decode(enc))
+                break
+            except (UnicodeDecodeError, LookupError):
+                continue
+        else:
+            out.append(line.decode("utf-8", errors="replace"))
     return "".join(out)
