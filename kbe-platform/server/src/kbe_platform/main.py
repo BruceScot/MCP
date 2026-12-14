@@ -18,6 +18,7 @@ from .api import (
     assistant,
     auth,
     bridge_packages,
+    builds,
     kb,
     mcp_packages,
     nodes,
@@ -145,6 +146,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         (toolgen.router, []),
         (prompts.router, []),
         (bridge_packages.router, []),
+        (builds.router, []),
     ):
         app.include_router(r, dependencies=deps)
 

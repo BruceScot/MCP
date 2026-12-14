@@ -16,11 +16,11 @@ from ..nodes.packages import PackageInvalid, PackageRollout, load_packages, read
 from ..services import Services
 from .deps import current_user, get_session, get_svc, is_admin, password_login, require_admin
 
-SERVER_ONLY = "程序只能在平台服务器上发布：在服务器上运行 kbe-admin release mcp <包文件或 --id 编号>"
+SERVER_ONLY = "程序只能在平台服务器上打包：用“程序发布”中的“打包并发布”，或在服务器上运行 kbe-admin release mcp <包文件>"
 
 
 def server_only(svc: Services) -> None:
-    """Production (password login): catia-mcp packages are registered and released with kbe-admin only."""
+    """Production (password login): packages are built on the server (web build or kbe-admin), not uploaded."""
     if password_login(svc):
         raise HTTPException(403, SERVER_ONLY)
 
@@ -127,7 +127,6 @@ def add_package(s: AsyncSession, svc: Services, data: bytes, manifest: dict, not
 async def publish(
     pid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin), svc: Services = Depends(get_svc)
 ):
-    server_only(svc)
     if await s.get(McpPackage, pid) is None:
         raise HTTPException(404, "没有这个包")
     await rollout(svc).publish(pid)

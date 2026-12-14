@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import io
 import json
+import re
 import zipfile
 
 import pytest
@@ -190,14 +193,15 @@ def _bridge_zip(version: str) -> bytes:
     return buf.getvalue()
 
 
-def test_programs_are_released_on_the_server_only(client, tmp_path):
+def test_programs_are_built_on_the_server(client, tmp_path):
     c = client
     login(c, "boss")
     assert c.get("/api/bridge-package").json()["current"] is None
     assert c.get("/api/bridge-package/download").status_code == 404
-    assert c.post("/api/mcp-packages/1/publish").status_code == 403  # web cannot release in production
+    assert c.post("/api/bridge-installer").status_code == 404
+    assert c.post("/api/mcp-packages/1/publish").status_code == 404
     up = c.post("/api/mcp-packages", files={"file": ("x.zip", b"zz", "application/zip")})
-    assert up.status_code == 403 and "kbe-admin release" in up.json()["detail"]
+    assert up.status_code == 403 and "打包" in up.json()["detail"]  # packages are not uploaded in production
     z = tmp_path / "kbe-bridge-0.2.0.zip"
     z.write_bytes(_bridge_zip("0.2.0"))
     data_dir = c.app.state.svc.settings.data_dir
@@ -215,6 +219,67 @@ def test_programs_are_released_on_the_server_only(client, tmp_path):
     assert cfg.status_code == 200 and 'server_url = "ws://testserver/ws/bridge"' in cfg.text
     assert 'token = "' in cfg.text
     assert len(c.get("/api/bridge-tokens").json()) == 1
+    # personal installer: one ASCII .cmd that carries the PowerShell part as base64 after the marker
+    r = c.post("/api/bridge-installer")
+    assert r.status_code == 200 and "KBE-Bridge-Setup.cmd" in r.headers["content-disposition"]
+    text = r.content.decode("ascii")
+    assert "\r\n" in text and text.count("\n#PS#\r\n") == 1
+    lines = text.replace("\r\n", "\n")
+    b64 = re.sub(r"[^A-Za-z0-9+/=]", "", lines[lines.index("#" + "PS#") + 4 :])  # what the .cmd's PowerShell does
+    script = base64.b64decode(b64).decode("utf-8")
+    assert not re.search("[\u201c\u201d\u2018\u2019]", script)  # PowerShell would read curly quotes as string quotes
+    token = re.search(r"\$Token = '([^']+)'", script).group(1)
+    assert "$Ws = 'ws://testserver/ws/bridge'" in script and "$Server = 'http://testserver'" in script
+    assert f"$Sha = '{hashlib.sha256(z.read_bytes()).hexdigest()}'" in script and "FolderBrowserDialog" in script
+    pid = re.search(r"\$PkgId = (\d+)", script).group(1)
+    got = c.get(f"/api/bridge/bridge-packages/{pid}/download", headers={"Authorization": f"Bearer {token}"})
+    assert got.status_code == 200 and got.content == z.read_bytes()
+    assert len(c.get("/api/bridge-tokens").json()) == 2
+
+
+def test_admin_builds_and_releases_packages_from_the_web(client, tmp_path, monkeypatch):
+    """catia-mcp: the real build script (source package); KBE Bridge: Windows only, a stand-in command here."""
+    import sys
+    import time
+
+    from kbe_platform.nodes import builds
+
+    c = client
+    login(c, "boss")
+    view = c.get("/api/builds").json()
+    assert view["mcp"]["blocked"] == "" and view["mcp"]["current"] is None
+    assert c.post("/api/builds", json={"what": "mcp", "version": "x"}).status_code == 422
+
+    def wait(build_id):
+        for _ in range(600):
+            b = next(x for x in c.get("/api/builds").json()["builds"] if x["id"] == build_id)
+            if b["state"] != "running":
+                return b
+            time.sleep(0.1)
+        raise AssertionError("build did not finish")
+
+    b = c.post("/api/builds", json={"what": "mcp", "version": "2.0.0", "source": True}).json()
+    done = wait(b["id"])
+    assert done["state"] == "ok", c.get(f"/api/builds/{b['id']}/log").text
+    assert "build_package.py" in c.get(f"/api/builds/{b['id']}/log").text
+    view = c.get("/api/builds").json()
+    assert view["mcp"]["current"] == "2.0.0" and view["mcp"]["next_version"] == "2.0.1"
+    assert any(p["version"] == "2.0.0" and p["current"] for p in c.get("/api/mcp-packages").json()["packages"])
+
+    zip_bytes = _bridge_zip("0.3.0")
+    script = tmp_path / "fake_build.py"
+    script.write_text(f"import sys, pathlib\npathlib.Path(sys.argv[1], 'kbe-bridge-0.3.0.zip').write_bytes({zip_bytes!r})\n")
+    monkeypatch.setattr(builds, "can_build", lambda what, src: "")
+    monkeypatch.setattr(builds, "command", lambda what, version, options, out, src: [sys.executable, str(script), str(out)])
+    b = c.post("/api/builds", json={"what": "bridge", "version": "0.3.0", "with_python": True}).json()
+    assert wait(b["id"])["state"] == "ok"
+    view = c.get("/api/builds").json()
+    assert view["bridge"]["current"] == "0.3.0" and view["bridge"]["packages"][0]["current"]
+    assert c.get("/api/bridge-package").json()["current"]["version"] == "0.3.0"
+    # a normal user can neither build nor see builds
+    c.post("/api/auth/register", json={"username": "lin", "password": PW})
+    assert c.get("/api/builds").status_code == 403
+    assert c.post("/api/builds", json={"what": "mcp", "version": "2.0.1"}).status_code == 403
 
 
 def test_release_epoch_reloads_prompts_published_elsewhere(client):

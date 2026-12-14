@@ -5,7 +5,6 @@ import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import CodeEditor from "./CodeEditor.vue";
 import { api, fmtTime, post, type TagType } from "../api";
-import { me } from "../session";
 
 const emit = defineEmits<{ (e: "changed"): void }>();
 
@@ -100,10 +99,9 @@ function download(t: any) {
       <div class="row">
         <el-input v-model="build.version" placeholder="版本号" style="max-width: 260px" />
         <el-switch v-model="build.compiled" :disabled="!view.compiler" active-text="编译（Nuitka）" inactive-text="源码包（仅演示）" />
-        <el-checkbox v-if="!me?.login" v-model="build.publish">构建后立即发布</el-checkbox>
+        <el-checkbox v-model="build.publish">构建后立即发布</el-checkbox>
         <el-button type="primary" :disabled="!approved.length || running" :loading="busy === 'build' || running" @click="startBuild">构建</el-button>
       </div>
-      <div v-if="me?.login" class="muted small">构建后在平台服务器上运行 <code>kbe-admin release mcp --id 包编号</code> 发布到设计师电脑。</div>
       <div v-if="!view.compiler" class="muted small">本机没有 Nuitka，只能构建源码包（设计师电脑上能看到源码，仅用于演示）。正式发布：下载代码放入 catia-mcp/src/catia_mcp/tools/，在 tools/__init__.py 中导入，按“部署文档”编译后上传。</div>
       <div v-if="view.build.state !== 'idle'" class="build">
         <div>

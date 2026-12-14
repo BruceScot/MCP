@@ -3,11 +3,15 @@
 #       kbe-bridge.cmd（启动器，负责自动更新）、install.cmd（安装）、manifest.json。
 # 发布：把 zip 拷到平台服务器上，运行  kbe-admin release bridge <zip>
 # -WithPython：再带一个嵌入式 Python + pywin32（app\python），用于运行 Python 语言的 KBE 工具。
+# -Version：安装包版本号（不填用源码中的 __version__）；-Python：用哪个 Python 打包（平台网页打包时传平台自己的 Python，
+#   这样 Bridge 和 catia-mcp 包的 Python 版本一致）。
 param(
   [string]$Repo = (Resolve-Path "$PSScriptRoot\..\..\..").Path,
   [string]$Out = "$PSScriptRoot\dist",
   [switch]$WithPython,
-  [string]$PythonVersion = "3.12.8"
+  [string]$PythonVersion = "3.12.8",
+  [string]$Version = "",
+  [string]$Python = "python"
 )
 $ErrorActionPreference = "Stop"
 $bridge = "$Repo\kbe-platform\bridge"
@@ -15,14 +19,27 @@ $work = "$Out\work"
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $work | Out-Null
 
-python -m venv "$work\venv"
+if ($Version) {
+  # the bridge reports kbe_bridge.__version__ to the platform: build from a copy that carries the new version
+  $copy = "$work\bridge-src"
+  Copy-Item -Recurse $bridge $copy
+  Remove-Item -Recurse -Force "$copy\build", "$copy\dist" -ErrorAction SilentlyContinue
+  $init = "$copy\src\kbe_bridge\__init__.py"
+  (Get-Content $init -Raw) -replace '__version__\s*=\s*"[^"]*"', "__version__ = `"$Version`"" | Set-Content -Encoding UTF8 $init
+  $bridge = $copy
+}
+& $Python -m venv "$work\venv"
+if ($LASTEXITCODE -ne 0) { throw "python -m venv failed" }
 & "$work\venv\Scripts\pip" install --quiet pyinstaller "$Repo\catia-mcp" $bridge
+if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 $version = (& "$work\venv\Scripts\python" -c "import kbe_bridge; print(kbe_bridge.__version__)").Trim()
 
 Push-Location $bridge
 & "$work\venv\Scripts\pyinstaller" --noconfirm --onedir --name kbe-bridge --distpath "$work\pyi" --workpath "$work\build" `
   --exclude-module catia_mcp --collect-submodules mcp --collect-submodules pydantic pyinstaller_entry.py
+$code = $LASTEXITCODE
 Pop-Location
+if ($code -ne 0) { throw "PyInstaller failed" }
 
 $pkg = "$work\pkg"
 New-Item -ItemType Directory -Force $pkg | Out-Null
@@ -45,9 +62,9 @@ if ($WithPython) {
   ConvertTo-Json | Set-Content -Encoding UTF8 "$pkg\manifest.json"
 Set-Content -Encoding ASCII "$pkg\README.txt" @"
 KBE Bridge $version
-1. Download "my config file" (bridge.toml) from the platform page and put it next to install.cmd.
-2. Double-click install.cmd.
-3. Start CATIA, then double-click "KBE Bridge" on the desktop.
+Recommended: on the platform page (My computer), download the installer and run it; it only asks for a folder.
+Manual: put bridge.toml (from the platform page) next to install.cmd, double-click install.cmd,
+then start CATIA and double-click "KBE Bridge" on the desktop.
 "@
 
 $zipOut = "$Out\kbe-bridge-$version.zip"

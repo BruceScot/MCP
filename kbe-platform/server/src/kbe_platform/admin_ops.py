@@ -75,7 +75,9 @@ async def user_list(s: Any) -> list[dict]:
     ]
 
 
-async def release_mcp(s: Any, data_dir: Path, path: Path | None, package_id: int | None, note: str) -> dict:
+async def release_mcp(
+    s: Any, data_dir: Path, path: Path | None, package_id: int | None, note: str, owner_id: int | None = None
+) -> dict:
     """Register a catia-mcp package file (or take an already registered one, e.g. built by AI tool generation)
     and make it current: connected bridges install it when their CATIA is idle."""
     from .api.mcp_packages import add_package  # needs only storage; svc-free use below
@@ -93,11 +95,13 @@ async def release_mcp(s: Any, data_dir: Path, path: Path | None, package_id: int
         digest = hashlib.sha256(data).hexdigest()
         pkg = (await s.execute(select(McpPackage).where(McpPackage.sha256 == digest))).scalar_one_or_none()
         if pkg is None:
-            users = (await s.execute(select(User).order_by(User.id))).scalars().all()
-            owner = next((u for u in users if "admin" in (u.roles or [])), users[0] if users else None)
-            if owner is None:
-                raise AdminError("还没有用户：先用 kbe-admin user-add 建一个管理员")
-            pkg = add_package(s, _Storage(data_dir), data, manifest, note, owner.id)
+            if owner_id is None:
+                users = (await s.execute(select(User).order_by(User.id))).scalars().all()
+                owner = next((u for u in users if "admin" in (u.roles or [])), users[0] if users else None)
+                if owner is None:
+                    raise AdminError("还没有用户：先用 kbe-admin user-add 建一个管理员")
+                owner_id = owner.id
+            pkg = add_package(s, _Storage(data_dir), data, manifest, note, owner_id)
             await s.flush()
     await mark_published(s, pkg)
     return {"released": "catia-mcp", "id": pkg.id, "version": pkg.version, "ext_suffix": pkg.ext_suffix}

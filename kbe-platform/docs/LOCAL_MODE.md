@@ -109,8 +109,12 @@
 
 注意：
 
-- **本机的 CATIA 只给你自己用。** 平台在每个人自己的电脑上运行测试和工具（同事的任务不会占用你的 CATIA）。同事要测试或运行工具，需要在自己电脑上安装 KBE Bridge：先由你打包并发布 Bridge 安装包（`deploy\windows\build-bridge.ps1`，然后 `venv\Scripts\kbe-admin --local-config kbe-local.toml release bridge 安装包.zip`），同事在“执行节点”页下载安装包和 bridge.toml，见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md)“设计师电脑：KBE Bridge”。只看任务、提交需求、用知识库不需要 Bridge。
-- 多人模式下，catia-mcp 包也只能用命令发布：`venv\Scripts\kbe-admin --local-config kbe-local.toml release mcp 包.zip`。其他 `kbe-admin` 命令同样加 `--local-config kbe-local.toml`（如 `user-list`、`user-password 用户名`）。
+- **本机的 CATIA 只给你自己用。** 平台在每个人自己的电脑上运行测试和工具（同事的任务不会占用你的 CATIA）。同事要测试或运行工具，需要在自己电脑上装 KBE Bridge：
+  1. 你在“执行节点 → 程序发布”中，先给 **catia-mcp 包** 点“打包并发布”，再给 **KBE Bridge 安装包** 点“打包并发布”（每个几分钟，页面显示日志）。打包用本机的 Python，需要能访问 PyPI；
+  2. 同事在“执行节点”页点“下载安装程序”，双击后选择安装文件夹即可，其余自动完成。
+
+  只看任务、提交需求、用知识库不需要 Bridge。
+- 多人模式下不能从浏览器上传包，只能用上面的“打包并发布”，或命令 `venv\Scripts\kbe-admin --local-config kbe-local.toml release mcp|bridge 包.zip`。其他 `kbe-admin` 命令同样加 `--local-config kbe-local.toml`（如 `user-list`、`user-password 用户名`）。
 - 忘记自己的密码：`venv\Scripts\kbe-admin --local-config kbe-local.toml user-password 你的用户名`。
 - 你这台电脑关机或关掉 start-local.bat 窗口，大家都用不了。长期多人使用建议部署到服务器（Windows 服务、PostgreSQL、nginx + HTTPS），见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md)。
 - 改回 `multi_user = false` 即恢复单人免登录。

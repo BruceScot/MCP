@@ -64,29 +64,27 @@
 
 **用户不需要安装 Python。** Bridge 用 PyInstaller 打包，自带 Python 运行环境；catia-mcp 由平台以编译包下发，和 Bridge 自带的 Python 配套。只有 Python 语言的 KBE 工具需要另一个带 pywin32 的 Python：打包时加 `-WithPython` 会把嵌入式 Python 和 pywin32 一起放进安装包（`app\python`），Bridge 自动把它交给 catia-mcp（`CATIA_MCP_PYTHON`），用户也不用装。
 
-**用户的安装步骤**（在平台“执行节点”页）：
+**用户的安装步骤**（在平台“执行节点 / 我的电脑”页）：
 
-1. 下载安装包（`kbe-bridge-版本.zip`）；
-2. 点“下载 bridge.toml”：平台生成一份带新令牌和平台地址的配置文件，每台电脑下载一份；
-3. 解压安装包，把 bridge.toml 放进解压出的文件夹，双击 `install.cmd`：程序装到 `%LOCALAPPDATA%\KBE\bridge`，配置放到 `%APPDATA%\KBE\bridge.toml`，桌面出现“KBE Bridge”；
-4. 启动 CATIA，双击桌面上的“KBE Bridge”。
+1. 点“下载安装程序”，得到 `KBE-Bridge-Setup.cmd`（为这个用户生成，内含新的连接令牌和平台地址；每台电脑各下载一次，不要转发）。
+2. 双击运行，**选择安装文件夹**（默认 `%LOCALAPPDATA%\KBE\KBE-Bridge`，可选任意有写权限的文件夹，不需要管理员权限）。安装程序自动完成：下载并校验当前版本的 Bridge、写 `bridge.toml`（工作目录是安装文件夹下的 `work`）、创建桌面快捷方式和开机启动项（“启动”文件夹），并立即启动。
+3. 启动 CATIA。页面列表中出现这台电脑即可使用。
 
-开机自启可以把桌面上的“KBE Bridge”放进“启动”文件夹，或由 IT 用计划任务配置“用户登录时运行”。
+浏览器可能提示“此类文件可能有害”，选“保留”；Windows 可能弹出“打开文件 - 安全警告”，点“运行”。重新运行安装程序选同一个文件夹即为重装（会先停止那里正在运行的 Bridge，旧配置备份为 `bridge.toml.bak`）。
 
-**自动更新**：桌面上的“KBE Bridge”通过启动器 `kbe-bridge.cmd` 运行 Bridge。服务器发布新版本后，在线的 Bridge 等 CATIA 空闲时下载新版本、校验 SHA-256、解压到 `staged`，然后退出；启动器换上新版本（旧版本保留为 `app.old`）并重新启动。新版本一启动就出错时，启动器自动换回旧版本。离线的电脑下次连接时更新。不是用启动器运行的 Bridge（Python 安装、开发环境）不会自动更新，节点页会提示“请重新下载安装”。
+安装程序不能用时（例如公司禁止运行 .cmd），页面上“手动安装”仍可下载 zip 安装包和 bridge.toml，解压后运行 `install.cmd`。
 
-**打包和发布（管理员，在构建机和服务器上）**：
+**自动更新**：桌面上的“KBE Bridge”通过启动器 `kbe-bridge.cmd` 运行 Bridge（启动器发现同一文件夹里有 `bridge.toml` 时使用它）。服务器发布新版本后，在线的 Bridge 等 CATIA 空闲时下载新版本、校验 SHA-256、解压到 `staged`，然后退出；启动器换上新版本（旧版本保留为 `app.old`）并重新启动。新版本一启动就出错时，启动器自动换回旧版本。离线的电脑下次连接时更新。不是用启动器运行的 Bridge（Python 安装、开发环境）不会自动更新，节点页会提示“请重新下载安装”。
 
-```powershell
-# Windows 构建机（Python 3.10 以上；带 Python 工具运行环境时加 -WithPython）
-deploy\windows\build-bridge.ps1 -WithPython
-```
-```bat
-rem 平台服务器
-kbe-admin release bridge D:\KBE\dist\kbe-bridge-0.2.0.zip
-```
+**打包和发布（管理员，在网页上）**：“执行节点”页顶部的“程序发布”：
 
-版本号取自 `kbe_bridge.__version__`，每次发布前要改大，Bridge 按版本号判断是否需要更新。
+- **KBE Bridge 安装包**：填版本号（默认比当前版本加一），按需勾选“含 Python 工具运行环境”（Python 语言的 KBE 工具需要），点“打包并发布”。平台在服务器上运行 `deploy\windows\build-bridge.ps1`（用平台自己的 Python 打包，并把版本号写进 Bridge），完成后立即发布。只能在 Windows 服务器上打包；打包要从 PyPI（勾选 Python 时还有 python.org）下载，服务器需要能访问。
+- **catia-mcp 包**：填版本号，选“编译”（服务器装了 Nuitka 和 Visual Studio Build Tools）或“源码包（试用）”，点“打包并发布”。
+- 打包几分钟，期间页面显示进度和日志（日志也保存在 `data_dir\builds`）。同一时间只打一个包。失败时看日志，不会发布。
+- “KBE Bridge 历史版本”可以把以前的版本重新发布，用于退回。
+- 命令行仍可用：在服务器上 `kbe-admin release bridge 安装包.zip`、`kbe-admin release mcp 包.zip`（本地版加 `--local-config kbe-local.toml`）。
+
+两种包都用平台服务器的 Python 打包，Python 版本自然一致。Bridge 按版本号判断是否需要更新，所以每次打包版本号要变大（页面默认已加一）。
 
 exe 中**不包含 catia-mcp 的代码**（`--exclude-module catia_mcp`），只包含 catia-mcp 依赖的库（`pyinstaller_entry.py` 中列出，测试会检查是否齐全）。catia-mcp 由平台以编译包的形式下发，见下一节。Bridge 第一次连接平台时会自动安装已发布的版本；在此之前 catia-mcp 无法启动，节点页显示“无可用版本”。
 
@@ -101,13 +99,13 @@ exe 中**不包含 catia-mcp 的代码**（`--exclude-module catia_mcp`），只
    python scripts\build_package.py --version 1.4.0
    ```
    生成 `dist\catia-mcp-1.4.0-cp313-win_amd64.zip`，内含编译模块和 `manifest.json`（版本、Python 标记、工具清单、文件校验值）。
-3. 把 zip 拷到平台服务器，运行 `kbe-admin release mcp D:\KBE\dist\catia-mcp-1.4.0-cp313-win_amd64.zip`。程序只能在服务器上发布，网页只显示版本和各电脑的更新状态。（单机版和开发模式仍可在“执行节点”页上传、发布。）
+3. 发布：通常直接在网页“执行节点 → 程序发布”中点“打包并发布”（平台在服务器上完成第 2、3 步）。在别的构建机上打的包，拷到平台服务器后运行 `kbe-admin release mcp D:\KBE\dist\catia-mcp-1.4.0-cp313-win_amd64.zip`。服务器版不能从浏览器上传包（单机版和开发模式仍可上传）。
 4. 在线的 Bridge 会在 CATIA 空闲时（等正在运行的测试或助手调用结束）下载、校验，只重启 catia-mcp 子进程；平台和 Bridge 都不停。新 catia-mcp 启动失败时自动回滚到上一版本，节点页显示失败原因和 catia-mcp 的报错。离线的电脑下次连接时自动更新。
 5. 平台读到新工具后，等待这些工具的能力需求自动标为“已发布”，并通知需求人。
 
 说明：
 - 编译包仍保留工具的名称、参数说明和文档字符串（它们本来就通过 MCP 公开），实现代码是机器码。反编译机器码非常困难，但不是做不到。
-- 只有服务器上的 `kbe-admin release` 能发布。Bridge 用自己的令牌下载，并校验 SHA-256 和包内每个文件的校验值。生产环境请使用 `wss://` / HTTPS。
+- 包只在平台服务器上产生（网页打包或 `kbe-admin release`），不能从浏览器上传。Bridge 用自己的令牌下载，并校验 SHA-256 和包内每个文件的校验值。生产环境请使用 `wss://` / HTTPS。
 - 包保存在设计师电脑的 `%APPDATA%\KBE\mcp_packages`，保留最近 3 个版本。
 - 使用模拟 CATIA（`fake_catia`）或自定义 `mcp_command` 的 Bridge 不接收下发。
 - `build_package.py --source-for-testing` 打的是源码包，只用于测试和演示。
@@ -124,8 +122,8 @@ exe 中**不包含 catia-mcp 的代码**（`--exclude-module catia_mcp`），只
 | 内容 | 怎么发布 | 用户怎么拿到 |
 |---|---|---|
 | 平台本身（后台、网页） | 在服务器上更新代码、构建网页、重启服务 | 已打开的网页提示“平台已更新，刷新页面”；登录后就是新版本 |
-| KBE Bridge | `kbe-admin release bridge 安装包.zip` | 在线的 Bridge 在 CATIA 空闲时自动更新；新用户在“执行节点”页下载的就是新版本 |
-| catia-mcp | `kbe-admin release mcp 包.zip`（或 `--id`） | 在线的 Bridge 在 CATIA 空闲时自动安装，失败自动回滚 |
+| KBE Bridge | 网页“执行节点 → 程序发布”点“打包并发布”（或 `kbe-admin release bridge 安装包.zip`） | 在线的 Bridge 在 CATIA 空闲时自动更新；新用户在“执行节点”页下载的就是新版本 |
+| catia-mcp | 同上（或 `kbe-admin release mcp 包.zip` / `--id`） | 在线的 Bridge 在 CATIA 空闲时自动安装，失败自动回滚 |
 | 提示词 | 管理员在网页“提示词”页发布 | 立即用于所有新的模型调用（进行中的任务从下一个阶段开始用），用户不需要任何操作 |
 
 `kbe-admin` 和平台服务是两个进程：发布时写入数据库并把“发布序号”加 1，平台每 5 秒检查一次，发现变化就推送给在线的 Bridge，并重新读取提示词。`kbe-admin release-list` 列出已登记和已发布的包。

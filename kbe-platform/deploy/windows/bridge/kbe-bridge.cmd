@@ -2,6 +2,7 @@
 rem KBE Bridge launcher. Starts app\kbe-bridge.exe; when the bridge exits with code 3 it has downloaded
 rem a new version into staged\ (staged.ok present): swap it in, keep app.old, and start again.
 rem If a freshly installed version fails at once, the previous one is restored.
+rem bridge.toml next to this file (written by the web installer) is used when present.
 setlocal
 set "KBE_BRIDGE_HOME=%~dp0"
 if "%KBE_BRIDGE_HOME:~-1%"=="\" set "KBE_BRIDGE_HOME=%KBE_BRIDGE_HOME:~0,-1%"
@@ -17,7 +18,9 @@ if exist "%H%\staged.ok" (
   set UPDATED=1
   echo KBE Bridge updated.
 )
-"%H%\app\kbe-bridge.exe" run
+set "CONF="
+if exist "%H%\bridge.toml" set "CONF=--config "%H%\bridge.toml""
+"%H%\app\kbe-bridge.exe" run %CONF%
 set CODE=%ERRORLEVEL%
 if "%CODE%"=="3" goto start
 if "%CODE%"=="2" goto end
