@@ -74,4 +74,4 @@ $zipOut = "$Out\kbe-bridge-$version.zip"
 Remove-Item $zipOut -ErrorAction SilentlyContinue
 Compress-Archive -Path "$pkg\*" -DestinationPath $zipOut
 Write-Host "安装包：$zipOut"
-Write-Host "在平台服务器上发布：kbe-admin release bridge `"$zipOut`""
+Write-Host "网页上的「打包并发布」会自动发布；在命令行打包时，在平台电脑上运行：kbe-admin release bridge `"$zipOut`""

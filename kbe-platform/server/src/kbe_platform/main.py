@@ -102,9 +102,9 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         svc.hub.tools_listeners.append(lambda tools: catalog.remember(svc.sm, tools))
         svc.hub.tools_listeners.append(lambda tools: capabilities.on_node_tools(svc.sm, tools))
         svc.extras["packages"] = rollout = PackageRollout(svc)
-        svc.hub.ready_listeners.append(rollout.ensure)
+        svc.hub.connect_listeners.append(rollout.ensure)
         svc.extras["bridges"] = bridges = updates.BridgeRollout(svc)
-        svc.hub.ready_listeners.append(bridges.ensure)
+        svc.hub.connect_listeners.append(bridges.ensure)
         svc.extras["release_watch"] = asyncio.create_task(updates.watch(svc), name="kbe-release-watch")
         if start_engine:
             await engine.start()

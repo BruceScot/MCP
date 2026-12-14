@@ -97,3 +97,23 @@ async def test_rollout_waits_for_catia_to_be_idle(tmp_path):
     finally:
         svc.hub.conns.clear()
         await svc.aclose()
+
+
+async def test_updates_do_not_wait_for_catia_mcp(tmp_path):
+    """A freshly installed bridge has no catia-mcp until the platform pushes one: updates start at connect."""
+    svc = Services.build(Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path, llm_provider="fake"))
+    try:
+        seen = []
+
+        async def on_connect(conn):
+            seen.append(conn)
+
+        svc.hub.connect_listeners.append(on_connect)
+        conn = FakeConn()
+        conn.mcp.ready.clear()  # catia-mcp never becomes ready
+        task = asyncio.create_task(svc.hub._notify_when_ready(conn))
+        await asyncio.sleep(0.05)
+        assert seen == [conn] and not conn.mcp.ready.is_set()
+        task.cancel()
+    finally:
+        await svc.aclose()

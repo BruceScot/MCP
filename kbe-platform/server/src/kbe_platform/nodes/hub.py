@@ -202,7 +202,9 @@ class NodeHub:
         self.conns: dict[int, NodeConnection] = {}
         self.listeners: list[Callable[[int], Awaitable[None]]] = []  # called with user_id when a node is ready
         self.tools_listeners: list[Callable[[list[dict[str, Any]]], Awaitable[Any]]] = []  # tools after each MCP start
-        self.ready_listeners: list[Callable[[NodeConnection], Awaitable[Any]]] = []  # once per connection
+        # once per connection, right away: package and bridge updates must not wait for catia-mcp, since a fresh
+        # bridge has none until the platform pushes it
+        self.connect_listeners: list[Callable[[NodeConnection], Awaitable[Any]]] = []
 
     def for_user(self, user_id: int, stack: str = "catia") -> NodeConnection | None:
         """The node that runs a user's tasks of a stack: their own PC (CATIA runs there), or for server-side stacks
@@ -290,12 +292,12 @@ class NodeHub:
             await cb(tools)
 
     async def _notify_when_ready(self, conn: NodeConnection) -> None:
-        await conn.mcp.ready.wait()
-        for cb in self.ready_listeners:
+        for cb in self.connect_listeners:
             try:
                 await cb(conn)
             except Exception:  # noqa: BLE001
                 log.exception("node listener failed")
+        await conn.mcp.ready.wait()
         for cb in self.listeners:
             try:
                 await cb(conn.user_id)

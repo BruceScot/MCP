@@ -87,6 +87,12 @@ async def test_publish_a_package_while_running(server):  # noqa: F811
             n = await wait_until(node, lambda n: n and n["state"] == "none")
             assert "还没有发布" in n["detail"] and n["installed"] is None
 
+            async def tools():
+                r = await c.get(f"/api/nodes/{n['node_id']}/tools")
+                return r.json() if r.status_code == 200 else []
+
+            await wait_until(tools, bool)  # catia-mcp of the dev environment is up
+
             # the assistant cannot do it: request filed, accepted with the tool that will provide it
             r = (await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "生成装配爆炸图"}]})).json()
             rid = r["capability_request"]["request_id"]

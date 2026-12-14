@@ -74,6 +74,17 @@
 
 安装程序不能用时（例如公司禁止运行 .cmd），页面上“手动安装”仍可下载 zip 安装包和 bridge.toml，解压后运行 `install.cmd`。
 
+**装不上或连不上时怎么查**：
+
+- 安装程序出错会弹出“安装失败：……”对话框，把其中的文字发给管理员。
+- Bridge 的窗口在任务栏中最小化，点开可以看到日志。正常时依次出现 `connected to ws://…`、`catia-mcp package … installed`、`catia-mcp … tools=…`。
+- 也可以在命令提示符中手动运行，看完整的报错：
+  ```bat
+  cd /d 安装文件夹\KBE-Bridge
+  app\kbe-bridge.exe run --config bridge.toml
+  ```
+- 一直出现 `catia-mcp is not installed … waiting for the platform to push a package`：平台还没有发布适用的 catia-mcp 包（先在“程序发布”里打包并发布 catia-mcp 包）。
+
 **自动更新**：桌面上的“KBE Bridge”通过启动器 `kbe-bridge.cmd` 运行 Bridge（启动器发现同一文件夹里有 `bridge.toml` 时使用它）。服务器发布新版本后，在线的 Bridge 等 CATIA 空闲时下载新版本、校验 SHA-256、解压到 `staged`，然后退出；启动器换上新版本（旧版本保留为 `app.old`）并重新启动。新版本一启动就出错时，启动器自动换回旧版本。离线的电脑下次连接时更新。不是用启动器运行的 Bridge（Python 安装、开发环境）不会自动更新，节点页会提示“请重新下载安装”。
 
 **打包和发布（管理员，在网页上）**：“执行节点”页顶部的“程序发布”：
