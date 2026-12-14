@@ -49,6 +49,7 @@ timeout_s = 180
 
 [platform]
 port = 8080
+multi_user = false                       # true：局域网内其他人用 http://本机IP:端口 访问，需要登录（docs/LOCAL_MODE.md）
 # web_dist = "kbe-platform/web/dist"     # 前端构建产物（pip 非开发安装时需要）
 data_dir = "data"                        # 数据库、发布的工具、catia-mcp 包
 log_dir = "logs"                         # 日志：kbe-local.log（平台、Bridge、catia-mcp）、kbe-embed.log
@@ -147,10 +148,13 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_TEST_DESIGN_ROUNDS": str(plat.get("test_design_rounds", 4)),
         "KBE_DEV_DEFAULT_USER": user,
         "KBE_ADMIN_USERS": json.dumps([user]),
-        "KBE_LOCAL_MODE": "1",
         "KBE_POLL_INTERVAL_S": "0.5",
         "KBE_REQUEUE_INTERVAL_S": "5",
     }
+    if plat.get("multi_user"):  # other people on the network log in; this PC's user is an admin like on a server
+        env["KBE_AUTH_MODE"] = "password"
+    else:
+        env["KBE_LOCAL_MODE"] = "1"
     if plat.get("catia_mcp_src"):
         env["KBE_CATIA_MCP_SRC"] = str(cfg_path(cfg, plat["catia_mcp_src"]))
     models = cfg_path(cfg, "models.toml")  # models.toml next to kbe-local.toml (the project folder)
@@ -215,8 +219,10 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
             if reg.get(scheme):
                 env.setdefault(f"{scheme}_PROXY", reg[scheme])
                 env.setdefault(f"{scheme.lower()}_proxy", reg[scheme])
+    if "KBE_LOCAL_MODE" not in env:
+        os.environ.pop("KBE_LOCAL_MODE", None)
     os.environ.update(env)
-    return {"user": user, "data": data}
+    return {"user": user, "data": data, "multi_user": bool(plat.get("multi_user"))}
 
 
 def _registry_proxy_override() -> str:
@@ -253,6 +259,58 @@ def find_web_dist(configured: str | None) -> Path | None:
         if (cand / "index.html").exists():
             return cand
     return None
+
+
+async def _ensure_login(svc, user: str) -> None:
+    """multi_user: this PC's user is an admin and needs a password to log in like everybody else."""
+    from sqlalchemy import select
+
+    from . import auth
+    from .models import User
+
+    async with svc.sm() as s:
+        u = (await s.execute(select(User).where(User.username == user))).scalar_one()
+        if "admin" not in (u.roles or []):
+            u.roles = [*(u.roles or []), "admin"]
+        if u.password_hash:
+            await s.commit()
+            return
+        print(f"多人登录已开启：请为本机管理员账号 {user} 设置登录密码（至少 8 位，包含字母和数字）")
+        while True:
+            pw = await asyncio.to_thread(getpass.getpass, "密码：")
+            if problem := auth.password_problem(pw):
+                print(problem)
+                continue
+            if pw != await asyncio.to_thread(getpass.getpass, "再输入一次："):
+                print("两次输入不一致")
+                continue
+            break
+        u.password_hash = auth.hash_password(pw)
+        await s.commit()
+    print(f"已设置。网页登录用户名：{user}")
+
+
+def _lan_addresses() -> list[str]:
+    """This PC's IPv4 addresses that other people on the network can use."""
+    import socket
+
+    found: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    try:  # the address of the default route (no packet is sent)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("10.255.255.255", 1))
+            ip = sock.getsockname()[0]
+            if not ip.startswith("127.") and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    return found
 
 
 async def _local_token(svc, user: str, data: Path) -> str:
@@ -369,7 +427,15 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     if not settings.llm_base_url or not settings.llm_model:
         raise SystemExit("set [llm] base_url and model in kbe-local.toml")
     app = create_app(settings)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", ws_max_size=64 * 1024 * 1024))
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="0.0.0.0" if meta["multi_user"] else "127.0.0.1",
+            port=port,
+            log_level="warning",
+            ws_max_size=64 * 1024 * 1024,
+        )
+    )
     serve = asyncio.create_task(server.serve())
     while not server.started:
         if serve.done():
@@ -377,6 +443,8 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
             return
         await asyncio.sleep(0.1)
     token = await _local_token(app.state.svc, meta["user"], meta["data"])
+    if meta["multi_user"]:
+        await _ensure_login(app.state.svc, meta["user"])
     b = cfg.get("bridge", {})
     bcfg = BridgeConfig(
         server_url=f"ws://127.0.0.1:{port}/ws/bridge",
@@ -398,6 +466,10 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
         + (f"  （{mf.path}：{'、'.join(f'{r}={m.model}' for r, m in mf.models.items())}）" if mf else "")
         + ("  [CATIA 模拟器]" if bcfg.fake_catia else "  [连接本机 CATIA]")
     )
+    if meta["multi_user"]:
+        lan = "、".join(f"http://{ip}:{port}" for ip in _lan_addresses()) or f"http://本机IP:{port}"
+        print(f"多人登录：其他人用 {lan} 访问，在登录页注册；你用 {meta['user']} 登录后在「用户管理」中分配角色")
+        print(f"其他人访问不了时，检查 Windows 防火墙是否放行 TCP {port} 端口（见 docs/LOCAL_MODE.md）")
     if settings.web_dist is None:
         print("提示：没有找到前端构建产物（web/dist），先在 kbe-platform/web 下执行 npm install && npm run build")
     if open_browser:

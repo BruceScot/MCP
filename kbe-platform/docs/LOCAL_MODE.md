@@ -89,13 +89,31 @@
 
 本机有 NVIDIA 显卡时，可以启用 BGE-M3 向量检索和 bge-reranker 重排：安装 `kbe-platform/embed`，准备模型，然后在 `kbe-local.toml` 的 `[rag]` 中设置 `embed_service = "start"`。步骤见 [RAG.md](RAG.md) 第 4 节。不启用时，平台使用 jieba BM25 + 中英文领域词表 + 大模型查询扩展。
 
-### 2.5 以后多人使用
+### 2.5 多人使用（局域网，本机继续用 start-local.bat）
 
-把平台部署到一台服务器上：
-- 内网试点可以先用 `kbe-server --host 0.0.0.0` 直接提供 HTTP；
-- 需要 HTTPS 时，在前面加 nginx（示例：`deploy/nginx/kbe.conf`）。
+本地版默认只监听 `127.0.0.1`，而且不需要登录（本机用户就是管理员），所以别的电脑访问 `http://本机IP:8080` 不通。要让同事登录使用：
 
-具体步骤见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md)。
+1. 用记事本打开 `kbe-local.toml`，在 `[platform]` 下加一行（或把已有的改成）：
+   ```toml
+   multi_user = true
+   ```
+2. 重新运行 `start-local.bat`。平台改为监听所有网卡，并开启注册 / 登录：
+   - 第一次启动时，窗口里会要求为本机账号（Windows 用户名，窗口中会显示）设置登录密码，输入两次；之后启动不再询问；
+   - 窗口里会打印同事访问的地址，例如 `http://10.1.2.3:8080`。
+3. **Windows 防火墙放行端口**（只需一次）：第一次启动时如果弹出“Windows 安全中心警报”，勾选“专用网络”和“域网络”后点“允许访问”。没有弹出、同事仍访问不了时，用**管理员身份**打开命令提示符运行：
+   ```bat
+   netsh advfirewall firewall add rule name="KBE 8080" dir=in action=allow protocol=TCP localport=8080
+   ```
+   端口改过的，把 8080 换成 `[platform] port` 的值。
+4. 你在本机浏览器用 Windows 用户名和刚设置的密码登录（是管理员）。同事打开 `http://本机IP:8080` 自行注册，默认是普通用户；你在“管理 → 用户管理”中把需要开发工具的人改成“开发人员”，也可以直接在那里新建账号。
+
+注意：
+
+- **本机的 CATIA 只给你自己用。** 平台在每个人自己的电脑上运行测试和工具（同事的任务不会占用你的 CATIA）。同事要测试或运行工具，需要在自己电脑上安装 KBE Bridge：先由你打包并发布 Bridge 安装包（`deploy\windows\build-bridge.ps1`，然后 `venv\Scripts\kbe-admin --local-config kbe-local.toml release bridge 安装包.zip`），同事在“执行节点”页下载安装包和 bridge.toml，见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md)“设计师电脑：KBE Bridge”。只看任务、提交需求、用知识库不需要 Bridge。
+- 多人模式下，catia-mcp 包也只能用命令发布：`venv\Scripts\kbe-admin --local-config kbe-local.toml release mcp 包.zip`。其他 `kbe-admin` 命令同样加 `--local-config kbe-local.toml`（如 `user-list`、`user-password 用户名`）。
+- 忘记自己的密码：`venv\Scripts\kbe-admin --local-config kbe-local.toml user-password 你的用户名`。
+- 你这台电脑关机或关掉 start-local.bat 窗口，大家都用不了。长期多人使用建议部署到服务器（Windows 服务、PostgreSQL、nginx + HTTPS），见 [DEPLOY_WINDOWS.md](DEPLOY_WINDOWS.md)。
+- 改回 `multi_user = false` 即恢复单人免登录。
 
 ### 2.6 改用 PostgreSQL + pgvector（可选）
 

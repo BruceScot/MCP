@@ -97,3 +97,16 @@ async def test_a_crashed_embedding_service_is_reported(tmp_path, capsys):
     await watch_embed_service(proc, tmp_path)
     out = capsys.readouterr().out
     assert "向量服务已退出：退出码 3（0x00000003）" in out and str(tmp_path / "kbe-embed.log") in out
+
+
+def test_multi_user_switch_turns_on_login(tmp_path, clean_env):
+    """[platform] multi_user = true: no local mode (everybody admin) but password login, like a server."""
+    from kbe_platform.local import TEMPLATE, load_config
+
+    (tmp_path / "kbe-local.toml").write_text(TEMPLATE, encoding="utf-8")
+    cfg = load_config(tmp_path / "kbe-local.toml")
+    assert apply_env(cfg, fake_catia=True)["multi_user"] is False
+    assert os.environ["KBE_LOCAL_MODE"] == "1"
+    cfg["platform"]["multi_user"] = True
+    assert apply_env(cfg, fake_catia=True)["multi_user"] is True
+    assert "KBE_LOCAL_MODE" not in os.environ and os.environ["KBE_AUTH_MODE"] == "password"
