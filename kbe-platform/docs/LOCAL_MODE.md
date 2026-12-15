@@ -111,7 +111,7 @@
 
 - **本机的 CATIA 只给你自己用。** 平台在每个人自己的电脑上运行测试和工具（同事的任务不会占用你的 CATIA）。同事要测试或运行工具，需要在自己电脑上装 KBE Bridge：
   1. 你在“执行节点 → 程序发布”中，先给 **catia-mcp 包** 点“打包并发布”，再给 **KBE Bridge 安装包** 点“打包并发布”（每个几分钟，页面显示日志）。打包用本机的 Python，需要能访问 PyPI；
-  2. 同事在“执行节点”页点“下载安装程序”，双击后选择安装文件夹即可，其余自动完成。
+  2. 同事在“执行节点”页点“下载安装包”，解压到要安装的文件夹，双击其中的 `install.cmd`。
 
   只看任务、提交需求、用知识库不需要 Bridge。
 - 多人模式下不能从浏览器上传包，只能用上面的“打包并发布”，或命令 `venv\Scripts\kbe-admin --local-config kbe-local.toml release mcp|bridge 包.zip`。其他 `kbe-admin` 命令同样加 `--local-config kbe-local.toml`（如 `user-list`、`user-password 用户名`）。

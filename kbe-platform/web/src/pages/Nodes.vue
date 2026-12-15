@@ -42,7 +42,8 @@ async function save(path: string, filename: string, done: string) {
   ElMessage.success(done);
   load();
 }
-const downloadInstaller = () => save("/api/bridge-installer", "KBE-Bridge-Setup.cmd", "已下载安装程序：双击运行，选择安装文件夹即可（内含连接令牌，请勿发给别人）");
+const downloadInstaller = () =>
+  save("/api/bridge-installer", `KBE-Bridge-${bridge.value?.version ?? ""}.zip`, "已下载安装包：解压到要安装的文件夹，双击其中的 install.cmd（内含连接令牌，请勿发给别人）");
 const downloadConfig = () => save("/api/bridge-config", "bridge.toml", "已下载 bridge.toml（内含新的连接令牌，请勿发给别人）");
 const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
 const UPDATE: Record<string, string> = { ok: "", waiting: "warning", installing: "warning", restarting: "warning", manual: "danger", failed: "danger", none: "" };
@@ -71,21 +72,18 @@ const compiler = (n: any) => {
     <el-card v-if="!me?.local">
       <template #header><b>安装 KBE Bridge</b><span class="muted sub">在自己的电脑上装一次，就能在 CATIA 中测试和运行工具；不用安装 Python，以后自动更新</span></template>
       <div v-if="bridge" class="install">
-        <el-button type="primary" size="large" @click="downloadInstaller">下载安装程序</el-button>
+        <el-button type="primary" size="large" @click="downloadInstaller">下载安装包</el-button>
         <div>
-          <div>下载后双击 <code>KBE-Bridge-Setup.cmd</code>，<b>选择安装文件夹</b>，其余自动完成：下载 KBE Bridge {{ bridge.version }}、写好连接配置、创建桌面快捷方式和开机启动，并立即启动。</div>
-          <div class="cell-sub">不需要管理员权限。浏览器提示“可能有害”时选“保留”；Windows 弹出“安全警告”时点“运行”。装好后启动 CATIA，下面的列表出现您的电脑即可使用。安装程序内含您的连接令牌，请勿转发给别人；每台电脑各下载一次。</div>
+          <div>KBE Bridge {{ bridge.version }}<span class="cell-sub"> · {{ mb(bridge.size) }}{{ bridge.python ? ` · 含 Python ${bridge.python}` : "" }}</span>，已包含您的连接配置。</div>
+          <ol class="steps">
+            <li>把下载的 zip <b>解压到要安装的文件夹</b>（例如 <code>D:\KBE-Bridge</code>，任何有写权限的文件夹都可以，不需要管理员权限）。</li>
+            <li>双击其中的 <code>install.cmd</code>：在桌面创建“KBE Bridge”，可选开机自动启动，并立即启动。</li>
+            <li>启动 CATIA，下面的列表出现您的电脑即可使用。</li>
+          </ol>
+          <div class="cell-sub">安装包内含您的连接令牌，请勿转发给别人；每台电脑各下载一次。重装时先关闭正在运行的 KBE Bridge 窗口再解压覆盖。只需要新的令牌时，可以单独<el-link type="primary" @click="downloadConfig">下载 bridge.toml</el-link>，放到 install.cmd 旁边。</div>
         </div>
       </div>
       <el-tag v-else type="info">管理员还没有发布 KBE Bridge 安装包</el-tag>
-      <details v-if="bridge" class="manual">
-        <summary class="cell-sub">手动安装（安装程序不能用时）</summary>
-        <ol class="steps">
-          <li>下载安装包 <el-button size="small" tag="a" href="/api/bridge-package/download">KBE Bridge {{ bridge.version }}</el-button><span class="cell-sub">{{ mb(bridge.size) }} · {{ fmtTime(bridge.published_at) }} 发布{{ bridge.python ? ` · 含 Python ${bridge.python}` : "" }}</span></li>
-          <li>下载配置文件 <el-button size="small" @click="downloadConfig">下载 bridge.toml</el-button></li>
-          <li>解压安装包，把 bridge.toml 放进解压出的文件夹，双击 <code>install.cmd</code>；启动 CATIA 后双击桌面上的“KBE Bridge”</li>
-        </ol>
-      </details>
     </el-card>
     <el-card>
       <template #header><b>{{ me?.is_admin ? "节点" : "我的电脑" }}</b><span class="muted sub">{{ nodes.filter((n) => n.online).length }} 个在线 / 共 {{ nodes.length }} 个</span></template>
@@ -152,8 +150,6 @@ const compiler = (n: any) => {
 .token-new { display: flex; gap: 8px; }
 .install { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; line-height: 1.7; }
 .install > div { flex: 1; min-width: 240px; }
-.manual { margin-top: 12px; }
-.manual summary { cursor: pointer; }
 .steps { margin: 0; padding-left: 20px; line-height: 2.2; font-size: 14px; }
 .steps li .el-button, .steps li .el-tag { margin: 0 8px; }
 .cell-sub :deep(.el-tag) { white-space: normal; height: auto; line-height: 1.4; padding: 2px 6px; }

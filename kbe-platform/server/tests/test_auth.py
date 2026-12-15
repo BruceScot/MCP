@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import io
 import json
 import re
@@ -193,6 +191,12 @@ def _bridge_zip(version: str) -> bytes:
     return buf.getvalue()
 
 
+async def _current_bridge_id(s):
+    from kbe_platform.nodes.updates import current_bridge
+
+    return (await current_bridge(s)).id
+
+
 def test_programs_are_built_on_the_server(client, tmp_path):
     c = client
     login(c, "boss")
@@ -219,21 +223,19 @@ def test_programs_are_built_on_the_server(client, tmp_path):
     assert cfg.status_code == 200 and 'server_url = "ws://testserver/ws/bridge"' in cfg.text
     assert 'token = "' in cfg.text
     assert len(c.get("/api/bridge-tokens").json()) == 1
-    # personal installer: one ASCII .cmd that carries the PowerShell part as base64 after the marker
+    # personal package: the released zip with the user's bridge.toml (a new token) added, nothing else changed
     r = c.post("/api/bridge-installer")
-    assert r.status_code == 200 and "KBE-Bridge-Setup.cmd" in r.headers["content-disposition"]
-    text = r.content.decode("ascii")
-    assert "\r\n" in text and text.count("\n#PS#\r\n") == 1
-    lines = text.replace("\r\n", "\n")
-    b64 = re.sub(r"[^A-Za-z0-9+/=]", "", lines[lines.index("#" + "PS#") + 4 :])  # what the .cmd's PowerShell does
-    script = base64.b64decode(b64).decode("utf-8")
-    assert not re.search("[\u201c\u201d\u2018\u2019]", script)  # PowerShell would read curly quotes as string quotes
-    token = re.search(r"\$Token = '([^']+)'", script).group(1)
-    assert "$Ws = 'ws://testserver/ws/bridge'" in script and "$Server = 'http://testserver'" in script
-    assert f"$Sha = '{hashlib.sha256(z.read_bytes()).hexdigest()}'" in script and "FolderBrowserDialog" in script
-    pid = re.search(r"\$PkgId = (\d+)", script).group(1)
+    assert r.status_code == 200 and "KBE-Bridge-0.2.0.zip" in r.headers["content-disposition"]
+    got = zipfile.ZipFile(io.BytesIO(r.content))
+    orig = zipfile.ZipFile(z)
+    assert sorted(got.namelist()) == sorted(orig.namelist() + ["bridge.toml"])
+    assert all(got.read(n) == orig.read(n) for n in orig.namelist())
+    conf = got.read("bridge.toml").decode("utf-8")
+    assert "\r\n" in conf and 'server_url = "ws://testserver/ws/bridge"' in conf and 'workdir = "work"' in conf
+    token = re.search(r'token = "([^"]+)"', conf).group(1)
+    pid = run_db(c, lambda s: _current_bridge_id(s))
     got = c.get(f"/api/bridge/bridge-packages/{pid}/download", headers={"Authorization": f"Bearer {token}"})
-    assert got.status_code == 200 and got.content == z.read_bytes()
+    assert got.status_code == 200 and got.content == z.read_bytes()  # the token works for the bridge's updates
     assert len(c.get("/api/bridge-tokens").json()) == 2
 
 

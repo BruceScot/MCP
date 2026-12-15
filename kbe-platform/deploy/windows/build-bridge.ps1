@@ -97,9 +97,9 @@ if ($WithPython) {
   ConvertTo-Json | Set-Content -Encoding UTF8 "$pkg\manifest.json"
 Set-Content -Encoding ASCII "$pkg\README.txt" @"
 KBE Bridge $version
-Recommended: on the platform page (My computer), download the installer and run it; it only asks for a folder.
-Manual: put bridge.toml (from the platform page) next to install.cmd, double-click install.cmd,
-then start CATIA and double-click "KBE Bridge" on the desktop.
+On the platform page (My computer), download the package: it already holds your bridge.toml.
+Unzip it into the folder to install to and double-click install.cmd; then start CATIA.
+(With this zip from the server instead: put bridge.toml from the platform page next to install.cmd first.)
 "@
 
 $zipOut = "$Out\kbe-bridge-$version.zip"

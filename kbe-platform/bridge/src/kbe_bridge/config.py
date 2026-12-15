@@ -82,7 +82,10 @@ class BridgeConfig:
                 data[k] = v
         known = {f for f in cls.__dataclass_fields__}
         cfg = cls(**{k: v for k, v in data.items() if k in known})
-        cfg.workdir = Path(cfg.workdir).expanduser().resolve()
+        workdir = Path(cfg.workdir).expanduser()
+        if not workdir.is_absolute():  # relative to the config file (the installer writes workdir = "work")
+            workdir = p.parent / workdir
+        cfg.workdir = workdir.resolve()
         if cfg.consent not in ("ask", "auto", "deny"):
             raise ValueError("consent must be ask / auto / deny")
         if cfg.stack not in ("catia", "teamcenter"):

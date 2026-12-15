@@ -156,3 +156,10 @@ async def test_dev_tools_restart_catia_mcp_with_the_module(tmp_path, monkeypatch
 
     assert await bridge.load_dev_tools({}) == {"modules": []}
     assert not (tmp_path / "kbe_dev_tools").exists() and "CATIA_MCP_EXTRA_TOOLS" not in envs[-1]
+
+
+def test_relative_workdir_is_next_to_the_config(tmp_path):
+    conf = tmp_path / "KBE-Bridge" / "bridge.toml"
+    conf.parent.mkdir()
+    conf.write_text('server_url = "ws://x/ws/bridge"\ntoken = "t"\nworkdir = "work"\n', encoding="utf-8")
+    assert BridgeConfig.load(conf).workdir == (conf.parent / "work").resolve()
