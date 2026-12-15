@@ -11,6 +11,7 @@ import locale
 import logging
 import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -126,7 +127,9 @@ class Builder:
         return b
 
     async def _run(self, b: Build, user_id: int, mcp_src: Path) -> None:
-        out = self.folder() / f"out-{b.id}-{b.what}"
+        # a new folder per build: build numbers start again after a restart, and an earlier build's files can still
+        # be held (a scanner, or a build process that outlived a restart)
+        out = self.folder() / f"out-{b.log_path.stem}"  # type: ignore[union-attr]
         out.mkdir(parents=True, exist_ok=True)
         try:
             cmd = command(b.what, b.version, b.options, out, mcp_src)
@@ -148,6 +151,7 @@ class Builder:
                 raise RuntimeError("打包结束了，但没有生成 zip 包，见日志")
             b.result = await self._release(b, zips[-1], user_id)
             b.state, b.detail = "ok", f"已发布 {WHAT[b.what]} {b.result.get('version')}"
+            shutil.rmtree(out / "work", ignore_errors=True)  # venv and PyInstaller files: hundreds of MB
             log.info("build %s: %s", b.id, b.detail)
         except Exception as exc:  # noqa: BLE001 - shown on the page
             b.state, b.detail = "failed", str(exc)

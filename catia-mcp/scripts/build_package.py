@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -78,9 +79,16 @@ def copy_sources(out: Path) -> str:
 
 
 def build(version: str, source: bool, dist: Path) -> Path:
-    work = ROOT / "build" / "package"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
+    # a fresh folder each time: a scanner or a build that is still running can hold files of an earlier one
+    (ROOT / "build").mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="package-", dir=ROOT / "build"))
+    try:
+        return _build(version, source, dist, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _build(version: str, source: bool, dist: Path, work: Path) -> Path:
     tag = copy_sources(work) if source else compile_package(work)
     probe = subprocess.run(
         [sys.executable, "-c", INSPECT, str(work)], check=True, capture_output=True, text=True, encoding="utf-8"

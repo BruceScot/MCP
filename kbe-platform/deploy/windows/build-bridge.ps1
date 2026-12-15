@@ -17,6 +17,7 @@ $ErrorActionPreference = "Stop"
 $bridge = "$Repo\kbe-platform\bridge"
 $work = "$Out\work"
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+if (Test-Path $work) { throw "cannot remove the old build folder $work (files in use?)" }
 New-Item -ItemType Directory -Force $work | Out-Null
 
 if ($Version) {
