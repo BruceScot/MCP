@@ -103,7 +103,12 @@ class PackageRollout:
         """Bring a node to its published package (in the background)."""
         info = conn.hello.get("info") or {}
         if not info.get("packages"):
-            self._set(conn, "skipped", "模拟 CATIA 或自定义 catia-mcp 命令，不下发")
+            why = (
+                "平台自带的 Bridge，catia-mcp 随平台代码更新"
+                if info.get("with_platform")
+                else "模拟 CATIA 或自定义 catia-mcp 命令"
+            )
+            self._set(conn, "skipped", f"{why}，不下发")
             return
         pkg = await self.target(info.get("ext_suffix"))
         if pkg is None:

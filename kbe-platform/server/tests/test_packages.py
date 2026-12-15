@@ -50,6 +50,8 @@ class FakeMcp:
 class FakeConn:
     node_id = 1
     use = NodeConnection.use  # the CATIA queue as on a real connection
+    note = NodeConnection.note
+    username, ip, hostname = "u", "10.0.0.5", "PC1"
 
     def __init__(self):
         self.hello = {"info": {"packages": True, "ext_suffix": ".cp313-win_amd64.pyd"}}

@@ -114,12 +114,12 @@ async function loadTools() {
 async function refreshStatus() {
   const r = await post("/api/assistant/status");
   node.value = r.node;
-  catia.value = r.catia;
+  if (!r.busy) catia.value = r.catia;
   if (r.error) ElMessage.warning(r.error);
   if (r.node.ready) loadTools();
 }
-// The bridge may still be connecting when the page opens: keep polling until the node is ready and its
-// tool list is loaded, then stop (the 刷新状态 button re-checks manually).
+// The bridge may still be connecting, or CATIA not started yet, when the page opens: keep checking while the page
+// is open (the server skips the CATIA check while CATIA is in use).
 let poller: number | undefined;
 function stopPoll() {
   if (poller !== undefined) {
@@ -132,9 +132,8 @@ async function poll() {
   try {
     const r = await post("/api/assistant/status");
     node.value = r.node;
-    catia.value = r.catia;
+    if (!r.busy) catia.value = r.catia;
     if (r.node.ready && !groups.value.length) await loadTools();
-    if (r.node.ready && groups.value.length) stopPoll();
   } catch {
     /* server not reachable yet: keep polling */
   }
@@ -142,12 +141,9 @@ async function poll() {
 onMounted(async () => {
   nextTick(() => list.value?.scrollTo({ top: list.value.scrollHeight }));
   await loadTools();
-  if (node.value.ready && groups.value.length) {
-    await refreshStatus();
-    return;
-  }
-  await poll();
-  if (!groups.value.length) poller = window.setInterval(poll, 6000);
+  if (node.value.ready && groups.value.length) await refreshStatus();
+  else await poll();
+  poller = window.setInterval(poll, 10000);
 });
 onUnmounted(stopPoll);
 

@@ -45,6 +45,7 @@ async def current_user(
         user = await auth.session_user(s, request.cookies.get(auth.COOKIE, ""))
         if user is None:
             raise HTTPException(401, "请先登录")
+        request.state.username = user.username  # for the activity log
         return user
     username = svc.settings.dev_default_user if svc.settings.local_mode else x_kbe_user or svc.settings.dev_default_user
     username = username.strip()
@@ -55,6 +56,7 @@ async def current_user(
         user = User(username=username, display_name=username, roles=["designer"])
         s.add(user)
         await s.commit()
+    request.state.username = user.username
     return user
 
 

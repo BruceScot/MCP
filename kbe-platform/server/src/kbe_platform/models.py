@@ -74,6 +74,7 @@ class Node(TimestampMixin, Base):
     online: Mapped[bool] = mapped_column(Boolean, default=False)
     info: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)  # the bridge's address at its last connect
 
 
 class Requirement(TimestampMixin, Base):

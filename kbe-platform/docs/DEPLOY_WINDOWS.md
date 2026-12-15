@@ -87,6 +87,9 @@
   app\kbe-bridge.exe run --config bridge.toml
   ```
 - 一直出现 `catia-mcp is not installed … waiting for the platform to push a package`：平台还没有发布适用的 catia-mcp 包（先在“程序发布”里打包并发布 catia-mcp 包）。
+- 管理员在“执行节点”页底部的**操作记录**里能看到所有用户最近的操作：时间、用户、IP / 计算机名、内容（网页上的修改操作、Bridge 连接和断开、catia-mcp 就绪和退出、每次使用 CATIA 的开始、完成、失败和用时）。记录保存在平台内存中，最多 2000 条，平台重启后清空。计算机名由 IP 反查 DNS 得到，查不到时只显示 IP。
+- Bridge 和 CATIA 谁先启动都可以：catia-mcp 每次用到 CATIA 时才去连接，CATIA 关掉重开后会自动重连。但两者**要以相同的权限启动**：一个“以管理员身份运行”、另一个不是时，Bridge 找不到 CATIA。
+- 平台自带的 Bridge（本地版 `start-local.bat` 启动的那个）随平台代码一起更新，不需要安装包，也不下发 catia-mcp 包，节点页显示“平台自带的 Bridge”。
 
 **自动更新**：桌面上的“KBE Bridge”通过启动器 `kbe-bridge.cmd` 运行 Bridge（启动器发现同一文件夹里有 `bridge.toml` 时使用它）。服务器发布新版本后，在线的 Bridge 等 CATIA 空闲时下载新版本、校验 SHA-256、解压到 `staged`，然后退出；启动器换上新版本（旧版本保留为 `app.old`）并重新启动。新版本一启动就出错时，启动器自动换回旧版本。离线的电脑下次连接时更新。不是用启动器运行的 Bridge（Python 安装、开发环境）不会自动更新，节点页会提示“请重新下载安装”。
 

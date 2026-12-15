@@ -167,6 +167,8 @@ End Sub
 - [ ] 内网 HTTP（无 https）下登录 Cookie 正常保存（SameSite=Lax，不带 Secure）；接 nginx + https 后带 `X-Forwarded-Proto: https` 时 Cookie 带 Secure。
 - [ ] 工具库“运行”：普通用户在自己的电脑上运行 C# 工具（平台下发代码、Bridge 本机编译），对话框显示在 CATIA 之上，结果回到网页。
 - [ ] 多人同时使用：两三个用户同时跑流水线和运行工具，各自的任务只用自己的电脑（`hub.for_user`），不会占用别人的 CATIA。
+- [ ] 操作记录（执行节点页，管理员）：计算机名靠 IP 反查 DNS 得到，公司 DNS 没有反查记录时只显示 IP；以后接 nginx 时要传 `X-Forwarded-For`，否则所有人都显示 nginx 的地址。
+- [ ] 先启动 Bridge（catia-mcp）、后启动 CATIA：catia-mcp 每次调用时才连 CATIA，连不上不缓存；CATIA 关掉重开后，第一次调用遇到断开会自动重连重试一次。现场确认：CATIA 刚打开、还在加载时调用会失败，稍等再试；**Bridge 和 CATIA 必须以相同权限启动**（一个“以管理员身份运行”、另一个不是时，`GetActiveObject` 找不到 CATIA）。
 
 ## 5. 模型
 

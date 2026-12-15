@@ -260,6 +260,20 @@ class Apartment:
             self._session = self._factory()
         return self._session
 
+    def _job(self, job: Callable[[Any], Any]) -> Any:
+        """Run a job; when the CATIA it was attached to has gone (closed and started again), attach anew and run it
+        once more - the call never reached that CATIA, so nothing ran twice."""
+        try:
+            return job(self._get_session())
+        except CatiaDisconnectedError:
+            log.warning("CATIA connection lost; reconnecting")
+            self._session = None
+        try:
+            return job(self._get_session())
+        except CatiaDisconnectedError:
+            self._session = None
+            raise
+
     def _run(self) -> None:
         pythoncom = None
         if self._com_init:
@@ -279,11 +293,7 @@ class Apartment:
                 if not fut.set_running_or_notify_cancel():
                     continue
                 try:
-                    fut.set_result(job(self._get_session()))
-                except CatiaDisconnectedError as exc:
-                    log.warning("CATIA connection lost; session reset")
-                    self._session = None
-                    fut.set_exception(exc)
+                    fut.set_result(self._job(job))
                 except BaseException as exc:  # noqa: BLE001 - forwarded to caller
                     fut.set_exception(exc)
         finally:

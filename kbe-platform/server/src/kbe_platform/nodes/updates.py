@@ -109,6 +109,9 @@ class BridgeRollout:
         async with self.svc.sm() as s:
             pkg = await current_bridge(s)
         have = str(conn.hello.get("bridge_version") or "")
+        if (conn.hello.get("info") or {}).get("with_platform"):
+            self.status[conn.node_id] = {"state": "ok", "detail": "平台自带的 Bridge，随平台代码更新"}
+            return
         if pkg is None:
             self.status[conn.node_id] = {"state": "none", "detail": "还没有发布 KBE Bridge 安装包"}
             return

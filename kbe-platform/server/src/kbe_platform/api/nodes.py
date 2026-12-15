@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import activity
 from ..models import BridgeToken, Node, User
 from ..nodes.hub import hash_token, new_token
 from ..services import Services
@@ -81,3 +82,16 @@ async def revoke_token(tid: int, s: AsyncSession = Depends(get_session), user: U
     t.revoked = True
     await s.commit()
     return {"ok": True}
+
+
+@router.get("/api/activity")
+async def activity_log(
+    q: str = "",
+    limit: int = 300,
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    """Recent operations of all users (admin, for debugging): web changes, bridge connects, CATIA use."""
+    if not is_admin(user, svc):
+        raise HTTPException(403, "只有管理员可以查看操作记录")
+    return {"entries": activity.entries(max(1, min(limit, 2000)), q), "keep": 2000}

@@ -8,12 +8,12 @@ import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, capabilities, prompt_store, settings_store
+from . import __version__, activity, capabilities, prompt_store, settings_store
 from .api import (
     assistant,
     auth,
@@ -128,6 +128,24 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
 
     app = FastAPI(title="KBE Platform", version=__version__, lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
+
+    @app.middleware("http")
+    async def api_log(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/api/"):
+            # API answers are live state: no browser / proxy caching (pages opened by IP were served stale)
+            response.headers["Cache-Control"] = "no-store"
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                activity.record(
+                    "web",
+                    f"{request.method} {path} → {response.status_code}",
+                    user=getattr(request.state, "username", ""),
+                    ip=activity.client_ip(request.headers, request.client),
+                    ok=response.status_code < 400,
+                )
+        return response
+
     # who may call what (api/deps.py): developer routers need 开发人员 or 管理员; the rest check per route
     developer = [Depends(require_developer)]
     login = [Depends(current_user)]

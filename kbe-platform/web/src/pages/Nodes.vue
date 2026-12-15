@@ -2,6 +2,7 @@
 import PageHeader from "../components/PageHeader.vue";
 import McpPackages from "../components/McpPackages.vue";
 import ProgramBuilds from "../components/ProgramBuilds.vue";
+import ActivityLog from "../components/ActivityLog.vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, fmtTime, post, stackLabel, stackTag } from "../api";
@@ -89,7 +90,7 @@ const compiler = (n: any) => {
       <template #header><b>{{ me?.is_admin ? "节点" : "我的电脑" }}</b><span class="muted sub">{{ nodes.filter((n) => n.online).length }} 个在线 / 共 {{ nodes.length }} 个</span></template>
       <el-table :data="nodes" empty-text="还没有节点连接过：在下方创建令牌，配置并启动 KBE Bridge">
         <el-table-column label="节点" min-width="150">
-          <template #default="{ row }"><b>{{ row.hostname }}</b><div class="cell-sub">{{ row.user }}</div></template>
+          <template #default="{ row }"><b>{{ row.hostname }}</b><div class="cell-sub">{{ row.user }}<template v-if="row.ip"> · {{ row.ip }}</template></div></template>
         </el-table-column>
         <el-table-column label="技术栈" width="110"><template #default="{ row }"><el-tag size="small" effect="plain" :type="stackTag(row.stack)">{{ stackLabel(row.stack) }}</el-tag></template></el-table-column>
         <el-table-column label="状态" width="130">
@@ -121,6 +122,7 @@ const compiler = (n: any) => {
         <el-table-column label="最后在线" width="168"><template #default="{ row }">{{ fmtTime(row.last_seen_at) }}</template></el-table-column>
       </el-table>
     </el-card>
+    <ActivityLog v-if="me?.is_admin" />
     <McpPackages v-if="me?.is_admin" />
     <el-card>
       <template #header>

@@ -97,9 +97,17 @@ def test_apartment_runs_all_jobs_on_one_thread_and_resets_on_disconnect():
             raise CatiaDisconnectedError("gone")
 
         with pytest.raises(CatiaDisconnectedError):
-            ap.call(die)
+            ap.call(die)  # reconnected once, still gone
+        assert len(made) == 2
         ap.call(lambda s: None)
-        assert len(made) == 2  # reconnected
+        assert len(made) == 3  # reconnected
+
+        def stale(s):  # CATIA closed and started again: the old session fails, a new one works
+            if s is not made[-1] or len(made) == 3:
+                raise CatiaDisconnectedError("gone")
+            return "ok"
+
+        assert ap.call(stale) == "ok" and len(made) == 4  # one call: reconnected and run again
         assert ap.call(lambda s: ap.call(lambda s2: s2 is s)) is True  # nested calls run inline
     finally:
         ap.shutdown()

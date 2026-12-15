@@ -64,6 +64,8 @@ class BridgeConfig:
     fake_teamcenter: bool = False
     hostname: str = field(default_factory=socket.gethostname)
     log_file: str | None = None
+    # the bridge inside kbe-local: it and catia-mcp come with the platform's own code (no packages, no self-update)
+    with_platform: bool = False
     packages_dir: Path = field(default_factory=lambda: default_config_path().parent / "mcp_packages")
 
     @classmethod
@@ -97,7 +99,7 @@ class BridgeConfig:
     @property
     def uses_packages(self) -> bool:
         """catia-mcp comes from packages the platform pushes (not with the simulator or a custom command)."""
-        return self.stack == "catia" and not (self.fake_catia or self.mcp_command)
+        return self.stack == "catia" and not (self.fake_catia or self.mcp_command or self.with_platform)
 
     def soa_libs_dir(self) -> str | None:
         """SOA client jars; with the simulator the folder of teamcenter-mcp.jar (fake-soa.jar lies next to it)."""

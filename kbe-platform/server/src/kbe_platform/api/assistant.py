@@ -228,6 +228,8 @@ async def status(user: User = Depends(current_user), svc: Services = Depends(get
     conn = svc.hub.for_user(user.id)
     if not _ready(conn):
         return {"node": _node(conn), "catia": None}
+    if conn.holder or conn.waiting:  # CATIA is in use: do not queue a status check behind it (the page polls)
+        return {"node": _node(conn), "catia": None, "busy": True}
     try:
         return {"node": _node(conn), "catia": await _call(conn, "catia_status", {})}
     except Exception as exc:  # noqa: BLE001 - shown on the page

@@ -122,6 +122,7 @@ async def login(
 ):
     _need_password_mode(svc)
     name = body.username.strip()
+    request.state.username = name
     if wait := auth.locked(name):
         raise HTTPException(429, f"密码错误次数过多，请 {wait // 60 + 1} 分钟后再试")
     user = (await s.execute(select(User).where(func.lower(User.username) == name.lower()))).scalar_one_or_none()

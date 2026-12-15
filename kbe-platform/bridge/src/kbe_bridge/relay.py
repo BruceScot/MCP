@@ -263,6 +263,7 @@ class Bridge:
                         "ext_suffix": ext_suffix(),
                         "mcp_dev": self.cfg.stack == "catia",
                         "self_update": update_home() is not None,
+                        "with_platform": self.cfg.with_platform,
                     },
                 }
             )

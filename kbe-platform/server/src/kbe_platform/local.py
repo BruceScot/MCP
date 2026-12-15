@@ -457,6 +457,7 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
         dotnet_interop_dir=str(cfg_path(cfg, b["dotnet_interop_dir"])) if b.get("dotnet_interop_dir") else None,
         packages_dir=meta["data"] / "mcp_packages",
         hostname=f"{os.environ.get('COMPUTERNAME') or 'local'}",
+        with_platform=True,
     )
     bridge_task = asyncio.create_task(Bridge(bcfg).run_forever())
     url = f"http://127.0.0.1:{port}"

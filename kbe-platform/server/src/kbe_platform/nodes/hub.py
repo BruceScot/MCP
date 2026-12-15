@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import secrets
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -24,6 +25,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from .. import activity
 from ..models import BridgeToken, Node, User, utcnow
 from .mcp_client import McpClient, McpError
 from .protocol import PROTOCOL_VERSION
@@ -51,6 +53,7 @@ class NodeConnection:
         self.username = username
         self.hostname = hostname
         self.hello = hello
+        self.ip = ""  # the bridge's address as the server sees it
         self.workdir: str = hello.get("workdir", "")
         self.stack: str = (hello.get("info") or {}).get("stack") or "catia"
         self.lock = asyncio.Lock()  # FIFO: waiters get CATIA in arrival order
@@ -121,12 +124,14 @@ class NodeConnection:
             else:
                 if msg.get("state") == "exited":
                     self.mcp_exits.append(str(msg.get("detail", "")))
+                    self.note("bridge", f"catia-mcp 退出：{str(msg.get('detail', ''))[-300:]}", ok=False)
                 self.mcp.fail_all(f"catia-mcp {msg.get('state')}: {msg.get('detail', '')}")
 
     async def _init_mcp(self) -> None:
         try:
             info = await self.mcp.initialize()
             log.info("node %s: %s ready (%d tools)", self.node_id, info.get("name"), len(self.mcp.tools))
+            self.note("bridge", f"catia-mcp 就绪（{len(self.mcp.tools)} 个工具）")
         except McpError as exc:
             log.warning("node %s: MCP initialize failed: %s", self.node_id, exc)
             return
@@ -160,11 +165,21 @@ class NodeConnection:
         finally:
             self.waiting.remove(me)
         self.holder = me | {"since": datetime.now(UTC).isoformat(timespec="seconds")}
+        t0 = time.monotonic()
+        self.note("catia", f"开始：{label}")
         try:
             yield
+        except BaseException as exc:
+            self.note("catia", f"失败：{label}（{time.monotonic() - t0:.0f} 秒）：{str(exc) or type(exc).__name__}", ok=False)
+            raise
+        else:
+            self.note("catia", f"完成：{label}（{time.monotonic() - t0:.0f} 秒）")
         finally:
             self.holder = None
             self.lock.release()
+
+    def note(self, kind: str, text: str, ok: bool = True) -> None:
+        activity.record(kind, text, user=self.username, ip=self.ip, host=self.hostname, ok=ok)
 
     def queue(self) -> dict[str, Any]:
         return {"holder": self.holder, "waiting": list(self.waiting)}
@@ -215,7 +230,7 @@ class NodeHub:
         mine.sort(key=lambda c: (not c.mcp.ready.is_set(), c.busy_task is not None))
         return mine[0] if mine else None
 
-    async def _authenticate(self, hello: dict[str, Any]) -> tuple[int, str, int] | None:
+    async def _authenticate(self, hello: dict[str, Any], ip: str = "") -> tuple[int, str, int] | None:
         token = hello.get("token") or ""
         async with self.sm() as s:
             row = (await s.execute(select(BridgeToken).where(BridgeToken.token_hash == hash_token(token)))).scalar_one_or_none()
@@ -232,6 +247,7 @@ class NodeHub:
                 s.add(node)
             node.online = True
             node.last_seen_at = utcnow()
+            node.ip = ip[:64] or node.ip
             node.info = {k: hello.get(k) for k in ("bridge_version", "workdir", "info")}
             await s.commit()
             return user.id, user.username, node.id
@@ -254,8 +270,10 @@ class NodeHub:
         if hello.get("type") != "hello":
             await ws.close(code=4400)
             return
-        auth = await self._authenticate(hello)
+        ip = activity.client_ip(ws.headers, ws.client)
+        auth = await self._authenticate(hello, ip)
         if auth is None:
+            activity.record("bridge", "连接被拒绝：令牌无效或已吊销", ip=ip, host=str(hello.get("hostname") or ""), ok=False)
             await ws.send_text(json.dumps({"type": "reject", "reason": "invalid or revoked token"}))
             await ws.close(code=4401)
             return
@@ -264,6 +282,8 @@ class NodeHub:
         if old:  # same PC reconnected: drop the stale socket
             old.close()
         conn = NodeConnection(ws, node_id, user_id, username, str(hello.get("hostname")), hello)
+        conn.ip = ip
+        conn.note("bridge", f"Bridge {hello.get('bridge_version') or '?'} 已连接")
         conn.on_tools = self._tools_ready
         self.conns[node_id] = conn
         await conn.send({"type": "welcome", "node_id": node_id, "user": username, "protocol": PROTOCOL_VERSION})
@@ -285,6 +305,7 @@ class NodeHub:
             if self.conns.get(node_id) is conn:
                 del self.conns[node_id]
                 await self._set_offline(node_id)
+            conn.note("bridge", "Bridge 已断开", ok=False)
             log.info("node %s disconnected", node_id)
 
     async def _tools_ready(self, tools: list[dict[str, Any]]) -> None:

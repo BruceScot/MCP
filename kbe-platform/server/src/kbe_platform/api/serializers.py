@@ -112,6 +112,7 @@ def node(n: Node, live: dict[str, Any] | None) -> dict[str, Any]:
         "id": n.id,
         "user_id": n.user_id,
         "hostname": n.hostname,
+        "ip": n.ip or "",
         "stack": ((n.info or {}).get("info") or {}).get("stack") or "catia",
         "online": bool(live),
         "info": n.info,
