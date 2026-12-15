@@ -88,6 +88,11 @@ class BridgeConfig:
         if not workdir.is_absolute():  # relative to the config file (the installer writes workdir = "work")
             workdir = p.parent / workdir
         cfg.workdir = workdir.resolve()
+        # catia-mcp packages live next to the config too (the install folder), not under the user profile
+        packages = Path(cfg.packages_dir).expanduser() if "packages_dir" in data else Path("mcp_packages")
+        if not packages.is_absolute():
+            packages = p.parent / packages
+        cfg.packages_dir = packages.resolve()
         if cfg.consent not in ("ask", "auto", "deny"):
             raise ValueError("consent must be ask / auto / deny")
         if cfg.stack not in ("catia", "teamcenter"):

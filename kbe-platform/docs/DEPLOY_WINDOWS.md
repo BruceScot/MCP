@@ -86,6 +86,10 @@
   cd /d 安装文件夹\KBE-Bridge
   app\kbe-bridge.exe run --config bridge.toml
   ```
+- **连不上 CATIA 时运行自检**：在安装文件夹打开命令提示符（不要用管理员身份），运行 `app\kbe-bridge.exe doctor --config bridge.toml`。输出中：
+  - `catia.ok` 为 true，并显示 `release`（如 34），说明 Bridge 能连上 CATIA；
+  - `process` 显示 Bridge 的权限：`elevated`（是否以管理员身份运行）、`integrity`（完整性级别，正常是 `medium`）、`restricted`（是否被安全软件限制）、`session`。CATIA 只对同一用户、同一会话、同一完整性级别的程序可见。可在 PowerShell 中运行 `whoami /groups | findstr Mandatory` 对照（正常是 Medium Mandatory Level）。
+- 安装位置：zip 解压到哪里就装在哪里（建议非 C 盘，例如 `D:\KBE-Bridge`）；工作目录 `work` 和 catia-mcp 包 `mcp_packages` 都在安装文件夹里，不写用户目录。
 - 一直出现 `catia-mcp is not installed … waiting for the platform to push a package`：平台还没有发布适用的 catia-mcp 包（先在“程序发布”里打包并发布 catia-mcp 包）。
 - 管理员在“执行节点”页底部的**操作记录**里能看到所有用户最近的操作：时间、用户、IP / 计算机名、内容（网页上的修改操作、Bridge 连接和断开、catia-mcp 就绪和退出、每次使用 CATIA 的开始、完成、失败和用时）。页面上的记录保存在平台内存中，最多 2000 条，平台重启后清空；同样的内容也写进服务器日志（本地版是 `logs\kbe-local.log`，记录器 `kbe.activity`），可以长期查。计算机名由 IP 反查 DNS 得到，查不到时只显示 IP。
 - 管理员在同一页的“Bridge 令牌（所有用户）”里能看到每个令牌属于谁、最后一次是哪台电脑（计算机名和 IP）用它连接的。每次下载安装包或 `bridge.toml` 都会生成一个新令牌，“从未连接”的令牌可以吊销。**每个人要用自己的账号登录后下载安装包**：用管理员账号下载、拷到别人电脑上的 Bridge 会算作管理员的电脑，那个人在“我的电脑”里看不到它，他的任务也用不了这台电脑。

@@ -163,3 +163,18 @@ def test_relative_workdir_is_next_to_the_config(tmp_path):
     conf.parent.mkdir()
     conf.write_text('server_url = "ws://x/ws/bridge"\ntoken = "t"\nworkdir = "work"\n', encoding="utf-8")
     assert BridgeConfig.load(conf).workdir == (conf.parent / "work").resolve()
+    # catia-mcp packages stay in the install folder as well (C: user profiles may be locked down)
+    assert BridgeConfig.load(conf).packages_dir == (conf.parent / "mcp_packages").resolve()
+
+
+def test_doctor_reports_catia_and_process(tmp_path, capsys):
+    import json
+
+    from kbe_bridge.__main__ import main
+
+    conf = tmp_path / "bridge.toml"
+    conf.write_text('server_url = "ws://x/ws/bridge"\ntoken = "t"\nworkdir = "work"\n', encoding="utf-8")
+    main(["doctor", "--config", str(conf)])
+    out = json.loads(capsys.readouterr().out)
+    assert out["packages_dir"] == str((tmp_path / "mcp_packages").resolve())
+    assert out["process"]["pid"] and out["catia"]["ok"] is False  # no CATIA (nor pywin32) here

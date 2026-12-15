@@ -35,7 +35,10 @@ def _bundled_for_catia_mcp():  # pragma: no cover - read by PyInstaller, never r
     import pydantic  # noqa: F401
     import pythoncom  # noqa: F401
     import pywintypes  # noqa: F401
+    import win32api  # noqa: F401  (kbe-bridge doctor)
     import win32com.client.dynamic  # noqa: F401
+    import win32con  # noqa: F401
+    import win32security  # noqa: F401
 
 
 if __name__ == "__main__":

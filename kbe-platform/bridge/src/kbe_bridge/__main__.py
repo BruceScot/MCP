@@ -27,7 +27,8 @@ def main(argv: list[str] | None = None) -> None:
     gi.add_argument("--catia", required=True, help=r"e.g. C:\Program Files\Dassault Systemes\B34\win_b64")
     gi.add_argument("--out", required=True, help="output folder, then set dotnet_interop_dir to it")
     gi.add_argument("--tlbimp", help="path to TlbImp.exe (default: search the Windows SDK)")
-    sub.add_parser("doctor", help="show what this PC can do (compilers, interop, catia-mcp)")
+    doc = sub.add_parser("doctor", help="show what this PC can do (compilers, interop, catia-mcp, CATIA)")
+    doc.add_argument("--config", type=Path)
     init = sub.add_parser("init-config", help="write a config template")
     init.add_argument("--path", type=Path, default=default_config_path())
     args = ap.parse_args(argv or ["run"])
@@ -58,9 +59,10 @@ def main(argv: list[str] | None = None) -> None:
         import json
 
         from .builder import discover
+        from .diagnose import catia_attach, process_info
         from .javabuild import discover_java
 
-        cfg = BridgeConfig.load(None)
+        cfg = BridgeConfig.load(args.config)
         tc = discover(cfg.dotnet_compiler, cfg.dotnet_interop_dir, fake=cfg.fake_catia)
         try:
             import catia_mcp  # noqa: F401
@@ -71,8 +73,11 @@ def main(argv: list[str] | None = None) -> None:
         print(
             json.dumps(
                 {
-                    "config": str(default_config_path()),
+                    "config": str(args.config or default_config_path()),
                     "workdir": str(cfg.workdir),
+                    "packages_dir": str(cfg.packages_dir),
+                    "process": process_info(),
+                    "catia": catia_attach(),
                     "catia_mcp": catia,
                     "dotnet": tc.capabilities(),
                     "csc": tc.csc,
