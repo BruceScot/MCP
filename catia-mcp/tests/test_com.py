@@ -122,3 +122,11 @@ def test_apartment_timeout():
     finally:
         ev.set()
         ap.shutdown()
+
+
+def test_windows_error_text_read_in_the_wrong_code_page_is_repaired():
+    garbled = "操作无法使用".encode("gbk").decode("latin-1")
+    text = com.describe_exception(ComErr(-2147221021, garbled, ""))
+    assert text.startswith("COM error 0x800401E3: 操作无法使用")
+    assert com.fix_mojibake("Operation unavailable") == "Operation unavailable"
+    assert com.fix_mojibake("操作无法使用") == "操作无法使用"

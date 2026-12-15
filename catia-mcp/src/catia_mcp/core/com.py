@@ -89,10 +89,29 @@ def describe_exception(exc: BaseException) -> str:
         detail = " | ".join(str(x).strip() for x in (source, description) if x)
     parts = [f"COM error 0x{hr & 0xFFFFFFFF:08X}"]
     if text:
-        parts.append(str(text))
+        parts.append(fix_mojibake(str(text)))
     if detail:
-        parts.append(detail)
+        parts.append(fix_mojibake(detail))
     return ": ".join(parts)
+
+
+def fix_mojibake(text: str) -> str:
+    """Windows' own error text read in the wrong code page (seen on Chinese Windows: '²Ù×÷ÎÞ·¨Ê¹ÓÃ' for
+    '操作无法使用'): undo it when the text is all Latin-1 and decodes as the ANSI code page."""
+    if not any("\x80" <= c <= "\xff" for c in text):
+        return text
+    try:
+        raw = text.encode("latin-1")
+    except UnicodeEncodeError:
+        return text  # real non-Latin text: leave it
+    for enc in ("mbcs", "gbk"):
+        try:
+            fixed = raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+        if any("\u4e00" <= c <= "\u9fff" for c in fixed):
+            return fixed
+    return text
 
 
 class RetryPolicy:

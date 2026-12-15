@@ -104,7 +104,12 @@ class Session:
             if not cfg.start_catia:
                 raise CatiaNotAvailableError(
                     f"No running CATIA found ({describe_exception(exc)}).",
-                    hint="Start CATIA V5 first, or set CATIA_MCP_START_CATIA=1.",
+                    hint="Start CATIA V5 first and wait until it has finished loading. If CATIA is running, CATIA "
+                    "and KBE Bridge were started with different privileges (one 'Run as administrator', the other "
+                    "not) or as different Windows users: start both the same way. "
+                    "未找到运行中的 CATIA：请先启动 CATIA 并等待加载完成；若 CATIA 已在运行，说明 CATIA 与 KBE Bridge "
+                    "的启动权限不同（一个“以管理员身份运行”、一个不是）或不是同一个 Windows 用户，"
+                    "请用相同方式启动两者。",
                 ) from exc
             try:
                 raw_app = dynamic.Dispatch("CATIA.Application")
