@@ -46,14 +46,42 @@ if ($code -ne 0) { throw "PyInstaller failed" }
 
 $pkg = "$work\pkg"
 New-Item -ItemType Directory -Force $pkg | Out-Null
-Move-Item "$work\pyi\kbe-bridge" "$pkg\app"
+# PyInstaller has just written the exe: an indexer/scanner can hold it briefly (same as npm in install-local.ps1),
+# so the rename may fail with "access denied" for a moment; retry a few times.
+function Move-WithRetry([string]$Src, [string]$Dst, [int]$Tries = 6) {
+  for ($i = 1; ; $i++) {
+    try { Move-Item -LiteralPath $Src -Destination $Dst -ErrorAction Stop; return }
+    catch { if ($i -ge $Tries) { throw }; Start-Sleep -Milliseconds 500 }
+  }
+}
+Move-WithRetry "$work\pyi\kbe-bridge" "$pkg\app"
 Copy-Item "$PSScriptRoot\bridge\kbe-bridge.cmd", "$PSScriptRoot\bridge\install.cmd" $pkg
 
 $py = $null
 if ($WithPython) {
   # 嵌入式 Python：解压到 app\python，打开 site（读取 site-packages 和 pywin32 的 .pth），再装 pywin32
   $zip = "$work\python-embed.zip"
-  Invoke-WebRequest "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip" -OutFile $zip
+  # python.org 在部分内网/现场网络里连不上（SSL 被断开），按顺序试官方源和国内镜像，每个试两次
+  $urls = @(
+    "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip",
+    "https://mirrors.huaweicloud.com/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip",
+    "https://mirrors.tuna.tsinghua.edu.cn/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
+  )
+  $downloaded = $false
+  foreach ($url in $urls) {
+    for ($try = 1; $try -le 2 -and -not $downloaded; $try++) {
+      try {
+        Invoke-WebRequest $url -OutFile $zip -UseBasicParsing -TimeoutSec 180 -ErrorAction Stop
+        $downloaded = (Test-Path $zip) -and (Get-Item $zip).Length -gt 1MB
+        if (-not $downloaded) { Write-Host "下载不完整：$url" -ForegroundColor Yellow }
+      } catch {
+        Write-Host "下载失败（第 $try 次）：$url — $($_.Exception.Message)" -ForegroundColor Yellow
+      }
+      if (-not $downloaded) { Remove-Item $zip -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1 }
+    }
+    if ($downloaded) { break }
+  }
+  if (-not $downloaded) { throw "python $PythonVersion embed zip download failed" }
   Expand-Archive $zip "$pkg\app\python"
   $pth = Get-ChildItem "$pkg\app\python\python*._pth" | Select-Object -First 1
   Add-Content $pth.FullName "Lib\site-packages`r`nimport site"
