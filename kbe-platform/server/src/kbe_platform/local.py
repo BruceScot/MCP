@@ -461,6 +461,10 @@ async def run(cfg: dict[str, Any], port: int, fake_catia: bool, open_browser: bo
     )
     bridge_task = asyncio.create_task(Bridge(bcfg).run_forever())
     url = f"http://127.0.0.1:{port}"
+    from kbe_bridge.diagnose import ELEVATED_WARNING, is_elevated
+
+    if not bcfg.fake_catia and is_elevated():
+        print(ELEVATED_WARNING)
     print(f"KBE 本地版已启动：{url}  （用户 {meta['user']}，数据 {meta['data']}，工作目录 {bcfg.workdir}，日志 {log_dir(cfg)}）")
     print(
         f"大模型：{settings.llm_model} @ {settings.llm_base_url}  档案 {settings.llm_profile}"

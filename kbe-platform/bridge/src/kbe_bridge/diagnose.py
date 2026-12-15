@@ -57,3 +57,19 @@ def catia_attach() -> dict[str, Any]:
             return {"ok": False, "clsid": str(clsid), "error": str(exc)}
     finally:
         pythoncom.CoUninitialize()
+
+
+ELEVATED_WARNING = (
+    "注意：本程序正以管理员身份运行。CATIA 若是普通方式启动的，本程序将连不上它（COM 0x800401E3）。"
+    "请用普通方式（资源管理器中双击，不要从管理员命令行启动）运行本程序，CATIA 也用普通方式启动。"
+)
+
+
+def is_elevated() -> bool:
+    """Running as administrator (Windows): a CATIA started normally is then invisible to us."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001
+        return False

@@ -290,6 +290,10 @@ class Bridge:
                 self.ws = None
 
     async def run_forever(self) -> None:
+        from .diagnose import ELEVATED_WARNING, is_elevated
+
+        if self.cfg.stack == "catia" and not self.cfg.fake_catia and is_elevated():
+            log.warning(ELEVATED_WARNING)
         delay = 1.0
         while True:
             try:
