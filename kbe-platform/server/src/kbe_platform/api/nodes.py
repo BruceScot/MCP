@@ -59,25 +59,38 @@ async def create_token(body: TokenIn, s: AsyncSession = Depends(get_session), us
 
 
 @router.get("/api/bridge-tokens")
-async def list_tokens(s: AsyncSession = Depends(get_session), user: User = Depends(current_user)):
-    rows = (await s.execute(select(BridgeToken).where(BridgeToken.user_id == user.id).order_by(BridgeToken.id))).scalars()
+async def list_tokens(
+    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
+):
+    """One's own tokens; admins see everybody's, with the computer that last used each."""
+    admin = is_admin(user, svc)
+    q = select(BridgeToken).order_by(BridgeToken.id)
+    if not admin:
+        q = q.where(BridgeToken.user_id == user.id)
+    users = {u.id: u.username for u in (await s.execute(select(User))).scalars()}
     return [
         {
             "id": t.id,
+            "user": users.get(t.user_id),
+            "mine": t.user_id == user.id,
             "name": t.name,
             "prefix": t.prefix,
             "revoked": t.revoked,
             "created_at": ser.dt(t.created_at),
             "last_used_at": ser.dt(t.last_used_at),
+            "last_ip": t.last_ip or "",
+            "last_host": t.last_host or "",
         }
-        for t in rows
+        for t in (await s.execute(q)).scalars()
     ]
 
 
 @router.delete("/api/bridge-tokens/{tid}")
-async def revoke_token(tid: int, s: AsyncSession = Depends(get_session), user: User = Depends(current_user)):
+async def revoke_token(
+    tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
+):
     t = await s.get(BridgeToken, tid)
-    if t is None or t.user_id != user.id:
+    if t is None or (t.user_id != user.id and not is_admin(user, svc)):
         raise HTTPException(404)
     t.revoked = True
     await s.commit()

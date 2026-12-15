@@ -259,6 +259,10 @@ async def test_full_pipeline_with_bridge(server):
             assert all(e["ip"] == "127.0.0.1" for e in mine)
             assert (await c.get("/api/activity")).status_code == 403
             assert (await c.get("/api/nodes")).json()[0]["ip"] == "127.0.0.1"
+            toks = (await c.get("/api/bridge-tokens", headers={"X-KBE-User": "dev"})).json()  # admin: everybody's
+            used = [t for t in toks if t["user"] == "alice" and t["last_used_at"]]
+            assert used and used[0]["last_ip"] == "127.0.0.1" and used[0]["last_host"]
+            assert all(t["user"] == "alice" for t in (await c.get("/api/bridge-tokens")).json())
             rel = (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json()[0]
             assert set(rel["files"]) >= {"README.md", "test_spec.json"} and any(f.endswith(".bas") for f in rel["files"])
             bas = next(f for f in rel["files"] if f.endswith(".bas"))

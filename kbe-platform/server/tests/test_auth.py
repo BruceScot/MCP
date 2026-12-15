@@ -392,8 +392,10 @@ async def _add_requirement(s, uid: int) -> None:
     s.add(Requirement(title="t", description="t", created_by=uid))
 
 
-def test_admins_see_who_did_what_from_where(client):
+def test_admins_see_who_did_what_from_where(client, caplog):
     from kbe_platform import activity
+
+    caplog.set_level("INFO", logger="kbe.activity")
 
     activity.clear()
     c = client
@@ -411,3 +413,4 @@ def test_admins_see_who_did_what_from_where(client):
     assert any(t[1] == "POST /api/auth/register → 200" for t in texts)
     assert all(e["ip"] for e in rows)  # TestClient's address
     assert c.get("/api/activity", params={"q": "401"}).json()["entries"][0]["ok"] is False
+    assert any("web boss@" in r.getMessage() and "/api/auth/login → 401" in r.getMessage() for r in caplog.records)

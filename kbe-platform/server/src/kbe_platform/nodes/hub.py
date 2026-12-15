@@ -241,6 +241,7 @@ class NodeHub:
             if user is None or user.disabled:
                 return None
             hostname = str(hello.get("hostname") or "unknown")[:200]
+            row.last_ip, row.last_host = ip[:64] or row.last_ip, hostname
             node = (await s.execute(select(Node).where(Node.user_id == user.id, Node.hostname == hostname))).scalar_one_or_none()
             if node is None:
                 node = Node(user_id=user.id, hostname=hostname)

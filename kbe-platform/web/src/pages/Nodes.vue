@@ -126,13 +126,19 @@ const compiler = (n: any) => {
     <McpPackages v-if="me?.is_admin" />
     <el-card>
       <template #header>
-        <div class="toolbar"><span><b>我的 Bridge 令牌</b><span class="muted sub">Bridge 用它连接平台；每台电脑一个</span></span><span class="token-new"><el-input v-model="name" placeholder="电脑名称" /><el-button type="primary" @click="create">创建令牌</el-button></span></div>
+        <div class="toolbar"><span><b>{{ me?.is_admin ? "Bridge 令牌（所有用户）" : "我的 Bridge 令牌" }}</b><span class="muted sub">Bridge 用它连接平台；每次下载安装包或 bridge.toml 都会生成一个新令牌</span></span><span class="token-new" title="手动配置 Bridge 时用（开发环境、Teamcenter 节点）；一般用上面的“下载安装包”即可"><el-input v-model="name" placeholder="电脑名称" /><el-button @click="create">手动创建令牌</el-button></span></div>
       </template>
       <el-table :data="tokens" empty-text="还没有令牌">
-        <el-table-column prop="name" label="名称" />
-        <el-table-column label="前缀"><template #default="{ row }"><code>{{ row.prefix }}…</code></template></el-table-column>
-        <el-table-column label="状态"><template #default="{ row }"><el-tag :type="row.revoked ? 'info' : 'success'" size="small">{{ row.revoked ? "已吊销" : "有效" }}</el-tag></template></el-table-column>
-        <el-table-column label="最后使用"><template #default="{ row }">{{ fmtTime(row.last_used_at) }}</template></el-table-column>
+        <el-table-column v-if="me?.is_admin" label="用户" width="110"><template #default="{ row }">{{ row.user }}</template></el-table-column>
+        <el-table-column label="名称" min-width="150"><template #default="{ row }">{{ row.name === "local" ? "平台自带 Bridge" : row.name }}<div class="cell-sub"><code>{{ row.prefix }}…</code></div></template></el-table-column>
+        <el-table-column label="状态" width="90"><template #default="{ row }"><el-tag :type="row.revoked ? 'info' : 'success'" size="small">{{ row.revoked ? "已吊销" : "有效" }}</el-tag></template></el-table-column>
+        <el-table-column label="最后连接的电脑" min-width="170">
+          <template #default="{ row }">
+            <template v-if="row.last_host || row.last_ip"><b>{{ row.last_host || "-" }}</b><div class="cell-sub">{{ row.last_ip || "-" }}</div></template>
+            <span v-else class="muted">从未连接</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="最后使用" width="168"><template #default="{ row }">{{ fmtTime(row.last_used_at) }}</template></el-table-column>
         <el-table-column width="90"><template #default="{ row }"><el-button v-if="!row.revoked" size="small" type="danger" plain @click="revoke(row)">吊销</el-button></template></el-table-column>
       </el-table>
     </el-card>

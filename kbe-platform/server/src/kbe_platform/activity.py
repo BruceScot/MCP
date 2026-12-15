@@ -5,11 +5,13 @@ reverse DNS of its IP address where the network has it."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 from collections import deque
 from datetime import UTC, datetime
 from typing import Any
 
+log = logging.getLogger("kbe.activity")  # the same lines also go to the server log (kbe-local.log)
 _LOG: deque[dict[str, Any]] = deque(maxlen=2000)
 _NAMES: dict[str, str] = {}  # IP -> computer name ("" while unknown or not resolvable)
 
@@ -32,6 +34,8 @@ def record(kind: str, text: str, *, user: str = "", ip: str = "", host: str = ""
             "ok": ok,
         }
     )
+    who = f"{user or '-'}@{ip or '-'}" + (f"({host})" if host else "")
+    log.log(logging.INFO if ok else logging.WARNING, "%s %s %s", kind, who, text[:1000])
     if ip and ip not in _NAMES:
         _NAMES[ip] = ""
         try:

@@ -61,6 +61,9 @@ class BridgeToken(TimestampMixin, Base):
     prefix: Mapped[str] = mapped_column(String(16))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    # the computer that last connected with this token
+    last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_host: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class Node(TimestampMixin, Base):
