@@ -87,6 +87,9 @@ if ($WithPython) {
   $pth = Get-ChildItem "$pkg\app\python\python*._pth" | Select-Object -First 1
   Add-Content $pth.FullName "Lib\site-packages`r`nimport site"
   & "$work\venv\Scripts\pip" install --quiet --target "$pkg\app\python\Lib\site-packages" pywin32
+  if ($LASTEXITCODE -ne 0) { throw "pip install pywin32 failed" }
+  # Pythonwin is the pywin32 editor (scintilla.dll etc.); KBE tools only need win32com
+  Remove-Item -Recurse -Force "$pkg\app\python\Lib\site-packages\pythonwin" -ErrorAction SilentlyContinue
   $py = $PythonVersion
 }
 
@@ -101,6 +104,8 @@ then start CATIA and double-click "KBE Bridge" on the desktop.
 
 $zipOut = "$Out\kbe-bridge-$version.zip"
 Remove-Item $zipOut -ErrorAction SilentlyContinue
-Compress-Archive -Path "$pkg\*" -DestinationPath $zipOut
+# not Compress-Archive: it fails on a file a scanner holds for a moment (zip_dir.py waits and retries)
+& "$work\venv\Scripts\python" "$PSScriptRoot\zip_dir.py" $pkg $zipOut
+if ($LASTEXITCODE -ne 0) { throw "zip failed" }
 Write-Host "安装包：$zipOut"
 Write-Host "网页上的「打包并发布」会自动发布；在命令行打包时，在平台电脑上运行：kbe-admin release bridge `"$zipOut`""
