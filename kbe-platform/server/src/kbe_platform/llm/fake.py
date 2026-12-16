@@ -481,7 +481,7 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
             "options": opts if choose else opts[:1],
             "recommended": "A",
             "reason": "函数库现成，测试可用 catia_measure 核对",
-            "questions": ["点之间的间距由用户输入还是固定？"] if choose and not revised else [],
+            "questions": [{"text": "点之间的间距由用户输入还是固定？", "options": ["A"]}] if choose and not revised else [],
             "need_choice": choose or manual,
             "test_how": "新建零件，运行后用 catia_measure 读回点的坐标",
             "verify_tools": ["catia_measure"],

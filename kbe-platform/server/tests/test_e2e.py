@@ -252,11 +252,10 @@ async def test_full_pipeline_with_bridge(server):
             t = await wait_status(c, tid, {"done"})
             # the admin's operation log: alice's bridge, her CATIA jobs and web actions, with her address
             log = (await c.get("/api/activity", headers={"X-KBE-User": "dev"})).json()["entries"]
-            mine = [e for e in log if e["user"] == "alice"]
+            mine = [e for e in log if e["user"] == "alice" and e["ip"] == "127.0.0.1"]  # other tests share the log
             assert any(e["kind"] == "bridge" and "已连接" in e["text"] for e in mine)
             assert any(e["kind"] == "catia" and e["text"].startswith("完成") for e in mine)
             assert any(e["kind"] == "web" and f"/api/tasks/{tid}/approve" in e["text"] for e in mine)
-            assert all(e["ip"] == "127.0.0.1" for e in mine)
             assert (await c.get("/api/activity")).status_code == 403
             assert (await c.get("/api/nodes")).json()[0]["ip"] == "127.0.0.1"
             toks = (await c.get("/api/bridge-tokens", headers={"X-KBE-User": "dev"})).json()  # admin: everybody's

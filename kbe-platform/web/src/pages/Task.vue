@@ -104,6 +104,11 @@ const approach = computed(() => (task.value?.stage === "approach" && task.value?
 const approachKey = ref("");
 const approachNote = ref("");
 const approachReply = ref("");
+// questions name the options they are about (older tasks: plain strings, about all options)
+const qText = (q: any) => (typeof q === "string" ? q : q.text);
+const qKeys = (q: any, a: any) => (typeof q === "string" || !q.options?.length ? a.options.map((o: any) => o.key) : q.options);
+const qAbout = (q: any, a: any) => { const k = qKeys(q, a); return k.length === a.options.length && k.length > 1 ? "选哪条方案" : `方案 ${k.join("、")}`; };
+const qFor = (key: string, a: any) => (a.questions ?? []).filter((q: any) => qKeys(q, a).length === 1 && qKeys(q, a)[0] === key);
 // the chosen option (选型结论), shown under the steps and in the 技术方案 tab
 const chosen = computed<any>(() => {
   const c = ctx.value.approach_choice;
@@ -422,12 +427,13 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
             <div v-if="o.tools?.length" class="approach-body">使用：<code v-for="x in o.tools" :key="x">{{ x }}</code></div>
             <div v-if="o.pros || o.cons" class="approach-body"><span v-if="o.pros" class="ok">优点：{{ o.pros }}</span> <span v-if="o.cons" class="bad">缺点：{{ o.cons }}</span></div>
             <div v-if="o.risks?.length" class="approach-body bad">需要确认：{{ o.risks.join("；") }}</div>
+            <div v-if="qFor(o.key, approach).length" class="approach-body warn-q">选这条要先回答：{{ qFor(o.key, approach).map(qText).join("；") }}</div>
           </el-radio>
         </el-radio-group>
         <div v-if="approach.test_how" class="approach-body">测试做法：{{ approach.test_how }}</div>
         <div v-if="approach.questions?.length" class="approach-questions">
           <b>请回答：</b>
-          <ol><li v-for="(q, i) in approach.questions" :key="i">{{ q }}</li></ol>
+          <ol><li v-for="(q, i) in approach.questions" :key="i"><el-tag size="small" effect="plain" class="q-about">{{ qAbout(q, approach) }}</el-tag>{{ qText(q) }}</li></ol>
         </div>
         <div class="approach-reply">
           <el-input v-model="approachReply" type="textarea" :rows="2" maxlength="4000" placeholder="回答上面的问题，或追问 / 提出要求：平台会据此修订选项" />
@@ -578,6 +584,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
               <div v-if="o.tools?.length" class="approach-body">使用：<code v-for="x in o.tools" :key="x">{{ x }}</code></div>
               <div v-if="o.pros || o.cons" class="approach-body"><span v-if="o.pros" class="ok">优点：{{ o.pros }}</span> <span v-if="o.cons" class="bad">缺点：{{ o.cons }}</span></div>
               <div v-if="o.risks?.length" class="approach-body bad">需要确认：{{ o.risks.join("；") }}</div>
+              <div v-if="qFor(o.key, ctx.approach).length" class="approach-body warn-q">提出的问题：{{ qFor(o.key, ctx.approach).map(qText).join("；") }}</div>
             </div>
             <div v-if="ctx.approach.test_how" class="approach-body">测试做法：{{ ctx.approach.test_how }}</div>
             <template v-if="ctx.manual_ops?.text">
@@ -798,6 +805,8 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .approach-body .bad, .approach-body.bad { color: var(--kbe-red); }
 .approach-questions { margin-top: 10px; font-size: 13px; }
 .approach-questions ol { margin: 4px 0 0; padding-left: 20px; }
+.q-about { margin-right: 6px; }
+.warn-q { color: var(--kbe-orange); }
 .approach-reply { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
 .verdict-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 8px; }
 .verdict-facts { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 13px; margin-bottom: 6px; }

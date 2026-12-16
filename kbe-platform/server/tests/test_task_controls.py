@@ -149,3 +149,17 @@ def test_confirming_an_operation_in_the_window_runs_it(tmp_path):
         assert t["context"]["user_guidance"][-1]["text"] == "改用 value_mm" and t["catia_queue"] is None
         assert c.post(f"/api/tasks/{tid}/chat-action", json={"index": 1}).status_code == 409  # only once
         assert c.post(f"/api/tasks/{tid}/respec", json={"comment": "x"}).status_code == 409  # queued: not now
+
+
+def test_approach_questions_belong_to_the_options():
+    import pytest
+    from pydantic import ValidationError
+
+    from kbe_platform.workflow.schemas import Approach, question_text
+
+    opts = [{"key": "A", "title": "a", "how": "x"}, {"key": "B", "title": "b", "how": "y"}]
+    a = Approach(options=opts, recommended="A", need_choice=True, questions=["老格式的问题", {"text": "q", "options": ["B"]}])
+    assert a.questions[0].options == ["A", "B"] and a.questions[1].options == ["B"]
+    assert question_text(a.questions[1].model_dump()) == "（关于方案 B）q" and question_text("旧") == "旧"
+    with pytest.raises(ValidationError, match="要先列为选项"):  # a question about a route that is not offered
+        Approach(options=opts, recommended="A", need_choice=True, questions=[{"text": "用 C 吗", "options": ["C"]}])

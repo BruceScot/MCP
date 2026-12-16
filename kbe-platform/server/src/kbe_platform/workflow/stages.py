@@ -69,7 +69,7 @@ from .failures import (
 )
 from .investigate import investigate
 from .names import code_names, mismatches, referenced
-from .schemas import Approach, Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec
+from .schemas import Approach, Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec, question_text
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
 
@@ -532,7 +532,7 @@ def _approach_chat(context: dict[str, Any]) -> str:
         else:
             a = m.get("approach") or {}
             opts = "；".join(f"{o['key']}. {o['title']}" for o in a.get("options") or [])
-            asked = "；".join(a.get("questions") or [])
+            asked = "；".join(question_text(q) for q in a.get("questions") or [])
             asked = f"，提出的问题：{asked}" if asked else ""
             rows.append(f"你上一轮的选项：{opts}（推荐 {a.get('recommended', '')}）{asked}")
     return "\n## 之前的选型讨论（按设计师的回答修订）\n" + "\n".join(rows) + "\n"
@@ -595,7 +595,7 @@ async def stage_approach(ctx: StageContext) -> Transition:
     if not manual and not a.need_choice and not a.questions and not ctx.get("approach_chat"):
         ctx.update(approach_choice={"key": rec.key, "note": "", "auto": True})
         return Transition("plan", "queued", f"选型：{rec.title}")
-    asked = "；".join(a.questions)
+    asked = "；".join(question_text(q.model_dump()) for q in a.questions)
     asked = f"，请回答：{asked}" if asked else ""
     what = "核心模块和工具" if manual else "实现路线"
     return Transition("approach", "waiting_human", f"请选择{what}（推荐 {rec.key}：{rec.title}）{asked}")

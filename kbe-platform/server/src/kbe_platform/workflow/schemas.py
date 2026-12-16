@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class InputParam(BaseModel):
@@ -61,22 +61,52 @@ class ApproachOption(BaseModel):
     risks: list[str] = Field(default_factory=list, description="需要确认的地方：资料中没有的 API、需要的许可证等")
 
 
+class ApproachQuestion(BaseModel):
+    text: str = Field(description="问题")
+    options: list[str] = Field(
+        default_factory=list,
+        description="问题针对哪些选项（选项编号）：只影响某条路线的写那条；用来在几条路线之间做决定的写这几条",
+    )
+
+
+def question_text(q: Any) -> str:
+    """A question as stored (old tasks: a plain string) with the options it is about."""
+    if isinstance(q, str):
+        return q
+    keys = "、".join(q.get("options") or [])
+    return f"（关于方案 {keys}）{q.get('text', '')}" if keys else q.get("text", "")
+
+
 class Approach(BaseModel):
     """选型：实现路线的候选、推荐和需要设计师回答的问题。"""
 
     options: list[ApproachOption] = Field(min_length=1)
     recommended: str = Field(description="推荐的选项编号")
     reason: str = Field("", description="推荐理由")
-    questions: list[str] = Field(default_factory=list, description="会影响选型、需要设计师回答的问题；没有就留空")
+    questions: list[ApproachQuestion] = Field(
+        default_factory=list, description="会影响选型、需要设计师回答的问题，每个都写明针对哪些选项；没有就留空"
+    )
     need_choice: bool = Field(description="需要设计师选择或回答时为 true；只有一条合理路线且没有问题时为 false")
     test_how: str = Field("", description="怎样测试：测试模型怎么建，结果与哪个工具的返回值对照")
     verify_tools: list[str] = Field(default_factory=list, description="测试时核对结果用的 catia-mcp 工具名，只能从给出的工具中选")
+
+    @field_validator("questions", mode="before")
+    @classmethod
+    def _plain_questions(cls, v: Any) -> Any:  # a bare string (older output) is a question about all options
+        return [{"text": q} if isinstance(q, str) else q for q in v or []]
 
     @model_validator(mode="after")
     def _known_recommendation(self) -> Approach:
         keys = [o.key for o in self.options]
         if self.recommended not in keys:
             raise ValueError(f"recommended 必须是选项编号之一：{keys}")
+        for q in self.questions:  # a question must be about the options offered (not a route that is not one)
+            if not q.options:
+                q.options = list(keys)
+            if bad := [k for k in q.options if k not in keys]:
+                raise ValueError(
+                    f"问题“{q.text}”针对的选项 {bad} 不存在（选项：{keys}）：问题涉及的路线要先列为选项，或删掉这个问题"
+                )
         return self
 
 
