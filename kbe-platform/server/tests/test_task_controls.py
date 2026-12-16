@@ -163,3 +163,19 @@ def test_approach_questions_belong_to_the_options():
     assert question_text(a.questions[1].model_dump()) == "（关于方案 B）q" and question_text("旧") == "旧"
     with pytest.raises(ValidationError, match="要先列为选项"):  # a question about a route that is not offered
         Approach(options=opts, recommended="A", need_choice=True, questions=[{"text": "用 C 吗", "options": ["C"]}])
+
+
+def test_chosen_route_carries_the_selection_answers_and_its_own_test():
+    from kbe_platform.workflow.stages import approach_prompt
+
+    a = {
+        "options": [{"key": "A", "title": "a", "how": "x"}, {"key": "B", "title": "b", "how": "y"}],
+        "recommended": "A",
+        "questions": [{"text": "间距怎么给？", "options": ["B"]}, {"text": "只关于 A", "options": ["A"]}],
+        "test_how": "建零件读点坐标",
+    }
+    text = approach_prompt(
+        {"approach": a, "approach_choice": {"key": "B"}, "approach_chat": [{"role": "designer", "text": "间距由用户输入"}]}
+    )
+    assert "间距由用户输入" in text and "间距怎么给？" in text and "只关于 A" not in text
+    assert "按推荐方案 A 写的" in text  # B chosen: the overall test method must be adapted

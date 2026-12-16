@@ -59,6 +59,7 @@ class ApproachOption(BaseModel):
     pros: str = ""
     cons: str = ""
     risks: list[str] = Field(default_factory=list, description="需要确认的地方：资料中没有的 API、需要的许可证等")
+    test_how: str = Field("", description="这条路线的测试做法与总体 test_how 不同时才写")
 
 
 class ApproachQuestion(BaseModel):

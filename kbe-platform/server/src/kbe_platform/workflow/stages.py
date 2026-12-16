@@ -469,9 +469,23 @@ def approach_prompt(context: dict[str, Any]) -> str:
         lines.append("需要确认：" + "；".join(opt["risks"]))
     if choice.get("note"):
         lines.append(f"设计师补充：{choice['note']}")
-    if a.get("test_how"):
+    # what the designer said in the selection discussion (answers to the questions) also binds the later stages
+    said = [m["text"] for m in context.get("approach_chat") or [] if m.get("role") == "designer" and m.get("text")]
+    if said:
+        lines.append("设计师在选型讨论中的回答和要求：" + "；".join(said))
+    open_q = [
+        question_text(q)
+        for q in a.get("questions") or []
+        if isinstance(q, str) or not q.get("options") or opt["key"] in q["options"]
+    ]
+    if open_q:
+        lines.append("选型时提出的问题（以设计师的回答为准；没回答的按合理假设实现，并在结果中说明假设）：" + "；".join(open_q))
+    test_how = opt.get("test_how") or a.get("test_how")
+    if test_how:  # the overall test_how is written for the recommended option
+        other = not opt.get("test_how") and opt["key"] != a.get("recommended")
         tools = f"（核对用 {'、'.join(a['verify_tools'])}）" if a.get("verify_tools") else ""
-        lines.append(f"测试做法：{a['test_how']}{tools}")
+        note = f"（按推荐方案 {a.get('recommended')} 写的，测试设计要按所选方案 {opt['key']} 调整）" if other else ""
+        lines.append(f"测试做法：{test_how}{tools}{note}")
     return "\n\n## 已确定的实现方案（选型结论：按它实现和测试，修复时也不要换路线）\n" + "\n".join(lines)
 
 
