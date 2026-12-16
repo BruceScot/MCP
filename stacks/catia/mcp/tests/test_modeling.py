@@ -209,3 +209,26 @@ def test_save_as_overwrite_keeps_the_old_file_when_saving_fails(tools, s, app, t
     assert not (tmp_path / "Block.CATPart.bak").exists()
     r = call(tools, s, "catia_save_as", path=str(target), overwrite=True)  # its own file: a plain save
     assert target.read_text().startswith("saved again") and "replaced" not in r
+
+
+def test_save_to_folder_saves_the_assembly_with_its_parts_outside_the_work_folder(tools, s, app, tmp_path):
+    s.cfg = Config(workdir=tmp_path / "work")
+    call(tools, s, "catia_new_product", part_number="Asm")
+    call(tools, s, "catia_add_new_part", part_number="Shaft")
+    asm = next(d for d in app.Documents._items if d.Name.endswith(".CATProduct"))
+    asm.Activate()
+    target = tmp_path / "chosen" / "folder"  # outside the work folder: the user's choice
+    r = call(tools, s, "catia_save_to_folder", folder=str(target))
+    names = [p.split("\\")[-1].split("/")[-1] for p in r["saved"]]
+    assert names == ["Shaft.CATPart", asm.Name]  # the part before the assembly that uses it
+    assert (target / "Shaft.CATPart").read_text().startswith("saved") and (target / asm.Name).exists()
+    r = call(tools, s, "catia_save_to_folder", folder=str(target))  # its own files now: plain saves
+    assert (target / "Shaft.CATPart").read_text().startswith("saved again")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "Shaft.CATPart").write_text("keep me")
+    with pytest.raises(Exception, match="already exist"):
+        call(tools, s, "catia_save_to_folder", folder=str(other))
+    assert (other / "Shaft.CATPart").read_text() == "keep me"
+    with pytest.raises(Exception, match="not absolute"):
+        call(tools, s, "catia_save_to_folder", folder="relative/dir")

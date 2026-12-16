@@ -2,7 +2,7 @@
 
 spec -> [spec_review] -> plan -> generate -> check -> testspec -> execute -> [review] -> publish -> done
                                                ^        |                   |
-                                               +-repair-+-------------------+   (bounded by max_repair_rounds)
+                                               +-repair-+-------------------+   (no round limit; stops on no progress)
 
 Target languages (codecheck/languages.py):
   script (CATScript / VBA)  check = platform static checker;            run = catia_run_macro
@@ -437,13 +437,6 @@ async def failure_or_stop(ctx: StageContext, failure: dict[str, Any], repaired: 
         blocker = no_progress(previous, failure, failure["version"])
         if blocker:
             return await stop_with(ctx, "repair", blocker)
-    if ctx.task.repair_round >= ctx.svc.settings.max_repair_rounds:
-        harness.record(ctx.task, ctx.stage, "action", f"已自动修复 {ctx.task.repair_round} 轮（上限），转人工处理")
-        return Transition(
-            "repair",
-            "needs_human",
-            f"已自动修复 {ctx.task.repair_round} 轮仍未通过，需要人工处理：{failure.get('summary', '')[:300]}",
-        )
     return Transition("repair", "queued", failure.get("summary", "")[:500])
 
 
@@ -1787,8 +1780,8 @@ def _malformed(results: list[dict]) -> list[dict]:
 
 
 def _fix_assertions_first(ctx: StageContext, results: list[dict]) -> bool:
-    """Malformed assertions are corrected (while test-design rounds are left) before anything else is concluded."""
-    return bool(_malformed(results)) and ctx.get("test_rounds", 0) < ctx.svc.settings.test_design_rounds
+    """Malformed assertions are corrected before anything else is concluded."""
+    return bool(_malformed(results))
 
 
 async def _activate_test_model(ctx: StageContext, mcp: McpClient, setup: dict[str, Any]) -> None:

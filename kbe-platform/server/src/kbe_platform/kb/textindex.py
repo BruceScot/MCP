@@ -156,8 +156,7 @@ def builtin_glossary() -> dict[str, list[str]]:
         from ..stacks import asset
 
         _builtin_glossary = {
-            k: [w.lower() for w in v]
-            for k, v in json.loads(asset("glossary.json").read_text(encoding="utf-8"))["terms"].items()
+            k: [w.lower() for w in v] for k, v in json.loads(asset("glossary.json").read_text(encoding="utf-8"))["terms"].items()
         }
         _learn_words(_builtin_glossary)
     return _builtin_glossary

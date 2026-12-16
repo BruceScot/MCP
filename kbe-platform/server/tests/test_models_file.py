@@ -174,7 +174,7 @@ def test_system_page_shows_roles_and_keeps_the_file_in_charge(tmp_path, models_t
         assert v["llm"]["model"] == "think-1"
         r = c.put("/api/system/settings", json={"llm_model": "other"})
         assert r.status_code == 409 and "models.toml" in r.json()["detail"]
-        assert c.put("/api/system/settings", json={"max_repair_rounds": 3}).status_code == 200  # not a model setting
+        assert c.put("/api/system/settings", json={"require_review": False}).status_code == 200  # not a model setting
 
         t = c.post("/api/system/llm-test").json()
         assert t["ok"] and [x["role"] for x in t["roles"]] == ["reasoning", "general", "premium"]

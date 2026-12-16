@@ -1286,6 +1286,17 @@ class ProductDocument:
         self.Product.app = app
         self.Selection = Selection(self)
 
+    def SaveAs(self, path):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"saved {self.Name}")
+        self.FullName = path
+        self.Saved = True
+
+    def Save(self):
+        with open(self.FullName, "w", encoding="utf-8") as f:
+            f.write(f"saved again {self.Name}")
+        self.Saved = True
+
     def GetWorkbench(self, name):
         assert name == "SPAWorkbench"
         return ProductSPA()

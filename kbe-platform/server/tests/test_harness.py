@@ -16,11 +16,7 @@ from kbe_platform.workflow.stages import StageContext
 
 @pytest.fixture
 async def svc(tmp_path):
-    svc = Services.build(
-        Settings(
-            database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path, llm_provider="fake", test_design_rounds=2
-        )
-    )
+    svc = Services.build(Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path, llm_provider="fake"))
     await init_db(svc.engine)
     yield svc
     await svc.aclose()
@@ -44,21 +40,21 @@ def test_scores():
     assert harness.score({"kind": "assertion", "passed": 3, "total": 4}) == 2.75 and harness.score(None) == 3
 
 
-async def test_test_design_budget_and_problem_memory(svc):
+async def test_test_design_corrections_and_problem_memory(svc):
     async with svc.sm() as s:
         t, r = await _task(s, "testspec", {})
         ctx = StageContext(svc, s, t, r)
         assert harness.spend_test_round(ctx, "断言 A 写错")
         assert not harness.spend_test_round(ctx, "断言 A 写错")  # the same problem again: no new round for it
         assert harness.spend_test_round(ctx, "准备步骤缺少参数")
-        assert not harness.spend_test_round(ctx, "断言 B 写错")  # test_design_rounds = 2
+        assert harness.spend_test_round(ctx, "断言 B 写错")  # no limit on the number of corrections
         assert "1. 断言 A 写错" in harness.test_problems_prompt(t.context)
         kinds = [(e["kind"], e["title"][:6]) for e in t.context["journal"]]
         assert kinds == [
             ("action", "重新设计测试"),
             ("problem", "重新设计后仍"),
             ("action", "重新设计测试"),
-            ("problem", "测试设计已修"),
+            ("action", "重新设计测试"),
         ]
 
 

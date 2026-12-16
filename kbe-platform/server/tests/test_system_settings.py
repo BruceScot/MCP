@@ -29,7 +29,7 @@ def test_local_mode_makes_every_user_admin(tmp_path):
         assert me["is_admin"] is True
         assert me["local"] is True
         assert me["username"] == "dev"  # the header is ignored: the local edition runs as the OS user
-        r = c.put("/api/system/settings", json={"max_repair_rounds": 2}, headers={"X-KBE-User": "someone"})
+        r = c.put("/api/system/settings", json={"require_spec_approval": False}, headers={"X-KBE-User": "someone"})
         assert r.status_code == 200, r.text
 
 
@@ -50,7 +50,7 @@ def test_update_applies_and_persists(tmp_path):
                 "llm_model": "test-model",
                 "llm_api_key": "sk-test-secret",
                 "llm_max_output_tokens": 16384,
-                "max_repair_rounds": 2,
+                "require_spec_approval": False,
                 "require_review": False,
                 "macro_encoding": "utf-8",
                 "rag_query_expansion": "off",
@@ -61,7 +61,7 @@ def test_update_applies_and_persists(tmp_path):
         assert v["llm"]["model"] == "test-model"
         assert v["llm"]["api_key_set"] is True
         assert v["llm"]["effective_max_output_tokens"] == 16384
-        assert v["workflow"]["max_repair_rounds"] == 2
+        assert v["workflow"]["require_spec_approval"] is False
         assert v["workflow"]["require_review"] is False
         # empty key on a later update keeps the stored one
         v = c.put("/api/system/settings", json={"llm_api_key": ""}).json()
@@ -78,10 +78,10 @@ def test_update_applies_and_persists(tmp_path):
 def test_reset_reverts_to_base(tmp_path):
     path = tmp_path
     with TestClient(make_app(path)) as c:
-        c.put("/api/system/settings", json={"llm_model": "other", "max_repair_rounds": 1})
+        c.put("/api/system/settings", json={"llm_model": "other", "require_spec_approval": False})
         v = c.delete("/api/system/settings").json()
         assert v["llm"]["model"] == "kbe-llm"
-        assert v["workflow"]["max_repair_rounds"] == 4
+        assert v["workflow"]["require_spec_approval"] is True
 
 
 def test_validation_errors(tmp_path):
@@ -100,9 +100,9 @@ def test_llm_test_endpoint(tmp_path):
 
 def test_settings_need_admin(tmp_path):
     with TestClient(make_app(tmp_path)) as c:
-        r = c.put("/api/system/settings", json={"max_repair_rounds": 3}, headers={"X-KBE-User": "designer1"})
+        r = c.put("/api/system/settings", json={"require_review": False}, headers={"X-KBE-User": "designer1"})
         assert r.status_code == 403
         assert c.post("/api/system/llm-test", headers={"X-KBE-User": "designer1"}).status_code == 403
         assert c.delete("/api/system/settings", headers={"X-KBE-User": "designer1"}).status_code == 403
         assert c.get("/api/system/settings", headers={"X-KBE-User": "designer1"}).status_code == 403  # admin page
-        assert c.put("/api/system/settings", json={"max_repair_rounds": 3}).status_code == 200  # 'dev' is admin
+        assert c.put("/api/system/settings", json={"require_review": False}).status_code == 200  # 'dev' is admin

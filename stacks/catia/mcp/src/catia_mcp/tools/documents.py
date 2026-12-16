@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Optional
+from pathlib import Path
+from typing import Annotated, Any, Optional
 
 from pydantic import Field
 
@@ -121,6 +122,58 @@ def catia_save_as(
         raise
     backup.unlink(missing_ok=True)
     return {"ok": True, "path": str(p), "document": str(doc.Name), "replaced": True}
+
+
+def _documents_of(s: Session, doc: Any, seen: dict[str, Any]) -> None:
+    """``doc`` and every part / sub-assembly document it uses, children first (a product is saved after its parts)."""
+    if s.doc_kind(doc) == "product":
+        for comp in iter_collection(doc.Product.Products):
+            child = safe_get(safe_get(comp, "ReferenceProduct"), "Parent")
+            if child is not None and s.doc_kind(child) in ("part", "product") and str(child.Name) not in seen:
+                _documents_of(s, child, seen)
+    seen.setdefault(str(doc.Name), doc)
+
+
+@tool("documents", tier="write")
+def catia_save_to_folder(
+    s: Session,
+    folder: Annotated[
+        str,
+        Field(
+            description="Absolute folder on this PC chosen by the user, e.g. D:\\Projects\\Bracket; created if needed."
+        ),
+    ],
+    document: DocName = None,
+) -> dict:
+    """Save a document into a folder the user chose (Save As): a part as <name>.CATPart; an assembly together with
+    every part and sub-assembly it uses, so the folder holds a complete copy. Afterwards CATIA works on the saved files.
+
+    The folder may be outside the work folder. Existing files are never replaced: the call fails and lists them."""
+    root = Path(folder)
+    if not root.is_absolute():
+        raise SafetyError(
+            f"Folder {folder!r} is not absolute.", hint="Ask the user for a full path, e.g. D:\\Projects\\X."
+        )
+    root = root.resolve()
+    start = s.find_document(document) if document else s.active_document()
+    docs: dict[str, Any] = {}
+    _documents_of(s, start, docs)
+    targets = [(d, root / name) for name, d in docs.items()]
+    taken = [str(p) for d, p in targets if p.exists() and str(safe_get(d, "FullName", "")).lower() != str(p).lower()]
+    if taken:
+        raise SafetyError(
+            f"{len(taken)} file(s) already exist in {root}: " + ", ".join(taken[:10]),
+            hint="Choose another (empty) folder; existing files are not replaced.",
+        )
+    root.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for d, p in targets:
+        if str(safe_get(d, "FullName", "")).lower() == str(p).lower():
+            d.Save()
+        else:
+            d.SaveAs(str(p))
+        saved.append(str(p))
+    return {"ok": True, "folder": str(root), "document": str(start.Name), "saved": saved}
 
 
 @tool("documents", tier="write", destructive=True)

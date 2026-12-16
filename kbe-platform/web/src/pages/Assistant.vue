@@ -3,6 +3,7 @@
 // Read-only tools (query, measure, interference, screenshot) run directly; tools that change the model come back
 // as a plan ("pending") and only run after the user clicks 执行.
 import PageHeader from "../components/PageHeader.vue";
+import FoldText from "../components/FoldText.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
@@ -43,6 +44,33 @@ async function toRequirement() {
     drafting.value = false;
   }
 }
+// For debugging: the conversation as shown (tool calls with arguments and results) plus the platform's record of
+// this user's assistant model and tool calls of the last 24 hours.
+const exporting = ref(false);
+async function exportLog() {
+  exporting.value = true;
+  try {
+    const trace = await api("/api/assistant/trace?hours=24");
+    const log = {
+      format: "kbe-assistant-log/1",
+      exported_at: new Date().toISOString(),
+      node: node.value,
+      catia: catia.value,
+      tool_mode: mode.value,
+      messages: msgs.value.map(({ images, ...m }) => ({ ...m, ...(images?.length ? { images: images.length } : {}) })),
+      trace,
+    };
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(log, null, 1)], { type: "application/json" }));
+    a.download = `kbe_assistant_${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    exporting.value = false;
+  }
+}
 // A macro the designer recorded in CATIA -> an operation recipe draft (call chain for C# / Python programs).
 const macroOpen = ref(false);
 const macroSaving = ref(false);
@@ -81,7 +109,7 @@ const list = ref<HTMLDivElement>();
 // Chinese names for the common tools; others show catia-mcp's own title.
 const ZH: Record<string, string> = {
   catia_status: "CATIA 状态", catia_get_tree: "结构树", catia_list_documents: "打开的文档", catia_new_part: "新建零件",
-  catia_save: "保存", catia_update: "更新", catia_list_parameters: "参数列表", catia_set_parameter: "修改参数",
+  catia_save: "保存", catia_save_as: "另存为", catia_save_to_folder: "保存到文件夹", catia_update: "更新", catia_list_parameters: "参数列表", catia_set_parameter: "修改参数",
   catia_create_parameter: "新建参数", catia_measure: "测量元素", catia_measure_body: "测量实体", catia_measure_distance: "测量距离",
   catia_measure_angle: "测量角度", catia_list_faces: "列出面", catia_list_edges: "列出边", catia_screenshot: "截图",
   catia_fit_all: "全部适应", catia_set_view: "切换视角", catia_translate_body: "平移实体", catia_rotate_body: "旋转实体",
@@ -253,6 +281,7 @@ const EXAMPLES = [
       <el-tag v-if="mode" type="info">工具调用：{{ mode === "native" ? "原生" : "平台模拟" }}</el-tag>
       <el-button @click="refreshStatus">刷新状态</el-button>
       <el-button :disabled="!msgs.length" @click="msgs = []">清空对话</el-button>
+      <el-button :loading="exporting" title="下载对话、每一步 CATIA 操作的参数和结果，以及平台记录的模型调用（最近 24 小时），用于排查问题" @click="exportLog">导出日志</el-button>
       <el-button title="把在 CATIA 中录制的宏（工具 → 宏 → 开始录制）整理成操作配方，供 C# / Python 程序生成参考" @click="macroOpen = true">录制宏 → 配方</el-button>
       <el-button type="primary" :disabled="!msgs.some((m) => m.role === 'user') || busy" :loading="drafting" title="把这段对话中的操作整理成 KBE 工具需求，确认后提交给平台生成代码" @click="toRequirement">生成 KBE 工具</el-button>
     </PageHeader>
@@ -266,7 +295,7 @@ const EXAMPLES = [
             <button v-for="e in EXAMPLES" :key="e" class="example" @click="input = e">{{ e }}</button>
           </div>
           <div v-for="(m, i) in msgs" :key="i" :class="['msg', `r-${m.role}`]">
-            <div v-if="m.content" class="bubble">{{ m.content }}</div>
+            <div v-if="m.content" class="bubble"><FoldText :text="m.content" /></div>
             <div v-if="m.steps?.length" class="steps">
               <el-popover v-for="(s, j) in m.steps" :key="j" placement="bottom-start" :width="420" trigger="click">
                 <template #reference>
@@ -412,6 +441,7 @@ const EXAMPLES = [
 .msg.r-assistant { align-self: flex-start; }
 .bubble { white-space: pre-wrap; word-break: break-word; padding: 9px 13px; border-radius: 16px; font-size: 14px; line-height: 1.55; }
 .r-user .bubble { background: var(--kbe-accent); color: #fff; border-bottom-right-radius: 5px; }
+.r-user .bubble :deep(.fold) { color: #fff; }
 .r-assistant .bubble { background: var(--kbe-fill-2); border-bottom-left-radius: 5px; }
 .steps { display: flex; flex-wrap: wrap; gap: 5px; }
 .step { font-size: 12px; color: var(--kbe-text-2); background: var(--kbe-fill-2); border-radius: 980px; padding: 2px 9px; cursor: pointer; }

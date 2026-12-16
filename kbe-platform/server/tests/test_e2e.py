@@ -200,6 +200,12 @@ async def test_full_pipeline_with_bridge(server):
                 json={"messages": history, "confirmed": {"tool": "catia_no_such_tool", "args": {}}},
             )
             assert bad.status_code == 409  # unknown tools cannot be confirmed
+            # the exported assistant log carries this user's model and tool calls
+            trace = (await c.get("/api/assistant/trace")).json()
+            assert any(t["kind"] == "tool" and t["name"] == "catia_move_component" for t in trace)
+            assert any(t["kind"] == "llm" for t in trace)
+            other = (await c.get("/api/assistant/trace", headers={"X-KBE-User": "someone-else"})).json()
+            assert other == []
 
             # several model changes for one request: one catia_batch, confirmed once, every step on the card
             ask = [{"role": "user", "content": "画一条样条曲线"}]

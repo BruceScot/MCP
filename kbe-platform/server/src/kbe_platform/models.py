@@ -151,6 +151,7 @@ class TraceEvent(TimestampMixin, Base):
     __tablename__ = "trace_events"
     id: Mapped[int] = mapped_column(primary_key=True)
     task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"), index=True)
+    user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)  # design assistant: whose conversation
     stage: Mapped[str] = mapped_column(String(40), default="")
     kind: Mapped[str] = mapped_column(String(20))  # llm | rag | tool | check | info | error
     name: Mapped[str] = mapped_column(String(200), default="")

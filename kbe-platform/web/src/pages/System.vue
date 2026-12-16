@@ -15,8 +15,6 @@ const form = reactive<any>({});
 function fill(s: any) {
   cfg.value = s;
   Object.assign(form, {
-    max_repair_rounds: s.workflow.max_repair_rounds,
-    test_design_rounds: s.workflow.test_design_rounds,
     require_spec_approval: s.workflow.require_spec_approval,
     require_review: s.workflow.require_review,
     macro_encoding: s.workflow.macro_encoding,
@@ -75,13 +73,6 @@ const ROLE_NAMES: Record<string, string> = { reasoning: "推理模型", general:
     </template>
     <el-form label-width="150px">
       <el-divider content-position="left">工作流</el-divider>
-      <el-form-item label="最多自动修复轮数">
-        <el-input-number v-model="form.max_repair_rounds" :min="0" :max="20" />
-      </el-form-item>
-      <el-form-item label="最多修正测试设计">
-        <el-input-number v-model="form.test_design_rounds" :min="0" :max="20" />
-        <span class="muted" style="margin-left: 8px; font-size: 12px">断言写错、测试模型准备失败等，自动重新设计测试的次数</span>
-      </el-form-item>
       <el-form-item label="规格需人工确认">
         <el-switch v-model="form.require_spec_approval" />
       </el-form-item>
@@ -151,7 +142,7 @@ const ROLE_NAMES: Record<string, string> = { reasoning: "推理模型", general:
       </el-descriptions-item>
       <el-descriptions-item label="数据库">{{ info.database }}</el-descriptions-item>
       <el-descriptions-item label="工作流">
-        最多自动修复 {{ info.workflow.max_repair_rounds }} 轮、修正测试设计 {{ info.workflow.test_design_rounds }} 次；规格确认 {{ info.workflow.require_spec_approval ? "开启" : "关闭" }}；
+        自动修复和修正测试设计不限次数；规格确认 {{ info.workflow.require_spec_approval ? "开启" : "关闭" }}；
         代码评审 {{ info.workflow.require_review ? "开启" : "关闭" }}；宏文件编码 {{ info.workflow.macro_encoding }}
       </el-descriptions-item>
       <el-descriptions-item label="任务统计">

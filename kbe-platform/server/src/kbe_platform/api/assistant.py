@@ -9,15 +9,17 @@ result handed back to the model so it can check it and continue."""
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import capabilities, prompts
 from ..llm.tools import ToolDef, run_agent, validate_args
-from ..models import User
+from ..models import TraceEvent, User
 from ..nodes.catalog import GROUP_LABELS, ToolCatalog, describe, group_of, tier_of
 from ..nodes.hub import NodeConnection
 from ..nodes.mcp_client import McpError
@@ -165,7 +167,7 @@ class RequirementDraft(BaseModel):
 
 
 @router.post("/to-requirement")
-async def to_requirement(body: DraftIn, svc: Services = Depends(get_svc), _: User = Depends(current_user)):
+async def to_requirement(body: DraftIn, svc: Services = Depends(get_svc), me: User = Depends(current_user)):
     """Turn what the designer did by hand in the assistant into a KBE tool requirement (a draft to edit and submit)."""
     conversation = "\n\n".join(f"【{'设计师' if m.role == 'user' else '助手'}】{m.content}" for m in body.messages[-30:])
     steps = "\n".join(
@@ -173,9 +175,9 @@ async def to_requirement(body: DraftIn, svc: Services = Depends(get_svc), _: Use
         for i, st in enumerate(body.steps[-60:], 1)
     )
     user = prompts.render("requirement_draft", conversation=conversation[-12000:], steps=steps or "（没有执行 CATIA 操作）")
-    draft = await svc.llm.structured(
-        [{"role": "user", "content": user}], RequirementDraft, purpose="requirement_draft", tracer=svc.tracer(None, "assistant")
-    )
+    tracer = svc.tracer(None, "assistant", me.id)
+    messages = [{"role": "user", "content": user}]
+    draft = await svc.llm.structured(messages, RequirementDraft, purpose="requirement_draft", tracer=tracer)
     return draft.model_dump()
 
 
@@ -202,6 +204,36 @@ async def _call(conn: NodeConnection, name: str, args: dict[str, Any], images: l
             return await conn.mcp.call_tool(name, args, timeout=300, images=images)
     except TimeoutError as exc:
         raise McpError(f"CATIA {conn.busy_text()}，排队超过 {QUEUE_WAIT_S // 60} 分钟，请稍后再试") from exc
+
+
+@router.get("/trace")
+async def trace(
+    hours: float = 24, s: AsyncSession = Depends(get_session), user: User = Depends(current_user)
+) -> list[dict[str, Any]]:
+    """This user's design-assistant model calls and tool calls of the last hours (for the exported log)."""
+    since = datetime.now(UTC) - timedelta(hours=max(0.1, min(hours, 24 * 7)))
+    rows = (
+        await s.execute(
+            select(TraceEvent)
+            .where(TraceEvent.stage == "assistant", TraceEvent.user_id == user.id, TraceEvent.created_at >= since)
+            .order_by(TraceEvent.id.desc())
+            .limit(500)
+        )
+    ).scalars()
+    return [
+        {
+            "at": t.created_at.isoformat(),
+            "kind": t.kind,
+            "name": t.name,
+            "ok": t.ok,
+            "duration_ms": t.duration_ms,
+            "tokens_in": t.tokens_in,
+            "tokens_out": t.tokens_out,
+            "input": t.input,
+            "output": t.output,
+        }
+        for t in reversed(list(rows))
+    ]
 
 
 @router.get("/tools")
@@ -268,7 +300,7 @@ async def chat(
     body: ChatIn, s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
 ):
     profile = svc.llm.profile
-    tracer = svc.tracer(None, "assistant")
+    tracer = svc.tracer(None, "assistant", user.id)
     images: list[dict[str, str]] = []
     catia: dict[str, ToolDef] = {}
     infos: dict[str, dict[str, Any]] = {}

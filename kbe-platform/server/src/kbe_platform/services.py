@@ -61,12 +61,12 @@ class Services:
         # Stages already running keep using the old gateway until their call returns.
         close_later(old, old.settings.llm_timeout_s + 5)
 
-    def tracer(self, task_id: int | None, stage: str):
+    def tracer(self, task_id: int | None, stage: str, user_id: int | None = None):
         """Async callback writing TraceEvent rows in their own transaction (kept even if the stage fails)."""
 
         async def _trace(ev: dict[str, Any]) -> None:
             async with self.sm() as s:
-                s.add(TraceEvent(task_id=task_id, stage=stage, **_clip(ev)))
+                s.add(TraceEvent(task_id=task_id, user_id=user_id, stage=stage, **_clip(ev)))
                 await s.commit()
 
         return _trace

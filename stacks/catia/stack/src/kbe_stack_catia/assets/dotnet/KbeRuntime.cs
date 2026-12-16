@@ -686,7 +686,9 @@ internal static class NativeUi
                     f.StartPosition = FormStartPosition.Manual;
                     f.Location = _lastLocation.Value;
                 }
+                // in front when it opens (CATIA has the focus), but not always on top: the designer can switch to CATIA
                 f.TopMost = true;
+                f.Shown += delegate { f.TopMost = false; f.Activate(); };
                 f.AutoScaleMode = AutoScaleMode.Dpi;
                 f.Padding = new Padding(14, 10, 14, 12);
                 // page: [输入参数] [计算结果] [status / pick hint] [buttons], one column

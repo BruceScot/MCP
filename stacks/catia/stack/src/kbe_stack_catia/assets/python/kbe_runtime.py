@@ -224,13 +224,19 @@ class Kbe:
 
 
 # ---------------------------------------------------------------------- dialogs (interactive runs only)
+def _to_front(root):
+    """In front when it opens, but not always on top (the designer can switch to CATIA)."""
+    root.attributes("-topmost", True)
+    root.after(500, lambda: root.attributes("-topmost", False))
+
+
 def _dialog():
     import tkinter
     from tkinter import messagebox
 
     root = tkinter.Tk()
     root.withdraw()
-    root.attributes("-topmost", True)
+    _to_front(root)
     return messagebox
 
 
@@ -240,7 +246,7 @@ def _ask(name, default):
 
     root = tkinter.Tk()
     root.withdraw()
-    root.attributes("-topmost", True)
+    _to_front(root)
     value = simpledialog.askstring("KBE", name, initialvalue=default, parent=root)
     root.destroy()
     return value
@@ -251,7 +257,7 @@ def _form(title, fields):
 
     root = tkinter.Tk()
     root.title(title)
-    root.attributes("-topmost", True)
+    _to_front(root)
     entries, out = {}, {}
     for row, (name, label, default) in enumerate(fields):
         tkinter.Label(root, text=label or name).grid(row=row, column=0, sticky="w", padx=8, pady=4)

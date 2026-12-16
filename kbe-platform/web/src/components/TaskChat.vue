@@ -8,6 +8,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { fmtTime, post, STAGES } from "../api";
 import { taskChatState } from "../taskChatState";
+import FoldText from "./FoldText.vue";
 
 type Action = { name: string; label: string; note?: string; done?: string };
 type Msg = { role: "user" | "assistant"; content: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[]; action?: Action };
@@ -44,6 +45,8 @@ const KIND: Record<string, { label: string; cls: string }> = {
 };
 const view = ref<"all" | "process" | "chat">("all");
 const opened = ref<Set<string>>(new Set());
+// a long title is the head of the detail (server: harness.record): opened, the whole text replaces it in place
+const inPlace = (e: Entry) => !!e.detail && e.title.endsWith("……") && e.detail.startsWith(e.title.slice(0, -2));
 const toggle = (k: string) => { const s = new Set(opened.value); if (s.has(k)) s.delete(k); else s.add(k); opened.value = s; };
 const time = (at?: string) => (at ? Date.parse(at) || 0 : 0);
 // journal entries and messages in time order (a message without a time stays where the discussion had it)
@@ -189,14 +192,15 @@ const APPLY = computed(() =>
         <div v-if="it.type === 'entry'" :class="['entry', KIND[it.entry.kind]?.cls, { bad: failedResult(it.entry) }]">
           <div class="entry-head" :class="{ more: !!it.entry.detail }" @click="it.entry.detail && toggle(it.key)">
             <span class="kind">{{ KIND[it.entry.kind]?.label ?? it.entry.kind }}</span>
-            <span class="title">{{ it.entry.title }}</span>
+            <span v-if="inPlace(it.entry) && opened.has(it.key)" class="title full">{{ it.entry.detail }}</span>
+            <span v-else class="title">{{ it.entry.title }}</span>
             <span class="time">{{ fmtTime(it.entry.at) }}</span>
             <span v-if="it.entry.detail" class="chev">{{ opened.has(it.key) ? "收起" : "详情" }}</span>
           </div>
-          <pre v-if="it.entry.detail && opened.has(it.key)" class="detail">{{ it.entry.detail }}</pre>
+          <pre v-if="it.entry.detail && opened.has(it.key) && !inPlace(it.entry)" class="detail">{{ it.entry.detail }}</pre>
         </div>
         <div v-else :class="['msg', `r-${it.msg.role}`]">
-          <div class="bubble">{{ it.msg.content }}</div>
+          <div class="bubble"><FoldText :text="it.msg.content" /></div>
           <div v-if="it.msg.steps?.length" class="steps">
             <span v-for="(st, j) in it.msg.steps" :key="j" :class="['step', { bad: st.ok === false }]">{{ toolText(st) }}</span>
           </div>
@@ -253,6 +257,7 @@ const APPLY = computed(() =>
 .entry.action .kind { color: var(--kbe-orange); }
 .entry.result:not(.bad) .kind { color: var(--kbe-green); }
 .entry .title { flex: 1; min-width: 0; word-break: break-word; }
+.entry .title.full { white-space: pre-wrap; }
 .entry .time { flex: none; margin: 0; }
 .entry .chev { flex: none; font-size: 11.5px; color: var(--kbe-accent); }
 .detail { margin: 6px 0 2px; padding: 8px 10px; border-radius: 8px; background: var(--kbe-surface); white-space: pre-wrap; word-break: break-word;
@@ -264,6 +269,7 @@ const APPLY = computed(() =>
 .msg.r-assistant { align-self: flex-start; }
 .bubble { white-space: pre-wrap; word-break: break-word; padding: 8px 12px; border-radius: 14px; font-size: 13.5px; line-height: 1.55; }
 .r-user .bubble { background: var(--kbe-accent); color: #fff; border-bottom-right-radius: 4px; }
+.r-user .bubble :deep(.fold) { color: #fff; }
 .r-assistant .bubble { background: var(--kbe-fill-2); border-bottom-left-radius: 4px; }
 .steps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .step { font-size: 11.5px; color: var(--kbe-text-2); background: var(--kbe-fill-2); border-radius: 980px; padding: 1px 8px; }
