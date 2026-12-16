@@ -131,7 +131,7 @@
    CREATE EXTENSION vector;
    ```
 2. **驱动**：`install-local.ps1` 已经安装 `asyncpg` 和 `pgvector`。如果是以前装的环境，补装：
-   在项目文件夹中运行 `venv\Scripts\pip install "kbe-platform\server[postgres]"`
+   在项目文件夹中运行 `venv\Scripts\pip install "kbe-platform\server[postgres]" "stacks\catia\stack" "stacks\teamcenter\stack"`
 3. **配置**：在 `kbe-local.toml` 的 `[platform]` 中填写
    `database_url = "postgresql+asyncpg://kbe:你的密码@127.0.0.1:5432/kbe"`。
    密码中的 `@ : / # %` 等字符要做 URL 编码（例如 `@` 写成 `%40`）。

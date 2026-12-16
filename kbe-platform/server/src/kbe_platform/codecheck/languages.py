@@ -15,8 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..config import ASSETS_DIR
 from ..kb import modules as catalog_modules
+from ..stacks import asset
 from . import dotnet, java, pyauto
 from .apimodel import load_helpers
 
@@ -95,7 +95,7 @@ class Language:
 
     def rules(self, caps: dict[str, Any] | None = None) -> str:
         if self.is_mcp:
-            return (ASSETS_DIR / "mcp" / "rules_mcp.md").read_text(encoding="utf-8")
+            return asset("mcp/rules_mcp.md").read_text(encoding="utf-8")
         if self.family == "python":
             return pyauto.asset("rules_python.md")
         if self.family == "java":
@@ -104,7 +104,7 @@ class Language:
                 "{java_version}", f"编译目标 Java {version}（javac --release {version}）：不要使用更新版本的语法和 API。"
             )
         if not self.is_dotnet:
-            return (ASSETS_DIR / "coding_rules.md").read_text(encoding="utf-8")
+            return asset("coding_rules.md").read_text(encoding="utf-8")
         caps = caps or {}
         text = dotnet.asset("rules_csharp.md" if self.key == "csharp" else "rules_vbnet.md")
         version = caps.get("csharp_version") or "5"

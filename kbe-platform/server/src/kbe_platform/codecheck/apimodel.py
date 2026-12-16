@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..config import ASSETS_DIR
+from ..stacks import asset
 
 
 @dataclass
@@ -129,10 +129,10 @@ class ApiModel:
 
 
 def load_helpers() -> dict[str, Any]:
-    return json.loads((ASSETS_DIR / "kbe_lib.json").read_text(encoding="utf-8"))["functions"]
+    return json.loads(asset("kbe_lib.json").read_text(encoding="utf-8"))["functions"]
 
 
 def load_api_model(path: Path | None = None) -> ApiModel:
-    path = path or ASSETS_DIR / "sample_api_v5r34.json"
+    path = path or asset("sample_api_v5r34.json")
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     return ApiModel.from_dict(data, load_helpers())

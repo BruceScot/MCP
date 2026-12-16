@@ -24,7 +24,7 @@
 
 ## 2. API 清单（不需要连接服务器）
 
-用 `kbe-platform/poc/teamcenter/TcSoaInventory.java` 导出 SOA Java 客户端的全部公开接口。它通过反射读取 jar，编译时不需要 Teamcenter 的 jar：
+用 `stacks/teamcenter/poc/TcSoaInventory.java` 导出 SOA Java 客户端的全部公开接口。它通过反射读取 jar，编译时不需要 Teamcenter 的 jar：
 
 ```bat
 javac TcSoaInventory.java
@@ -37,7 +37,7 @@ java TcSoaInventory "<SOA 客户端 java libs 目录>" tc_soa_api.json
 
 ## 3. 跑通 teamcenter-mcp 和一个 Java SOA 程序
 
-teamcenter-mcp 的 Teamcenter 访问代码集中在 `teamcenter-mcp/src/main/java/kbe/tcmcp/SoaBackend.java`，生成程序使用的运行库在 `kbe-platform/server/src/kbe_platform/assets/java/`。这两处是按 SOA Java API 写的，**只在本仓库的 SOA 模拟器上编译和运行过**，需要在现场用真实 jar 编译并修正（构建方法见 `teamcenter-mcp/README.md`）：
+teamcenter-mcp 的 Teamcenter 访问代码集中在 `stacks/teamcenter/mcp/src/main/java/kbe/tcmcp/SoaBackend.java`，生成程序使用的运行库在 `stacks/teamcenter/stack/src/kbe_stack_teamcenter/assets/java/`。这两处是按 SOA Java API 写的，**只在本仓库的 SOA 模拟器上编译和运行过**，需要在现场用真实 jar 编译并修正（构建方法见 `stacks/teamcenter/mcp/README.md`）：
 
 - [ ] `build.cmd <SOA libs 目录>` 编译通过；编译错误原文发回（多半是类名、包名或方法签名与真实 API 不同）。
 - [ ] `teamcenter-mcp --check`：登录、读取当前用户、登出。记录登录用时。
@@ -81,14 +81,14 @@ teamcenter-mcp 的 Teamcenter 访问代码集中在 `teamcenter-mcp/src/main/jav
 | 部分 | 内容 |
 |---|---|
 | 技术栈层（P0） | `server/src/kbe_platform/stacks.py`：技术栈由交付语言决定（`tcjava` → teamcenter）。工作流、Prompt（`prompts/teamcenter/*.md` 覆盖通用 Prompt）、知识库分片、工具目录、执行节点都按技术栈区分；CATIA 的行为、测试和检索评测数字不变 |
-| teamcenter-mcp（P1） | `teamcenter-mcp/`，Java 11，无第三方依赖。只读工具：`tc_status`、`tc_list_queries`、`tc_query`、`tc_find_item`、`tc_get_properties`；写入：`tc_create_item`、`tc_delete_objects`（**只能删除经它创建的对象**）、`tc_list_tracked`；运行程序：`tc_run_program` |
+| teamcenter-mcp（P1） | `stacks/teamcenter/mcp/`，Java 11，无第三方依赖。只读工具：`tc_status`、`tc_list_queries`、`tc_query`、`tc_find_item`、`tc_get_properties`；写入：`tc_create_item`、`tc_delete_objects`（**只能删除经它创建的对象**）、`tc_list_tracked`；运行程序：`tc_run_program` |
 | 生成 SOA 程序（P2） | 语言“Java 程序（SOA 客户端）”。生成 → 平台预检查 → 节点上 `javac` 编译（编译错误交给修复阶段）→ `tc_run_program` 运行 → 断言 → 删除本次创建的对象 → 评审发布。运行库 `assets/java/Kbe.java`（登录、查询、属性、建 Item、日志），登录信息只在节点运行时提供 |
 | 网页 | 提交需求时先选技术栈；需求工作台、知识库按技术栈筛选；执行节点页显示技术栈、MCP 服务和 Java 编译器 |
 
 ## 9. 现场验证步骤（按顺序）
 
 1. **导出 API 清单**：第 2 节的 `TcSoaInventory`，确认 jar 需要的 Java 版本和关键类的包名。
-2. **编译 teamcenter-mcp**：`teamcenter-mcp\build.cmd <SOA libs 目录>`。编译不过时把错误原文发回——`SoaBackend.java` 和 `Kbe.java` 是按文档写的，类名、包名、方法签名很可能要修正。
+2. **编译 teamcenter-mcp**：`stacks\teamcenter\mcp\build.cmd <SOA libs 目录>`。编译不过时把错误原文发回——`SoaBackend.java` 和 `Kbe.java` 是按文档写的，类名、包名、方法签名很可能要修正。
 3. **自检**：配置 `TC_MCP_HOST`、`TC_MCP_USER`、`TC_MCP_PASSWORD_FILE`、`TC_MCP_SOA_LIBS`，运行 `java -cp "dist\teamcenter-mcp.jar;<SOA libs>\*" kbe.tcmcp.Main --check`，应输出 `OK` 和当前用户。
 4. **配置执行节点**：见 `DEPLOY_WINDOWS.md` 的“Teamcenter 执行节点”，运行 `kbe-bridge doctor`，平台“执行节点”页应显示技术栈 Teamcenter、`teamcenter-mcp · 9 个工具`、`javac · Java 11`。
 5. **提交一个需求**：选 Teamcenter，点“填入示例”（复制零件），确认规格后看任务能否走完：编译 → 运行 → 断言 → 清理。在 Teamcenter 中确认测试对象已被删除。

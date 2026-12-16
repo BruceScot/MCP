@@ -295,7 +295,7 @@ class GeneratedTool(TimestampMixin, Base):
 
 
 class McpPackage(TimestampMixin, UpdatedMixin, Base):
-    """A compiled catia-mcp build (catia-mcp/scripts/build_package.py) that the platform pushes to the nodes."""
+    """A compiled catia-mcp build (stacks/catia/mcp/scripts/build_package.py) that the platform pushes to the nodes."""
 
     __tablename__ = "mcp_packages"
     id: Mapped[int] = mapped_column(primary_key=True)

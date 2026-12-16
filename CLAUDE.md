@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-本仓库：`catia-mcp/`（CATIA V5 的 MCP 服务）和 `kbe-platform/`（KBE 智能开发平台：后台、Bridge、向量服务、前端、评测、部署脚本、文档）。
+本仓库：`kbe-platform/`（KBE 智能开发平台：后台、Bridge、向量服务、前端、评测、部署脚本、文档）和 `stacks/`（技术栈：`stacks/catia/` 含 catia-mcp（`mcp/`）、CATIA 技术栈包（`stack/`：KBE 函数库、运行时、规则、术语表、模块卡片）、POC 脚本；`stacks/teamcenter/` 同理）。目录划分和依赖规则见 `kbe-platform/docs/ARCHITECTURE_SPLIT.md`。
 第一部分是通用的编码行为准则，第二部分是本项目的约定。两者冲突时以第二部分为准。
 
 ---
@@ -82,6 +82,7 @@ For multi-step tasks, state a brief plan:
 - 暂不对接 Git 服务和 SSO（`api/deps.py: current_user` 是将来的接入点）。
 
 ### 代码结构（新功能放在对应模块里，不另起炉灶）
+- 平台只通过 entry point 找技术栈（`stacks.py`）；技术栈包只能 import `kbe_platform.sdk`；平台不 import 技术栈包和 catia-mcp（`tests/test_boundaries.py` 检查）。CATIA 的函数库、运行时、规则等文件放 `stacks/catia/stack/src/kbe_stack_catia/assets/`，平台用 `stacks.asset("…")` 读取。
 - 工作流阶段：`server/src/kbe_platform/workflow/stages.py`；检索上下文组装：`workflow/context.py`。
 - 知识库与检索：`kb/service.py`（检索管道）、`kb/textindex.py`（分词、BM25、术语表）；设计见 `docs/RAG.md`。
 - 代码检查：`codecheck/`（VBA 静态检查、.NET 预检查、语言注册表 `languages.py`）。
@@ -99,7 +100,8 @@ For multi-step tasks, state a brief plan:
 cd kbe-platform/server && ruff check src tests && ruff format --check src tests && pytest -q
 cd kbe-platform/bridge && pytest -q
 cd kbe-platform/embed && pytest -q
-cd catia-mcp && pytest -q
+cd stacks/catia/mcp && pytest -q
+cd stacks/catia/stack && ruff check . && ruff format --check .    # stacks/teamcenter/stack 同理
 cd kbe-platform/web && npm run build        # 含 vue-tsc 类型检查
 ```
 - 修改检索（分词、切分、融合、术语表、增强、模型）时，**先后各跑一次检索评测**（`server/tests/test_rag_eval.py` 或 `eval/rag_eval.py`），并在 `docs/RAG.md` 第 7 节记录前后数字；对着评测用例调出来的提升要注明“偏乐观”。

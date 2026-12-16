@@ -34,7 +34,7 @@ catia_mcp_safety = "macro"                       # read / write / macro（运行
 # javac = "auto"                                 # JDK 的 javac（auto：JAVA_HOME 或 PATH）
 # java_release = "11"                            # javac --release，按 SOA 库要求的 Java 版本设置
 # fake_teamcenter = true                         # 用 Teamcenter 模拟器（fake-soa.jar 与 tc_mcp_jar 同目录）
-# Teamcenter 账号不写在这里：在节点上设置环境变量 TC_MCP_USER、TC_MCP_PASSWORD_FILE（见 teamcenter-mcp/README.md）
+# Teamcenter 账号不写在这里：在节点上设置环境变量 TC_MCP_USER、TC_MCP_PASSWORD_FILE（见 stacks/teamcenter/mcp/README.md）
 """
 
 

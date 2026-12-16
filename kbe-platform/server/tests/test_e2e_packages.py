@@ -26,7 +26,7 @@ from kbe_bridge.relay import Bridge  # noqa: E402
 
 from .test_e2e import server, wait_until  # noqa: E402, F401
 
-CATIA_MCP = Path(__file__).resolve().parents[3] / "catia-mcp" / "src" / "catia_mcp"
+CATIA_MCP = Path(__file__).resolve().parents[3] / "stacks" / "catia" / "mcp" / "src" / "catia_mcp"
 EXTRA_TOOL = '''
 from ..registry import tool
 

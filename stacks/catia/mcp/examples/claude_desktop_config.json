@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "catia": {
-      "command": "C:\\path\\to\\MCP\\catia-mcp\\.venv\\Scripts\\python.exe",
+      "command": "C:\\path\\to\\MCP\\stacks\\catia\\mcp\\.venv\\Scripts\\python.exe",
       "args": ["-m", "catia_mcp"],
       "env": {
         "CATIA_MCP_SAFETY": "write",

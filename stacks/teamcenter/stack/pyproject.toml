@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kbe-stack-teamcenter"
+version = "0.1.0"
+description = "Teamcenter technology stack for the KBE platform (Java runtime, rules)"
+requires-python = ">=3.11"
+# Needs kbe-platform (it imports kbe_platform.sdk); not declared so that installing it never pulls another platform.
+dependencies = []
+
+[project.entry-points."kbe_platform.stacks"]
+teamcenter = "kbe_stack_teamcenter:STACK"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kbe_stack_teamcenter"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+

@@ -11,12 +11,12 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from ..config import ASSETS_DIR
+from ..stacks import asset
 from .apimodel import ApiModel
 from .checker import CheckResult, Issue, _suggest
 from .pycom import unknown_members
 
-PY_DIR = ASSETS_DIR / "python"
+PY_DIR = asset("python")
 SCRIPT = "KbeTool.py"
 ALLOWED_IMPORTS = {"math", "re", "json", "time", "datetime", "collections", "itertools", "functools"}
 FORBIDDEN_CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "print", "globals", "locals"}

@@ -65,7 +65,7 @@ rag_query_expansion = "auto"             # 让大模型把需求转成中英文�
 rag_recipe_k = 5                         # C# / Python 任务每次最多带几条操作配方（0 = 不带）
 rerank = "none"                          # none / llm（让大模型对检索结果重排，多一次调用）
 # api_db_path = "data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
-# catia_mcp_src = "catia-mcp"            # catia-mcp 源码（开发 catia-mcp 工具、构建新包；默认：仓库中的 catia-mcp）
+# catia_mcp_src = "stacks/catia/mcp"     # catia-mcp 源码（开发 catia-mcp 工具、构建新包；默认：仓库中的 stacks/catia/mcp）
 # macro_encoding = "ansi"
 
 [rag]

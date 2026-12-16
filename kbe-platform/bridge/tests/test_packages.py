@@ -17,7 +17,7 @@ import pytest
 from kbe_bridge.config import BridgeConfig
 from kbe_bridge.packages import PackageError, PackageStore, ext_suffix, http_base
 
-CATIA_MCP = Path(__file__).resolve().parents[3] / "catia-mcp" / "src" / "catia_mcp"
+CATIA_MCP = Path(__file__).resolve().parents[3] / "stacks" / "catia" / "mcp" / "src" / "catia_mcp"
 EXTRA_TOOL = '''
 from ..registry import tool
 

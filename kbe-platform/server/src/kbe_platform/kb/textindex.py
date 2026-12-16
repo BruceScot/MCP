@@ -153,11 +153,11 @@ def builtin_glossary() -> dict[str, list[str]]:
     if _builtin_glossary is None:
         import json
 
-        from ..config import ASSETS_DIR
+        from ..stacks import asset
 
         _builtin_glossary = {
             k: [w.lower() for w in v]
-            for k, v in json.loads((ASSETS_DIR / "glossary.json").read_text(encoding="utf-8"))["terms"].items()
+            for k, v in json.loads(asset("glossary.json").read_text(encoding="utf-8"))["terms"].items()
         }
         _learn_words(_builtin_glossary)
     return _builtin_glossary

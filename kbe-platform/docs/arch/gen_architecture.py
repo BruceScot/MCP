@@ -6,7 +6,7 @@ import html, json, re, glob, subprocess
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 R = str(HERE.parents[2])
-A = f"{R}/kbe-platform/server/src/kbe_platform/assets"
+A = f"{R}/stacks/catia/stack/src/kbe_stack_catia/assets"
 E = html.escape
 vba = json.load(open(f"{A}/kbe_lib.json", encoding="utf-8"))["functions"]
 net = json.load(open(f"{A}/dotnet/kbe_lib.json", encoding="utf-8"))["functions"]
@@ -16,7 +16,7 @@ for i, v in sample["interfaces"].items():
     libs.setdefault(v.get("library", ""), []).append(i)
 commit = subprocess.run(["git", "-C", R, "log", "-1", "--format=%h"], capture_output=True, text=True).stdout.strip()
 tools = {}
-for f in sorted(glob.glob(f"{R}/catia-mcp/src/catia_mcp/tools/*.py")):
+for f in sorted(glob.glob(f"{R}/stacks/catia/mcp/src/catia_mcp/tools/*.py")):
     s = open(f).read()
     for m in re.finditer(r'@tool\("(\w+)", tier="(\w+)"[^)]*\)\s*\n(?:@[^\n]*\n)*def (catia_\w+)', s):
         tools.setdefault(m.group(1), []).append((m.group(3), m.group(2)))

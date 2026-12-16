@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from functools import cache
 from typing import Any
 
-from ..config import ASSETS_DIR
+from ..stacks import asset
 
 
 @dataclass
@@ -137,7 +137,7 @@ def no_progress(previous: dict[str, Any] | None, current: dict[str, Any], versio
 def _library_messages() -> tuple[str, ...]:
     """Messages the .NET function library raises around a CATIA call that failed inside it
     (``throw new KbeException("..." + e.Message)`` in KbeLib.cs): the fixed text before the COM error."""
-    src = (ASSETS_DIR / "dotnet" / "KbeLib.cs").read_text(encoding="utf-8")
+    src = asset("dotnet/KbeLib.cs").read_text(encoding="utf-8")
     found = re.findall(r'throw new KbeException\("([^"]+)"\s*\+\s*e\.Message', src)
     return tuple(sorted({m.rstrip("（(：: ") for m in found if len(m.strip()) >= 4}, key=len, reverse=True))
 

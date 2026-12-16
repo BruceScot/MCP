@@ -13,11 +13,11 @@ import re
 from functools import lru_cache
 from typing import Any
 
-from ..config import ASSETS_DIR
+from ..stacks import asset
 from .apimodel import ApiModel
 from .checker import CheckResult, Issue
 
-DOTNET_DIR = ASSETS_DIR / "dotnet"
+DOTNET_DIR = asset("dotnet")
 ASSEMBLY = "KbeTool"
 
 FORBIDDEN = [

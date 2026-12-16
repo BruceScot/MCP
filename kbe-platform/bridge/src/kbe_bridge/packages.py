@@ -1,4 +1,4 @@
-"""catia-mcp packages pushed by the platform (compiled, built with catia-mcp/scripts/build_package.py).
+"""catia-mcp packages pushed by the platform (compiled, built with stacks/catia/mcp/scripts/build_package.py).
 
 Packages live next to the bridge config (``%APPDATA%\\KBE\\mcp_packages``), not in the CATIA work folder. Each
 install is checked (package SHA-256 from the platform, then every file against the manifest), extracted into its

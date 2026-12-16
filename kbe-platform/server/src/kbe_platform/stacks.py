@@ -3,58 +3,46 @@
 catia       CATIA V5 automation: macros / .NET programs, run and verified on the designer's PC through catia-mcp
 teamcenter  Teamcenter SOA (Java) programs, run and verified against a test server through teamcenter-mcp
 
-Per stack: which MCP server a node runs, its run / status tools, the prompt overlay (prompts/<stack>/) and
-the knowledge base slice (knowledge_docs.stack, plus 'common' knowledge shared by all stacks).
+Per stack: which MCP server a node runs, its run / status tools, the prompt overlay (prompts/<stack>/), its files
+(assets: function library, runtimes, rules ...) and the knowledge base slice (knowledge_docs.stack, plus 'common'
+knowledge shared by all stacks). The stacks are separate packages (stacks/<name>/stack), found through the
+kbe_platform.stacks entry points; they import only kbe_platform.sdk.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+from importlib.metadata import entry_points
+from pathlib import Path
+
+from .sdk import ENTRY_POINT_GROUP, Stack
+
+log = logging.getLogger(__name__)
+DEFAULT = "catia"
 
 
-@dataclass(frozen=True)
-class Stack:
-    key: str
-    label: str
-    app: str  # what the program talks to, for messages
-    mcp: str  # MCP server name on the node
-    status_tool: str
-    run_program_tool: str
-    run_macro_tool: str | None = None
-    verifiable_default: str = ""
+def _load() -> dict[str, Stack]:
+    """The installed stack packages (entry point group kbe_platform.stacks), the default stack first."""
+    found: dict[str, Stack] = {}
+    for ep in entry_points(group=ENTRY_POINT_GROUP):
+        try:
+            stack = ep.load()
+        except Exception:
+            log.exception("cannot load technology stack %s", ep.value)
+            continue
+        if isinstance(stack, Stack):
+            found[stack.key] = stack
+    if not found:
+        log.error("no technology stack installed: pip install stacks/catia/stack (see docs/ARCHITECTURE_SPLIT.md)")
+    return dict(sorted(found.items(), key=lambda kv: (kv[0] != DEFAULT, kv[0])))
 
 
-STACKS: dict[str, Stack] = {
-    "catia": Stack(
-        "catia",
-        "CATIA V5",
-        "CATIA",
-        "catia-mcp",
-        "catia_status",
-        "catia_run_program",
-        "catia_run_macro",
-        "（尚未连接过执行节点，以下为 catia-mcp 常用只读能力）结构树与对象名称、几何集中的元素及数量、参数名与值、"
-        "零件更新状态与错误、点坐标、长度 / 面积 / 体积 / 半径、重心、两元素间距离与角度、装配组件位置、干涉与间隙、"
-        "产品属性（零件号、材料等）、宏运行日志中输出的结果值。",
-    ),
-    "teamcenter": Stack(
-        "teamcenter",
-        "Teamcenter",
-        "Teamcenter",
-        "teamcenter-mcp",
-        "tc_status",
-        "tc_run_program",
-        None,
-        "（尚未连接过 Teamcenter 执行节点，以下为 teamcenter-mcp 常用只读能力）按保存的查询查找对象（如按 Item ID）、"
-        "按 UID 读取对象属性（object_name、item_id、object_type、release_status_list 等）、程序日志中输出的结果值"
-        "（KbeTool 用 Kbe.result 输出的键值）。",
-    ),
-}
+STACKS: dict[str, Stack] = _load()
 COMMON = "common"  # knowledge shared by every stack
 
 
 def get_stack(key: str | None) -> Stack:
-    return STACKS.get(key or "catia", STACKS["catia"])
+    return STACKS.get(key or DEFAULT) or STACKS[DEFAULT]
 
 
 def stack_of_tools(tools: list[dict]) -> str:
@@ -64,4 +52,13 @@ def stack_of_tools(tools: list[dict]) -> str:
             for s in STACKS.values():
                 if k.startswith(s.mcp + "/"):
                     return s.key
-    return "catia"
+    return DEFAULT
+
+
+def asset(rel: str) -> Path:
+    """A stack file by its path inside the stacks' assets folders (e.g. "dotnet/KbeLib.cs"): the first stack that has it."""
+    dirs = [s.assets for s in STACKS.values() if s.assets]
+    for d in dirs:
+        if (d / rel).exists():
+            return d / rel
+    return (dirs[0] if dirs else Path("assets")) / rel

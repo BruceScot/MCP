@@ -30,9 +30,9 @@ from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..codecheck.apimodel import ApiModel, Member, load_helpers
-from ..config import ASSETS_DIR, Settings
+from ..config import Settings
 from ..models import ApiInterface, ApiMember, KnowledgeChunk, KnowledgeDoc, SystemMeta, TraceEvent
-from ..stacks import COMMON, STACKS
+from ..stacks import COMMON, STACKS, asset
 from . import modules as catalog_modules
 from .chunking import split_code, split_text
 from .embed import Embedder, Reranker, SparseEncoder, cosine
@@ -958,7 +958,7 @@ class KnowledgeService:
         done = []
         count = (await s.execute(select(func.count()).select_from(ApiInterface))).scalar_one()
         if count == 0:
-            path = self.settings.api_db_path or ASSETS_DIR / "sample_api_v5r34.json"
+            path = self.settings.api_db_path or asset("sample_api_v5r34.json")
             data = json.loads(Path(path).read_text(encoding="utf-8"))
             await self.import_api(s, data)
             done.append(f"api:{path}")
@@ -982,7 +982,7 @@ class KnowledgeService:
                 title="KBE 代码约定",
                 source="builtin",
                 origin="import",
-                content=(ASSETS_DIR / "coding_rules.md").read_text(encoding="utf-8"),
+                content=asset("coding_rules.md").read_text(encoding="utf-8"),
             )
             done.append("funclib")
         has_tc = (
@@ -1022,7 +1022,7 @@ class KnowledgeService:
             await s.execute(select(func.count()).select_from(KnowledgeDoc).where(KnowledgeDoc.kind == "module"))
         ).scalar_one()
         if not has_cards:  # editable afterwards: origin manual, never overwritten by a rescan
-            cards = catalog_modules.parse_cards((ASSETS_DIR / "module_cards.md").read_text(encoding="utf-8"))
+            cards = catalog_modules.parse_cards(asset("module_cards.md").read_text(encoding="utf-8"))
             for key, (title, body) in cards.items():
                 await self.add_document(
                     s,

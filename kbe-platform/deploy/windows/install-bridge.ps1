@@ -4,7 +4,7 @@
 param([string]$Repo = "$env:USERPROFILE\src\MCP", [string]$Root = "$env:LOCALAPPDATA\KBE")
 $ErrorActionPreference = "Stop"
 python -m venv "$Root\venv"
-& "$Root\venv\Scripts\pip" install "$Repo\catia-mcp" "$Repo\kbe-platform\bridge"
+& "$Root\venv\Scripts\pip" install "$Repo\stacks\catia\mcp" "$Repo\kbe-platform\bridge"
 & "$Root\venv\Scripts\kbe-bridge" init-config
 Write-Host "编辑 $env:APPDATA\KBE\bridge.toml（server_url、token、workdir），启动 CATIA 后运行："
 Write-Host "  $Root\venv\Scripts\kbe-bridge run"

@@ -1,6 +1,6 @@
 """Publishing catia-mcp packages to the nodes without stopping anything.
 
-An administrator uploads a package built by ``catia-mcp/scripts/build_package.py`` (compiled: the designer PCs get
+An administrator uploads a package built by ``stacks/catia/mcp/scripts/build_package.py`` (compiled: the designer PCs get
 no source) and publishes it. Every connected bridge that runs real catia-mcp, and every bridge that connects later,
 is brought to the published package of its Python tag:
 

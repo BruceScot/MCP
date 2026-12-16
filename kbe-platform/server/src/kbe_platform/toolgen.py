@@ -81,7 +81,7 @@ print(json.dumps({"tools": out, "errors": errors}, ensure_ascii=False))
 
 def source_dir(settings: Settings) -> Path | None:
     """The catia-mcp checkout (src/catia_mcp + scripts/build_package.py), or None."""
-    for d in (settings.catia_mcp_src, REPO_ROOT / "catia-mcp"):
+    for d in (settings.catia_mcp_src, REPO_ROOT / "stacks" / "catia" / "mcp"):
         if d and (Path(d) / "src" / "catia_mcp" / "registry.py").is_file():
             return Path(d)
     return None

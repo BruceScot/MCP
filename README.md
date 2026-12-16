@@ -4,8 +4,11 @@ Model Context Protocol 服务器与基于它的 KBE 智能开发平台。
 
 | 子项目 | 说明 |
 |---|---|
-| [catia-mcp](catia-mcp/) | CATIA V5（目标 R34）MCP 服务器，Python，基于 COM Automation |
-| [kbe-platform](kbe-platform/) | KBE 智能开发平台：需求 → 代码（CATScript / VBA / C# / VB.NET / catia-mcp 工具）→ CATIA 运行验证 → 发布。本地版只需一个大模型 API（`kbe-local`），正式版对接公司 MaaS 和 MCP 服务 |
+| [kbe-platform](kbe-platform/) | KBE 智能开发平台（平台组）：需求 → 代码（CATScript / VBA / C# / VB.NET / catia-mcp 工具）→ CATIA 运行验证 → 发布。本地版只需一个大模型 API（`kbe-local`），正式版对接公司 MaaS 和 MCP 服务 |
+| [stacks/catia](stacks/catia/) | CATIA 技术栈（CATIA 专业组）：`mcp/` catia-mcp（CATIA V5 R34 的 MCP 服务器，Python，COM Automation）；`stack/` KBE 函数库、运行时、编码规则、术语表、模块卡片；`poc/` 现场验证脚本 |
+| [stacks/teamcenter](stacks/teamcenter/) | Teamcenter 技术栈：`mcp/` teamcenter-mcp（Java）；`stack/` Java 运行库和规则；`poc/` SOA 接口清单 |
+
+目录划分、负责人和依赖规则见 [kbe-platform/docs/ARCHITECTURE_SPLIT.md](kbe-platform/docs/ARCHITECTURE_SPLIT.md)。
 
 ## 本地版（单台 Windows 电脑）
 

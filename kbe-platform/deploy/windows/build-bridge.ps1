@@ -31,7 +31,7 @@ if ($Version) {
 }
 & $Python -m venv "$work\venv"
 if ($LASTEXITCODE -ne 0) { throw "python -m venv failed" }
-& "$work\venv\Scripts\pip" install --quiet pyinstaller "$Repo\catia-mcp" $bridge
+& "$work\venv\Scripts\pip" install --quiet pyinstaller "$Repo\stacks\catia\mcp" $bridge
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 $version = (& "$work\venv\Scripts\python" -c "import kbe_bridge; print(kbe_bridge.__version__)").Trim()
 

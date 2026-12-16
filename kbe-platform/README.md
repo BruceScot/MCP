@@ -29,7 +29,7 @@ Windows 上在项目文件夹（仓库根目录）中双击 `install-local.bat`�
 
 ```bash
 python -m venv .venv && . .venv/bin/activate        # Windows：.venv\Scripts\activate
-pip install -e ../catia-mcp -e "server[dev]" -e "bridge[dev]"
+pip install -e ../stacks/catia/mcp -e "server[dev]" -e ../stacks/catia/stack -e ../stacks/teamcenter/stack -e "bridge[dev]"
 (cd web && npm install && npm run build)
 kbe-local init                      # 生成 kbe-local.toml，填写 [llm] 的 base_url / api_key / model
 kbe-local check                     # 检查大模型：对话、JSON 输出、工具调用协议
@@ -49,7 +49,7 @@ kbe-local run --fake-catia          # 没有 CATIA 时使用模拟器
 ```bash
 (cd server && pytest)      # 单元测试 + 端到端测试（真实 HTTP、WebSocket、Bridge、模拟 CATIA；装有 mcs 时会真实编译 C#）
 (cd bridge && pytest)
-(cd ../catia-mcp && pytest)
+(cd ../stacks/catia/mcp && pytest)
 ```
 
 ## 常用命令

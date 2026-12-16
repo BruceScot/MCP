@@ -26,7 +26,7 @@
 本项目有两层，分开对照：
 
 - **catia-mcp**：平台测试、设计助手直接操作 CATIA 用的工具（现有 101 个）。
-- **Kbe 函数库**：生成的 C# / VB.NET 程序调用的函数（`server/.../assets/dotnet/KbeLib.cs`，现有 55 项）。函数库没有的操作，生成的代码仍可以直接调用 CATIA API，只是没有平台封装好的写法和报错提示。
+- **Kbe 函数库**：生成的 C# / VB.NET 程序调用的函数（`stacks/catia/stack/src/kbe_stack_catia/assets/dotnet/KbeLib.cs`，现有 55 项）。函数库没有的操作，生成的代码仍可以直接调用 CATIA API，只是没有平台封装好的写法和报错提示。
 
 符号：✅ 有；◐ 部分有；✗ 没有；— 不需要。
 

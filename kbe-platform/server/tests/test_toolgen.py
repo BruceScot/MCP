@@ -16,7 +16,7 @@ from kbe_platform.main import create_app
 from kbe_platform.models import CapabilityRequest, GeneratedTool, McpPackage, Task, User
 
 pytest.importorskip("catia_mcp")
-SRC = Path(__file__).resolve().parents[3] / "catia-mcp"
+SRC = Path(__file__).resolve().parents[3] / "stacks" / "catia" / "mcp"
 
 
 def test_static_check_rejects_unsafe_or_conflicting_code():

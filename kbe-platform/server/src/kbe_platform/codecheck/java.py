@@ -12,10 +12,10 @@ import re
 from functools import lru_cache
 from typing import Any
 
-from ..config import ASSETS_DIR
+from ..stacks import asset
 from .checker import CheckResult, Issue
 
-JAVA_DIR = ASSETS_DIR / "java"
+JAVA_DIR = asset("java")
 ASSEMBLY = "KbeTool"
 MAIN_CLASS = "KbeMain"
 

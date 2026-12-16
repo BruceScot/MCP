@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# catia-mcp lives in this repository: pip install -e ../../catia-mcp
+# catia-mcp lives in this repository: pip install -e ../../stacks/catia/mcp
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
 
 [project.scripts]

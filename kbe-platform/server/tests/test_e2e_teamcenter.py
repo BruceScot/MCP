@@ -23,7 +23,7 @@ from kbe_bridge.relay import Bridge  # noqa: E402
 
 from .test_e2e import server, wait_status  # noqa: E402,F401 - fixture
 
-TCMCP = Path(__file__).resolve().parents[3] / "teamcenter-mcp"
+TCMCP = Path(__file__).resolve().parents[3] / "stacks" / "teamcenter" / "mcp"
 pytestmark = pytest.mark.skipif(
     not (shutil.which("javac") and shutil.which("jar") and TCMCP.is_dir()), reason="needs a JDK and teamcenter-mcp"
 )

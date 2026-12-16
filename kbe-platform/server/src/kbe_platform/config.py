@@ -9,7 +9,6 @@ from typing import Any, Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PACKAGE_DIR = Path(__file__).resolve().parent
-ASSETS_DIR = PACKAGE_DIR / "assets"
 
 
 class Settings(BaseSettings):
@@ -35,7 +34,7 @@ class Settings(BaseSettings):
     # Default: models.toml in the working directory or the repository root. See models.example.toml.
     models_file: Path | None = None
     # catia-mcp source checkout (the folder with src/ and scripts/build_package.py), for AI-generated tools.
-    # Default: <repo>/catia-mcp when the platform runs from a source checkout.
+    # Default: <repo>/stacks/catia/mcp when the platform runs from a source checkout.
     catia_mcp_src: Path | None = None
 
     # --- embedding / rerank -----------------------------------------------

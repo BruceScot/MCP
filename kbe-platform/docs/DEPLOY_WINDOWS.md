@@ -165,7 +165,7 @@ exe 中**不包含 catia-mcp 的代码**（`--exclude-module catia_mcp`），只
 Teamcenter 程序不在设计师电脑上运行，而是在一台能访问 Teamcenter **测试环境**的电脑上（可以是平台服务器本身）运行一个 Bridge，`stack = "teamcenter"`。所有用户的 Teamcenter 任务都由它执行（如果用户自己有 Teamcenter 节点，优先用自己的）。
 
 1. 安装 **JDK**（版本按 SOA jar 的要求，至少 11），确认 `java -version`、`javac -version`。
-2. 编译 teamcenter-mcp：`teamcenter-mcp\build.cmd <SOA libs 目录>`，得到 `dist\teamcenter-mcp.jar`（详见 `teamcenter-mcp/README.md`）。
+2. 编译 teamcenter-mcp：`stacks\teamcenter\mcp\build.cmd <SOA libs 目录>`，得到 `dist\teamcenter-mcp.jar`（详见 `stacks/teamcenter/mcp/README.md`）。
 3. 登录信息只放在这台电脑上（平台和生成的代码里都没有密码）。以节点用户身份设置环境变量：
    - `TC_MCP_HOST`（如 `http://tcserver:7001/tc`）、`TC_MCP_USER`；
    - `TC_MCP_PASSWORD_FILE`：存密码的文本文件，只让节点用户可读；

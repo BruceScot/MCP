@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force "$Root\server", "$Root\data", "$Root\web", "
 
 python -m venv "$Root\venv"
 & "$Root\venv\Scripts\pip" install --upgrade pip
-& "$Root\venv\Scripts\pip" install "$Repo\kbe-platform\server[postgres]"
+& "$Root\venv\Scripts\pip" install "$Repo\kbe-platform\server[postgres]" "$Repo\stacks\catia\stack" "$Repo\stacks\teamcenter\stack"
 
 # 前端
 Push-Location "$Repo\kbe-platform\web"

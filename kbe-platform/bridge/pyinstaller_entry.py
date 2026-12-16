@@ -1,6 +1,6 @@
 """PyInstaller entry point (relative imports in kbe_bridge/__main__.py need a package context).
 
-catia-mcp itself is not bundled: the platform pushes it as a compiled package (catia-mcp/scripts/build_package.py),
+catia-mcp itself is not bundled: the platform pushes it as a compiled package (stacks/catia/mcp/scripts/build_package.py),
 so the exe holds no catia-mcp code. What catia-mcp imports must still be in the exe; ``_bundled_for_catia_mcp`` is
 never called, it only makes PyInstaller collect those modules (tests/test_packages.py keeps the list complete).
 """

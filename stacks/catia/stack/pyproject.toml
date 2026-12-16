@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kbe-stack-catia"
+version = "0.1.0"
+description = "CATIA V5 technology stack for the KBE platform (function library, runtimes, rules, module cards)"
+requires-python = ">=3.11"
+# Needs kbe-platform (it imports kbe_platform.sdk); not declared so that installing it never pulls another platform.
+dependencies = []
+
+[project.entry-points."kbe_platform.stacks"]
+catia = "kbe_stack_catia:STACK"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kbe_stack_catia"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/kbe_stack_catia/assets/python/kbe_runtime.py" = ["E402", "F401", "UP031", "B904"]  # appended to the tool's code; Python 3.8 on designer PCs
+

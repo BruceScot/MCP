@@ -36,7 +36,7 @@
 
 | 目录 | 语言 | 作用 |
 |---|---|---|
-| `catia-mcp/` | Python | CATIA MCP 服务器（已有）。本期新增了 `macro` 安全级别和 `catia_run_macro` 工具 |
+| `stacks/catia/mcp/` | Python | CATIA MCP 服务器（已有）。本期新增了 `macro` 安全级别和 `catia_run_macro` 工具 |
 | `kbe-platform/server/` | Python 3.11+ / FastAPI | 平台后台。采用模块化单体结构，各模块边界清晰，以后可以拆分 |
 | `kbe-platform/bridge/` | Python | 本地桥接程序，另带一个 CATIA 模拟器（用于演示和测试） |
 | `kbe-platform/web/` | TypeScript / Vue 3 / Element Plus | 平台前端，Monaco 编辑器打包在本地，不依赖 CDN |
@@ -149,7 +149,7 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
   - “能力需求与通知 → AI 生成工具”列出 `mcppy` 需求发布时采用的模块（只读代码、所属需求、是否已打入包），可以停用或下载。
   - “构建”复制 catia-mcp 源码，加入所有已采用的模块，运行 `scripts/build_package.py`（Nuitka 编译；没有编译器时只能打演示用源码包），结果登记为 catia-mcp 包，可选立即发布。节点装上新包后，`on_node_tools` 自动把对应的能力需求标为已发布并通知需求人。
   - 生成的代码在服务器上只做导入（模块级代码），不连接 CATIA；在 CATIA 中的测试由执行阶段在设计师电脑上完成。
-- **catia-mcp 以编译包下发，不停机更新**（`catia-mcp/scripts/build_package.py`、`nodes/packages.py`、`api/mcp_packages.py`、`bridge/packages.py`）：
+- **catia-mcp 以编译包下发，不停机更新**（`stacks/catia/mcp/scripts/build_package.py`、`nodes/packages.py`、`api/mcp_packages.py`、`bridge/packages.py`）：
   - 设计师电脑上没有 catia-mcp 源码：管理员用 Nuitka 编译出包，在“执行节点”页上传、发布。每种 Python 标记各有一个当前版本。
   - 下发过程：平台先拿到节点的 CATIA 锁（等正在运行的测试或助手调用结束），在 Bridge 上执行 `mcp_install`；Bridge 用令牌下载、校验，解压到 `%APPDATA%\KBE\mcp_packages`，设为当前版本后只重启 catia-mcp 子进程（`KBE_MCP_PACKAGE` 指向包目录）。平台等新 catia-mcp 就绪并读到工具列表才算成功；如果启动后反复退出或超时，就执行 `mcp_rollback` 回滚，并在节点页显示 catia-mcp 的报错。同一个包在同一节点失败后不会自动重试，管理员可以点“重试”或重新发布。
   - 新连接的节点会自动更新到已发布版本。使用模拟 CATIA 或自定义 `mcp_command` 的 Bridge 不接收下发。
@@ -322,5 +322,5 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 - 设计助手在模型不支持 function calling 时，使用平台模拟的工具调用（一次调用一个工具），效果取决于模型遵守 JSON 协议的能力，可以用 `kbe-local check` 检查。
 - C# 路线已用 Mono 在 Linux 上验证过运行时和示例代码的编译；VB.NET 只经过模拟编译器的测试，需要在 Windows 上用 vbc 验证（见 M0 清单）。
 - 本地版没有向量检索，关键词检索的效果依赖大模型查询扩展的质量。
-- **Teamcenter**：teamcenter-mcp、Java 运行库和整条工作流只在 SOA 模拟器（`teamcenter-mcp/fake-soa`）上验证过，真实 SOA API 的签名待现场确认，见 [TEAMCENTER_M0.md](TEAMCENTER_M0.md) 第 9、10 节。
+- **Teamcenter**：teamcenter-mcp、Java 运行库和整条工作流只在 SOA 模拟器（`stacks/teamcenter/mcp/fake-soa`）上验证过，真实 SOA API 的签名待现场确认，见 [TEAMCENTER_M0.md](TEAMCENTER_M0.md) 第 9、10 节。
 - **catia-mcp 编译包**：已在 Linux 上验证 Nuitka 编译、加载、热替换和回滚。Windows（MSVC 编译、PyInstaller exe 加载 `.pyd`、杀毒软件）待现场验证，见 M0 清单 4.1 节。

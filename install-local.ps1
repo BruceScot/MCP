@@ -5,14 +5,14 @@
 # 前提：Python 3.11+（64 位，安装时勾选 Add to PATH）；Node.js 20+（只在构建前端时需要，也可以从别处拷贝 web\dist）
 # 运行：双击 install-local.bat，或 powershell -ExecutionPolicy Bypass -File install-local.ps1
 param(
-  [string]$Repo = $PSScriptRoot   # 项目文件夹（含 catia-mcp、kbe-platform）
+  [string]$Repo = $PSScriptRoot   # 项目文件夹（含 kbe-platform、stacks）
 )
 $ErrorActionPreference = "Stop"
 Set-Location $Repo
 
 if (-not (Test-Path "$Repo\venv\Scripts\python.exe")) { python -m venv "$Repo\venv" }
 & "$Repo\venv\Scripts\python" -m pip install --upgrade pip
-& "$Repo\venv\Scripts\pip" install "$Repo\catia-mcp" "$Repo\kbe-platform\server[postgres]" "$Repo\kbe-platform\bridge"
+& "$Repo\venv\Scripts\pip" install "$Repo\stacks\catia\mcp" "$Repo\kbe-platform\server[postgres]" "$Repo\stacks\catia\stack" "$Repo\stacks\teamcenter\stack" "$Repo\kbe-platform\bridge"
 
 if (Get-Command npm -ErrorAction SilentlyContinue) {
   Push-Location "$Repo\kbe-platform\web"
@@ -26,6 +26,14 @@ if (Get-Command npm -ErrorAction SilentlyContinue) {
 if (-not (Test-Path "$Repo\kbe-local.toml")) {
   # 由 kbe-local 自己写配置（UTF-8 无 BOM）；路径都相对于项目文件夹
   & "$Repo\venv\Scripts\kbe-local" init --config "$Repo\kbe-local.toml" --web-dist "kbe-platform/web/dist"
+}
+# catia-mcp 已移到 stacks\catia\mcp：旧配置里写死的 catia_mcp_src = "catia-mcp" 改成新位置
+$toml = "$Repo\kbe-local.toml"
+$text = [IO.File]::ReadAllText($toml)
+if ($text -match '(?m)^\s*catia_mcp_src\s*=\s*"catia-mcp"') {
+  $text = $text -replace '(?m)^(\s*catia_mcp_src\s*=\s*)"catia-mcp"', '$1"stacks/catia/mcp"'
+  [IO.File]::WriteAllText($toml, $text, (New-Object Text.UTF8Encoding $false))
+  Write-Host "kbe-local.toml: catia_mcp_src 已改为 stacks/catia/mcp"
 }
 New-Item -ItemType Directory -Force "$Repo\logs" | Out-Null
 Write-Host ""

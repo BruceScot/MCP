@@ -5,13 +5,13 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 
-from ..config import ASSETS_DIR
+from ..stacks import asset
 
 TEST_ENTRY = "KBE_TestMain"
 
 
 def _asset(name: str) -> str:
-    return (ASSETS_DIR / name).read_text(encoding="utf-8")
+    return asset(name).read_text(encoding="utf-8")
 
 
 def runtime_source() -> str:

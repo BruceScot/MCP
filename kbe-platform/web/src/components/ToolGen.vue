@@ -102,7 +102,7 @@ function download(t: any) {
         <el-checkbox v-model="build.publish">构建后立即发布</el-checkbox>
         <el-button type="primary" :disabled="!approved.length || running" :loading="busy === 'build' || running" @click="startBuild">构建</el-button>
       </div>
-      <div v-if="!view.compiler" class="muted small">本机没有 Nuitka，只能构建源码包（设计师电脑上能看到源码，仅用于演示）。正式发布：下载代码放入 catia-mcp/src/catia_mcp/tools/，在 tools/__init__.py 中导入，按“部署文档”编译后上传。</div>
+      <div v-if="!view.compiler" class="muted small">本机没有 Nuitka，只能构建源码包（设计师电脑上能看到源码，仅用于演示）。正式发布：下载代码放入 stacks/catia/mcp/src/catia_mcp/tools/，在 tools/__init__.py 中导入，按“部署文档”编译后上传。</div>
       <div v-if="view.build.state !== 'idle'" class="build">
         <div>
           <el-tag size="small" :type="{ running: 'primary', done: 'success', failed: 'danger' }[view.build.state as string] as TagType">{{ { running: "构建中", done: "完成", failed: "失败" }[view.build.state as string] }}</el-tag>

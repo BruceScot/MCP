@@ -1,5 +1,5 @@
 """Build and release the programs of the users' PCs from the web (admins): the KBE Bridge package
-(deploy/windows/build-bridge.ps1, Windows only) and the catia-mcp package (catia-mcp/scripts/build_package.py).
+(deploy/windows/build-bridge.ps1, Windows only) and the catia-mcp package (stacks/catia/mcp/scripts/build_package.py).
 
 A build runs on the platform server as a child process, one at a time; its output goes to data_dir/builds/<id>.log.
 A finished build is registered and released like `kbe-admin release`, so the bridges update themselves."""
