@@ -17,7 +17,7 @@ from ..services import Services
 from .verify import MacroLog
 
 # The designer fills the dialog and picks parts in CATIA: give them time (catia_run_program allows up to an hour).
-MANUAL_RUN_TIMEOUT_S = 1800.0
+MANUAL_RUN_TIMEOUT_S = 3600.0
 KEEP_RUNS = 5  # manual runs remembered in the task context
 
 

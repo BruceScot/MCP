@@ -26,7 +26,7 @@ from .verify import MacroLog, Verifier
 
 MODES = {"auto": "自动", "semi": "半自动", "manual": "手动"}
 # the designer operates the dialog and picks parts: give them time (catia_run_program allows up to an hour)
-RUN_TIMEOUT_S = 1800.0
+RUN_TIMEOUT_S = 3600.0
 _INTERACTIVE = re.compile(
     r"对话框|弹出|弹窗|窗口|界面|(选择|选取|点选|拾取)[^。；，,\n]{0,12}(零件|部件|组件|实例|元素|对象|面|边)"
 )

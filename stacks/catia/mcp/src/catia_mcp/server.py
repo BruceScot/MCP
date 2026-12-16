@@ -41,7 +41,10 @@ def _make_handler(spec: ToolSpec, apartment: Apartment) -> Callable[..., Any]:
 
     def handler(**kwargs: Any) -> Any:
         try:
-            return apartment.call(lambda s: fn(s, **kwargs))
+            # a tool with its own time limit (catia_run_program: interactive runs may take an hour) waits that long
+            limit = kwargs.get("timeout_s")
+            wait = float(limit) + 60 if isinstance(limit, (int, float)) and limit > 0 else None
+            return apartment.call(lambda s: fn(s, **kwargs), timeout=wait)
         except ToolError:
             raise
         except CatiaMcpError as exc:

@@ -89,6 +89,24 @@ def test_errors_reach_the_client_as_tool_errors(s):
         ap.shutdown()
 
 
+def test_a_tool_with_its_own_time_limit_is_waited_for_that_long(s, monkeypatch):
+    """Interactive test runs keep the program open up to an hour: the 600 s call limit must not cut them off."""
+    from catia_mcp.compat import ToolError
+
+    ap = Apartment(lambda: s, com_init=False)
+    srv, _ = build_server(Config(safety="macro"), apartment=ap)
+    waits = []
+    real = ap.call
+    monkeypatch.setattr(ap, "call", lambda job, timeout=None: waits.append(timeout) or real(job, timeout))
+    try:
+        asyncio.run(srv.call_tool("catia_status", {}))
+        with pytest.raises(ToolError):
+            asyncio.run(srv.call_tool("catia_run_program", {"path": "missing.exe", "timeout_s": 3600}))
+        assert waits == [None, 3660.0]
+    finally:
+        ap.shutdown()
+
+
 def test_extra_tool_modules_load_from_env(tmp_path, monkeypatch):
     from catia_mcp import registry
 

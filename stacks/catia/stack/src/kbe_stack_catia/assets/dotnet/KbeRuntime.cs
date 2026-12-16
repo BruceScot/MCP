@@ -167,6 +167,9 @@ public static partial class Kbe
     static readonly List<string[]> _outputs = new List<string[]>();
     static readonly Dictionary<string, string> _shown = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     static System.Text.StringBuilder _status;  // not null while ShowTool runs the calculation
+    static readonly List<KeyValuePair<string, Action>> _actions = new List<KeyValuePair<string, Action>>();
+    static KbeChartData _chart;  // null: the tool dialog has no chart
+    internal const string ActionKey = "\u0001action";
 
     /// <summary>运行中的 CATIA.Application（后期绑定）。第一次使用时连接并自检，见 Connect。</summary>
     public static dynamic Catia
@@ -326,6 +329,25 @@ public static partial class Kbe
         _fields.Add(new string[] { name, label ?? name, "", string.IsNullOrEmpty(filter) ? "AnyObject" : filter });
     }
 
+    /// <summary>声明参数对话框中的一个选项输入项：options 用竖线分隔（如 "顺时针|逆时针"），不超过 3 项显示为单选按钮，
+    /// 更多时显示为下拉框；defaultValue 为默认选中的一项（空则选第一项）。之后用 Kbe.Arg 读取所选文字。
+    /// 自动测试时取测试给的值，值不在选项中时报错。</summary>
+    public static void ChoiceField(string name, string label, string options, string defaultValue)
+    {
+        string[] items = SplitOptions(options);
+        if (items.Length == 0) throw new KbeException("ChoiceField " + name + " 没有选项：options 用竖线分隔，如 \"顺时针|逆时针\"");
+        string def = string.IsNullOrEmpty(defaultValue) ? items[0] : defaultValue;
+        _fields.Add(new string[] { name, label ?? name, def, "", string.Join("|", items) });
+    }
+
+    internal static string[] SplitOptions(string options)
+    {
+        List<string> items = new List<string>();
+        foreach (string o in (options ?? "").Split('|'))
+            if (o.Trim().Length > 0) items.Add(o.Trim());
+        return items.ToArray();
+    }
+
     /// <summary>显示参数对话框：确定返回 true（之后用 Arg 读取各项），取消返回 false（工具应直接返回，不修改模型）。
     /// 自动测试时不弹框：输入取测试给的值；测试输入 KBE_Cancel=1 时按“取消”处理。</summary>
     public static bool ShowForm(string title)
@@ -333,7 +355,7 @@ public static partial class Kbe
         bool ok;
         if (_interactive)
         {
-            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, Pick, null, null, "", "确定", "取消");
+            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, Pick, null, null, "", "确定", "取消", null, null);
             ok = values != null;
             if (ok) foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
         }
@@ -341,9 +363,28 @@ public static partial class Kbe
         {
             string c;
             ok = !(_args.TryGetValue("KBE_Cancel", out c) && (c.Trim() == "1" || c.Trim().ToLowerInvariant() == "true"));
+            if (ok) CheckChoices();
         }
         Log(ok ? "FORM " + title : "CANCELLED");
         return ok;
+    }
+
+    // test inputs for a choice must be one of its options (an interactive user can only pick one); missing: the default
+    static void CheckChoices()
+    {
+        foreach (string[] fd in _fields)
+        {
+            if (fd.Length < 5) continue;
+            string v;
+            if (!_args.TryGetValue(fd[0], out v) || v.Trim().Length == 0)
+            {
+                _args[fd[0]] = fd[2];  // not given: the default choice, as the dialog would show
+                continue;
+            }
+            if (Array.IndexOf(SplitOptions(fd[4]), v.Trim()) < 0)
+                throw new KbeException("输入 " + fd[0] + "=" + v + " 不是可选项之一（" + fd[4].Replace("|", " / ") + "）");
+            _args[fd[0]] = v.Trim();
+        }
     }
 
     // “选择”: runs on the main thread (the one that holds CATIA) while the dialog stays open; null = nothing picked
@@ -357,6 +398,36 @@ public static partial class Kbe
     public static void OutputField(string name, string label)
     {
         _outputs.Add(new string[] { name, label ?? name });
+    }
+
+    /// <summary>在工具对话框（Kbe.ShowTool）中加一个按钮（如“上一步”“下一步”“复位”）：点击时先读取对话框中的输入，
+    /// 再调用 action（在主线程上，可以使用 CATIA），之后对话框带着结果重新显示。与“运行”不同，按钮不清空结果和图表，
+    /// 适合逐步操作。自动测试时，在“运行”之后按测试输入 KBE_Actions（按钮文字，逗号分隔，如 "下一步,下一步"）依次调用。</summary>
+    public static void ActionButton(string label, Action action)
+    {
+        if (string.IsNullOrEmpty(label) || action == null) throw new KbeException("ActionButton 需要按钮文字和要执行的方法");
+        _actions.Add(new KeyValuePair<string, Action>(label, action));
+    }
+
+    /// <summary>在工具对话框（Kbe.ShowTool）中显示一个折线图：标题、横轴说明（如 "角度 (°)"）、纵轴说明（如 "距离 (mm)"）。
+    /// 计算中用 Kbe.ChartPoint 添加数据点；每次点“运行”前清空，ActionButton 不清空（需要时调用 Kbe.ChartClear）。</summary>
+    public static void Chart(string title, string xLabel, string yLabel)
+    {
+        _chart = new KbeChartData(title ?? "", xLabel ?? "", yLabel ?? "");
+    }
+
+    /// <summary>给图表的某条曲线（series，如 "最小距离"）添加一个点。测试时写日志 CHART series x y。</summary>
+    public static void ChartPoint(string series, double x, double y)
+    {
+        string s = string.IsNullOrEmpty(series) ? "数据" : series;
+        Log("CHART " + s + " " + x.ToString("0.####", CultureInfo.InvariantCulture) + " " + y.ToString("0.####", CultureInfo.InvariantCulture));
+        if (_chart != null) _chart.Points.Add(new KbeChartPoint(s, x, y));
+    }
+
+    /// <summary>清空图表中的全部数据点。</summary>
+    public static void ChartClear()
+    {
+        if (_chart != null) _chart.Points.Clear();
     }
 
     /// <summary>输入和结果在同一个对话框中：显示全部 Field / PickField 输入项和 OutputField 结果项，按钮“运行”“关闭”。
@@ -373,27 +444,56 @@ public static partial class Kbe
                 Log("CANCELLED");
                 return false;
             }
+            CheckChoices();
             Log("FORM " + title);
             run();
+            string names;
+            if (_args.TryGetValue("KBE_Actions", out names))
+            {
+                foreach (string raw in names.Split(','))
+                {
+                    string name = raw.Trim();
+                    if (name.Length == 0) continue;
+                    KeyValuePair<string, Action> a = _actions.Find(delegate(KeyValuePair<string, Action> x) { return x.Key == name; });
+                    if (a.Value == null) throw new KbeException("测试输入 KBE_Actions 中的按钮“" + name + "”不存在（代码中没有同名的 Kbe.ActionButton）");
+                    Log("ACTION " + name);
+                    a.Value();
+                }
+            }
             return true;
         }
         bool ran = false;
         string status = "";
         while (true)
         {
-            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, Pick, _outputs, _shown, status, "运行", "关闭");
+            List<string> labels = new List<string>();
+            foreach (KeyValuePair<string, Action> a in _actions) labels.Add(a.Key);
+            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, Pick, _outputs, _shown, status, "运行", "关闭", labels, _chart);
             if (values == null)
             {
                 Log(ran ? "FORM CLOSED" : "CANCELLED");
                 return ran;
             }
+            int action = -1;
+            string pressed;
+            if (values.TryGetValue(ActionKey, out pressed))
+            {
+                action = int.Parse(pressed, CultureInfo.InvariantCulture);
+                values.Remove(ActionKey);
+            }
             foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
-            Log("FORM " + title);
-            _shown.Clear();
+            if (action < 0)
+            {
+                Log("FORM " + title);
+                _shown.Clear();
+                ChartClear();
+            }
+            else Log("ACTION " + _actions[action].Key);
             _status = new System.Text.StringBuilder();
             try
             {
-                run();
+                if (action < 0) run();
+                else _actions[action].Value();
                 ran = true;
                 status = _status.Length > 0 ? _status.ToString() : "完成";
             }
@@ -445,6 +545,8 @@ public static partial class Kbe
         _fields.Clear();
         _outputs.Clear();
         _shown.Clear();
+        _actions.Clear();
+        _chart = null;
         foreach (string item in (argText ?? "").Split(';'))
         {
             int pos = item.IndexOf('=');
@@ -597,7 +699,46 @@ internal static class Style
         return b;
     }
 
-    internal static void Row(TableLayoutPanel grid, string label, TextBox box, Control extra)
+    // up to 3 options: radio buttons in a row; more: a drop-down list. Adds the reader of the chosen text.
+    internal static Control Choice(string[] options, string initial, List<Func<string>> readers)
+    {
+        string pick = Array.IndexOf(options, (initial ?? "").Trim()) >= 0 ? initial.Trim() : options[0];
+        if (options.Length > 3)
+        {
+            ComboBox c = new ComboBox();
+            c.DropDownStyle = ComboBoxStyle.DropDownList;
+            c.Width = 240;
+            c.Margin = new Padding(0, 4, 0, 4);
+            c.Items.AddRange(options);
+            c.SelectedItem = pick;
+            readers.Add(delegate { return Convert.ToString(c.SelectedItem); });
+            return c;
+        }
+        FlowLayoutPanel row = new FlowLayoutPanel();
+        row.AutoSize = true;
+        row.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        row.WrapContents = false;
+        row.Margin = new Padding(0, 2, 0, 2);
+        List<RadioButton> radios = new List<RadioButton>();
+        foreach (string o in options)
+        {
+            RadioButton r = new RadioButton();
+            r.Text = o;
+            r.AutoSize = true;
+            r.Margin = new Padding(0, 4, 14, 4);
+            r.Checked = o == pick;
+            radios.Add(r);
+            row.Controls.Add(r);
+        }
+        readers.Add(delegate
+        {
+            foreach (RadioButton r in radios) if (r.Checked) return r.Text;
+            return pick;
+        });
+        return row;
+    }
+
+    internal static void Row(TableLayoutPanel grid, string label, Control box, Control extra)
     {
         Label l = new Label();
         l.Text = label;
@@ -639,6 +780,122 @@ internal static class Style
     }
 }
 
+internal sealed class KbeChartPoint
+{
+    internal readonly string Series;
+    internal readonly double X;
+    internal readonly double Y;
+    internal KbeChartPoint(string series, double x, double y) { Series = series; X = x; Y = y; }
+}
+
+internal sealed class KbeChartData
+{
+    internal readonly string Title;
+    internal readonly string XLabel;
+    internal readonly string YLabel;
+    internal readonly List<KbeChartPoint> Points = new List<KbeChartPoint>();
+    internal KbeChartData(string title, string xLabel, string yLabel) { Title = title; XLabel = xLabel; YLabel = yLabel; }
+}
+
+// Line chart drawn with GDI+ (no chart library needed): one polyline per series, axis ranges from the data.
+internal sealed class ChartView : Control
+{
+    static readonly System.Drawing.Color[] Palette =
+    {
+        System.Drawing.Color.FromArgb(0, 95, 184), System.Drawing.Color.FromArgb(214, 96, 0),
+        System.Drawing.Color.FromArgb(0, 140, 70), System.Drawing.Color.FromArgb(150, 60, 170),
+    };
+    readonly KbeChartData _data;
+
+    internal ChartView(KbeChartData data)
+    {
+        _data = data;
+        Size = new System.Drawing.Size(440, 240);
+        BackColor = System.Drawing.SystemColors.Window;
+        DoubleBuffered = true;
+    }
+
+    static string Num(double v) { return v.ToString("0.##", CultureInfo.InvariantCulture); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        System.Drawing.Graphics g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        System.Drawing.Font font = Style.Font ?? Font;
+        System.Drawing.Rectangle plot = new System.Drawing.Rectangle(52, 10, Width - 64, Height - 52);
+        using (System.Drawing.Pen axis = new System.Drawing.Pen(System.Drawing.Color.Gray))
+            g.DrawRectangle(axis, plot);
+        if (_data.Points.Count == 0)
+        {
+            TextRenderer.DrawText(g, "暂无数据（点“运行”后显示）", font, plot, System.Drawing.Color.Gray,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
+        double x0 = double.MaxValue, x1 = double.MinValue, y0 = double.MaxValue, y1 = double.MinValue;
+        List<string> series = new List<string>();
+        foreach (KbeChartPoint p in _data.Points)
+        {
+            x0 = Math.Min(x0, p.X); x1 = Math.Max(x1, p.X);
+            y0 = Math.Min(y0, p.Y); y1 = Math.Max(y1, p.Y);
+            if (!series.Contains(p.Series)) series.Add(p.Series);
+        }
+        if (x1 - x0 < 1e-9) { x0 -= 1; x1 += 1; }
+        if (y1 - y0 < 1e-9) { y0 -= 1; y1 += 1; }
+        double pad = (y1 - y0) * 0.08;
+        y0 -= pad; y1 += pad;
+        System.Drawing.Color text = System.Drawing.SystemColors.ControlText;
+        using (System.Drawing.Pen grid = new System.Drawing.Pen(System.Drawing.Color.Gainsboro))
+        {
+            for (int i = 0; i <= 4; i++)
+            {
+                int y = plot.Bottom - i * plot.Height / 4;
+                if (i > 0 && i < 4) g.DrawLine(grid, plot.Left, y, plot.Right, y);
+                TextRenderer.DrawText(g, Num(y0 + (y1 - y0) * i / 4), font, new System.Drawing.Rectangle(0, y - 9, 48, 18), text,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            }
+        }
+        TextRenderer.DrawText(g, Num(x0), font, new System.Drawing.Point(plot.Left - 4, plot.Bottom + 3), text);
+        string right = Num(x1);
+        TextRenderer.DrawText(g, right, font, new System.Drawing.Point(plot.Right - TextRenderer.MeasureText(right, font).Width + 4, plot.Bottom + 3), text);
+        TextRenderer.DrawText(g, _data.XLabel, font, new System.Drawing.Rectangle(plot.Left, plot.Bottom + 3, plot.Width, 18), text,
+            TextFormatFlags.HorizontalCenter);
+        string legend = _data.YLabel;
+        for (int s = 0; s < series.Count; s++)
+        {
+            System.Drawing.Color c = Palette[s % Palette.Length];
+            List<System.Drawing.PointF> pts = new List<System.Drawing.PointF>();
+            foreach (KbeChartPoint p in _data.Points)
+            {
+                if (p.Series != series[s]) continue;
+                pts.Add(new System.Drawing.PointF(
+                    (float)(plot.Left + (p.X - x0) / (x1 - x0) * plot.Width),
+                    (float)(plot.Bottom - (p.Y - y0) / (y1 - y0) * plot.Height)));
+            }
+            using (System.Drawing.Pen pen = new System.Drawing.Pen(c, 2f))
+            using (System.Drawing.SolidBrush dot = new System.Drawing.SolidBrush(c))
+            {
+                if (pts.Count > 1) g.DrawLines(pen, pts.ToArray());
+                foreach (System.Drawing.PointF pt in pts) g.FillEllipse(dot, pt.X - 2.5f, pt.Y - 2.5f, 5, 5);
+            }
+        }
+        // legend: y-axis label, then one colour swatch per series
+        int lx = plot.Left;
+        int ly = Height - 20;
+        if (legend.Length > 0)
+        {
+            TextRenderer.DrawText(g, legend + "：", font, new System.Drawing.Point(lx, ly), text);
+            lx += TextRenderer.MeasureText(legend + "：", font).Width;
+        }
+        for (int s = 0; s < series.Count; s++)
+        {
+            using (System.Drawing.SolidBrush b = new System.Drawing.SolidBrush(Palette[s % Palette.Length]))
+                g.FillRectangle(b, lx, ly + 5, 12, 8);
+            TextRenderer.DrawText(g, series[s], font, new System.Drawing.Point(lx + 16, ly), text);
+            lx += 16 + TextRenderer.MeasureText(series[s], font).Width + 12;
+        }
+    }
+}
+
 internal static class NativeUi
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -659,8 +916,10 @@ internal static class NativeUi
 
     internal static Dictionary<string, string> ParameterForm(
         string title, List<string[]> fields, Dictionary<string, string> current, Func<string, string> pick,
-        List<string[]> outputs, Dictionary<string, string> shown, string status, string okText, string cancelText)
+        List<string[]> outputs, Dictionary<string, string> shown, string status, string okText, string cancelText,
+        List<string> actions, KbeChartData chart)
     {
+        int pressed = -1;
         Dictionary<string, string> result = null;
         Queue<KeyValuePair<string, TextBox>> requests = new Queue<KeyValuePair<string, TextBox>>();
         AutoResetEvent signal = new AutoResetEvent(false);
@@ -699,16 +958,22 @@ internal static class NativeUi
                 page.Dock = DockStyle.Fill;
                 List<Control> lockable = new List<Control>();
                 inputs = lockable;
-                List<TextBox> boxes = new List<TextBox>();
+                List<Func<string>> readers = new List<Func<string>>();
                 TableLayoutPanel grid = Style.Grid();
                 foreach (string[] fd in fields)
                 {
-                    TextBox b = Style.Box(false);
                     string v;
-                    b.Text = current.TryGetValue(fd[0], out v) ? v : fd[2];
-                    boxes.Add(b);
+                    string initial = current.TryGetValue(fd[0], out v) ? v : fd[2];
+                    if (fd.Length >= 5)
+                    {
+                        Style.Row(grid, fd[1], Style.Choice(Kbe.SplitOptions(fd[4]), initial, readers), null);
+                        continue;
+                    }
+                    TextBox b = Style.Box(false);
+                    b.Text = initial;
+                    readers.Add(delegate { return b.Text; });
                     Control extra = null;
-                    if (fd.Length >= 4)
+                    if (fd.Length == 4)
                     {
                         Button choose = Style.Button("选择…", 72);
                         string fieldName = fd[0];
@@ -740,6 +1005,11 @@ internal static class NativeUi
                     }
                     page.Controls.Add(Style.Group("计算结果", results, null));
                 }
+                if (outputs != null && chart != null)
+                {
+                    ChartView view = new ChartView(chart);
+                    page.Controls.Add(Style.Group(chart.Title.Length > 0 ? chart.Title : "图表", view, null));
+                }
                 if (outputs != null && !string.IsNullOrEmpty(status))
                 {
                     Label st = Style.Note(status, status.StartsWith("出错") ? Style.Error : Style.Ok);
@@ -759,6 +1029,20 @@ internal static class NativeUi
                 ok.DialogResult = DialogResult.OK;
                 buttons.Controls.Add(cancel);
                 buttons.Controls.Add(ok);
+                if (actions != null)
+                {
+                    for (int i = actions.Count - 1; i >= 0; i--)  // right to left: keep the declared order on screen
+                    {
+                        Button extra = Style.Button(actions[i], Math.Max(88, TextRenderer.MeasureText(actions[i], Style.Font).Width + 24));
+                        int index = i;
+                        extra.Click += delegate
+                        {
+                            pressed = index;
+                            form.DialogResult = DialogResult.OK;
+                        };
+                        buttons.Controls.Add(extra);
+                    }
+                }
                 lockable.Add(buttons);
                 page.Controls.Add(buttons);
                 f.Controls.Add(page);
@@ -773,7 +1057,8 @@ internal static class NativeUi
                 if (answer == DialogResult.OK)
                 {
                     result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    for (int i = 0; i < fields.Count; i++) result[fields[i][0]] = boxes[i].Text;
+                    for (int i = 0; i < fields.Count; i++) result[fields[i][0]] = readers[i]();
+                    if (pressed >= 0) result[Kbe.ActionKey] = pressed.ToString(CultureInfo.InvariantCulture);
                 }
             }
             closed = true;

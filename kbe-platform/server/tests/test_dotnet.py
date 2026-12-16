@@ -634,3 +634,57 @@ def test_reading_an_input_before_the_dialog_is_an_error(api):
     code = GOOD.replace("public static void Run()\n    {", "public static void Run()\n    {\n        " + body)
     found = [i for i in lint(code, "csharp", api).issues if i.code == "interactive"]
     assert len(found) == 1 and "ShowForm 之前" in found[0].message
+
+
+DIALOG_TEST = """
+using System;
+using System.Reflection;
+public static class T
+{
+    static int step;
+    static void Init(string args)
+    {
+        MethodInfo init = typeof(Kbe).GetMethod("Init", BindingFlags.NonPublic | BindingFlags.Static);
+        init.Invoke(null, new object[] { "t.log", args, false });
+        step = 0;
+        Kbe.ChoiceField("Dir", "Direction", "CW|CCW", "");
+        Kbe.OutputField("Angle", "Angle");
+        Kbe.Chart("Distance", "deg", "mm");
+        Kbe.ActionButton("Next", delegate { step++; Kbe.ChartPoint("d", step * 5, 1); });
+        Kbe.ActionButton("Back", delegate { step--; });
+    }
+    static void Run() { Kbe.Result("Angle", Kbe.Arg("Dir", "")); Kbe.ChartPoint("d", 0, 2); }
+    public static int Main()
+    {
+        Init("Dir=CCW;KBE_Actions=Next, Next,Back");
+        if (!Kbe.ShowTool("t", Run) || step != 1) return 1;
+        Init("");
+        Kbe.ShowTool("t", Run);
+        Init("Dir=left");
+        try { Kbe.ShowTool("t", Run); return 2; } catch (KbeException) { }
+        Init("KBE_Actions=Skip");
+        try { Kbe.ShowTool("t", Run); return 3; } catch (KbeException) { }
+        return 0;
+    }
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_choice_fields_action_buttons_and_chart_in_tests(tmp_path):
+    """Auto tests: a choice must be one of its options, KBE_Actions presses the buttons after Run, chart points are logged."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(DIALOG_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll"]
+    lib = ["mcs", "-nologo", "-langversion:5", "-target:library", "-out:Kbe.Runtime.dll", *refs]
+    subprocess.run([*lib, "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    assert subprocess.run(["mono", "T.exe"], cwd=tmp_path).returncode == 0
+    log = (tmp_path / "t.log").read_text(encoding="utf-8")
+    assert "RESULT Angle=CCW" in log and "ACTION Next" in log and "CHART d 10 1" in log
+    assert "RESULT Angle=CW" in log  # default: the first option
