@@ -292,7 +292,7 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 
 ## 7. 安全
 
-- Bridge 令牌只在数据库中保存哈希值，可以随时吊销。每个节点只执行其所属用户的任务。
+- Bridge 令牌只在数据库中保存哈希值，可以随时吊销。自动作废（`nodes/hub.py`）：新令牌从某台电脑连上后，同一用户在这台电脑（计算机名相同）上更早的令牌作废；创建后 7 天没有用过的令牌过期；本地版内置令牌 `local` 不参与。每个节点只执行其所属用户的任务。
 - catia-mcp 在 Bridge 中以 `macro` 级别运行：可以建模和运行工作目录内的宏，但不能执行任意 VBScript、覆盖文件或丢弃未保存的修改。
 - 所有文件操作都限制在 Bridge 的工作目录内。
 - 静态检查禁止 Shell、Kill、RmDir、SendKeys、Stop、End、WScript.Shell、HTTP 对象、删除文件，以及 MsgBox / InputBox（它们会阻塞自动测试）。

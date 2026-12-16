@@ -126,7 +126,7 @@ const compiler = (n: any) => {
     <McpPackages v-if="me?.is_admin" />
     <el-card>
       <template #header>
-        <div class="toolbar"><span><b>{{ me?.is_admin ? "Bridge 令牌（所有用户）" : "我的 Bridge 令牌" }}</b><span class="muted sub">Bridge 用它连接平台；每次下载安装包或 bridge.toml 都会生成一个新令牌</span></span><span class="token-new" title="手动配置 Bridge 时用（开发环境、Teamcenter 节点）；一般用上面的“下载安装包”即可"><el-input v-model="name" placeholder="电脑名称" /><el-button @click="create">手动创建令牌</el-button></span></div>
+        <div class="toolbar"><span><b>{{ me?.is_admin ? "Bridge 令牌（所有用户）" : "我的 Bridge 令牌" }}</b><span class="muted sub">Bridge 用它连接平台；每次下载安装包或 bridge.toml 都会生成一个新令牌。同一台电脑装了新的 Bridge 并连上后，这台电脑的旧令牌自动作废；下载后 7 天没有连接过的令牌自动过期</span></span><span class="token-new" title="手动配置 Bridge 时用（开发环境、Teamcenter 节点）；一般用上面的“下载安装包”即可"><el-input v-model="name" placeholder="电脑名称" /><el-button @click="create">手动创建令牌</el-button></span></div>
       </template>
       <el-table :data="tokens" empty-text="还没有令牌">
         <el-table-column v-if="me?.is_admin" label="用户" width="110"><template #default="{ row }">{{ row.user }}</template></el-table-column>

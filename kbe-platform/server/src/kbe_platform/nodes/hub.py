@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -211,6 +211,17 @@ class NodeConnection:
         }
 
 
+UNUSED_TOKEN_DAYS = 7  # a downloaded installer / config whose token never connected
+LOCAL_TOKEN = "local"  # the local edition's built-in bridge (local.py): never revoked automatically
+
+
+def unused_too_long(t: BridgeToken) -> bool:
+    if t.last_used_at is not None or t.name == LOCAL_TOKEN or t.created_at is None:
+        return False
+    created = t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=UTC)
+    return utcnow() - created > timedelta(days=UNUSED_TOKEN_DAYS)
+
+
 class NodeHub:
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]):
         self.sm = sessionmaker
@@ -234,6 +245,11 @@ class NodeHub:
         token = hello.get("token") or ""
         async with self.sm() as s:
             row = (await s.execute(select(BridgeToken).where(BridgeToken.token_hash == hash_token(token)))).scalar_one_or_none()
+            if row is not None and not row.revoked and unused_too_long(row):
+                row.revoked = True
+                await s.commit()
+                why = f"令牌“{row.name}”下载后 {UNUSED_TOKEN_DAYS} 天没有使用，已过期：请重新下载安装包"
+                activity.record("bridge", why, ip=ip, ok=False)
             if row is None or row.revoked:
                 return None
             row.last_used_at = utcnow()
@@ -242,6 +258,27 @@ class NodeHub:
                 return None
             hostname = str(hello.get("hostname") or "unknown")[:200]
             row.last_ip, row.last_host = ip[:64] or row.last_ip, hostname
+            if row.name != LOCAL_TOKEN:  # a new install on this PC: its earlier tokens are no longer needed
+                older = (
+                    (
+                        await s.execute(
+                            select(BridgeToken).where(
+                                BridgeToken.user_id == user.id,
+                                BridgeToken.id < row.id,
+                                BridgeToken.revoked.is_(False),
+                                BridgeToken.last_host == hostname,
+                                BridgeToken.name != LOCAL_TOKEN,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for o in older:
+                    o.revoked = True
+                if older:
+                    names = "、".join(o.name for o in older)
+                    activity.record("bridge", f"作废这台电脑的旧令牌：{names}", user=user.username, ip=ip, host=hostname)
             node = (await s.execute(select(Node).where(Node.user_id == user.id, Node.hostname == hostname))).scalar_one_or_none()
             if node is None:
                 node = Node(user_id=user.id, hostname=hostname)

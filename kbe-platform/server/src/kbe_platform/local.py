@@ -313,7 +313,7 @@ async def _local_token(svc, user: str, data: Path) -> str:
     from sqlalchemy import select
 
     from .models import BridgeToken, User
-    from .nodes.hub import hash_token, new_token
+    from .nodes.hub import LOCAL_TOKEN, hash_token, new_token
 
     token_file = data / "local_bridge_token"
     async with svc.sm() as s:
@@ -329,7 +329,7 @@ async def _local_token(svc, user: str, data: Path) -> str:
                 await s.commit()
                 return token
         token = new_token()
-        s.add(BridgeToken(user_id=u.id, name="local", token_hash=hash_token(token), prefix=token[:10]))
+        s.add(BridgeToken(user_id=u.id, name=LOCAL_TOKEN, token_hash=hash_token(token), prefix=token[:10]))
         await s.commit()
     token_file.write_text(token, encoding="utf-8")
     return token
