@@ -192,6 +192,14 @@ def helpers() -> dict[str, Any]:
     return json.loads((DOTNET_DIR / "kbe_lib.json").read_text(encoding="utf-8"))["functions"]
 
 
+@lru_cache
+def bcl() -> tuple[frozenset[str], frozenset[str]]:
+    """Lower-case public type and member names of the .NET Framework (task 26: WriteByte, LastIndexOf,
+    AppDomain.CurrentDomain.BaseDirectory were reported as invented API and the repair coded around them)."""
+    data = json.loads((DOTNET_DIR / "dotnet_bcl.json").read_text(encoding="utf-8"))
+    return frozenset(data["types"]), frozenset(data["members"])
+
+
 def asset(name: str) -> str:
     return (DOTNET_DIR / name).read_text(encoding="utf-8")
 
@@ -303,18 +311,19 @@ def lint(code: str, language: str, api: ApiModel) -> CheckResult:
                     f"CATIA 方法 {m.group(1)} 的参数不能直接传 {empty}",
                     "对象参数要传空时用 Kbe.Nothing（否则 CATIA 报类型不匹配 DISP_E_TYPEMISMATCH）",
                 )
+    bcl_types, bcl_members = bcl()
     seen: set[str] = set()
     for m in re.finditer(r"(?<!Kbe)(?<!Kbe\s)\.\s*([A-Z][A-Za-z0-9_]*)\b", clean):
         name = m.group(1)
         low = name.lower()
-        if low in seen or low in known or low in DOTNET_COMMON or low in lib_lower or low in lib_fields:
+        if low in seen or low in known or low in DOTNET_COMMON or low in bcl_members or low in lib_lower or low in lib_fields:
             continue
         seen.add(low)
         prev = clean[max(0, m.start() - 4) : m.start()]
         if prev.endswith("Kbe"):
             continue
         root = re.search(r"([A-Za-z_]\w*)(?:\s*\.\s*[A-Za-z_]\w*)*\s*$", clean[max(0, m.start() - 200) : m.start()])
-        if root and root.group(1).lower() in DOTNET_TYPES:  # System..., double.IsNaN: .NET, not CATIA
+        if root and (root.group(1).lower() in DOTNET_TYPES or root.group(1).lower() in bcl_types):  # .NET, not CATIA
             continue
         close = difflib.get_close_matches(
             name, sorted({mm.name for ms in api.members.values() for mm in ms.values()}), n=3, cutoff=0.7

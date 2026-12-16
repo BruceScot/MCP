@@ -117,7 +117,15 @@ const chosen = computed<any>(() => {
 });
 watch(approach, (a) => { if (a && !a.options.some((o: any) => o.key === approachKey.value)) approachKey.value = a.recommended; }, { immediate: true });
 async function chooseApproach() {
-  await act("approach/choose", { key: approachKey.value, note: approachNote.value });
+  const o = approach.value?.options.find((x: any) => x.key === approachKey.value);
+  let confirm = false;
+  if (o?.infeasible) {  // judged infeasible by an earlier code review: each attempt costs a whole repair round
+    try {
+      await ElMessageBox.confirm(`代码复查曾判定方案 ${o.key} 不可行：${o.infeasible}\n\n仍然选择它？`, "方案可能不可行", { type: "warning", confirmButtonText: "仍然选择" });
+    } catch { return; }
+    confirm = true;
+  }
+  await act("approach/choose", { key: approachKey.value, note: approachNote.value, confirm });
   approachNote.value = "";
 }
 async function discussApproach() {
@@ -421,7 +429,8 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         </div>
         <el-radio-group v-model="approachKey" class="approach-options">
           <el-radio v-for="o in approach.options" :key="o.key" :value="o.key" border class="approach-option">
-            <div class="approach-title"><b>{{ o.key }}. {{ o.title }}</b><el-tag v-if="o.key === approach.recommended" size="small" type="success">推荐</el-tag></div>
+            <div class="approach-title"><b>{{ o.key }}. {{ o.title }}</b><el-tag v-if="o.key === approach.recommended" size="small" type="success">推荐</el-tag><el-tag v-if="o.infeasible" size="small" type="danger">复查认为不可行</el-tag></div>
+            <div v-if="o.infeasible" class="approach-body bad">不可行的原因：{{ o.infeasible }}</div>
             <div class="approach-body">{{ o.how }}</div>
             <div v-if="o.modules?.length" class="approach-body">模块：<el-tag v-for="m in o.modules" :key="m" size="small" type="info" class="approach-module">{{ m }}</el-tag></div>
             <div v-if="o.tools?.length" class="approach-body">使用：<code v-for="x in o.tools" :key="x">{{ x }}</code></div>

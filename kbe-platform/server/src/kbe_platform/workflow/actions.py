@@ -226,12 +226,15 @@ def _waiting_for_approach(task: Task) -> dict[str, Any]:
     return ctx
 
 
-async def choose_approach(s: AsyncSession, task: Task, user: User, key: str, note: str = "") -> None:
-    """The designer picks one of the routes (with an optional note); planning follows it."""
+async def choose_approach(s: AsyncSession, task: Task, user: User, key: str, note: str = "", confirm: bool = False) -> None:
+    """The designer picks one of the routes (with an optional note); planning follows it. A route the code review
+    judged infeasible needs ``confirm`` (each attempt at it costs a generate, review, test and repair round)."""
     ctx = _waiting_for_approach(task)
     opts = {o["key"]: o for o in ctx["approach"].get("options") or []}
     if key not in opts:
         raise ActionError(f"没有选项 {key}")
+    if opts[key].get("infeasible") and not confirm:
+        raise ActionError(f"方案 {key} 被代码复查判定为不可行：{opts[key]['infeasible'][:300]}")
     s.add(Approval(task_id=task.id, stage="approach", decision="choose", comment=f"{key} {note}".strip(), user_id=user.id))
     task.context = ctx | {"approach_choice": {"key": key, "note": note.strip(), "by": user.display_name or user.username}}
     _requeue(task, "plan", f"选型：{key}. {opts[key]['title']}", note.strip())
@@ -378,8 +381,8 @@ async def restart(s: AsyncSession, task: Task, user: User) -> None:
     if task.status in ("running", "queued"):
         raise ActionError("任务正在运行或排队，请先点“停止”再重新开始")
     s.add(Approval(task_id=task.id, stage=task.stage, decision="restart", comment="从需求规格重新开始", user_id=user.id))
-    old = task.context or {}  # the record of what happened stays, and so do the spec versions
-    task.context = {k: old[k] for k in ("journal", "spec_versions") if k in old}
+    old = task.context or {}  # the record of what happened stays, and so do the spec versions and the routes found infeasible
+    task.context = {k: old[k] for k in ("journal", "spec_versions", "approach_reviews") if k in old}
     task.repair_round = 0
     _requeue(task, "spec", "重新开始：从需求规格开始重新运行流水线", f"操作人：{user.username}")
 

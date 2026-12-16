@@ -9,6 +9,7 @@ finds the route itself cannot work, it says so (``结论：方案不可行``) an
 
 from __future__ import annotations
 
+import difflib
 import re
 from typing import TYPE_CHECKING
 
@@ -38,8 +39,10 @@ async def review_code(
     failure: str = "",
     review_items: str = "",
     output_extra: str = "",
+    before: str = "",
 ) -> tuple[str, str] | None:
     """(reviewed code, full answer) when the review changed the code, else None. ``source``: 生成 / 修复.
+    ``before``: the version a repair started from (reviewed already): the review looks at what the repair changed.
     Raises ApproachInfeasible when the review says the chosen route cannot work."""
     if ctx.lang.is_mcp:  # catia-mcp tools: checked against the real registry and the type library instead
         return None
@@ -52,6 +55,7 @@ async def review_code(
         spec=dumps(ctx.spec),
         plan=dumps(plan) if plan else "（无）",
         failure=f"\n## 这次修复要解决的失败\n{failure}\n" if failure else "",
+        changes=_changes(before, code),
         code=code,
         api=api,
         review_items=review_items,
@@ -78,3 +82,19 @@ async def review_code(
         return None
     harness.record(ctx.task, ctx.stage, "think", "代码复查：发现问题并修改", problems or text.split("```")[0].strip())
     return new, text
+
+
+def _changes(before: str, after: str) -> str:
+    """The repair's changes, so that the review spends its effort there (task 26: three reviews after repairs went
+    through the whole 1100-line program again, 30-60k output tokens each). The full code stays in the prompt."""
+    if not before or before.strip() == after.strip():
+        return ""
+    diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), "修复前", "修复后", n=3, lineterm=""))
+    if len(diff) > 12000:  # a rewrite: review all of it as usual
+        return ""
+    return (
+        "\n## 这次修复的改动（unified diff）\n"
+        "修复前的版本已经复查过。重点复查这些改动，以及调用、使用了被改动代码的地方；"
+        "未改动的部分只在与这次失败直接相关时再核对。“方案不可行”的判断照常进行。\n"
+        f"```diff\n{diff}\n```\n"
+    )

@@ -60,6 +60,7 @@ class ApproachOption(BaseModel):
     cons: str = ""
     risks: list[str] = Field(default_factory=list, description="需要确认的地方：资料中没有的 API、需要的许可证等")
     test_how: str = Field("", description="这条路线的测试做法与总体 test_how 不同时才写")
+    infeasible: str = Field("", description="以前的代码复查判定这条路线不可行、且原因在当前规格下仍然成立时，写明原因；否则留空")
 
 
 class ApproachQuestion(BaseModel):
@@ -101,6 +102,9 @@ class Approach(BaseModel):
         keys = [o.key for o in self.options]
         if self.recommended not in keys:
             raise ValueError(f"recommended 必须是选项编号之一：{keys}")
+        rec = next(o for o in self.options if o.key == self.recommended)
+        if rec.infeasible and any(not o.infeasible for o in self.options):
+            raise ValueError(f"推荐的方案 {rec.key} 标为不可行（infeasible）：请推荐可行的方案")
         for q in self.questions:  # a question must be about the options offered (not a route that is not one)
             if not q.options:
                 q.options = list(keys)

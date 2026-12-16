@@ -268,6 +268,7 @@ async def set_approach_mode(
 class ApproachChoiceIn(BaseModel):
     key: str = Field(min_length=1, max_length=8)
     note: str = Field("", max_length=4000)
+    confirm: bool = False  # choose a route the code review judged infeasible
 
 
 @router.post("/{tid}/approach/choose")
@@ -278,7 +279,7 @@ async def choose_approach(
     user: User = Depends(current_user),
     svc: Services = Depends(get_svc),
 ):
-    return await _act(s, svc, actions.choose_approach, await _task(s, tid), user, body.key, body.note)
+    return await _act(s, svc, actions.choose_approach, await _task(s, tid), user, body.key, body.note, body.confirm)
 
 
 class ManualOpsIn(BaseModel):

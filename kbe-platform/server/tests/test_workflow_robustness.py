@@ -445,6 +445,79 @@ async def test_review_that_finds_the_route_infeasible_goes_back_to_approach(svc)
         assert t.stage == "plan" and t.context["approach_choice"]["key"] == "B"
 
 
+async def test_an_infeasible_route_is_remembered_after_a_restart_and_needs_confirming(svc):
+    """Task 26: the review judged route C infeasible; after 重新开始 the finding was gone and C was chosen again,
+    costing three generate / review / test / repair rounds."""
+    tid = await _task(svc, language="csharp", stage="generate", status="running")
+    original = svc.llm.chat
+
+    async def chat(messages, **kw):
+        if kw.get("purpose") == "code_review":
+            return {"content": "结论：方案不可行\n- 规格要求 Position.SetComponents 复位，与 DriveAngle 驱动互斥"}
+        return await original(messages, **kw)
+
+    svc.llm.chat = chat
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = dict(_DMU) | {"spec": {"summary": "s", "behaviour": ["旋转 B"]}, "plan": {"approach": "a", "steps": []}}
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        tr = await stages.stage_generate(ctx)
+        assert tr.stage == "approach"
+        title = _DMU["approach"]["options"][0]["title"]
+        assert ctx.get("approach_reviews") == [{"title": title, "text": ctx.get("approach_reviews")[0]["text"]}]
+        t.stage, t.status = "approach", "waiting_human"
+        await actions.restart(s, t, await s.get(User, t.owner_id))
+        assert "approach_chat" not in t.context and t.context["approach_reviews"][0]["title"] == title
+        prompt = stages._approach_chat(t.context)  # the selection model sees it and judges it against the new spec
+        assert "以前的代码复查结论" in prompt and f"方案“{title}”不可行" in prompt and "SetComponents" in prompt
+        # the model marked the route infeasible: the designer has to confirm choosing it
+        opts = [
+            {"key": "A", "title": title, "how": "h", "infeasible": "规格要求 SetComponents"},
+            {"key": "B", "title": "b", "how": "h"},
+        ]
+        t.context = t.context | {"approach": {"options": opts, "recommended": "B"}}
+        t.stage, t.status = "approach", "waiting_human"
+        with pytest.raises(actions.ActionError, match="不可行"):
+            await actions.choose_approach(s, t, await s.get(User, t.owner_id), "A")
+        await actions.choose_approach(s, t, await s.get(User, t.owner_id), "A", confirm=True)
+        assert t.stage == "plan" and t.context["approach_choice"]["key"] == "A"
+
+
+def test_an_infeasible_route_is_not_recommended():
+    from kbe_platform.workflow.schemas import Approach
+
+    opts = [{"key": "A", "title": "a", "how": "h", "infeasible": "x"}, {"key": "B", "title": "b", "how": "h"}]
+    with pytest.raises(ValueError, match="不可行"):
+        Approach(options=opts, recommended="A", need_choice=True)
+    assert Approach(options=opts, recommended="B", need_choice=True).options[0].infeasible == "x"
+    only = [opts[0]]  # every route infeasible: the designer decides
+    assert Approach(options=only, recommended="A", need_choice=True).recommended == "A"
+
+
+async def test_the_review_after_a_repair_is_shown_what_the_repair_changed(svc):
+    from kbe_platform.workflow.code_review import review_code
+
+    tid = await _task(svc, language="csharp", stage="repair", status="running")
+    seen = []
+
+    async def chat(messages, **kw):
+        seen.append(messages[-1]["content"])
+        return {"content": "结论：通过"}
+
+    svc.llm.chat = chat
+    before = "\n".join(f"line {i}" for i in range(60))
+    after = before.replace("line 30", "line 30 fixed")
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = {"spec": {"summary": "s"}}
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        assert await review_code(ctx, after, source="修复", api="", before=before) is None
+        assert await review_code(ctx, after, source="生成", api="") is None
+    assert "这次修复的改动" in seen[0] and "+line 30 fixed" in seen[0] and "-line 30" in seen[0]
+    assert "line 30 fixed" in seen[0].split("## 待复查的代码")[1]  # the full code is still there
+    assert "这次修复的改动" not in seen[1]
+
+
 async def test_same_library_error_in_two_versions_stops(svc):
     """Task 14: AddCommand inside Kbe.AddRevoluteJoint failed in v3 and v5 (v4 failed elsewhere); 4 repair rounds."""
     tid = await _task(svc, language="csharp", stage="execute", status="running")

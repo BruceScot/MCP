@@ -41,10 +41,26 @@ def test_dotnet_framework_names_are_not_reported_as_unknown_api(api):
         "    static double R(System.Random rnd) { return rnd.NextDouble() + rnd.Next(3); }\n"
         "    static string F(double v) { return v.ToString(System.Globalization.CultureInfo.InvariantCulture); }\n"
         "    static object X(dynamic part) { return part.MadeUpMember; }\n"
+        # task 26: reported as invented API, and the repair coded around them
+        "    static int L(string t, System.IO.FileStream fs) { fs.WriteByte(1); return t.LastIndexOf('x'); }\n"
+        "    static string B() { return AppDomain.CurrentDomain.BaseDirectory; }\n"
     )
     code = GOOD.rstrip().rstrip("}") + extra + "}\n"
     unknown = [i.message for i in lint(code, "csharp", api).issues if i.code == "api-unknown-name"]
-    assert not any(n in m for m in unknown for n in ("NextDouble", "Globalization", "CultureInfo", "Random")), unknown
+    assert not any(
+        n in m
+        for m in unknown
+        for n in (
+            "NextDouble",
+            "Globalization",
+            "CultureInfo",
+            "Random",
+            "WriteByte",
+            "LastIndexOf",
+            "BaseDirectory",
+            "CurrentDomain",
+        )
+    ), unknown
     assert any("MadeUpMember" in m for m in unknown)  # invented CATIA members are still reported
 
 

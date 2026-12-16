@@ -528,8 +528,16 @@ def approach_apis(context: dict[str, Any]) -> list[str]:
 
 def _approach_chat(context: dict[str, Any]) -> str:
     chat = context.get("approach_chat") or []
+    in_chat = {m.get("text") for m in chat if m.get("role") == "review"}
+    earlier = [r for r in context.get("approach_reviews") or [] if r.get("text") not in in_chat]
+    head = ""
+    if earlier:
+        head = "\n## 以前的代码复查结论（规格修改前作出的；判断在当前规格下是否仍然成立）\n" + "\n".join(
+            f"- 方案“{r['title']}”不可行：{r['text']}" for r in earlier
+        )
+        head += "\n"
     if not chat:
-        return ""
+        return head
     rows = []
     for m in chat:
         if m.get("role") == "designer":
@@ -542,7 +550,7 @@ def _approach_chat(context: dict[str, Any]) -> str:
             asked = "；".join(question_text(q) for q in a.get("questions") or [])
             asked = f"，提出的问题：{asked}" if asked else ""
             rows.append(f"你上一轮的选项：{opts}（推荐 {a.get('recommended', '')}）{asked}")
-    return "\n## 之前的选型讨论（按设计师的回答修订）\n" + "\n".join(rows) + "\n"
+    return head + "\n## 之前的选型讨论（按设计师的回答修订）\n" + "\n".join(rows) + "\n"
 
 
 async def back_to_approach(ctx: StageContext, reason: str) -> Transition:
@@ -556,6 +564,10 @@ async def back_to_approach(ctx: StageContext, reason: str) -> Transition:
             Blocker("approach", f"代码复查认为当前实现方案不可行：{reason[:300]}", "请在对话中说明怎样实现后点“重试”"),
         )
     ctx.update(approach_chat=[*(ctx.get("approach_chat") or []), {"role": "review", "key": key, "text": reason}])
+    # kept when the pipeline restarts from the spec (task 26: route C, judged infeasible, was chosen again)
+    opt = next((o for o in (ctx.get("approach") or {}).get("options") or [] if o.get("key") == key), {})
+    reviews = [*(ctx.get("approach_reviews") or []), {"title": opt.get("title", key), "text": reason[:1500]}]
+    ctx.update(approach_reviews=reviews[-5:])
     return await stop_with(
         ctx,
         "approach",
@@ -599,7 +611,7 @@ async def stage_approach(ctx: StageContext) -> Transition:
     )
     ctx.update(approach=a.model_dump())
     rec = next(o for o in a.options if o.key == a.recommended)
-    if not manual and not a.need_choice and not a.questions and not ctx.get("approach_chat"):
+    if not manual and not a.need_choice and not a.questions and not ctx.get("approach_chat") and not rec.infeasible:
         ctx.update(approach_choice={"key": rec.key, "note": "", "auto": True})
         return Transition("plan", "queued", f"选型：{rec.title}")
     asked = "；".join(question_text(q.model_dump()) for q in a.questions)
@@ -1101,7 +1113,8 @@ async def stage_repair(ctx: StageContext) -> Transition:
         )
     notes = {"failure": failure, "explanation": explanation, "base": cv.version}
     try:
-        reviewed = await review_code(ctx, code, source="修复", api=api, failure=failure.get("detail") or q)
+        before = cv.code if cv.source != "human" else ""  # a designer's edit was never reviewed: review it all
+        reviewed = await review_code(ctx, code, source="修复", api=api, failure=failure.get("detail") or q, before=before)
     except ApproachInfeasible as exc:
         notes["review"] = f"方案不可行：{exc}"
         await ctx.add_code(code, "repair", notes=json.dumps(notes, ensure_ascii=False))
