@@ -410,8 +410,7 @@ class HybridShapeFactory:
             raise AttributeError(name)
 
         def add(*args):
-            sh = HShape(name[6:], args=args, added=[])
-            sh.SetLimitation = lambda v: setattr(sh, "limitation", v)
+            sh = HShape(name[6:], args=args, added=[])  # no SetLimitation: only circles have it (sphere: property)
             for m in ("InsertElement", "AddBodyToHeal", "AddSection", "AddGuide"):
                 setattr(sh, m, lambda *a, m=m: sh.added.append((m, *a)))
             return sh
@@ -434,6 +433,11 @@ class ShapeFactory:
             self.fail_next = False
         self.part.InWorkObject = feat
         return feat
+
+    def AddNewSurfaceEdgeFilletWithConstantRadius(self, edge, propagation, radius):
+        sh = HShape("SurfaceEdgeFillet", args=(edge, propagation, radius))
+        self.part.InWorkObject.AppendHybridShape(sh)  # goes into the in-work geometrical set
+        return sh
 
     def AddNewPad(self, sketch, length):
         return self._add(Prism("Pad", self._body(), self.part, sketch, length, +1))

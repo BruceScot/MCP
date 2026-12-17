@@ -12,14 +12,33 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import Field
 
 from ..core import refs
+from ..core.errors import FeatureError, ValidationError_
+from ..core.features import FeatureBuilder
 from ..core.session import Session
 from ..registry import tool
 from ._types import Angle, NewName, Ref, RefList
-from .gsd import Direction, GeoSet, _build, _direction
+from .gsd import Direction, GeoSet, _build, _direction, _target_set
 
 
 def _r(s: Session, d: Any, p: Any, token: str) -> Any:
     return refs.resolve(s, d, p, token)
+
+
+def _try_orientations(build: Any, combos: list[tuple[int, int]]) -> dict:
+    """Build with each orientation pair until CATIA accepts one (which pair works depends on the geometry)."""
+    last: FeatureError | None = None
+    for o1, o2 in combos:
+        try:
+            return {**build(o1, o2), "orientation1": o1, "orientation2": o2}
+        except FeatureError as exc:
+            last = exc
+    assert last is not None
+    raise FeatureError(f"{Exception.__str__(last)} Orientations tried: {combos}.", hint=last.hint)
+
+
+def _combos(o1: Optional[int], o2: Optional[int]) -> list[tuple[int, int]]:
+    order = [(1, -1), (1, 1), (-1, 1), (-1, -1)]  # (1, -1) first: the pair that worked on two crossing lines (R30)
+    return [c for c in order if o1 in (None, c[0]) and o2 in (None, c[1])]
 
 
 # ================================================================== Wireframe: points
@@ -40,7 +59,29 @@ def catia_gsd_point_on_plane(
             return f.AddNewPointOnPlaneWithReference(_r(s, d, p, plane), _r(s, d, p, reference_point), h, v)
         return f.AddNewPointOnPlane(_r(s, d, p, plane), h, v)
 
-    return _build(s, "Point", name, geo_set, make)
+    try:
+        return _build(s, "Point", name, geo_set, make)
+    except FeatureError as exc:
+        first = exc  # R30: the point-on-plane feature is never up to date; build the same point by coordinates
+    doc, part = s.part_doc()
+    spa = s.spa(doc)
+    try:
+        pl = s.vbs_array(spa.GetMeasurable(_r(s, doc, part, plane)), "GetPlane", 9)
+        o = (
+            s.vbs_array(spa.GetMeasurable(_r(s, doc, part, reference_point)), "GetPoint", 3)
+            if reference_point
+            else pl[0:3]
+        )
+    except Exception:  # noqa: BLE001 - not a plane: report the original failure
+        raise first from None
+    xyz = [o[i] + h * pl[3 + i] + v * pl[6 + i] for i in range(3)]
+    out = _build(s, "Point", name, geo_set, lambda d, p, f: f.AddNewPointCoord(*xyz))
+    out["warnings"] = [
+        *out.get("warnings", []),
+        "Point on plane failed in CATIA; built as a coordinate point "
+        "(not linked to the plane: it does not follow when the plane moves).",
+    ]
+    return out
 
 
 @tool("gsd", tier="write")
@@ -255,8 +296,6 @@ def catia_gsd_plane_through(
     given = {"reference": reference, "point": point, "line1": line1, "line2": line2, "curve": curve}
     missing = [k for k in need if not given[k]]
     if missing:
-        from ..core.errors import ValidationError_
-
         raise ValidationError_(f"mode {mode} needs: {', '.join(missing)}")
 
     def make(d: Any, p: Any, f: Any) -> Any:
@@ -266,7 +305,7 @@ def catia_gsd_plane_through(
         if mode == "two_lines":
             return f.AddNewPlane2Lines(*a)
         if mode == "point_and_line":
-            return f.AddNewPlanePointLine(*a)
+            return f.AddNewPlane1Line1Pt(a[1], a[0])  # line first, then point
         return f.AddNewPlane1Curve(*a)
 
     return _build(s, "Plane", name, geo_set, make)
@@ -348,16 +387,28 @@ def catia_gsd_corner(
     support: Annotated[Ref, Field(description="Plane or surface the curves lie on.")],
     radius: Annotated[float, Field(gt=0, description="Corner radius (mm).")],
     trim: Annotated[bool, Field(description="Trim the two curves and join them with the corner.")] = False,
+    orientation1: Annotated[
+        Optional[Literal[1, -1]], Field(description="Side of element1. Default: each side is tried.")
+    ] = None,
+    orientation2: Annotated[
+        Optional[Literal[1, -1]], Field(description="Side of element2. Default: each side is tried.")
+    ] = None,
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Corner (fillet arc) between two curves on a support (Corner)."""
+    """Corner (fillet arc) between two curves on a support (Corner).
 
-    def make(d: Any, p: Any, f: Any) -> Any:
-        e1, e2, sup = _r(s, d, p, element1), _r(s, d, p, element2), _r(s, d, p, support)
-        return f.AddNewCorner(e1, e2, sup, radius, 1, 1, trim)
+    Which orientations work depends on the geometry; without them every pair is tried and the one used is returned.
+    """
 
-    return _build(s, "Corner", name, geo_set, make)
+    def build(o1: int, o2: int) -> dict:
+        def make(d: Any, p: Any, f: Any) -> Any:
+            e1, e2, sup = _r(s, d, p, element1), _r(s, d, p, element2), _r(s, d, p, support)
+            return f.AddNewCorner(e1, e2, sup, radius, o1, o2, trim)
+
+        return _build(s, "Corner", name, geo_set, make)
+
+    return _try_orientations(build, _combos(orientation1, orientation2))
 
 
 _CONTINUITY = {"point": 0, "tangency": 1, "curvature": 2}
@@ -418,11 +469,14 @@ def catia_gsd_spine(
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Spine curve normal to sections / planes, or following guides (Spine, for sweeps and multi-sections)."""
-    if not sections and not guides:
-        from ..core.errors import ValidationError_
+    """Spine curve normal to sections / planes, optionally following guides (Spine, for sweeps and multi-sections).
 
-        raise ValidationError_("give sections or guides")
+    At least one section is required.
+    """
+    if not sections:
+        raise ValidationError_(
+            "give at least one section: CATIA does not build a spine from guides alone (R30); guides are optional."
+        )
 
     def make(d: Any, p: Any, f: Any) -> Any:
         sp = f.AddNewSpine()
@@ -448,7 +502,7 @@ def catia_gsd_sphere(
 
     def make(d: Any, p: Any, f: Any) -> Any:
         sp = f.AddNewSphere(_r(s, d, p, center), None, radius, -90.0, 90.0, 0.0, 360.0)
-        sp.SetLimitation(1)  # whole sphere
+        sp.Limitation = 1  # whole sphere (a property, not a method)
         return sp
 
     return _build(s, "Sphere", name, geo_set, make)
@@ -545,19 +599,34 @@ def catia_gsd_shape_fillet(
     surface1: Ref,
     surface2: Ref,
     radius: Annotated[float, Field(gt=0, description="Fillet radius (mm).")],
-    flip1: Annotated[bool, Field(description="Fillet on the other side of surface1.")] = False,
-    flip2: Annotated[bool, Field(description="Fillet on the other side of surface2.")] = False,
+    flip1: Annotated[
+        Optional[bool], Field(description="Fillet on the other side of surface1. Default: both sides are tried.")
+    ] = None,
+    flip2: Annotated[
+        Optional[bool], Field(description="Fillet on the other side of surface2. Default: both sides are tried.")
+    ] = None,
     trim: Annotated[bool, Field(description="Trim both surfaces and join them with the fillet.")] = True,
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Bi-tangent fillet between two surfaces (Shape Fillet)."""
+    """Bi-tangent fillet between two surfaces (Shape Fillet).
 
-    def make(d: Any, p: Any, f: Any) -> Any:
-        a, b = _r(s, d, p, surface1), _r(s, d, p, surface2)
-        return f.AddNewFilletBiTangent(a, b, radius, -1 if flip1 else 1, -1 if flip2 else 1, 1 if trim else 0, 0)
+    The fillet side matters: without flip1 / flip2 each side is tried and the one used is returned. A failure
+    message such as 'Radius too large' often means a wrong side, or surfaces that are too small for the radius.
+    Use bounded surfaces, not infinite planes.
+    """
 
-    return _build(s, "Fillet", name, geo_set, make)
+    def build(o1: int, o2: int) -> dict:
+        def make(d: Any, p: Any, f: Any) -> Any:
+            a, b = _r(s, d, p, surface1), _r(s, d, p, surface2)
+            return f.AddNewFilletBiTangent(a, b, radius, o1, o2, 1 if trim else 0, 0)
+
+        return _build(s, "Fillet", name, geo_set, make)
+
+    side = {None: None, False: 1, True: -1}
+    out = _try_orientations(build, _combos(side[flip1], side[flip2]))
+    out["flip1"], out["flip2"] = out.pop("orientation1") == -1, out.pop("orientation2") == -1
+    return out
 
 
 @tool("gsd", tier="write")
@@ -589,11 +658,17 @@ def catia_gsd_edge_fillet(
     geo_set: GeoSet = None,
 ) -> dict:
     """Constant-radius fillet on an edge of a surface (Edge Fillet)."""
-
-    def make(d: Any, p: Any, f: Any) -> Any:
-        return f.AddNewEdgeFilletWithConstantRadius(_r(s, d, p, edge), 1 if tangent_propagation else 0, radius)
-
-    return _build(s, "EdgeFillet", name, geo_set, make)
+    doc, part = s.part_doc()
+    hb = _target_set(s, part, geo_set)
+    part.InWorkObject = hb  # ShapeFactory puts the surface fillet in the in-work geometrical set
+    with FeatureBuilder(s, doc, part, label="EdgeFillet", name=name, solid=False) as fb:
+        # a ShapeFactory method (not HybridShapeFactory): the surface variant of the solid edge fillet
+        fb.track(
+            part.ShapeFactory.AddNewSurfaceEdgeFilletWithConstantRadius(
+                _r(s, doc, part, edge), 1 if tangent_propagation else 0, radius
+            )
+        )
+        return fb.commit(geometrical_set=str(hb.Name))
 
 
 @tool("gsd", tier="write")
@@ -651,7 +726,13 @@ def catia_gsd_axis_to_axis(
 @tool("gsd", tier="write")
 def catia_gsd_extrapolate(
     s: Session,
-    boundary: Annotated[Ref, Field(description="Boundary edge (surface) or end point (curve) to extend from.")],
+    boundary: Annotated[
+        Ref,
+        Field(
+            description="Edge of the surface as an edge token (e.g. 'edge@x,y,z@Surface'), or the curve's end point. "
+            "The output of catia_gsd_boundary is not accepted (R30)."
+        ),
+    ],
     element: Annotated[Ref, Field(description="Surface or curve to extend.")],
     length: Annotated[float, Field(gt=0, description="Extension length (mm).")],
     name: NewName = None,

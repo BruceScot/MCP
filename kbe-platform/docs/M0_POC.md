@@ -39,6 +39,20 @@ catia-mcp `tools/gsd_toolbars.py` 新增 33 个工具 + 查询工具 `catia_gsd_
 - [ ] `AddNewHybridScaling`、`AddNewAffinity`（三向比例）、`AddNewAxisToAxis`、`AddNewExtrapolLength`、`AddNewInverse(elem, -1)`、`AddNewNear`。
 - [ ] 查询：`InspectShape` / `catia_gsd_inspect` 按属性名读 Radius、Pitch、Offset、Ratio 等——确认这些属性在 R34 上返回 Length / Angle 对象（取 `.Value`）还是数字；`DisplayName` 能否给出输入元素名称。读不到的属性会静默跳过，不报错。
 
+**V5R30 实测（用户用 AI 在 R30 上跑，仅供参考；R34 仍待测）与处理：**
+
+- [x] `catia_gsd_edge_fillet`：`HybridShapeFactory` 没有 `AddNewEdgeFilletWithConstantRadius` → 改用 `ShapeFactory.AddNewSurfaceEdgeFilletWithConstantRadius(edge, 传播, 半径)`，结果放进当前工作的几何图形集。**改后未在真机验证。**
+- [x] `catia_gsd_plane_through(point_and_line)`：方法名是 `AddNewPlane1Line1Pt(line, point)`（先直线后点），已改。其他三种模式 R30 通过。
+- [x] `catia_gsd_sphere`：球面没有 `SetLimitation` 方法，用属性 `Limitation = 1`（R30 直接调 API 确认可更新），已改。
+- [x] `catia_gsd_corner`：方向固定 (1, 1) 时两条相交直线建不出来，只有 (1, -1) 成功 → 新增 `orientation1` / `orientation2` 参数；不给时依次试 (1,-1)、(1,1)、(-1,1)、(-1,-1)，返回用到的方向。`catia_gsd_shape_fillet` 同样处理（不给 flip 时自动试）。
+- [ ] `catia_gsd_point_on_plane`：R30 上 `AddNewPointOnPlane` 更新不报错但 `IsUpToDate` 为 false，原因未查明（缺方向还是参考点？）。现在失败时自动按坐标建点（平面原点 + h·U + v·V，读 SPA `GetPlane`），结果带警告“不关联平面”。待查：R34 上是否同样失败；`GetPlane` 给出的 U / V 是否单位向量。
+- [x] `catia_gsd_spine`：只有引导线时 CATIA 拒绝 → 现在至少要一个截面，只给引导线直接报参数错误。
+- [x] `catia_gsd_point_on_curve`：整圆（闭合曲线）上失败 → 新增 `reference_point`（用 `AddNewPointOnCurveWithReferenceFromPercent / FromDistance`）；没给参考点失败时，提示闭合曲线要给曲线上的参考点。**带参考点的写法未在真机验证。**
+- [ ] `catia_gsd_shape_fillet`：有界曲面只有一组方向成功，无限平面作支撑失败，错误只写“Radius too large”——已在说明里写明，并自动试方向。
+- [ ] `catia_gsd_tritangent_fillet`：一组几何更新失败，分不清是几何条件还是用法问题，待查。
+- [ ] `catia_gsd_extrapolate`：边界用 `edge@…@曲面` 通过；用 `catia_gsd_boundary` 的结果失败——已在参数说明里写明只接受边 token / 端点。
+- C# 函数库同步：`AddPlanePointLine` 改用 `AddNewPlane1Line1Pt`；`AddSphere` 用 `Limitation`；`Corner` 自动试方向；新增 `ShapeFilletAuto`、`AddPointOnCurveFrom`；`AddPointOnPlane` 失败时按坐标建；`AddSpine` 要求截面；`EdgeFilletSurface` 改用 ShapeFactory。
+
 未实现（Automation 接口不全或参数太多，后续按需要再加）：可变 / 粗略偏移、扫掠的直线 / 圆 / 二次曲线模式、自适应扫掠、取消修剪、拆解、可变半径圆角、平均平面、螺线、等参数曲线。
 
 ## 1.2 干涉、测量、移动 / 转动、属性（R34 实测：全部通过）

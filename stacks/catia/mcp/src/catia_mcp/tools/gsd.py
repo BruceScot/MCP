@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal, Optional, Union
 from pydantic import Field
 
 from ..core import refs
-from ..core.errors import ValidationError_
+from ..core.errors import FeatureError, ValidationError_
 from ..core.features import FeatureBuilder
 from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get
 from ..registry import tool
@@ -253,20 +253,43 @@ def catia_gsd_point_on_curve(
     value: Annotated[float, Field(description="Ratio 0..1 (mode 'ratio') or distance along the curve in mm.")],
     mode: Literal["ratio", "distance"] = "ratio",
     reverse: Annotated[bool, Field(description="Measure from the other end of the curve.")] = False,
+    reference_point: Annotated[
+        Optional[Ref],
+        Field(
+            description="Point on the curve to measure from. Required for closed curves (whole circle, closed spline)."
+        ),
+    ] = None,
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Point on a curve at a ratio of its length or at a distance from its start."""
+    """Point on a curve at a ratio of its length or at a distance from its start (or from reference_point).
+
+    A closed curve has no start: give reference_point, a point lying on the curve.
+    """
     if mode == "ratio" and not 0.0 <= value <= 1.0:
         raise ValidationError_("ratio must be between 0 and 1.")
 
     def make(d: Any, p: Any, f: Any) -> Any:
         ref = refs.resolve(s, d, p, curve)
+        if reference_point:
+            start = refs.resolve(s, d, p, reference_point)
+            if mode == "ratio":
+                return f.AddNewPointOnCurveWithReferenceFromPercent(ref, start, value, reverse)
+            return f.AddNewPointOnCurveWithReferenceFromDistance(ref, start, value, reverse)
         if mode == "ratio":
             return f.AddNewPointOnCurveFromPercent(ref, value, reverse)
         return f.AddNewPointOnCurveFromDistance(ref, value, reverse)
 
-    return _build(s, "Point", name, geo_set, make, mode=mode, value=value)
+    try:
+        return _build(s, "Point", name, geo_set, make, mode=mode, value=value)
+    except FeatureError as exc:
+        if reference_point:
+            raise
+        raise FeatureError(
+            str(exc),
+            hint="If the curve is closed (a whole circle), give reference_point: a point on the curve, e.g. from "
+            "catia_gsd_intersection of the circle with a line or plane, or catia_gsd_extremum.",
+        ) from exc
 
 
 @tool("gsd", tier="write")

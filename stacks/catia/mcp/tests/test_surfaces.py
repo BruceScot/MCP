@@ -5,7 +5,7 @@ import math
 import pytest
 from pydantic import ValidationError
 
-from catia_mcp.core.errors import ValidationError_
+from catia_mcp.core.errors import FeatureError, ValidationError_
 
 from .conftest import call
 
@@ -122,7 +122,9 @@ def test_wireframe_toolbar(tools, s, app, wire):
     call(tools, s, "catia_gsd_corner", element1="L1", element2="Normal", support="Base", radius=3, name="Cor")
     call(tools, s, "catia_gsd_connect_curve", curve1="L1", point1="P2", curve2="Tan", point2="Mid", name="Con")
     call(tools, s, "catia_gsd_helix", axis="L1", start_point="P3", pitch=5, height=50, name="Hx")
-    call(tools, s, "catia_gsd_spine", guides=["L1"], name="Sp")
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_gsd_spine", guides=["L1"])  # guides alone: CATIA refuses (R30)
+    call(tools, s, "catia_gsd_spine", sections=["Base"], guides=["L1"], name="Sp")
     sh = _shapes(app)
     on = sh["OnPlane"].args
     assert on[0].target is sh["Base"] and on[1:] == (10, 20)
@@ -133,10 +135,12 @@ def test_wireframe_toolbar(tools, s, app, wire):
     assert [a[1].target.Name for a in sh["Tri"].added] == ["P1", "P2", "P3"] and sh["Tri"].Closure is True
     tp = sh["TangentPlane"]
     assert tp._type_name == "PlaneTangent" and tp.args[0].target is sh["Base"] and tp.args[1].target is sh["OnPlane"]
-    assert sh["Par"]._type_name == "PlaneOffsetPt" and sh["PL"]._type_name == "PlanePointLine"
+    assert sh["Par"]._type_name == "PlaneOffsetPt" and sh["PL"]._type_name == "Plane1Line1Pt"
     assert sh["Z25"].args == (0, 0, 1, 25)
     assert sh["Con"].args[3] == 1 and sh["Hx"].args[3:5] == (5, 50)
-    assert sh["Sp"].added[0][0] == "AddGuide"
+    assert sh["PL"].args[0].target is sh["L1"] and sh["PL"].args[1].target is sh["P3"]  # line first
+    assert sh["Cor"].args[4:6] == (1, -1)
+    assert [a[0] for a in sh["Sp"].added] == ["AddSection", "AddGuide"]
 
 
 def test_surfaces_and_operations_toolbars(tools, s, app, wire):
@@ -152,7 +156,7 @@ def test_surfaces_and_operations_toolbars(tools, s, app, wire):
     call(tools, s, "catia_gsd_invert_orientation", element="Cyl", name="Inv")
     call(tools, s, "catia_gsd_near", element="Healed", reference="P1", name="Piece")
     sh = _shapes(app)
-    assert sh["Ball"].args[2] == 20 and sh["Ball"].limitation == 1
+    assert sh["Ball"].args[2] == 20 and sh["Ball"].Limitation == 1
     assert sh["Cyl"].args[1:4] == (5, 30, 0) and sh["Cyl"].args[4].v == (0, 0, 1)
     assert sh["Healed"].added[0][1].target is sh["Cyl"]
     assert sh["Ex"].PropagationType == 2
@@ -179,3 +183,38 @@ def test_inspect_reads_back_a_built_element(tools, s, app, wire):
     r = call(tools, s, "catia_gsd_inspect", target="Ball")
     assert r["type"] == "Sphere" and r["values"]["Radius"] == 20.0
     assert "geometry" in r or "geometry_error" in r
+
+
+def _all_shapes(part):
+    return [x for hb in part.HybridBodies._items for x in hb.HybridShapes._items]
+
+
+def test_r30_fixes(tools, s, app, wire):
+    """Field test on V5R30: closed curves, corner sides, point on plane, surface edge fillet."""
+    # a closed curve needs a reference point; without one the failure says so
+    part = app.ActiveDocument.Part
+    part.fail_update_when = lambda p: any(hasattr(x, "ratio") for x in _all_shapes(p))
+    with pytest.raises(FeatureError) as e:
+        call(tools, s, "catia_gsd_point_on_curve", curve="L1", value=0.5)
+    assert "reference_point" in str(e.value)
+    part.fail_update_when = None
+    call(tools, s, "catia_gsd_point_on_curve", curve="L1", value=0.5, reference_point="P1", name="Half")
+    assert _shapes(app)["Half"]._type_name == "PointOnCurveWithReferenceFromPercent"
+
+    # corner: the sides CATIA refuses are skipped
+    part.fail_update_when = lambda p: any(x._type_name == "Corner" and x.args[4:6] != (-1, 1) for x in _all_shapes(p))
+    r = call(tools, s, "catia_gsd_corner", element1="L1", element2="L1", support="xy", radius=3, name="Cor")
+    assert (r["orientation1"], r["orientation2"]) == (-1, 1)
+    part.fail_update_when = None
+
+    # point on plane never up to date (R30): built by coordinates instead
+    part.IsUpToDate = lambda obj: getattr(obj, "_type_name", "") != "PointOnPlane"
+    call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=5, name="Pz", geo_set="Inputs")
+    _shapes(app)["Pz"].plane_data = (0.0, 0.0, 5.0, 1, 0, 0, 0, 1, 0)
+    r = call(tools, s, "catia_gsd_point_on_plane", plane="Pz", h=10, v=20, name="OnPz", geo_set="Inputs")
+    on = _shapes(app)["OnPz"]
+    assert on._type_name == "Point" and on.xyz == (10.0, 20.0, 5.0) and r["warnings"]
+
+    # surface edge fillet comes from ShapeFactory and lands in the geometrical set
+    call(tools, s, "catia_gsd_edge_fillet", edge="L1", radius=2, name="EF", geo_set="Inputs")
+    assert _shapes(app)["EF"].args[1:] == (1, 2)

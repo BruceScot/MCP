@@ -1317,16 +1317,58 @@ public static partial class Kbe
         return f.AddNewDirectionByCoord(dx, dy, dz);
     }
 
-    /// <summary>曲线上的点：ratio 为 0~1 的长度比例（0.5 为中点）。</summary>
+    // 建一个元素并立即更新；CATIA 不接受（更新报错或不是最新）时删除它并返回 null。
+    static dynamic BuildChecked(dynamic part, dynamic geoSet, Func<dynamic> make, string name)
+    {
+        dynamic shape = Finish(part, geoSet, make(), name);
+        bool ok;
+        try { part.UpdateObject(shape); ok = (bool)part.IsUpToDate(shape); }
+        catch (Exception) { ok = false; }
+        if (ok) return shape;
+        try { DeleteObject(part, shape); } catch (KbeException) { }
+        return null;
+    }
+
+    // 圆角类方向：依次尝试 (1,-1)、(1,1)、(-1,1)、(-1,-1)，用第一组 CATIA 接受的（哪组可行取决于几何）
+    static dynamic TryOrientations(dynamic part, dynamic geoSet, Func<int, int, dynamic> make, string name, string what)
+    {
+        int[][] combos = { new[] { 1, -1 }, new[] { 1, 1 }, new[] { -1, 1 }, new[] { -1, -1 } };
+        foreach (int[] c in combos)
+        {
+            int o1 = c[0], o2 = c[1];
+            dynamic shape = BuildChecked(part, geoSet, (Func<dynamic>)(() => make(o1, o2)), name);
+            if (shape != null) return shape;
+        }
+        throw new KbeException(what + "建不出来：四种方向都失败（检查元素是否相交 / 在支持面上，半径是否过大）");
+    }
+
+    /// <summary>曲线上的点：ratio 为 0~1 的长度比例（0.5 为中点）。闭合曲线（整圆）没有起点，要用 AddPointOnCurveFrom。</summary>
     public static dynamic AddPointOnCurve(dynamic part, dynamic geoSet, object curve, double ratio, string name)
     {
         return Finish(part, geoSet, part.HybridShapeFactory.AddNewPointOnCurveFromPercent(Ref(part, curve), ratio, false), name);
     }
 
-    /// <summary>平面上的点：平面原点起 (h, v) mm。</summary>
+    /// <summary>曲线上的点，从曲线上的参考点 refPoint 起算 ratio（0~1）；闭合曲线（整圆、闭合样条）必须用这个。</summary>
+    public static dynamic AddPointOnCurveFrom(dynamic part, dynamic geoSet, object curve, object refPoint, double ratio, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPointOnCurveWithReferenceFromPercent(
+            Ref(part, curve), Ref(part, refPoint), ratio, false), name);
+    }
+
+    /// <summary>平面上的点：平面原点起 (h, v) mm。CATIA V5R30 上“平面上的点”特征更新后总不是最新，
+    /// 这时改按坐标建点（不再关联平面：平面移动时点不跟着动）。函数内已更新。</summary>
     public static dynamic AddPointOnPlane(dynamic part, dynamic geoSet, object plane, double h, double v, string name)
     {
-        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPointOnPlane(Ref(part, plane), h, v), name);
+        dynamic f = part.HybridShapeFactory;
+        dynamic pt = BuildChecked(part, geoSet, (Func<dynamic>)(() => f.AddNewPointOnPlane(Ref(part, plane), h, v)), name);
+        if (pt != null) return pt;
+        dynamic m = Measurable(part, plane);
+        object[] a = new object[9];
+        try { m.GetPlane(a); }
+        catch (Exception e) { throw new KbeException("平面上的点建不出来，" + Describe(plane) + " 也读不出平面：" + e.Message); }
+        double[] pl = Doubles(a);
+        return Finish(part, geoSet, f.AddNewPointCoord(pl[0] + h * pl[3] + v * pl[6], pl[1] + h * pl[4] + v * pl[7],
+            pl[2] + h * pl[5] + v * pl[8]), name);
     }
 
     /// <summary>曲面上的点：从参考点 refPoint（为 null 时用曲面中点）沿方向 (dx, dy, dz) 在曲面上走 distanceMm。</summary>
@@ -1421,7 +1463,8 @@ public static partial class Kbe
     /// <summary>过点和直线的平面。</summary>
     public static dynamic AddPlanePointLine(dynamic part, dynamic geoSet, object point, object line, string name)
     {
-        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlanePointLine(Ref(part, point), Ref(part, line)), name);
+        // API 名是 AddNewPlane1Line1Pt，先直线后点
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlane1Line1Pt(Ref(part, line), Ref(part, point)), name);
     }
 
     /// <summary>平面曲线所在的平面。</summary>
@@ -1455,11 +1498,13 @@ public static partial class Kbe
         return Finish(part, geoSet, part.HybridShapeFactory.AddNewCurvePar(Ref(part, curve), Ref(part, support), distanceMm, false, false), name);
     }
 
-    /// <summary>圆角曲线：支持面 support 上两条曲线之间半径 radiusMm 的圆角；trim 为 true 时修剪并接合。</summary>
+    /// <summary>圆角曲线：支持面 support 上两条曲线之间半径 radiusMm 的圆角；trim 为 true 时修剪并接合。
+    /// 圆角在哪一侧由方向决定，函数依次尝试四种方向，用第一组成功的（函数内已更新）。</summary>
     public static dynamic Corner(dynamic part, dynamic geoSet, object curve1, object curve2, object support, double radiusMm, bool trim, string name)
     {
-        return Finish(part, geoSet,
-            part.HybridShapeFactory.AddNewCorner(Ref(part, curve1), Ref(part, curve2), Ref(part, support), radiusMm, 1, 1, trim), name);
+        dynamic f = part.HybridShapeFactory;
+        return TryOrientations(part, geoSet, (Func<int, int, dynamic>)((o1, o2) =>
+            f.AddNewCorner(Ref(part, curve1), Ref(part, curve2), Ref(part, support), radiusMm, o1, o2, trim)), name, "圆角曲线");
     }
 
     /// <summary>连接曲线：从 curve1 上的 point1 到 curve2 上的 point2；continuity 0 点连续、1 相切、2 曲率。</summary>
@@ -1477,11 +1522,11 @@ public static partial class Kbe
             part.HybridShapeFactory.AddNewHelix(Ref(part, axis), false, Ref(part, startPoint), pitchMm, heightMm, clockwise, 0.0, 0.0, false), name);
     }
 
-    /// <summary>脊线：垂直于各截面 / 平面 sections，或沿引导线 guides（两者可各为 null，但不能都为 null）。</summary>
+    /// <summary>脊线：垂直于各截面 / 平面 sections（至少一个），可再加引导线 guides（可为 null）。只有引导线时 CATIA 建不出来。</summary>
     public static dynamic AddSpine(dynamic part, dynamic geoSet, object[] sections, object[] guides, string name)
     {
-        if ((sections == null || sections.Length == 0) && (guides == null || guides.Length == 0))
-            throw new KbeException("脊线需要截面或引导线");
+        if (sections == null || sections.Length == 0)
+            throw new KbeException("脊线至少需要一个截面或平面（只有引导线时 CATIA 建不出来）");
         dynamic sp = part.HybridShapeFactory.AddNewSpine();
         if (sections != null) foreach (object s in sections) sp.AddSection(Ref(part, s));
         if (guides != null) foreach (object g in guides) sp.AddGuide(Ref(part, g));
@@ -1492,7 +1537,7 @@ public static partial class Kbe
     public static dynamic AddSphere(dynamic part, dynamic geoSet, object center, double radiusMm, string name)
     {
         dynamic sp = part.HybridShapeFactory.AddNewSphere(Ref(part, center), Nothing, radiusMm, -90.0, 90.0, 0.0, 360.0);
-        sp.SetLimitation(1);
+        sp.Limitation = 1;  // 球面是属性 Limitation，没有 SetLimitation 方法
         return Finish(part, geoSet, sp, name);
     }
 
@@ -1532,11 +1577,20 @@ public static partial class Kbe
         return Finish(part, geoSet, ex, name);
     }
 
-    /// <summary>曲面圆角（双切）：两曲面间半径 radiusMm；flip1 / flip2 换到另一侧；trim 为 true 时修剪并接合。</summary>
+    /// <summary>曲面圆角（双切）：两曲面间半径 radiusMm；flip1 / flip2 换到另一侧；trim 为 true 时修剪并接合。
+    /// 方向不对时 CATIA 常报“半径过大”；不确定方向时用 ShapeFilletAuto。要用有界曲面，不要用无限平面。</summary>
     public static dynamic ShapeFillet(dynamic part, dynamic geoSet, object surface1, object surface2, double radiusMm, bool flip1, bool flip2, bool trim, string name)
     {
         return Finish(part, geoSet, part.HybridShapeFactory.AddNewFilletBiTangent(
             Ref(part, surface1), Ref(part, surface2), radiusMm, flip1 ? -1 : 1, flip2 ? -1 : 1, trim ? 1 : 0, 0), name);
+    }
+
+    /// <summary>曲面圆角（双切），自动找方向：依次尝试四种方向，用第一组成功的（函数内已更新）。</summary>
+    public static dynamic ShapeFilletAuto(dynamic part, dynamic geoSet, object surface1, object surface2, double radiusMm, bool trim, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        return TryOrientations(part, geoSet, (Func<int, int, dynamic>)((o1, o2) =>
+            f.AddNewFilletBiTangent(Ref(part, surface1), Ref(part, surface2), radiusMm, o1, o2, trim ? 1 : 0, 0)), name, "曲面圆角");
     }
 
     /// <summary>三切圆角：用与三个曲面相切的圆角替换中间的曲面 removed。</summary>
@@ -1549,7 +1603,11 @@ public static partial class Kbe
     /// <summary>曲面棱边圆角：接合曲面的尖棱 edge 上半径 radiusMm（相切传播）。</summary>
     public static dynamic EdgeFilletSurface(dynamic part, dynamic geoSet, object edge, double radiusMm, string name)
     {
-        return Finish(part, geoSet, part.HybridShapeFactory.AddNewEdgeFilletWithConstantRadius(Ref(part, edge), 1, radiusMm), name);
+        // ShapeFactory 的曲面版本（HybridShapeFactory 没有这个方法）；结果放进当前工作的几何图形集
+        part.InWorkObject = geoSet;
+        dynamic fillet = part.ShapeFactory.AddNewSurfaceEdgeFilletWithConstantRadius(Ref(part, edge), 1, radiusMm);
+        if (!string.IsNullOrEmpty(name)) fillet.Name = name;
+        return fillet;
     }
 
     /// <summary>平移副本：沿方向 (dx, dy, dz) 移动 distanceMm。</summary>
