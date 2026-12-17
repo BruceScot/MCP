@@ -1047,6 +1047,143 @@ public static partial class Kbe
         return b;
     }
 
+    // ---------- 查询：读回线框 / 曲面元素 ----------
+
+    static dynamic Measurable(dynamic part, object element)
+    {
+        dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        try { return ComDispatch.For((object)spa.GetMeasurable(Ref(part, element))); }
+        catch (Exception e) { throw new KbeException("测不了 " + Describe(element) + "（未更新、建失败或不是几何元素）：" + e.Message); }
+    }
+
+    static string Describe(object element)
+    {
+        string s = element as string;
+        if (s != null) return s;
+        try { return Convert.ToString(((dynamic)element).Name); } catch (Exception) { return "元素"; }
+    }
+
+    /// <summary>点的坐标 {x, y, z}（mm）；element 是点对象或名称。</summary>
+    public static double[] GetPointCoords(dynamic part, object element)
+    {
+        dynamic m = Measurable(part, element);
+        object[] p = new object[3];
+        m.GetPoint(p);
+        return Doubles(p);
+    }
+
+    /// <summary>曲线 / 直线 / 边的长度（mm）。</summary>
+    public static double GetLength(dynamic part, object element)
+    {
+        return Convert.ToDouble(Measurable(part, element).Length);
+    }
+
+    /// <summary>曲线的起点、中点、终点 {x1,y1,z1, xm,ym,zm, x2,y2,z2}（mm）。</summary>
+    public static double[] GetCurveEnds(dynamic part, object element)
+    {
+        dynamic m = Measurable(part, element);
+        object[] p = new object[9];
+        m.GetPointsOnCurve(p);
+        return Doubles(p);
+    }
+
+    /// <summary>曲面 / 面的面积（mm²）。</summary>
+    public static double GetArea(dynamic part, object element)
+    {
+        return Convert.ToDouble(Measurable(part, element).Area) * 1e6;  // Area 是 m²
+    }
+
+    /// <summary>平面（或平的面）的单位法向 {nx, ny, nz}；不是平面时报错。</summary>
+    public static double[] GetPlaneNormal(dynamic part, object element)
+    {
+        dynamic m = Measurable(part, element);
+        object[] a = new object[9];
+        try { m.GetPlane(a); }
+        catch (Exception e) { throw new KbeException(Describe(element) + " 不是平面：" + e.Message); }
+        double[] v = Doubles(a);
+        double nx = v[4] * v[8] - v[5] * v[7], ny = v[5] * v[6] - v[3] * v[8], nz = v[3] * v[7] - v[4] * v[6];
+        double n = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        if (n == 0) throw new KbeException(Describe(element) + " 的平面方向读不出来");
+        return new double[] { nx / n, ny / n, nz / n };
+    }
+
+    /// <summary>直线的单位方向 {dx, dy, dz}（由起点指向终点）。</summary>
+    public static double[] GetLineDirection(dynamic part, object element)
+    {
+        double[] e = GetCurveEnds(part, element);
+        double dx = e[6] - e[0], dy = e[7] - e[1], dz = e[8] - e[2];
+        double n = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        if (n == 0) throw new KbeException(Describe(element) + " 是闭合曲线或长度为 0，没有方向");
+        return new double[] { dx / n, dy / n, dz / n };
+    }
+
+    public sealed class ShapeInfo
+    {
+        public string Name;
+        public string GeoSet;   // 所在几何图形集
+        public System.Collections.Generic.Dictionary<string, double> Values =
+            new System.Collections.Generic.Dictionary<string, double>();   // Radius、Pitch、Offset、Angle、Ratio、X/Y/Z…
+        public System.Collections.Generic.Dictionary<string, string> Inputs =
+            new System.Collections.Generic.Dictionary<string, string>();   // 属性 → 输入元素名称
+    }
+
+    static readonly string[] ShapeValueProps = {
+        "X", "Y", "Z", "Ratio", "Distance", "Offset", "Angle", "Radius", "FirstRadius", "SecondRadius",
+        "Pitch", "Height", "StartingAngle", "BeginOffset", "EndOffset", "Length", "Tolerance",
+        "XRatio", "YRatio", "ZRatio", "PropagationType", "Orientation", "Type" };
+    static readonly string[] ShapeInputProps = {
+        "Point", "Point1", "Point2", "Curve", "Curve1", "Curve2", "Support", "Surface", "Plane", "Line", "Axis",
+        "Center", "Direction", "Element", "Elem", "ElemToExtract", "FirstElem", "SecondElem", "FirstSupport",
+        "SecondSupport", "Boundary", "Origin", "Reference", "Spine" };
+
+    /// <summary>读回线框 / 曲面元素的定义：数值参数（半径、螺距、偏移、角度、比例、坐标…，该类型有哪些读哪些）
+    /// 和输入元素名称。element 是对象或名称。几何量用 GetPointCoords / GetLength / GetArea / GetPlaneNormal。</summary>
+    public static ShapeInfo InspectShape(dynamic part, object element)
+    {
+        dynamic obj = element is string ? FindElement(part, (string)element) : element;
+        ComDispatch d = ComDispatch.For(obj is ComDispatch ? ((ComDispatch)obj).Raw : (object)obj);
+        var info = new ShapeInfo { Name = Convert.ToString(d.Get("Name")), GeoSet = "" };
+        try { info.GeoSet = Convert.ToString(((dynamic)d).Parent.Parent.Name); } catch (Exception) { }
+        foreach (string prop in ShapeValueProps)
+        {
+            try
+            {
+                object v = d.Get(prop);
+                ComDispatch c = v as ComDispatch;
+                if (c != null) v = c.Get("Value");   // Length / Angle / RealParam 对象
+                if (v is bool || v == null) continue;
+                if (v is int || v is short || v is double || v is float || v is long)
+                    info.Values[prop] = Convert.ToDouble(v);
+            }
+            catch (Exception) { }
+        }
+        foreach (string prop in ShapeInputProps)
+        {
+            try
+            {
+                ComDispatch c = d.Get(prop) as ComDispatch;
+                if (c == null) continue;
+                string n = "";
+                try { n = Convert.ToString(c.Get("DisplayName")); } catch (Exception) { }
+                if (string.IsNullOrEmpty(n)) n = Convert.ToString(c.Get("Name"));
+                if (!string.IsNullOrEmpty(n)) info.Inputs[prop] = n;
+            }
+            catch (Exception) { }
+        }
+        return info;
+    }
+
+    /// <summary>几何图形集里的元素名称（按树顺序，不含子集）。</summary>
+    public static System.Collections.Generic.List<string> ListGeoSetElements(dynamic part, string geoSetName)
+    {
+        dynamic set = FindGeoSet(part, geoSetName);
+        if (set == null) throw new KbeException("没有几何图形集 " + geoSetName);
+        var r = new System.Collections.Generic.List<string>();
+        dynamic shapes = set.HybridShapes;
+        for (int i = 1; i <= (int)shapes.Count; i++) r.Add(Convert.ToString(shapes.Item(i).Name));
+        return r;
+    }
+
     // ---------- 线框与曲面 ----------
 
     /// <summary>过点 point、沿方向 (dx, dy, dz) 长 lengthMm 的直线。</summary>
@@ -1170,6 +1307,299 @@ public static partial class Kbe
     public static dynamic Symmetry(dynamic part, dynamic geoSet, object element, object plane, string name)
     {
         return Finish(part, geoSet, part.HybridShapeFactory.AddNewSymmetry(Ref(part, element), Ref(part, plane)), name);
+    }
+
+    // ---------- 线框与曲面：Wireframe / Surfaces / Operations 工具条 ----------
+
+    static dynamic Dir(dynamic f, double dx, double dy, double dz)
+    {
+        if (dx == 0 && dy == 0 && dz == 0) throw new KbeException("方向不能是 (0, 0, 0)");
+        return f.AddNewDirectionByCoord(dx, dy, dz);
+    }
+
+    /// <summary>曲线上的点：ratio 为 0~1 的长度比例（0.5 为中点）。</summary>
+    public static dynamic AddPointOnCurve(dynamic part, dynamic geoSet, object curve, double ratio, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPointOnCurveFromPercent(Ref(part, curve), ratio, false), name);
+    }
+
+    /// <summary>平面上的点：平面原点起 (h, v) mm。</summary>
+    public static dynamic AddPointOnPlane(dynamic part, dynamic geoSet, object plane, double h, double v, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPointOnPlane(Ref(part, plane), h, v), name);
+    }
+
+    /// <summary>曲面上的点：从参考点 refPoint（为 null 时用曲面中点）沿方向 (dx, dy, dz) 在曲面上走 distanceMm。</summary>
+    public static dynamic AddPointOnSurface(dynamic part, dynamic geoSet, object surface, object refPoint, double dx, double dy, double dz, double distanceMm, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        dynamic pt = refPoint == null
+            ? f.AddNewPointOnSurface(Ref(part, surface), Dir(f, dx, dy, dz), distanceMm)
+            : f.AddNewPointOnSurfaceWithReference(Ref(part, surface), Ref(part, refPoint), Dir(f, dx, dy, dz), distanceMm);
+        return Finish(part, geoSet, pt, name);
+    }
+
+    /// <summary>圆或圆弧的圆心点。</summary>
+    public static dynamic AddPointCenter(dynamic part, dynamic geoSet, object circle, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPointCenter(Ref(part, circle)), name);
+    }
+
+    /// <summary>两点之间的点：ratio 0 为 p1、1 为 p2、0.5 为中点。</summary>
+    public static dynamic AddPointBetween(dynamic part, dynamic geoSet, object p1, object p2, double ratio, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPointBetween(Ref(part, p1), Ref(part, p2), ratio, 1), name);
+    }
+
+    /// <summary>曲线上与方向 (dx, dy, dz) 相切的点。</summary>
+    public static dynamic AddPointTangent(dynamic part, dynamic geoSet, object curve, double dx, double dy, double dz, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        return Finish(part, geoSet, f.AddNewPointTangent(Ref(part, curve), Dir(f, dx, dy, dz)), name);
+    }
+
+    /// <summary>极值：元素沿方向 (dx, dy, dz) 最远（maximum=true）或最近的点 / 边 / 面，例如最高点。</summary>
+    public static dynamic Extremum(dynamic part, dynamic geoSet, object element, double dx, double dy, double dz, bool maximum, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        return Finish(part, geoSet, f.AddNewExtremum(Ref(part, element), Dir(f, dx, dy, dz), maximum ? 1 : 0), name);
+    }
+
+    /// <summary>与曲线成 angleDeg 角的直线（90 为曲线法线），在支持面 surface 上，从曲线上的点 point 出发，长 lengthMm。</summary>
+    public static dynamic AddLineAngle(dynamic part, dynamic geoSet, object curve, object surface, object point, double angleDeg, double lengthMm, string name)
+    {
+        return Finish(part, geoSet,
+            part.HybridShapeFactory.AddNewLineAngle(Ref(part, curve), Ref(part, surface), Ref(part, point), false, 0.0, lengthMm, angleDeg, false), name);
+    }
+
+    /// <summary>曲面法线：过点 point、垂直于曲面 surface，长 lengthMm。</summary>
+    public static dynamic AddLineNormal(dynamic part, dynamic geoSet, object surface, object point, double lengthMm, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewLineNormal(Ref(part, surface), Ref(part, point), 0.0, lengthMm, false), name);
+    }
+
+    /// <summary>曲线在点 point 处的切线，长 lengthMm。</summary>
+    public static dynamic AddLineTangent(dynamic part, dynamic geoSet, object curve, object point, double lengthMm, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewLineTangency(Ref(part, curve), Ref(part, point), 0.0, lengthMm, false), name);
+    }
+
+    /// <summary>折线：按顺序经过各点，closed 为 true 时首尾相连。</summary>
+    public static dynamic AddPolyline(dynamic part, dynamic geoSet, object[] points, bool closed, string name)
+    {
+        if (points == null || points.Length < 2) throw new KbeException("折线至少要 2 个点");
+        dynamic pl = part.HybridShapeFactory.AddNewPolyline();
+        for (int i = 0; i < points.Length; i++) pl.InsertElement(Ref(part, points[i]), i + 1);
+        pl.Closure = closed;
+        return Finish(part, geoSet, pl, name);
+    }
+
+    /// <summary>曲面切平面：在曲面 surface 上的点 point 处与曲面相切的平面。</summary>
+    public static dynamic AddPlaneTangent(dynamic part, dynamic geoSet, object surface, object point, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlaneTangent(Ref(part, surface), Ref(part, point)), name);
+    }
+
+    /// <summary>绕轴线 axis（位于参考平面内）与参考平面 plane 成 angleDeg 角的平面。</summary>
+    public static dynamic AddPlaneAngle(dynamic part, dynamic geoSet, object plane, object axis, double angleDeg, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlaneAngle(Ref(part, plane), Ref(part, axis), angleDeg, false), name);
+    }
+
+    /// <summary>过点 point、与平面 plane 平行的平面。</summary>
+    public static dynamic AddPlaneParallelThroughPoint(dynamic part, dynamic geoSet, object plane, object point, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlaneOffsetPt(Ref(part, plane), Ref(part, point)), name);
+    }
+
+    /// <summary>过两条直线的平面。</summary>
+    public static dynamic AddPlane2Lines(dynamic part, dynamic geoSet, object line1, object line2, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlane2Lines(Ref(part, line1), Ref(part, line2)), name);
+    }
+
+    /// <summary>过点和直线的平面。</summary>
+    public static dynamic AddPlanePointLine(dynamic part, dynamic geoSet, object point, object line, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlanePointLine(Ref(part, point), Ref(part, line)), name);
+    }
+
+    /// <summary>平面曲线所在的平面。</summary>
+    public static dynamic AddPlaneOfCurve(dynamic part, dynamic geoSet, object planarCurve, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlane1Curve(Ref(part, planarCurve)), name);
+    }
+
+    /// <summary>方程平面 Ax + By + Cz = D（mm）。</summary>
+    public static dynamic AddPlaneEquation(dynamic part, dynamic geoSet, double a, double b, double c, double d, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewPlaneEquation(a, b, c, d), name);
+    }
+
+    /// <summary>组合曲线：两条曲线各自拉伸后的交线。</summary>
+    public static dynamic Combine(dynamic part, dynamic geoSet, object curve1, object curve2, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewCombine(Ref(part, curve1), Ref(part, curve2), 0), name);
+    }
+
+    /// <summary>反射线：曲面上法向与方向 (dx, dy, dz) 成 angleDeg 角的曲线（90 为轮廓线）。</summary>
+    public static dynamic ReflectLine(dynamic part, dynamic geoSet, object surface, double dx, double dy, double dz, double angleDeg, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        return Finish(part, geoSet, f.AddNewReflectLine(Ref(part, surface), Dir(f, dx, dy, dz), angleDeg, 1, 1), name);
+    }
+
+    /// <summary>平行曲线：在支持面 support 上与曲线 curve 相距 distanceMm。</summary>
+    public static dynamic ParallelCurve(dynamic part, dynamic geoSet, object curve, object support, double distanceMm, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewCurvePar(Ref(part, curve), Ref(part, support), distanceMm, false, false), name);
+    }
+
+    /// <summary>圆角曲线：支持面 support 上两条曲线之间半径 radiusMm 的圆角；trim 为 true 时修剪并接合。</summary>
+    public static dynamic Corner(dynamic part, dynamic geoSet, object curve1, object curve2, object support, double radiusMm, bool trim, string name)
+    {
+        return Finish(part, geoSet,
+            part.HybridShapeFactory.AddNewCorner(Ref(part, curve1), Ref(part, curve2), Ref(part, support), radiusMm, 1, 1, trim), name);
+    }
+
+    /// <summary>连接曲线：从 curve1 上的 point1 到 curve2 上的 point2；continuity 0 点连续、1 相切、2 曲率。</summary>
+    public static dynamic ConnectCurve(dynamic part, dynamic geoSet, object curve1, object point1, object curve2, object point2, int continuity, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewConnect(
+            Ref(part, curve1), Ref(part, point1), 1, continuity, 1.0,
+            Ref(part, curve2), Ref(part, point2), 1, continuity, 1.0, false), name);
+    }
+
+    /// <summary>螺旋线：绕轴线 axis，从起点 startPoint（到轴线的距离即半径），螺距 pitchMm、高 heightMm。</summary>
+    public static dynamic AddHelix(dynamic part, dynamic geoSet, object axis, object startPoint, double pitchMm, double heightMm, bool clockwise, string name)
+    {
+        return Finish(part, geoSet,
+            part.HybridShapeFactory.AddNewHelix(Ref(part, axis), false, Ref(part, startPoint), pitchMm, heightMm, clockwise, 0.0, 0.0, false), name);
+    }
+
+    /// <summary>脊线：垂直于各截面 / 平面 sections，或沿引导线 guides（两者可各为 null，但不能都为 null）。</summary>
+    public static dynamic AddSpine(dynamic part, dynamic geoSet, object[] sections, object[] guides, string name)
+    {
+        if ((sections == null || sections.Length == 0) && (guides == null || guides.Length == 0))
+            throw new KbeException("脊线需要截面或引导线");
+        dynamic sp = part.HybridShapeFactory.AddNewSpine();
+        if (sections != null) foreach (object s in sections) sp.AddSection(Ref(part, s));
+        if (guides != null) foreach (object g in guides) sp.AddGuide(Ref(part, g));
+        return Finish(part, geoSet, sp, name);
+    }
+
+    /// <summary>以 center 为球心、半径 radiusMm 的整个球面。</summary>
+    public static dynamic AddSphere(dynamic part, dynamic geoSet, object center, double radiusMm, string name)
+    {
+        dynamic sp = part.HybridShapeFactory.AddNewSphere(Ref(part, center), Nothing, radiusMm, -90.0, 90.0, 0.0, 360.0);
+        sp.SetLimitation(1);
+        return Finish(part, geoSet, sp, name);
+    }
+
+    /// <summary>圆柱面：过点 center、沿方向 (dx, dy, dz)，半径 radiusMm，两侧长 length1 / length2 mm。</summary>
+    public static dynamic AddCylinder(dynamic part, dynamic geoSet, object center, double radiusMm, double dx, double dy, double dz, double length1, double length2, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        return Finish(part, geoSet, f.AddNewCylinder(Ref(part, center), radiusMm, length1, length2, Dir(f, dx, dy, dz)), name);
+    }
+
+    /// <summary>修复（Healing）：闭合曲面之间的小缝隙（默认合并距离）。</summary>
+    public static dynamic Healing(dynamic part, dynamic geoSet, object[] surfaces, string name)
+    {
+        if (surfaces == null || surfaces.Length == 0) throw new KbeException("修复至少要 1 个曲面");
+        dynamic h = part.HybridShapeFactory.AddNewHealing(Ref(part, surfaces[0]));
+        for (int i = 1; i < surfaces.Length; i++) h.AddBodyToHeal(Ref(part, surfaces[i]));
+        return Finish(part, geoSet, h, name);
+    }
+
+    /// <summary>曲线光顺：去掉曲线上微小的相切 / 曲率不连续（默认阈值）。</summary>
+    public static dynamic CurveSmooth(dynamic part, dynamic geoSet, object curve, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewCurveSmooth(Ref(part, curve)), name);
+    }
+
+    /// <summary>曲面的完整边界曲线。</summary>
+    public static dynamic Boundary(dynamic part, dynamic geoSet, object surface, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewBoundaryOfSurface(Ref(part, surface)), name);
+    }
+
+    /// <summary>提取面或边为独立元素；propagation 1 点连续、2 相切连续、3 不传播。</summary>
+    public static dynamic Extract(dynamic part, dynamic geoSet, object element, int propagation, string name)
+    {
+        dynamic ex = part.HybridShapeFactory.AddNewExtract(Ref(part, element));
+        ex.PropagationType = propagation;
+        return Finish(part, geoSet, ex, name);
+    }
+
+    /// <summary>曲面圆角（双切）：两曲面间半径 radiusMm；flip1 / flip2 换到另一侧；trim 为 true 时修剪并接合。</summary>
+    public static dynamic ShapeFillet(dynamic part, dynamic geoSet, object surface1, object surface2, double radiusMm, bool flip1, bool flip2, bool trim, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewFilletBiTangent(
+            Ref(part, surface1), Ref(part, surface2), radiusMm, flip1 ? -1 : 1, flip2 ? -1 : 1, trim ? 1 : 0, 0), name);
+    }
+
+    /// <summary>三切圆角：用与三个曲面相切的圆角替换中间的曲面 removed。</summary>
+    public static dynamic TritangentFillet(dynamic part, dynamic geoSet, object surface1, object surface2, object removed, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewFilletTriTangent(
+            Ref(part, surface1), Ref(part, surface2), Ref(part, removed), 1, 1, 1, 1, 0), name);
+    }
+
+    /// <summary>曲面棱边圆角：接合曲面的尖棱 edge 上半径 radiusMm（相切传播）。</summary>
+    public static dynamic EdgeFilletSurface(dynamic part, dynamic geoSet, object edge, double radiusMm, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewEdgeFilletWithConstantRadius(Ref(part, edge), 1, radiusMm), name);
+    }
+
+    /// <summary>平移副本：沿方向 (dx, dy, dz) 移动 distanceMm。</summary>
+    public static dynamic Translate(dynamic part, dynamic geoSet, object element, double dx, double dy, double dz, double distanceMm, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        return Finish(part, geoSet, f.AddNewTranslate(Ref(part, element), Dir(f, dx, dy, dz), distanceMm), name);
+    }
+
+    /// <summary>旋转副本：绕轴线 axis 旋转 angleDeg 度。</summary>
+    public static dynamic Rotate(dynamic part, dynamic geoSet, object element, object axis, double angleDeg, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewRotate(Ref(part, element), Ref(part, axis), angleDeg), name);
+    }
+
+    /// <summary>缩放副本：以点 center 为中心，比例 ratio（1 为不变）。</summary>
+    public static dynamic Scaling(dynamic part, dynamic geoSet, object element, object center, double ratio, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewHybridScaling(Ref(part, element), Ref(part, center), ratio), name);
+    }
+
+    /// <summary>仿射副本：沿绝对坐标 X / Y / Z 分别按 xRatio / yRatio / zRatio 缩放。</summary>
+    public static dynamic Affinity(dynamic part, dynamic geoSet, object element, double xRatio, double yRatio, double zRatio, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewAffinity(Ref(part, element), xRatio, yRatio, zRatio), name);
+    }
+
+    /// <summary>轴到轴：把元素从坐标系 referenceAxis 变换到 targetAxis 的副本。</summary>
+    public static dynamic AxisToAxis(dynamic part, dynamic geoSet, object element, object referenceAxis, object targetAxis, string name)
+    {
+        return Finish(part, geoSet,
+            part.HybridShapeFactory.AddNewAxisToAxis(Ref(part, element), Ref(part, referenceAxis), Ref(part, targetAxis)), name);
+    }
+
+    /// <summary>外插延伸：曲面 / 曲线 element 从边界 boundary（曲面的边或曲线端点）延长 lengthMm。</summary>
+    public static dynamic Extrapolate(dynamic part, dynamic geoSet, object boundary, object element, double lengthMm, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewExtrapolLength(Ref(part, boundary), Ref(part, element), lengthMm), name);
+    }
+
+    /// <summary>反转方向：曲面或曲线方向反转后的副本。</summary>
+    public static dynamic InvertOrientation(dynamic part, dynamic geoSet, object element, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewInverse(Ref(part, element), -1), name);
+    }
+
+    /// <summary>最近：多段元素中离参考元素 reference 最近的一段。</summary>
+    public static dynamic Near(dynamic part, dynamic geoSet, object element, object reference, string name)
+    {
+        return Finish(part, geoSet, part.HybridShapeFactory.AddNewNear(Ref(part, element), Ref(part, reference)), name);
     }
 
     // ---------- 零件设计 ----------

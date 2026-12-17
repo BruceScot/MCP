@@ -49,12 +49,13 @@ KBE 函数库：`Kbe.SketchBegin` `Kbe.SketchLine` `Kbe.SketchRectangle` `Kbe.Sk
 - 草图约束类型枚举是按顺序推断的，待现场确认。
 
 ## gsd｜创成式外形（线框与曲面，HybridShapeTypeLib）
-能做什么：点、线、面、圆、样条，拉伸 / 旋转 / 扫掠 / 多截面 / 填充 / 桥接曲面，接合、分割、修剪、对称、投影、相交。
+能做什么：点、线、面、圆、样条、折线、螺旋线、平行曲线、连接曲线、圆角曲线、组合 / 反射线，拉伸 / 旋转 / 扫掠 / 多截面 / 填充 / 桥接 / 球面 / 圆柱面，接合、愈合、平滑、边界、提取、分割、修剪、曲面圆角 / 倒圆角、对称、平移、旋转、缩放、仿射、定位变换、外插延伸、反转方向、最近，投影、相交。
 入口：`Part.HybridShapeFactory`；结果放进几何图形集 `HybridBody.AppendHybridShape`。
 核心接口：HybridShapeFactory、HybridBody、HybridShapes、HybridShapePointCoord、HybridShapeLinePtPt、HybridShapePlaneOffset、HybridShapeExtrude、HybridShapeDirection。
-KBE 函数库：`Kbe.GetOrCreateGeoSet` `Kbe.FindElement` `Kbe.AddPoint` `Kbe.AddLine` `Kbe.AddLinePtDir` `Kbe.AddPlaneOffset` `Kbe.AddPlaneNormal` `Kbe.AddPlane3Points` `Kbe.AddCircle` `Kbe.AddSpline` `Kbe.Extrude` `Kbe.Revolve` `Kbe.AddSweep` `Kbe.AddLoft` `Kbe.Fill` `Kbe.Blend` `Kbe.OffsetSurface` `Kbe.Join` `Kbe.Split` `Kbe.Trim` `Kbe.Symmetry` `Kbe.Project` `Kbe.Intersect`；曲面变实体 `Kbe.ThickSurface` `Kbe.CloseSurface`（零件设计）。
-核对工具：`catia_list_points` `catia_measure` `catia_get_tree`。
+KBE 函数库：`Kbe.GetOrCreateGeoSet` `Kbe.FindElement` `Kbe.AddPoint` `Kbe.AddLine` `Kbe.AddLinePtDir` `Kbe.AddPlaneOffset` `Kbe.AddPlaneNormal` `Kbe.AddPlane3Points` `Kbe.AddCircle` `Kbe.AddSpline` `Kbe.Extrude` `Kbe.Revolve` `Kbe.AddSweep` `Kbe.AddLoft` `Kbe.Fill` `Kbe.Blend` `Kbe.OffsetSurface` `Kbe.Join` `Kbe.Split` `Kbe.Trim` `Kbe.Symmetry` `Kbe.Project` `Kbe.Intersect`；其余工具条命令 `Kbe.AddPointOnPlane` `Kbe.AddPointBetween` `Kbe.AddLineAngle` `Kbe.AddLineNormal` `Kbe.AddPolyline` `Kbe.AddPlaneTangent` `Kbe.Combine` `Kbe.ParallelCurve` `Kbe.Corner` `Kbe.ConnectCurve` `Kbe.AddHelix` `Kbe.AddSphere` `Kbe.AddCylinder` `Kbe.Healing` `Kbe.Boundary` `Kbe.Extract` `Kbe.ShapeFillet` `Kbe.EdgeFilletSurface` `Kbe.Scaling` `Kbe.Affinity` `Kbe.AxisToAxis` `Kbe.Extrapolate` `Kbe.Near` 等；查询 `Kbe.InspectShape` `Kbe.ListGeoSetElements` `Kbe.GetPointCoords` `Kbe.GetLength` `Kbe.GetArea` `Kbe.GetPlaneNormal` `Kbe.GetLineDirection` `Kbe.GetCurveEnds`；曲面变实体 `Kbe.ThickSurface` `Kbe.CloseSurface`（零件设计）。
+核对工具：`catia_gsd_inspect`（读回类型、定义参数、输入元素、几何量）`catia_list_points` `catia_measure` `catia_get_tree`。
 常见的坑：
+- 建完元素用查询函数核对（`Kbe.InspectShape` 看参数，`Kbe.GetPointCoords` / `GetLength` / `GetPlaneNormal` 看几何），不要只凭没报错就认为对了。
 - 新建的元素要 `AppendHybridShape` 放进几何图形集，再更新。
 - 运动副、测量要用的直线 / 平面应是独立的线框元素，不要用草图里的线。
 - 分割、修剪保留哪一侧要看结果再定，不对就取反。

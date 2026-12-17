@@ -690,3 +690,80 @@ def catia_gsd_near(
         return f.AddNewNear(_r(s, d, p, element), _r(s, d, p, reference))
 
     return _build(s, "Near", name, geo_set, make)
+
+
+# ================================================================== query
+# Definition properties the HybridShape interfaces share; each element has only some of them.
+_VALUE_PROPS = (
+    "X", "Y", "Z", "Ratio", "Distance", "Offset", "Angle", "Radius", "FirstRadius", "SecondRadius",
+    "Pitch", "Height", "StartingAngle", "BeginOffset", "EndOffset", "Length", "Tolerance",
+    "XRatio", "YRatio", "ZRatio", "PropagationType", "Orientation", "Type",
+)  # fmt: skip
+_INPUT_PROPS = (
+    "Point", "Point1", "Point2", "Curve", "Curve1", "Curve2", "Support", "Surface", "Plane", "Line", "Axis",
+    "Center", "Direction", "Element", "Elem", "ElemToExtract", "FirstElem", "SecondElem", "FirstSupport",
+    "SecondSupport", "Boundary", "Origin", "Reference", "Spine",
+)  # fmt: skip
+
+
+def _value(v: Any) -> Any:
+    inner = getattr(v, "Value", v)  # Length / Angle / RealParam objects carry .Value
+    if isinstance(inner, bool) or not isinstance(inner, (int, float)):
+        return None
+    return round(float(inner), 6)
+
+
+def _input_name(v: Any) -> Optional[str]:
+    for attr in ("DisplayName", "Name"):
+        try:
+            n = getattr(v, attr)
+        except Exception:  # noqa: BLE001 - not this kind of object
+            continue
+        if isinstance(n, str) and n:
+            return n
+    return None
+
+
+@tool("gsd", tier="read")
+def catia_gsd_inspect(
+    s: Session,
+    target: Annotated[str, Field(description="Tree name of a wireframe / surface element, e.g. 'Helix.1'.")],
+) -> dict:
+    """Read back a wireframe or surface element: its type, defining values, input elements and geometry.
+
+    Use it after any catia_gsd_* tool to check what was built. Returns 'type' (e.g. 'HybridShapeHelix'),
+    'geo_set', 'values' (radius, pitch, offset, angle, ratio, coordinates... whichever the type has),
+    'inputs' (property -> name of the element it was built from) and 'geometry' (as catia_measure:
+    point xyz, length, area, end points, plane normal) when CATIA can evaluate the element.
+    """
+    from ..core.session import type_name
+    from .measure import _measure_all
+
+    doc, part = s.part_doc()
+    obj = s.find(part, target)
+    values: dict[str, Any] = {}
+    inputs: dict[str, str] = {}
+    for prop in _VALUE_PROPS:
+        try:
+            v = _value(getattr(obj, prop))
+        except Exception:  # noqa: BLE001 - property not on this type
+            continue
+        if v is not None:
+            values[prop] = v
+    for prop in _INPUT_PROPS:
+        try:
+            n = _input_name(getattr(obj, prop))
+        except Exception:  # noqa: BLE001
+            continue
+        if n:
+            inputs[prop] = n
+    out: dict[str, Any] = {"target": target, "type": type_name(obj), "values": values, "inputs": inputs}
+    try:
+        out["geo_set"] = str(obj.Parent.Parent.Name)  # HybridShapes collection -> geometrical set
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["geometry"] = _measure_all(s, s.spa(doc).GetMeasurable(s.ref(part, obj)))
+    except Exception as exc:  # noqa: BLE001 - not evaluable (not updated, failed)
+        out["geometry_error"] = str(exc)[:200]
+    return out

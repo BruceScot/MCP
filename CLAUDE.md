@@ -87,6 +87,7 @@ For multi-step tasks, state a brief plan:
 - 知识库与检索：`kb/service.py`（检索管道）、`kb/textindex.py`（分词、BM25、术语表）；设计见 `docs/RAG.md`。
 - 代码检查：`codecheck/`（VBA 静态检查、.NET 预检查、语言注册表 `languages.py`）。
 - Prompt：`server/src/kbe_platform/prompts/*.md`（可用 `KBE_PROMPT_DIR` 覆盖）；不要把 Prompt 写死在代码里。
+- 新增 KBE 函数和 catia-mcp 工具默认两边一起加；建模类函数 / 工具要同时提供对应的查询（读回参数和几何）函数 / 工具。
 - 数据库只做“新增可空列”的轻量升级（`db.py: _add_missing_columns`）；改名、改类型、非空列需要 Alembic 迁移，先和用户确认。
 
 ### Windows 与编码（踩过的坑，必须遵守）

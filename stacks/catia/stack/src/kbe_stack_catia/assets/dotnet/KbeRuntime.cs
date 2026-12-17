@@ -113,6 +113,9 @@ public sealed class ComDispatch : System.Dynamic.DynamicObject, System.Collectio
         return Wrap(r);
     }
 
+    /// <summary>按名称读属性（属性名在运行时才知道时用）；没有这个属性时抛异常。</summary>
+    public object Get(string name) { return Call(name, BindingFlags.GetProperty, new object[0]); }
+
     public override bool TryGetMember(System.Dynamic.GetMemberBinder binder, out object result)
     {
         result = Call(binder.Name, BindingFlags.GetProperty, new object[0]);

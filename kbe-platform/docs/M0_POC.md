@@ -24,6 +24,23 @@ Teamcenter 2412（SOA 开发）的验证清单见 [TEAMCENTER_M0.md](TEAMCENTER_
 - [x] `catia_gsd_split` / `catia_gsd_trim`：默认参数下结果符合预期（LineX 被 yz 分割、LineX×LineY 修剪）。
 - [x] `catia_gsd_symmetry` / `catia_gsd_translate` / `catia_gsd_rotate`：签名正确，均可创建。
 
+## 1.1a 创成外形设计 Wireframe / Surfaces / Operations 工具条补全（只用模拟 CATIA 验证过；C# 只做了 C# 5 编译检查）
+
+catia-mcp `tools/gsd_toolbars.py` 新增 33 个工具 + 查询工具 `catia_gsd_inspect`；KBE 函数库新增同名能力的 42 个 C# 函数（`KbeLib.cs`“线框与曲面：Wireframe / Surfaces / Operations 工具条”一节）和 8 个查询函数（GetPointCoords、GetLength、GetCurveEnds、GetArea、GetPlaneNormal、GetLineDirection、InspectShape、ListGeoSetElements）。以下 API 签名按 V5 Automation 文档写成，现场逐个建一次确认：
+
+- [ ] `AddNewPointBetween(p1, p2, ratio, orientation)` 的 orientation 取值；`AddNewPointTangent`、`AddNewExtremum`（方向 + 最大/最小）。
+- [ ] `AddNewLineAngle(curve, surface, point, geodesic, begin, end, angle, orientation)` 参数顺序；`AddNewLineNormal`、`AddNewLineTangency`。
+- [ ] `AddNewPolyline` + `InsertElement(ref, pos)` + `Closure`。
+- [ ] `AddNewPlaneTangent`、`AddNewPlaneOffsetPt`、`AddNewPlane2Lines`、`AddNewPlanePointLine`、`AddNewPlane1Curve`、`AddNewPlaneEquation`。
+- [ ] `AddNewCombine`（法向 / 指定方向两种）、`AddNewReflectLine`、`AddNewCurvePar`（平行曲线）、`AddNewCorner`、`AddNewConnect`、`AddNewHelix`、`AddNewSpine`（截面 / 导线）。
+- [ ] `AddNewSphere`：轴系传 Nothing 是否可用；`SetLimitation(1)` 整球。`AddNewCylinder` 两端长度与方向。
+- [ ] `AddNewHealing` + `AddBodyToHeal`；`AddNewCurveSmooth`；`AddNewBoundaryOfSurface`；`AddNewExtract` 的 `PropagationType` 取值（点连续 / 相切 / 曲率 / 无传播）。
+- [ ] `AddNewFilletBiTangent`（两面圆角，trim / 方向参数）、`AddNewFilletTriTangent`、`AddNewEdgeFilletWithConstantRadius`。
+- [ ] `AddNewHybridScaling`、`AddNewAffinity`（三向比例）、`AddNewAxisToAxis`、`AddNewExtrapolLength`、`AddNewInverse(elem, -1)`、`AddNewNear`。
+- [ ] 查询：`InspectShape` / `catia_gsd_inspect` 按属性名读 Radius、Pitch、Offset、Ratio 等——确认这些属性在 R34 上返回 Length / Angle 对象（取 `.Value`）还是数字；`DisplayName` 能否给出输入元素名称。读不到的属性会静默跳过，不报错。
+
+未实现（Automation 接口不全或参数太多，后续按需要再加）：可变 / 粗略偏移、扫掠的直线 / 圆 / 二次曲线模式、自适应扫掠、取消修剪、拆解、可变半径圆角、平均平面、螺线、等参数曲线。
+
 ## 1.2 干涉、测量、移动 / 转动、属性（R34 实测：全部通过）
 
 2026-12-03 在 R34 SP3 上实测。**几何必须先激活**：组件由 `AddComponentsFromFiles` 加入后几何未加载，`Product.Analyze` 读数为 0、`GetMinimumDistance` 报 `CATIAMeasurable` 失败；对每个组件调用 `ActivateDefaultShape()` 后一切正常（`ApplyWorkMode` 无效）。工具已在测量/干涉前自动激活。

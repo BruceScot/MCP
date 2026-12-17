@@ -170,3 +170,12 @@ def test_batch_steps_may_carry_a_reason(tools, s, app, wire):
         steps=[{"tool": "catia_gsd_point", "args": {"x": 1, "y": 2, "z": 3, "reason": "输入点"}}],
     )
     assert r["ok"] and r["executed"] == 1
+
+
+def test_inspect_reads_back_a_built_element(tools, s, app, wire):
+    call(tools, s, "catia_gsd_sphere", center="P1", radius=20, name="Ball", geo_set="Inputs")
+    sh = _shapes(app)
+    sh["Ball"].Radius = 20.0  # the fake keeps raw args; give it the property CATIA exposes
+    r = call(tools, s, "catia_gsd_inspect", target="Ball")
+    assert r["type"] == "Sphere" and r["values"]["Radius"] == 20.0
+    assert "geometry" in r or "geometry_error" in r
