@@ -282,6 +282,32 @@ def test_the_analysis_shows_what_each_element_is_built_from(tools, s, app):
     assert r["formulas"][0]["outputs"] == [width.Name]
 
 
+def test_a_sketch_knows_the_plane_it_lies_on(tools, s, app):
+    """The absolute axis gives the sketch plane; matching plane geometry names the support."""
+    _block(tools, s)
+    part = app.ActiveDocument.Part
+    hb = part.HybridBodies.Add()
+    hb.Name = "Refs"
+    top = fake_catia.HShape("HybridShapePlaneOffset", plane_data=(5.0, 5.0, 20.0, 1, 0, 0, 0, 1, 0))
+    top.Name = "TopPlane"
+    hb.HybridShapes._add(top)
+    body = part.MainBody
+    on_top = body.Sketches.Add(None)
+    on_top.Name = "Lid"
+    on_top.axis_data = [0.0, 0.0, 20.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0]
+    on_face = body.Sketches.Add(None)
+    on_face.Name = "Side"
+    on_face.axis_data = [0.0, 30.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    r = call(tools, s, "catia_analyze_part")
+    sk = {k["name"]: k for k in r["bodies"][0]["sketches"]}
+    assert sk["Base"]["support"] == "xy plane" and sk["Base"]["plane"]["normal"] == [0, 0, 1]
+    assert sk["Lid"]["support"] == "TopPlane"
+    assert sk["Side"]["support"] is None and sk["Side"]["plane"]["origin"] == [0, 30, 0]
+    order = r["creation_order"]
+    assert order.index("TopPlane") < order.index("Lid")
+    assert {"element": "Lid", "uses": ["TopPlane"]} in r["dependencies"]
+
+
 def test_picked_elements_are_measured_on_request(tools, s, app):
     _block(tools, s)
     edge = fake_catia.Reference(None, "edge", point=(0, 0, 0), length=80.0)

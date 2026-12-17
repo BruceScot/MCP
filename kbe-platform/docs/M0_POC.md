@@ -182,7 +182,7 @@ End Sub
 - [ ] `Kbe.Look`：`ActiveViewer.CaptureToFile(5, …)`（JPEG）在 R34 中从外部程序调用能截图；截图大小是否合适（太大时视觉模型可能拒绝）。
 - [ ] 公司视觉模型接收 `data:image/jpeg;base64,…` 形式的图片。
 
-- [ ] `catia_analyze_part` 的关系：R34 中各类元素的输入属性名（`HybridShapeLinePtPt.PtOrigin`、`HybridShapePlaneOffset.Plane`、`Pad.FirstLimit.LimitingElement`、`RectPattern.ItemToCopy` 等）能读出、`Reference.DisplayName` 的格式；公式的 `NbInParameters` / `GetInParameter` 是否可用（不可用时只有表达式文字）。草图的支持面读不到（Automation 没有对应属性），顺序中草图排在第一个使用它的特征之前。
+- [ ] `catia_analyze_part` 的关系：R34 中各类元素的输入属性名（`HybridShapeLinePtPt.PtOrigin`、`HybridShapePlaneOffset.Plane`、`Pad.FirstLimit.LimitingElement`、`RectPattern.ItemToCopy` 等）能读出、`Reference.DisplayName` 的格式；公式的 `NbInParameters` / `GetInParameter` 是否可用（不可用时只有表达式文字）。草图的支持面：Automation 没有直接属性，改为用 `Sketch.GetAbsoluteAxisData`（树上的 AbsoluteAxis：原点 + H/V 方向）算出草图平面，再与原点平面和几何图形集里的平面元素（`SPAWorkbench.GetMeasurable(...).GetPlane`）比几何，重合的就是支持面；要验证：R34 中这两个调用都可用、坐标是零件坐标（mm）、平面元素的 `GetPlane` 原点是否在平面上。草图建在实体面上时匹配不到（`support` 为空，只给平面几何）。
 - [ ] `catia_set_visibility`：`Selection.VisProperties.SetShow(1)` 隐藏、`SetShow(0)` 显示；投影时 `hide_input=true` 隐藏投影前的点。
 
 ## 5. 模型

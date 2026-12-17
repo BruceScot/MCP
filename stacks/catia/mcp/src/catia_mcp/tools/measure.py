@@ -443,6 +443,59 @@ def _feature(sh: Any) -> dict[str, Any]:
     return out
 
 
+def _unit(v: Any) -> list[float] | None:
+    n = math.sqrt(sum(x * x for x in v))
+    return [x / n for x in v] if n > 1e-12 else None
+
+
+def _cross(u: Any, v: Any) -> list[float]:
+    return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+
+
+def _plane_of(data: Any) -> dict | None:
+    """origin + two in-plane directions (9 numbers) -> origin and unit normal."""
+    n = _unit(_cross(data[3:6], data[6:9]))
+    return {"origin": [float(x) for x in data[0:3]], "normal": n} if n else None
+
+
+def _same_plane(a: dict, b: dict) -> bool:
+    dot = sum(x * y for x, y in zip(a["normal"], b["normal"], strict=True))
+    gap = sum((x - y) * n for x, y, n in zip(a["origin"], b["origin"], b["normal"], strict=True))
+    return abs(abs(dot) - 1.0) < 1e-6 and abs(gap) < 1e-3
+
+
+def _reference_planes(s: Session, doc: Any, part: Any) -> list[tuple[str, dict]]:
+    """Origin planes plus plane elements of the geometrical sets, as geometry for matching sketch supports."""
+    out: list[tuple[str, dict]] = []
+    origin = safe_get(part, "OriginElements")
+    for attr, normal in (("PlaneXY", (0, 0, 1)), ("PlaneYZ", (1, 0, 0)), ("PlaneZX", (0, 1, 0))):
+        name = _path(origin, f"{attr}.Name") if origin is not None else None
+        out.append((str(name or attr[-2:].lower() + " plane"), {"origin": [0.0, 0.0, 0.0], "normal": list(normal)}))
+    spa = _try(lambda: s.spa(doc))
+    if spa is None:
+        return out
+    for hb in iter_collection(part.HybridBodies):
+        for sh in list(iter_collection(hb.HybridShapes))[:200]:
+            if "Plane" not in type_name(sh):
+                continue
+            data = _try(lambda sh=sh: s.vbs_array(spa.GetMeasurable(s.ref(part, sh)), "GetPlane", 9))
+            plane = _plane_of(data) if data else None
+            if plane:
+                out.append((str(sh.Name), plane))
+    return out
+
+
+def _sketch_plane(s: Session, sk: Any, planes: list[tuple[str, dict]]) -> dict:
+    """Where a sketch lies, from its absolute axis (origin, H, V); support = the plane element with that geometry."""
+    data = _try(lambda: s.vbs_array(sk, "GetAbsoluteAxisData", 9))
+    plane = _plane_of(data) if data else None
+    if not plane:
+        return {}
+    out: dict[str, Any] = {"plane": _round({**plane, "h": list(data[3:6]), "v": list(data[6:9])})}
+    out["support"] = next((name for name, p in planes if _same_plane(plane, p)), None)
+    return out
+
+
 @tool("measure", tier="read")
 def catia_analyze_part(
     s: Session,
@@ -461,11 +514,16 @@ def catia_analyze_part(
     (points of a line, plane of an offset, sketch of a pad, limit of an up-to pad, source of a pattern); ``formulas``
     lists the relations with their expression and parameters; ``dependencies`` collects all of them and
     ``creation_order`` is the tree order with every element after the elements it uses.
+
+    Each sketch has ``plane`` (origin, normal, H and V directions of its absolute axis, part coordinates) and
+    ``support``: the origin plane or plane element with the same geometry, or null when none matches (then the
+    sketch most likely sits on a face of the solid; use ``plane`` to find it).
     """
     doc, part = s.part_doc()
     left = max_features
     counts: dict[str, int] = {}
     bodies = []
+    planes = _reference_planes(s, doc, part)
     for body in iter_collection(part.Bodies):
         b: dict[str, Any] = {"name": str(body.Name), "features": [], "sketches": []}
         for sk in iter_collection(body.Sketches):
@@ -474,6 +532,7 @@ def catia_analyze_part(
                     "name": str(safe_get(sk, "Name", "")),
                     "geometry": _plain(_path(sk, "GeometricElements.Count")),
                     "constraints": _plain(_path(sk, "Constraints.Count")),
+                    **_sketch_plane(s, sk, planes),
                 }
             )
         for sh in iter_collection(body.Shapes):
@@ -506,6 +565,9 @@ def catia_analyze_part(
     deps: dict[str, list[str]] = {}
     for b in bodies:
         tree += [sk["name"] for sk in b["sketches"]]
+        for sk in b["sketches"]:
+            if sk.get("support"):
+                deps[sk["name"]] = [sk["support"]]
     for item in [f for b in bodies for f in b["features"]] + [e for st in sets for e in st["elements"]]:
         tree.append(item["name"])
         used = [u["element"] for u in item.get("uses", [])]

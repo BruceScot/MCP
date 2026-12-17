@@ -504,6 +504,8 @@ class OriginElements:
         self.PlaneXY = Obj("xy plane")
         self.PlaneYZ = Obj("yz plane")
         self.PlaneZX = Obj("zx plane")
+        for p in (self.PlaneXY, self.PlaneYZ, self.PlaneZX):
+            p.Name = p.Name.split(".")[0]  # CATIA names them "xy plane" etc.
 
 
 class Parameter:
@@ -790,6 +792,11 @@ class SystemService:
             return (x - 1, y, z, x, y, z, x + 1, y, z)
         if "GetAbsoluteAxisData" in code:
             return tuple(args[0].axis_data)
+        if "GetPlane" in code:
+            plane = getattr(getattr(getattr(args[0], "ref", None), "target", None), "plane_data", None)
+            if plane is None:
+                raise ComErr(E_FAIL, "not planar")
+            return tuple(plane)
         if "GetCoordinates" in code:
             return tuple(args[0].xy)
         if "GetCOG" in code:
