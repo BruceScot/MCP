@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import progress
 from ..codecheck import check_code, pyauto
 from ..codecheck.languages import get_language
 from ..codecheck.runtime import assemble
@@ -94,6 +95,7 @@ async def get_task(tid: int, s: AsyncSession = Depends(get_session), svc: Servic
         "owner_name": names.get(t.owner_id, ""),
         "requirement": ser.requirement(req, names=names),
         "context": t.context,
+        "activity": progress.of(t.id),  # what the running stage does right now
         "catia_queue": next((q for c in svc.hub.conns.values() if (q := c.task_queue(t.id))), None),
         "code_versions": [ser.code_version(c) for c in codes],
         "test_runs": [ser.test_run(r) | {"node_name": nodes.get(r.node_id, "")} for r in runs],

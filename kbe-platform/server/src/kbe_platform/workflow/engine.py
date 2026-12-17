@@ -14,6 +14,7 @@ import traceback
 
 from sqlalchemy import select, update
 
+from .. import progress
 from ..models import Requirement, Task, TraceEvent, utcnow
 from ..services import Services
 from . import harness
@@ -192,8 +193,9 @@ class WorkflowEngine:
                 tr = Transition(stage, "failed", f"阶段 {stage} 不能自动执行")
             else:
                 try:
-                    await ctx.load_modules()
-                    tr = await handler(ctx)
+                    with progress.running(task_id):
+                        await ctx.load_modules()
+                        tr = await handler(ctx)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001

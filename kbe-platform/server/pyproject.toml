@@ -18,6 +18,7 @@ dependencies = [
     "websockets>=12",
     "mcp>=1.10",
     "jieba>=0.42",
+    "pydantic-ai-slim==2.82.0",  # agents over the LLM gateway (llm/agent.py); pinned: the API moves fast
 ]
 
 [project.optional-dependencies]

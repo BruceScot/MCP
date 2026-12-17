@@ -29,6 +29,7 @@ from typing import Any
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import progress
 from ..codecheck.apimodel import ApiModel, Member, load_helpers
 from ..config import Settings
 from ..models import ApiInterface, ApiMember, KnowledgeChunk, KnowledgeDoc, SystemMeta, TraceEvent
@@ -436,7 +437,11 @@ class KnowledgeService:
                 out.append({"doc_id": did, "title": title, "score": round(score[cid], 4)})
         return out[:k]
 
-    async def search(
+    async def search(self, s: AsyncSession, query: str, *args: Any, **kw: Any) -> list[Hit]:
+        with progress.doing("查询知识库（RAG）"):
+            return await self._search(s, query, *args, **kw)
+
+    async def _search(
         self,
         s: AsyncSession,
         query: str,

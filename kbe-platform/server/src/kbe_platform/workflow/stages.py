@@ -36,6 +36,7 @@ from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, mo
 from ..kb import modules as catalog_modules
 from ..kb import recipes
 from ..kb.recipes import RECIPE_LANGS
+from ..llm import agent as llm_agent
 from ..llm.gateway import LLMError
 from ..models import (
     CapabilityRequest,
@@ -54,7 +55,7 @@ from ..nodes.hub import NodeConnection, NodeError
 from ..nodes.mcp_client import McpClient, McpError, ToolCallError
 from ..services import Services
 from ..stacks import get_stack
-from . import designer_test, harness, spec_versions, testcheck
+from . import agents, designer_test, harness, spec_versions, testcheck
 from .code_review import ApproachInfeasible, review_code
 from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
 from .failures import (
@@ -69,7 +70,7 @@ from .failures import (
 )
 from .investigate import investigate
 from .names import code_names, mismatches, referenced
-from .schemas import Approach, Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec, question_text
+from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec, question_text
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
 
@@ -606,8 +607,8 @@ async def stage_approach(ctx: StageContext) -> Transition:
     )
     if manual:
         user += "\n" + prompts.render("approach_manual")
-    a = await ctx.svc.llm.structured(
-        [ctx.system(), {"role": "user", "content": user}], Approach, purpose="approach", tracer=ctx.trace
+    a = await llm_agent.run(
+        agents.approach, user, gateway=ctx.svc.llm, purpose="approach", system=ctx.system()["content"], tracer=ctx.trace
     )
     ctx.update(approach=a.model_dump())
     rec = next(o for o in a.options if o.key == a.recommended)

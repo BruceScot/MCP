@@ -47,7 +47,7 @@
 
 | 模块 | 职责 |
 |---|---|
-| `llm/` | 模型网关（OpenAI 兼容接口）、**模型能力档案**（maas / small / medium / large 或自定义 JSON）、结构化输出（prompt / json_schema / guided_json）及校验失败重试、**工具调用（原生或平台模拟）**、Fake 模型 |
+| `llm/` | 模型网关（OpenAI 兼容接口）、**模型能力档案**（maas / small / medium / large 或自定义 JSON）、结构化输出（prompt / json_schema / guided_json）及校验失败重试、**工具调用（原生或平台模拟）**、Fake 模型；`agent.py`：Pydantic AI 适配层（见下文“Pydantic AI”） |
 | `kb/` | 知识库：文档切分、关键词检索（API 标识符精确加权）、可选的稠密 / 稀疏向量检索、RRF 融合（权威度、使用反馈、语言加权）、API 卡片合并、重排（重排模型或大模型）、合并公司 RAG（MCP）的结果、审核、术语表、CATIA API 表、类型库导出 |
 | `codecheck/` | 目标语言注册表；VBA/CATScript 词法分析与静态检查；C#/VB.NET 预检查、编译输出解析与 API 提示；Python Automation 程序的静态检查与组装（`pyauto.py`）；API 模型（继承关系、COM 后期绑定的向下查找）；运行时与函数库；交付物生成 |
 | `nodes/` | Bridge 连接管理、MCP 客户端（基于隧道）、文件下发、远程编译、用户确认；外部 MCP 服务客户端（stdio / Streamable HTTP） |
@@ -165,6 +165,7 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
   - 后续（未做）：修复阶段改为带 `read_code` / `edit_code` / `run_check` 等工具的多步代理，按搜索替换局部修改代码；用导出的任务做回放评测。
 - **过程与讨论窗口**（`workflow/task_chat.py`、组件 `TaskChat.vue`）：任务页始终显示“过程与讨论”窗口，按时间合并过程记录和与 AI 的讨论，按阶段分隔，可筛选“全部 / 过程 / 讨论”，详情可展开。任何时候都可以与 AI 讨论（发出的问题立即显示）。生成结论交给平台只在任务停下、等待规格确认或代码评审时可用。模型能看到停下的原因、最近一次失败、测试设计和结果、最新代码和最近 30 条过程记录，可检索知识库。讨论后生成结论（设计师可改），“按此说明重试”时保存到 `context.user_guidance`（最多 8 条），之后每个阶段的系统 Prompt 都带上；代码评审时结论作为驳回意见；规格确认时结论用于生成修订版规格（见上）。
   - **在窗口中控制任务**：设计师在讨论中要求重试、重新开始、修改规格、跳过当前阶段或取消时，模型在回答最后单独写一行 `【操作】名称：说明`（不依赖 function calling）。平台核对任务当前状态允许哪些操作（`task_chat.allowed_actions`），不允许的去掉并说明原因；允许的在回答下显示“确认执行”，设计师确认后才执行（`POST /api/tasks/{id}/chat-action`，同一条只执行一次，执行记录写在讨论中）。说明部分作为重试的说明 / 修改规格的意见 / 跳过的原因。
+- **运行中的实时状态**（`progress.py`）：阶段运行时，任务页“当前阶段”旁显示它此刻在做什么和已用时间，流程图当前步骤下显示简短状态：“大模型思考中：写需求规格 / 复查代码（重试）……”“查询知识库（RAG）”“执行节点运行工具：catia_…”“执行节点编译程序”“等待设计师在执行节点上确认”；不在运行时显示“排队中 / 待人工处理 / 需人工处理 / 失败 / 等待执行节点”。状态只在内存中（引擎运行阶段时用上下文变量标记任务，模型网关、知识检索、节点调用各自报告），不写数据库，`GET /api/tasks/{id}` 的 `activity` 字段返回。
 - **修改规格**（`actions.revise_spec`，`POST /api/tasks/{id}/respec`）：任务没有在运行或排队时，任务页的“修改规格”按钮（或讨论中的操作）按设计师的意见回到需求规格阶段；意见写入 `user_guidance`，方案、代码、测试随后重新生成，修复轮数清零，已有代码版本和测试记录保留。代码评审驳回中的“修改规格”是同一个处理。
 - **代码评审驳回时选择退回到哪里**（`workflow/actions.py: reject`，`target`）：
   - `code` 修改代码（默认）：意见交给修复阶段（不占修复轮数）；修复后**按意见重新设计测试**再运行，避免旧断言检查被意见否定的要求、把改动又“修”回去。
@@ -259,6 +260,7 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 | 缺少的能力 | 平台的做法 | 位置 |
 |---|---|---|
 | 非流式请求 60 秒超时（网关） | 所有对话调用都用流式（SSE）请求，平台把增量拼回完整回复（含 `reasoning_content`、模拟工具调用、用量）；接口直接返回 JSON 时照常解析；接口不接受 `stream_options` 或 `temperature` 时去掉该参数重发并记住 | `llm/gateway.py: read_sse` |
+| 用 Pydantic AI 写阶段 | `llm/agent.py: GatewayModel` 是 Pydantic AI 的自定义模型：框架的每次模型请求都走 `LLMGateway.chat`（流式、网关重试、按用途选模型、调用记录不变）。结构化输出只用提示词模式（`PromptedOutput`，Schema 放在第一条用户消息末尾），回复中 JSON 前后的说明文字先去掉再交给框架校验；校验失败的反馈改成中文；不发送框架自己的英文说明；关闭框架的启动横幅和联网检查更新。暂不支持框架的工具调用（工具调用仍用 `llm/tools.py`）。目前只有选型阶段用它（`workflow/agents.py`），其他阶段验证后再迁 | `llm/agent.py`、`workflow/agents.py` |
 | guided decoding | 在 Prompt 中附上 JSON Schema，用 Pydantic 校验，不合格时把具体错误反馈给模型重试（`maas` 档案默认重试 3 次） | `llm/gateway.py: structured` |
 | function calling | 平台模拟工具调用：把工具清单和 JSON 回复协议写进 Prompt，平台负责解析、按 Schema 校验参数、执行工具、回传结果；纯文本回复视为最终回答；回复只宣布下一步（“我先查看……”）而没有调用工具时提醒一次再继续；`<think>` / `<analysis>` 等推理块不显示给用户 | `llm/tools.py` |
 | Embedding | 关键词检索，加上 API 标识符精确加权和 API 名称精确查找；**大模型查询扩展**：每个任务调用一次大模型，把中文需求转成中英文检索词和候选 API 名，弥补中文需求与英文文档之间的差异 | `kb/service.py`、`workflow/context.py: expand_query` |

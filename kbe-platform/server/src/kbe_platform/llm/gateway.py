@@ -21,6 +21,7 @@ from typing import Any, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from .. import progress
 from ..config import Settings
 from ..netutil import client_kwargs
 from . import models_file
@@ -234,7 +235,8 @@ class LLMGateway:
         t0 = time.monotonic()
         ok, out, usage = True, None, {}
         try:
-            data = await self._complete(body, purpose.split("#")[0])
+            with progress.doing(progress.llm(purpose)):
+                data = await self._complete(body, purpose.split("#")[0])
             usage = data.get("usage") or {}
             choice = data["choices"][0]
             msg = choice.get("message") or {}
@@ -263,11 +265,11 @@ class LLMGateway:
                 )
 
     # ------------------------------------------------------------ structured
-    def _format_args(self, model: type[BaseModel]) -> tuple[dict | None, dict | None]:
-        schema = model.model_json_schema()
+    def format_args(self, name: str, schema: dict[str, Any]) -> tuple[dict | None, dict | None]:
+        """(response_format, extra body) asking the server for JSON, as far as the profile says it can."""
         mode = self.profile.structured_output
         if mode == "json_schema":
-            return {"type": "json_schema", "json_schema": {"name": model.__name__, "schema": schema}}, None
+            return {"type": "json_schema", "json_schema": {"name": name, "schema": schema}}, None
         if mode == "guided_json":
             return None, {"guided_json": schema}
         if mode == "json_object":
@@ -283,7 +285,7 @@ class LLMGateway:
             **msgs[-1],
             "content": f"{msgs[-1]['content']}\n\n只输出一个符合以下 JSON Schema 的 JSON 对象，不要输出其他文字：\n{schema_text}",
         }
-        response_format, extra = self._format_args(model)
+        response_format, extra = self.format_args(model.__name__, model.model_json_schema())
         last_error = ""
         for attempt in range(self.profile.json_retries + 1):
             msg = await self.chat(

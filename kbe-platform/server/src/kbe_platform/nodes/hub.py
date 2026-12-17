@@ -25,7 +25,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from .. import activity
+from .. import activity, progress
 from ..models import BridgeToken, Node, User, utcnow
 from .mcp_client import McpClient, McpError
 from .protocol import PROTOCOL_VERSION
@@ -39,6 +39,16 @@ def hash_token(token: str) -> str:
 
 def new_token() -> str:
     return "kbe_" + secrets.token_urlsafe(32)
+
+
+# bridge operations as the task page shows them while a stage waits for one
+_OPS = {
+    "build": "执行节点编译程序",
+    "consent": "等待设计师在执行节点上确认",
+    "file_put": "向执行节点发送文件",
+    "file_get": "从执行节点读取文件",
+    "restart_mcp": "重启执行节点的 catia-mcp",
+}
 
 
 class NodeError(RuntimeError):
@@ -82,7 +92,8 @@ class NodeConnection:
         self._pending[rid] = fut
         await self.send({"type": "req", "id": rid, "op": op, "args": args})
         try:
-            return await asyncio.wait_for(fut, timeout)
+            with progress.doing(_OPS.get(op, f"执行节点处理：{op}")):
+                return await asyncio.wait_for(fut, timeout)
         except TimeoutError as exc:
             raise NodeError(f"bridge did not answer {op} within {timeout:.0f}s") from exc
         finally:

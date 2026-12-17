@@ -65,7 +65,9 @@ onMounted(() => {
   load();
   timer = window.setInterval(() => { if (!task.value || !TERMINAL.has(task.value.status)) load(); }, 2000);
 });
-onBeforeUnmount(() => clearInterval(timer));
+const now = ref(Date.now());
+const clock = window.setInterval(() => (now.value = Date.now()), 1000);
+onBeforeUnmount(() => { clearInterval(timer); clearInterval(clock); });
 
 const ctx = computed(() => task.value?.context ?? {});
 const lang = computed(() => task.value?.requirement?.language ?? "catscript");
@@ -73,6 +75,18 @@ const versions = computed<any[]>(() => task.value?.code_versions ?? []);
 const cv = computed(() => versions.value.find((v) => v.version === version.value) ?? versions.value[versions.value.length - 1]);
 const prev = computed(() => (cv.value ? versions.value.find((v) => v.version === cv.value.version - 1) : undefined));
 const current = computed(() => Math.max(0, STAGES.findIndex((s) => s.key === task.value?.stage)));
+// what the running stage is doing right now (model call, knowledge search, node), with how long it has taken
+const activity = computed(() => {
+  const a = task.value?.status === "running" ? task.value.activity : null;
+  if (!a) return "";
+  const secs = Math.max(0, Math.round((now.value - new Date(a.since).getTime()) / 1000));
+  return secs >= 3 ? `${a.text} · ${secs} 秒` : a.text;
+});
+const stepNote = computed(() => {
+  const st = task.value?.status;
+  if (st === "running") return task.value.activity?.text.split(/[：（]/)[0] || "运行中"; // short: the bar has the details
+  return ({ queued: "排队中", waiting_human: "待人工处理", needs_human: "需人工处理", failed: "失败", waiting_node: "等待执行节点" } as Record<string, string>)[st] ?? "";
+});
 const stepStatus = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "finish" : "process"));
 // stopped, or waiting for spec confirmation / code review: the designer can discuss it with the model
 const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node"].includes(task.value?.status) || (task.value?.status === "waiting_human" && ["spec_review", "review", "execute"].includes(task.value?.stage)));
@@ -350,6 +364,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         <div class="now">
           <span class="muted">当前阶段</span>
           <b>{{ task.status === "done" ? "已完成" : stageTitle(task.stage) }}</b>
+          <span v-if="task.status === 'running'" class="activity"><span class="pulse" />{{ activity || "运行中" }}</span>
         </div>
         <div class="actions">
           <template v-if="task.status === 'waiting_human' && ['spec_review', 'review'].includes(task.stage)">
@@ -367,7 +382,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
       </div>
       <div class="steps">
         <el-steps :active="current" :process-status="stepStatus" finish-status="success" align-center style="min-width: 900px">
-          <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
+          <el-step v-for="(s, i) in STAGES" :key="s.key" :title="s.title" :description="i === current && task.status !== 'done' ? stepNote : ''" />
         </el-steps>
       </div>
       <div v-if="chosen && !approach" class="chosen gap">
@@ -777,6 +792,10 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .now { display: flex; align-items: baseline; gap: 8px; }
 .now .muted { font-size: 13px; }
 .now b { font-size: 17px; }
+.now { flex-wrap: wrap; }
+.activity { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--el-color-primary); }
+.pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--el-color-primary); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .actions .el-button + .el-button { margin-left: 0; }
 .manual-line { font-size: 13px; overflow-wrap: anywhere; }

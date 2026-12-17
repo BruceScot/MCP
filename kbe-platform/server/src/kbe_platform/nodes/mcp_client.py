@@ -12,6 +12,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from .. import progress
 from .protocol import MCP_PROTOCOL_VERSION
 
 Send = Callable[[dict[str, Any]], Awaitable[None]]
@@ -117,7 +118,8 @@ class McpClient:
     ) -> Any:
         """Returns the structured result (structuredContent, or JSON parsed from text content).
         Image contents (screenshots) are appended to ``images`` as {mimeType, data} when a list is given."""
-        res = await self.request("tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout)
+        with progress.doing(f"执行节点运行工具：{name}"):
+            res = await self.request("tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout)
         if images is not None:
             images += [
                 {"mimeType": c.get("mimeType", "image/png"), "data": c.get("data", "")}
