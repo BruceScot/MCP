@@ -134,6 +134,7 @@ def catia_create_sketch(
                  {"type":"length","elements":["r.left"],"value":50,"name":"Height"},
                  {"type":"midpoint","elements":["O","diag"]}]
     (the rectangle already carries horizontal/vertical constraints; do not add redundant ones).
+    A circle is {"type":"circle","id":"c","cx":0,"cy":0,"r":25} (centre cx/cy and radius r, in mm).
     The result reports 'dof_estimate' (0 = fully constrained) and maps your ids to CATIA names.
     """
     _validate(elements, constraints)

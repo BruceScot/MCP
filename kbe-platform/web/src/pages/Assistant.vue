@@ -152,7 +152,7 @@ async function refreshStatus() {
 let poller: number | undefined;
 function stopPoll() {
   if (poller !== undefined) {
-    window.clearInterval(poller);
+    window.clearTimeout(poller);
     poller = undefined;
   }
 }
@@ -172,9 +172,25 @@ onMounted(async () => {
   await loadTools();
   if (node.value.ready && groups.value.length) await refreshStatus();
   else await poll();
-  poller = window.setInterval(poll, 10000);
+  schedule();
+  document.addEventListener("visibilitychange", onVisible);
 });
-onUnmounted(stopPoll);
+onUnmounted(() => {
+  stopPoll();
+  document.removeEventListener("visibilitychange", onVisible);
+});
+// Every catia_status call reaches the user's node (and its log), so poll slowly once the node is ready;
+// while it is not, poll often so the page notices it connecting.
+function schedule() {
+  stopPoll();
+  poller = window.setTimeout(async () => {
+    await poll();
+    schedule();
+  }, node.value.ready ? 300000 : 10000);
+}
+function onVisible() {
+  if (document.visibilityState === "visible") poll().then(schedule);
+}
 
 // What the model sees of earlier turns: its plans and whether they were cancelled.
 function historyText(m: Msg): string {
