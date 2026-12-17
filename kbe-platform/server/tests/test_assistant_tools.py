@@ -105,3 +105,23 @@ def test_assistant_conversation_becomes_a_requirement_draft(tmp_path):
         prompt = next(b for p, b in calls if p == "requirement_draft")["messages"][0]["content"]
         assert "catia_move_component" in prompt and "Part1.1 沿 X 移动 10" in prompt
         assert c.post("/api/assistant/to-requirement", json={"messages": []}).status_code == 422
+
+
+def test_a_refused_model_call_is_a_readable_error(tmp_path, monkeypatch):
+    """The model service refuses the server's IP: the page gets the reason and what to do, not a 500."""
+    from fastapi.testclient import TestClient
+
+    from kbe_platform.config import Settings
+    from kbe_platform.llm.gateway import LLMError
+    from kbe_platform.main import create_app
+
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path / "d", llm_provider="fake")
+    with TestClient(create_app(settings, start_engine=False)) as c:
+
+        async def refused(*a, **kw):
+            raise LLMError('LLM HTTP 403: {"error":{"code":"access_denied","message":"您的 IP 不在令牌允许访问的列表中"}}')
+
+        monkeypatch.setattr(c.app.state.svc.llm, "chat", refused)
+        r = c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "你好"}]})
+        assert r.status_code == 502, r.text
+        assert "白名单" in r.json()["detail"] and "access_denied" in r.json()["detail"]

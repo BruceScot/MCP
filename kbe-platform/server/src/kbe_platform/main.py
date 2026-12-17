@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, activity, capabilities, prompt_store, settings_store
@@ -37,6 +37,7 @@ from .config import Settings, get_settings
 from .db import init_db
 from .kb import glossary as kb_glossary
 from .kb import library
+from .llm.gateway import LLMError
 from .models import SystemMeta
 from .nodes import catalog, updates
 from .nodes.packages import PackageRollout
@@ -129,6 +130,21 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
 
     app = FastAPI(title="KBE Platform", version=__version__, lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
+
+    @app.exception_handler(LLMError)
+    async def llm_failed(request: Request, exc: LLMError):
+        """A model call that failed (refused key, IP not allowed, service down): a readable answer, not a 500."""
+        text = str(exc)
+        logging.getLogger("kbe").warning("model call failed on %s: %s", request.url.path, text[:300])
+        hint = ""
+        if "IP" in text and ("允许" in text or "allow" in text.lower()):
+            hint = (
+                "模型服务只允许白名单中的 IP 调用：请在模型平台把本服务器的 IP 加入这个密钥（令牌）的允许列表，"
+                "或换一个不限 IP 的密钥。"
+            )
+        elif "HTTP 401" in text or "HTTP 403" in text:
+            hint = "模型服务拒绝了请求：请在“系统 → 模型”中检查地址和密钥，或在模型平台检查密钥的权限。"
+        return JSONResponse({"detail": f"调用大模型失败。{hint}（{text[:400]}）"}, status_code=502)
 
     @app.middleware("http")
     async def api_log(request: Request, call_next):
