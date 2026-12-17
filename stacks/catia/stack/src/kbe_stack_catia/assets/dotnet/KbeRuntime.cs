@@ -662,8 +662,8 @@ internal static class Style
         }
     }
 
-    /// <summary>The dialog as large as its content, but never larger than the screen's working area (the content
-    /// scrolls then); placed where it was last time when that is still on screen, else centred.</summary>
+    /// <summary>The dialog as large as its content, but never larger than the screen's working area nor taller than
+    /// twice its width (the content scrolls then); placed where it was last time when that is still on screen, else centred.</summary>
     internal static void FitToScreen(Form f, Control page, Control buttons, System.Drawing.Point? last)
     {
         System.Drawing.Rectangle wa = Screen.FromPoint(last ?? Cursor.Position).WorkingArea;
@@ -672,9 +672,10 @@ internal static class Style
         System.Drawing.Size bar = buttons.GetPreferredSize(System.Drawing.Size.Empty);
         int w = Math.Max(content.Width, bar.Width) + f.Padding.Horizontal;
         int h = content.Height + bar.Height + buttons.Margin.Vertical + f.Padding.Vertical;
-        int maxH = wa.Height - chrome.Height;
-        if (h > maxH) w += SystemInformation.VerticalScrollBarWidth;
-        f.ClientSize = new System.Drawing.Size(Math.Min(w, wa.Width - chrome.Width), Math.Min(h, maxH));
+        w = Math.Min(w, wa.Width - chrome.Width);
+        int maxH = Math.Min(wa.Height - chrome.Height, 2 * w);  // never taller than twice its width
+        if (h > maxH) w = Math.Min(w + SystemInformation.VerticalScrollBarWidth, wa.Width - chrome.Width);
+        f.ClientSize = new System.Drawing.Size(w, Math.Min(h, maxH));
         f.MinimumSize = new System.Drawing.Size(Math.Min(f.Width, 320), Math.Min(f.Height, bar.Height + chrome.Height + f.Padding.Vertical + 80));
         System.Drawing.Point at = last ?? new System.Drawing.Point(wa.Left + (wa.Width - f.Width) / 2, wa.Top + (wa.Height - f.Height) / 2);
         at.X = Math.Max(wa.Left, Math.Min(at.X, wa.Right - f.Width));
