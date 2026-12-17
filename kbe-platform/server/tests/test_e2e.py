@@ -26,6 +26,8 @@ from kbe_bridge.relay import Bridge  # noqa: E402
 from kbe_platform.config import Settings  # noqa: E402
 from kbe_platform.main import create_app  # noqa: E402
 
+ADMIN = {"X-KBE-User": "dev"}  # an administrator: knowledge base, code, call details, code review
+
 
 def free_port() -> int:
     with socket.socket() as s:
@@ -68,7 +70,7 @@ async def wait_status(c: httpx.AsyncClient, tid: int, statuses: set[str], timeou
 
 
 async def _json(c: httpx.AsyncClient, url: str):
-    return (await c.get(url)).json()
+    return (await c.get(url, headers=ADMIN if url.startswith("/api/kb") else None)).json()
 
 
 async def wait_until(get, ok, timeout: float = 30):
@@ -116,10 +118,10 @@ async def test_full_pipeline_with_bridge(server):
         assert {"spec_chat", "spec_revise"} <= {e["name"] for e in trace if e["stage"] == "spec_review"}
         # task 15: a reply after the latest version is not in the spec yet: confirming asks first
         await c.post(f"/api/tasks/{tid}/chat", json={"message": "数量上限要不要写？"})
-        r = await c.post(f"/api/tasks/{tid}/approve", json={})
+        r = await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
         assert r.status_code == 409 and "还没有写进规格" in r.json()["detail"]
         body = {"comment": "ok", "ignore_discussion": True}
-        assert (await c.post(f"/api/tasks/{tid}/approve", json=body)).status_code == 200
+        assert (await c.post(f"/api/tasks/{tid}/approve", json=body, headers=ADMIN)).status_code == 200
         t = (await c.get(f"/api/tasks/{tid}")).json()
         assert t["context"]["spec"]["acceptance"] == revised["acceptance"] and len(t["context"]["spec_versions"]) == 2
         assert (await c.post(f"/api/tasks/{tid}/spec-revise", json={})).status_code == 409  # spec confirmed
@@ -155,7 +157,7 @@ async def test_full_pipeline_with_bridge(server):
             assert [r["assertion"]["type"] for r in scen] == ["macro_error", "object_count"], run["assertions"]
             assert "Count" in scen[0]["detail"] and all(r["ok"] for r in scen)
             assert (tmp / "work" / run["run_dir"] / "run_s1.log").exists()
-            trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
+            trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True}, headers=ADMIN)).json()
             prep = [e for e in trace if e["name"] == "catia_batch" and e["stage"] == "execute"]
             assert any("KBE_Other" in json.dumps(e["input"]) for e in prep)  # the scenario's own setup ran first
 
@@ -254,14 +256,14 @@ async def test_full_pipeline_with_bridge(server):
             assert (await c.post("/api/notifications/read", json={})).status_code == 200
             assert (await c.get("/api/notifications")).json()["unread"] == 0
 
-            assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 200
+            assert (await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)).status_code == 200
             t = await wait_status(c, tid, {"done"})
             # the admin's operation log: alice's bridge, her CATIA jobs and web actions, with her address
             log = (await c.get("/api/activity", headers={"X-KBE-User": "dev"})).json()["entries"]
             mine = [e for e in log if e["user"] == "alice" and e["ip"] == "127.0.0.1"]  # other tests share the log
             assert any(e["kind"] == "bridge" and "已连接" in e["text"] for e in mine)
             assert any(e["kind"] == "catia" and e["text"].startswith("完成") for e in mine)
-            assert any(e["kind"] == "web" and f"/api/tasks/{tid}/approve" in e["text"] for e in mine)
+            assert any(e["kind"] == "web" and f"/api/tasks/{tid}/" in e["text"] for e in mine)
             assert (await c.get("/api/activity")).status_code == 403
             assert (await c.get("/api/nodes")).json()[0]["ip"] == "127.0.0.1"
             toks = (await c.get("/api/bridge-tokens", headers={"X-KBE-User": "dev"})).json()  # admin: everybody's
@@ -274,14 +276,14 @@ async def test_full_pipeline_with_bridge(server):
             body = (await c.get(f"/api/releases/{rel['id']}/files/{bas}", headers={"X-KBE-User": "dev"})).text
             assert body.lstrip("﻿").startswith("Attribute VB_Name")
 
-            stats = (await c.get("/api/kb/stats")).json()
+            stats = (await c.get("/api/kb/stats", headers=ADMIN)).json()
             assert stats["docs"].get("case") == 1 and stats["docs"].get("errorfix") == 1
             # learned knowledge waits for an administrator; it is not retrieved until approved
-            assert (await c.get("/api/kb/review/count")).json()["pending"] == 2
-            queue = (await c.get("/api/kb/review")).json()
+            assert (await c.get("/api/kb/review/count", headers=ADMIN)).json()["pending"] == 2
+            queue = (await c.get("/api/kb/review", headers=ADMIN)).json()
             case = next(d for d in queue if d["kind"] == "case")
             assert case["task_id"] == tid and case["language"] == "catscript" and case["status"] == "pending"
-            hits = (await c.get("/api/kb/search", params={"q": case["text"][:200], "kinds": "case"})).json()
+            hits = (await c.get("/api/kb/search", params={"q": case["text"][:200], "kinds": "case"}, headers=ADMIN)).json()
             assert not hits
             r = await c.post(f"/api/kb/review/{case['id']}", json={"decision": "approve"})  # alice is not an admin
             assert r.status_code == 403
@@ -289,27 +291,31 @@ async def test_full_pipeline_with_bridge(server):
                 f"/api/kb/review/{case['id']}", json={"decision": "approve", "comment": "ok"}, headers={"X-KBE-User": "dev"}
             )
             assert r.status_code == 200 and r.json()["status"] == "approved" and r.json()["authority"] == 2
-            hits = (await c.get("/api/kb/search", params={"q": case["text"][:200], "kinds": "case"})).json()
+            hits = (await c.get("/api/kb/search", params={"q": case["text"][:200], "kinds": "case"}, headers=ADMIN)).json()
             assert hits and hits[0]["doc_id"] == case["id"] and hits[0]["authority"] == 2
-            assert (await c.get("/api/kb/review/count")).json()["pending"] == 1
+            assert (await c.get("/api/kb/review/count", headers=ADMIN)).json()["pending"] == 1
             # the queue comes a page at a time, filtered by kind; several items are decided at once
-            r = await c.get("/api/kb/review", params={"kind": "errorfix", "size": 1})
+            r = await c.get("/api/kb/review", params={"kind": "errorfix", "size": 1}, headers=ADMIN)
             assert r.headers["X-Total-Count"] == "1" and [d["kind"] for d in r.json()] == ["errorfix"]
-            assert (await c.get("/api/kb/review", params={"kind": "case"})).json() == []
+            assert (await c.get("/api/kb/review", params={"kind": "case"}, headers=ADMIN)).json() == []
             fix_id = r.json()[0]["id"]
             batch = {"ids": [fix_id], "decision": "reject", "comment": "dup"}
             assert (await c.post("/api/kb/review/batch", json=batch)).status_code == 403
             r = await c.post("/api/kb/review/batch", json=batch, headers={"X-KBE-User": "dev"})
             assert r.json() == {"done": 1, "skipped": 0}
-            assert (await c.get("/api/kb/review/count")).json()["pending"] == 0
-            assert [d["id"] for d in (await c.get("/api/kb/review", params={"status": "rejected"})).json()] == [fix_id]
+            assert (await c.get("/api/kb/review/count", headers=ADMIN)).json()["pending"] == 0
+            assert [d["id"] for d in (await c.get("/api/kb/review", params={"status": "rejected"}, headers=ADMIN)).json()] == [
+                fix_id
+            ]
             r = await c.post("/api/kb/review/batch", json={**batch, "decision": "approve"}, headers={"X-KBE-User": "dev"})
-            assert r.json()["done"] == 1 and (await c.get("/api/kb/review/count")).json()["pending"] == 0
+            assert r.json()["done"] == 1 and (await c.get("/api/kb/review/count", headers=ADMIN)).json()["pending"] == 0
             # an approved entry is corrected later from the knowledge page: new text, still approved
             edit = {"decision": "approve", "title": "修正后的经验", "content": "修正后的内容 FixedNote", "comment": "edit"}
             r = await c.post(f"/api/kb/review/{fix_id}", json=edit, headers={"X-KBE-User": "dev"})
             assert r.status_code == 200 and r.json()["status"] == "approved" and r.json()["title"] == "修正后的经验"
-            assert (await c.get(f"/api/kb/docs/{fix_id}")).json()["chunks_text"] == ["修正后的经验\n修正后的内容 FixedNote"]
+            assert (await c.get(f"/api/kb/docs/{fix_id}", headers=ADMIN)).json()["chunks_text"] == [
+                "修正后的经验\n修正后的内容 FixedNote"
+            ]
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
             kinds = {e["kind"] for e in trace}
             assert {"llm", "rag", "check", "tool", "info"} <= kinds
@@ -319,7 +325,7 @@ async def test_full_pipeline_with_bridge(server):
                 "Sub KBEMain()\n    Dim sel\n    Set sel = CATIA.ActiveDocument.Selection\n"
                 '    st = sel.SelectElement2(f, "选择面", False)\nEnd Sub'
             )
-            assert (await c.post(f"/api/tasks/{tid}/code", json={"code": code})).status_code == 200
+            assert (await c.post(f"/api/tasks/{tid}/code", json={"code": code}, headers=ADMIN)).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"})
             assert t["stage"] == "review" and "SelectElement2" in t["message"] and "已停止自动处理" in t["message"]
             assert t["context"]["blocker"]["category"] == "interactive" and t["repair_round"] == 0
@@ -341,8 +347,8 @@ async def test_rejected_token_and_reject_flow(server):
 
         tid = (await c.post("/api/requirements", json={"title": "x", "description": "y"})).json()["task"]["id"]
         await wait_status(c, tid, {"waiting_human"})
-        assert (await c.post(f"/api/tasks/{tid}/reject", json={"comment": ""})).status_code == 409
-        assert (await c.post(f"/api/tasks/{tid}/reject", json={"comment": "数量默认值改为 10"})).status_code == 200
+        assert (await c.post(f"/api/tasks/{tid}/reject", json={"comment": ""}, headers=ADMIN)).status_code == 409
+        assert (await c.post(f"/api/tasks/{tid}/reject", json={"comment": "数量默认值改为 10"}, headers=ADMIN)).status_code == 200
         t = await wait_status(c, tid, {"waiting_human"})
         assert t["stage"] == "spec_review" and len(t["approvals"]) == 1
         assert (await c.post(f"/api/tasks/{tid}/cancel")).status_code == 200
@@ -376,7 +382,7 @@ async def test_dotnet_pipeline(server, language):
             ).json()["task"]["id"]
             await wait_status(c, tid, {"waiting_human"})
             await wait_until(lambda: _json(c, "/api/nodes"), lambda n: n and n[0]["live"].get("mcp_ready"))
-            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "review", t["message"]
             versions = t["code_versions"]
@@ -390,7 +396,7 @@ async def test_dotnet_pipeline(server, language):
             assert "RESULT PointCount=3" in run["log"]
             exe = tmp / f"work_{language}" / run["run_dir"] / "bin" / "KbeTool.exe"
             assert exe.exists()
-            full = (await c.get(f"/api/tasks/{tid}/code/{versions[-1]['version']}/full")).json()
+            full = (await c.get(f"/api/tasks/{tid}/code/{versions[-1]['version']}/full", headers=ADMIN)).json()
             assert full["language"] == language and "KbeHost" in full["source"]
 
             # the designer runs the compiled version by hand (dialog shown, log kept); the task stays in review
@@ -404,7 +410,7 @@ async def test_dotnet_pipeline(server, language):
             if language == "csharp":  # the first version did not compile
                 assert "没有编译通过" in first["detail"]
 
-            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
             await wait_status(c, tid, {"done"})
             rel = next(r for r in (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json() if r["task_id"] == tid)
             ext = "vb" if language == "vbnet" else "cs"
@@ -457,16 +463,16 @@ async def test_python_automation_pipeline(server):
             )
             full = {"kind": "doc", "title": "CAAGsiPoint.CATScript", "content": sample + "\nSet b = part.HybridBodies.Add()"}
             short = {"kind": "doc", "title": "CAAGsiPointShort", "content": sample.replace("Sub CATMain()\n", "")}
-            ids = [(await c.post("/api/kb/docs", json=d)).json()["id"] for d in (full, short)]
+            ids = [(await c.post("/api/kb/docs", json=d, headers=ADMIN)).json()["id"] for d in (full, short)]
             auto = (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": ids, "auto_approve": True}, headers=admin)).json()
             assert [(a["approved"], a["unsupported"]) for a in auto] == [(True, []), (False, ["HybridBodies", "Add"])]
             assert auto[0]["recipe"]["status"] == "approved" and auto[1]["recipe"]["status"] == "pending"
             assert auto[1]["duplicate_of"]["id"] == auto[0]["recipe"]["id"]  # same call chain as the first
             # which documents have recipes; macro samples (a CATMain entry point); the rest of the filter in one job
-            listed = (await c.get("/api/kb/docs", params={"made": "yes", "kind": "doc"})).json()
+            listed = (await c.get("/api/kb/docs", params={"made": "yes", "kind": "doc"}, headers=ADMIN)).json()
             rids = [a["recipe"]["id"] for a in auto]
             assert {d["id"]: d["recipes"] for d in listed} == {ids[0]: [rids[0]], ids[1]: [rids[1]]}
-            assert [d["id"] for d in (await c.get("/api/kb/docs", params={"samples": True})).json()] == [ids[0]]
+            assert [d["id"] for d in (await c.get("/api/kb/docs", params={"samples": True}, headers=ADMIN)).json()] == [ids[0]]
             job = (await c.post("/api/kb/recipes/from-docs/job", json={"samples": True}, headers=admin)).json()
             finished = lambda js: js[0]["id"] == job["id"] and js[0]["state"] == "done"  # noqa: E731
             done = await wait_until(lambda: _json(c, "/api/kb/jobs"), finished)
@@ -478,12 +484,12 @@ async def test_python_automation_pipeline(server):
             assert gone == {"deleted": 1, "skipped": 0}
 
             macro = {"title": "创建坐标点", "description": "录制：插入点，坐标 10,0,0", "code": RECORDED_MACRO}
-            recipe = (await c.post("/api/kb/recipes/from-macro", json=macro)).json()
+            recipe = (await c.post("/api/kb/recipes/from-macro", json=macro, headers=ADMIN)).json()
             assert recipe["kind"] == "recipe" and recipe["status"] == "pending" and "录制宏" in recipe["title"]
             no_chain = {"code": 'Sub CATMain()\n  CATIA.StartWorkbench "PrtCfg"\nEnd Sub'}
-            assert (await c.post("/api/kb/recipes/from-macro", json=no_chain)).status_code == 422
+            assert (await c.post("/api/kb/recipes/from-macro", json=no_chain, headers=ADMIN)).status_code == 422
             book = {"kind": "doc", "title": "教材 3.2 草图", "content": "草图的约束只在界面中操作，本节不涉及编程。"}
-            doc = (await c.post("/api/kb/docs", json=book)).json()
+            doc = (await c.post("/api/kb/docs", json=book, headers=ADMIN)).json()
             drafts = (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": [doc["id"]]}, headers=admin)).json()
             assert drafts == [{"doc_id": doc["id"], "ok": False, "error": "没有调用链"}]
             assert (await c.post("/api/kb/recipes/from-docs", json={"doc_ids": [doc["id"]]})).status_code == 403
@@ -494,7 +500,7 @@ async def test_python_automation_pipeline(server):
             tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
             await wait_status(c, tid, {"waiting_human"})
             await wait_until(lambda: _json(c, "/api/nodes"), lambda n: n and n[0]["live"].get("mcp_ready"))
-            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "review", t["message"]
             versions = t["code_versions"]
@@ -504,14 +510,14 @@ async def test_python_automation_pipeline(server):
             assert run["ok"], run["assertions"]
             assert "RESULT PointCount=3" in run["log"]
             assert (tmp / "work_pyauto" / run["run_dir"] / "KbeTool.py").exists()
-            full = (await c.get(f"/api/tasks/{tid}/code/{versions[-1]['version']}/full")).json()
+            full = (await c.get(f"/api/tasks/{tid}/code/{versions[-1]['version']}/full", headers=ADMIN)).json()
             assert "class KbeHost" in full["source"] and "sys.exit(KbeHost.run" in full["source"]
 
-            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
             await wait_status(c, tid, {"done"})
             rel = next(r for r in (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json() if r["task_id"] == tid)
             assert set(rel["files"]) >= {"KbeTool.py", "README.md"}
-            trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
+            trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True}, headers=ADMIN)).json()
             used = [e for e in trace if e["kind"] == "rag" and e["name"] == "recipe" and e["stage"] == "generate"]
             assert used and "在几何集中创建坐标点" in json.dumps(used[-1]["output"], ensure_ascii=False)
             # the task lists the recipes it used and where; the recipe counts the task once, however many stages
@@ -519,10 +525,10 @@ async def test_python_automation_pipeline(server):
             entry = cited[str(recipe["id"])]
             assert "generate" in entry["stages"] and entry["ref_count"] == 1 and entry["kind"] == "recipe"
             assert {"recipe", "rule", "api"} <= {e["kind"] for e in cited.values()}  # other knowledge is listed too
-            top = (await c.get("/api/kb/docs", params={"kind": "recipe", "sort": "refs"})).json()
+            top = (await c.get("/api/kb/docs", params={"kind": "recipe", "sort": "refs"}, headers=ADMIN)).json()
             counts = [d["ref_count"] for d in top]
             assert counts == sorted(counts, reverse=True) and {d["id"]: d["ref_count"] for d in top}[recipe["id"]] == 1
-            pending = (await c.get("/api/kb/review")).json()
+            pending = (await c.get("/api/kb/review", headers=ADMIN)).json()
             assert any(d["kind"] == "recipe" and d["task_id"] == tid and "已发布工具" in d["title"] for d in pending)
         finally:
             btask.cancel()
@@ -552,7 +558,7 @@ async def test_catia_mcp_tool_pipeline(server):
             tid, req_id = r["task"]["id"], r["requirement"]["id"]
             t = await wait_status(c, tid, {"waiting_human"})
             assert t["context"]["spec"]["rules"] == ["工具名 catia_count_geoset_elements，只读"]
-            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "review", t["message"]
             cv = t["code_versions"][-1]
@@ -602,7 +608,7 @@ async def test_skip_stages_and_restart(server):
         r = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()
         tid = r["task"]["id"]
         await wait_status(c, tid, {"waiting_human"})
-        r = (await c.post(f"/api/tasks/{tid}/skip", json={"reason": "规格没问题"})).json()
+        r = (await c.post(f"/api/tasks/{tid}/skip", json={"reason": "规格没问题"}, headers=ADMIN)).json()
         assert r["message"] == "已跳过规格确认：规格没问题"
         t = await wait_status(c, tid, {"waiting_node"})  # plan, generate, check, testspec ran; no node yet
         assert t["stage"] == "execute"
@@ -614,10 +620,10 @@ async def test_skip_stages_and_restart(server):
         assert [(a["stage"], a["decision"]) for a in t["approvals"]] == [("spec_review", "skip"), ("execute", "restart")]
 
         # test design is stuck: skip it -> a minimal test (fresh part, spec defaults, only checks the code runs)
-        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
         await wait_status(c, tid, {"waiting_node"})
         _stick_in_testspec(tmp / "kbe.db", tid)
-        r = (await c.post(f"/api/tasks/{tid}/skip", json={})).json()
+        r = (await c.post(f"/api/tasks/{tid}/skip", json={}, headers=ADMIN)).json()
         assert "已跳过测试设计" in r["message"]
         t = (await c.get(f"/api/tasks/{tid}")).json()
         ts = t["context"]["test_spec"]
@@ -641,10 +647,10 @@ async def test_skip_stages_and_restart(server):
             run = t["test_runs"][-1]
             assert run["ok"] and [a["assertion"]["type"] for a in run["assertions"]] == ["macro_ok"]
             # skipping the review publishes, skipping publish would end without a release
-            assert (await c.post(f"/api/tasks/{tid}/skip", json={})).status_code == 200
+            assert (await c.post(f"/api/tasks/{tid}/skip", json={}, headers=ADMIN)).status_code == 200
             t = await wait_status(c, tid, {"done"})
             assert any(r["task_id"] == tid for r in (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json())
-            r = await c.post(f"/api/tasks/{tid}/skip", json={})
+            r = await c.post(f"/api/tasks/{tid}/skip", json={}, headers=ADMIN)
             assert r.status_code == 409  # nothing left to skip
         finally:
             btask.cancel()
@@ -670,7 +676,7 @@ async def test_a_broken_check_goes_to_review_not_back(server):
         r = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()
         tid = r["task"]["id"]
         await wait_status(c, tid, {"waiting_human"})
-        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
         await wait_status(c, tid, {"waiting_node"})
         _add_broken_assertion(tmp / "kbe.db", tid)
         bridge = Bridge(
@@ -719,7 +725,7 @@ async def test_a_wrong_field_path_redesigns_the_test_once_instead_of_repairing(s
         r = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()
         tid = r["task"]["id"]
         await wait_status(c, tid, {"waiting_human"})
-        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
         await wait_status(c, tid, {"waiting_node"})
         _add_broken_assertion(tmp / "kbe.db", tid, tool="catia_get_tree", path="tree.area")
         bridge = Bridge(
@@ -754,7 +760,7 @@ async def test_a_failed_assertion_is_checked_against_the_model_before_repair(ser
         r = (await c.post("/api/requirements", json={"title": "批量创建坐标点", "description": "沿X方向创建N个点"})).json()
         tid = r["task"]["id"]
         await wait_status(c, tid, {"waiting_human"})
-        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
         await wait_status(c, tid, {"waiting_node"})
         _add_broken_assertion(tmp / "kbe.db", tid, assertion={"type": "object_exists", "name": "KBE_WrongName", "criteria": [1]})
         bridge = Bridge(
@@ -812,7 +818,7 @@ async def test_generated_and_repaired_code_is_reviewed_before_it_runs(server):
         body = {"title": "批量创建坐标点（复查）", "description": "沿X方向创建N个点"}
         tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
         await wait_status(c, tid, {"waiting_human"})
-        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
         bridge = Bridge(
             BridgeConfig(
                 server_url=base.replace("http", "ws") + "/ws/bridge",
@@ -827,7 +833,12 @@ async def test_generated_and_repaired_code_is_reviewed_before_it_runs(server):
         try:
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "review" and t["status"] == "waiting_human", t["message"]
-            versions = t["code_versions"]
+            assert all(v["code"] == "" for v in t["code_versions"])  # a developer sees no code
+            assert (await c.get(f"/api/tasks/{tid}/code/1/full")).status_code == 403
+            assert all("input" not in e for e in (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json())
+            assert (await c.post(f"/api/tasks/{tid}/code", json={"code": "x"})).status_code == 403
+            assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 403  # admins review code
+            versions = (await c.get(f"/api/tasks/{tid}", headers=ADMIN)).json()["code_versions"]
             # one version per generate / repair: the reviewed code, with what the review found in its notes
             assert [v["source"] for v in versions] == ["generate", "repair"]
             assert all(v["code"].startswith("' reviewed: ") for v in versions)
@@ -853,7 +864,7 @@ async def test_review_rejection_goes_where_the_reviewer_says(server):
             "task"
         ]["id"]
         await wait_status(c, tid, {"waiting_human"})
-        await c.post(f"/api/tasks/{tid}/approve", json={})
+        await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
         bridge = Bridge(
             BridgeConfig(
                 server_url=base.replace("http", "ws") + "/ws/bridge",
@@ -877,7 +888,7 @@ async def test_review_rejection_goes_where_the_reviewer_says(server):
         try:
             t = await at_review()
             versions, designs = len(t["code_versions"]), testspecs((await c.get(f"/api/tasks/{tid}/trace")).json())
-            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "点名改成 KBE_Pt", "target": "code"})
+            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "点名改成 KBE_Pt", "target": "code"}, headers=ADMIN)
             assert r.status_code == 200
             t = await at_review()
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
@@ -885,14 +896,16 @@ async def test_review_rejection_goes_where_the_reviewer_says(server):
             assert testspecs(trace) == designs + 1  # the test was designed again with the comment
             assert "点名改成 KBE_Pt" in t["context"]["user_guidance"][-1]["text"]
 
-            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "测试没有检查间距", "target": "test"})
+            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "测试没有检查间距", "target": "test"}, headers=ADMIN)
             t = await at_review()
             trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
             assert len(t["code_versions"]) == versions + 1 and testspecs(trace) == designs + 2  # same code, new test
 
-            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "x", "target": "nowhere"})
+            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "x", "target": "nowhere"}, headers=ADMIN)
             assert r.status_code == 409
-            r = await c.post(f"/api/tasks/{tid}/reject", json={"comment": "数量应由选中的曲线决定", "target": "spec"})
+            r = await c.post(
+                f"/api/tasks/{tid}/reject", json={"comment": "数量应由选中的曲线决定", "target": "spec"}, headers=ADMIN
+            )
             t = await wait_status(c, tid, {"waiting_human"})
             assert t["stage"] == "spec_review" and "test_spec" not in t["context"] and t["repair_round"] == 0
             assert [a["decision"] for a in t["approvals"]].count("reject") == 3
@@ -922,7 +935,7 @@ async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(se
             t = await wait_status(c, tid, {"waiting_human"})
             assert t["context"]["test_mode"] == "auto"  # no dialog in the spec
             assert (await c.post(f"/api/tasks/{tid}/test-mode", json={"mode": "semi"})).status_code == 200
-            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "execute" and t["status"] == "waiting_human", t["message"]
             pending = t["context"]["pending_verdict"]
@@ -943,7 +956,7 @@ async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(se
             assert t["stage"] == "repair" and t["status"] == "needs_human", t["message"]
             # manual: the test is designed again (only the test model), nothing is checked automatically
             assert (await c.post(f"/api/tasks/{tid}/test-mode", json={"mode": "manual"})).status_code == 200
-            assert (await c.post(f"/api/tasks/{tid}/skip", json={})).status_code == 200
+            assert (await c.post(f"/api/tasks/{tid}/skip", json={}, headers=ADMIN)).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "execute" and t["context"]["pending_verdict"]["mode"] == "manual", t["message"]
             assert t["test_runs"][-1]["assertions"] == [] and t["context"]["test_spec"]["setup"]
@@ -975,7 +988,7 @@ async def test_the_designer_chooses_the_approach_after_answering_its_questions(s
             body = {"title": "批量创建坐标点（多方案）", "description": "沿X方向创建N个点", "language": "csharp"}
             tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
             await wait_status(c, tid, {"waiting_human"})
-            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"})
             assert t["stage"] == "approach" and "请回答" in t["message"], t["message"]
             a = t["context"]["approach"]
@@ -1015,13 +1028,13 @@ async def test_manual_approach_mode_lays_out_modules_and_waits(server):
         btask = asyncio.create_task(Bridge(cfg).run_forever())
         try:
             rule = {"kind": "rule", "title": "批量创建坐标点的模块", "content": "批量创建坐标点用创成式外形设计模块。"}
-            assert (await c.post("/api/kb/docs", json=rule | {"stack": "catia"})).status_code == 200
+            assert (await c.post("/api/kb/docs", json=rule | {"stack": "catia"}, headers=ADMIN)).status_code == 200
             body = {"title": "批量创建坐标点", "description": "沿X方向创建N个点", "language": "csharp"}
             tid = (await c.post("/api/requirements", json=body)).json()["task"]["id"]
             await wait_status(c, tid, {"waiting_human"})
             assert (await c.post(f"/api/tasks/{tid}/approach-mode", json={"mode": "x"})).status_code == 422
             assert (await c.post(f"/api/tasks/{tid}/approach-mode", json={"mode": "manual"})).status_code == 200
-            await c.post(f"/api/tasks/{tid}/approve", json={})
+            await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"})
             # one route and no question, yet manual mode waits for the designer
             assert t["stage"] == "approach" and "核心模块和工具" in t["message"], t["message"]
@@ -1038,6 +1051,6 @@ async def test_manual_approach_mode_lays_out_modules_and_waits(server):
 
 
 async def _trace_input(c: httpx.AsyncClient, tid: int, name: str):
-    trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json()
+    trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True}, headers=ADMIN)).json()
     found = [e for e in trace if e["name"] == name]
     return found[-1]["input"] if found else None

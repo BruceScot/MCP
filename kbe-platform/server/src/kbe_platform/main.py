@@ -31,7 +31,7 @@ from .api import (
     toolgen,
 )
 from .api import capabilities as capabilities_api
-from .api.deps import current_user, require_developer
+from .api.deps import current_user, require_admin, require_developer
 from .config import Settings, get_settings
 from .db import init_db
 from .kb import glossary as kb_glossary
@@ -148,6 +148,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
 
     # who may call what (api/deps.py): developer routers need 开发人员 or 管理员; the rest check per route
     developer = [Depends(require_developer)]
+    admin = [Depends(require_admin)]
     login = [Depends(current_user)]
     for r, deps in (
         (system.router, []),
@@ -155,7 +156,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         (requirements.router, developer),
         (tasks.router, developer),
         (nodes.router, []),
-        (kb.router, developer),
+        (kb.router, admin),  # developers do not see the knowledge base
         (releases.router, login),
         (assistant.router, developer),
         (capabilities_api.router, developer),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy import select
@@ -158,3 +159,19 @@ def release(r: ToolRelease, req: Requirement | None = None, names: dict[int, str
         "created_at": dt(r.created_at),
         "updated_at": dt(r.updated_at or r.created_at),
     }
+
+
+HIDDEN = "（代码只有管理员可见）"
+_CODE_KEYS = {"code", "catscript", "macro", "script"}
+_FENCED = re.compile(r"```.*?(?:```|$)", re.S)
+
+
+def hide_code(v: Any) -> Any:
+    """Task data as non-admins see it: no program code (code fields, ``` blocks in texts such as AI replies)."""
+    if isinstance(v, dict):
+        return {k: HIDDEN if k in _CODE_KEYS and isinstance(x, str) and x else hide_code(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [hide_code(x) for x in v]
+    if isinstance(v, str) and "```" in v:
+        return _FENCED.sub(HIDDEN, v)
+    return v

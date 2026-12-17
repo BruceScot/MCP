@@ -74,3 +74,17 @@ async def test_a_running_stage_shows_what_it_is_doing():
             assert progress.of(7)["text"] == "查询知识库（RAG）"  # the outer step shows again
     assert progress.of(7) is None
     assert seen[0] is None and seen[1]["text"] == "大模型思考中：复查代码（重试）"
+
+
+def test_non_admins_get_task_data_without_code():
+    from kbe_platform.api.serializers import HIDDEN, hide_code
+
+    ctx = {
+        "task_chat": [{"role": "assistant", "text": "改成这样：\n```vb\nSub X()\nEnd Sub\n```\n再试一次"}],
+        "test_spec": {"setup": [{"catscript": "Sub CATMain()\nEnd Sub", "note": "新建零件"}], "source": "ai"},
+        "approach": {"tools": ["Kbe.AddPoint"]},
+    }
+    out = hide_code(ctx)
+    assert out["task_chat"][0]["text"] == f"改成这样：\n{HIDDEN}\n再试一次"
+    assert out["test_spec"]["setup"][0] == {"catscript": HIDDEN, "note": "新建零件"}
+    assert out["test_spec"]["source"] == "ai" and out["approach"] == ctx["approach"]  # names of functions stay

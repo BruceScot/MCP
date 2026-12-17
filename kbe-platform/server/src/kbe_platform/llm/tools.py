@@ -280,7 +280,16 @@ async def run_agent(
             data = None
         if not isinstance(data, dict) or data.get("action") not in ("call", "final"):
             native_call = native_markup_call(content)
-            if native_call and native_call[0] in by_name:  # the model's own call markup: run it like the JSON form
+            if native_call and native_call[0] in ("call", "final"):
+                # the JSON protocol written in the model's markup (site log 12-17: <invoke name="call"> with the
+                # parameters "tool" and "arguments"): read it as the JSON form
+                data = {"action": native_call[0], **native_call[1]}
+                if isinstance(data.get("arguments"), str):
+                    try:
+                        data["arguments"] = json.loads(data["arguments"])
+                    except json.JSONDecodeError:
+                        data["arguments"] = {}
+            elif native_call and native_call[0] in by_name:  # the model's own call markup: run it like the JSON form
                 data = {"action": "call", "tool": native_call[0], "arguments": native_call[1]}
         if not isinstance(data, dict) or data.get("action") not in ("call", "final"):
             # A plain-text reply is taken as the final answer (mid-size models often skip the JSON for it),

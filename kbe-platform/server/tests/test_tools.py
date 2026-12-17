@@ -76,10 +76,22 @@ async def test_emulated_reads_native_call_markup():
         '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>kb_api\n```json\n{"name": "Part"}\n```'
         + "<｜tool▁call▁end｜>"
     )
-    tr = Scripted([dsml, ds, "Mechanism 有 AddJoint"])
+    # site log 12-17: the JSON protocol itself wrapped in the markup (invoke "call" with "tool" and "arguments")
+    wrapped = (
+        '<｜DSML｜ calls>\n<｜DSML｜ invoke name="call">\n'
+        '<｜DSML｜ parameter name="tool" string="true">kb_api</｜DSML｜ parameter>\n'
+        '<｜DSML｜ parameter name="arguments" string="false">{"name": "Body"}</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+    )
+    final = (
+        '<｜DSML｜ calls>\n<｜DSML｜ invoke name="final">\n'
+        '<｜DSML｜ parameter name="answer" string="true">Mechanism 有 AddJoint</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+    )
+    tr = Scripted([dsml, ds, wrapped, final])
     gw = LLMGateway(Settings(), load_profile("maas"), transport=tr)
     r = await run_agent(gw, [{"role": "user", "content": "旋转副怎么建"}], [tool(calls)], purpose="assistant")
-    assert calls == [{"name": "Mechanism", "n": 2}, {"name": "Part"}]
+    assert calls == [{"name": "Mechanism", "n": 2}, {"name": "Part"}, {"name": "Body"}]
     assert r.answer == "Mechanism 有 AddJoint"
 
 

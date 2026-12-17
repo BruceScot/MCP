@@ -21,7 +21,7 @@ const allGroups: { title: string; items: { path: string; title: string; icon: an
   ] },
   { title: "资源", items: [
     { path: "/releases", title: "工具库", icon: Tools },
-    { path: "/kb", title: "知识库", icon: Reading, role: "developer" },
+    { path: "/kb", title: "知识库", icon: Reading, role: "admin" },
     { path: "/review", title: "知识审核", icon: Stamp, role: "admin" },
   ] },
   { title: "管理", items: [

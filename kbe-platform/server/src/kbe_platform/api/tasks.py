@@ -83,7 +83,11 @@ async def export_one(tid: int, s: AsyncSession = Depends(get_session), _: User =
 
 
 @router.get("/{tid}")
-async def get_task(tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+async def get_task(
+    tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
+):
+    """Non-admins get no program code: code versions without code, test runs without their macro, context and
+    discussion without code blocks (admins review, edit and download code)."""
     t = await _task(s, tid)
     req = await s.get(Requirement, t.requirement_id)
     codes = (await s.execute(select(CodeVersion).where(CodeVersion.task_id == tid).order_by(CodeVersion.version))).scalars().all()
@@ -91,14 +95,18 @@ async def get_task(tid: int, s: AsyncSession = Depends(get_session), svc: Servic
     approvals = (await s.execute(select(Approval).where(Approval.task_id == tid).order_by(Approval.id))).scalars().all()
     names = await ser.user_names(s, [t.owner_id, req.created_by, *(a.user_id for a in approvals)])
     nodes = await ser.node_names(s, [r.node_id for r in runs])
-    return ser.task_brief(t) | {
+    admin = is_admin(user, svc)
+    out = ser.task_brief(t) | {
         "owner_name": names.get(t.owner_id, ""),
         "requirement": ser.requirement(req, names=names),
-        "context": t.context,
+        "context": t.context if admin else ser.hide_code(t.context),
         "activity": progress.of(t.id),  # what the running stage does right now
         "catia_queue": next((q for c in svc.hub.conns.values() if (q := c.task_queue(t.id))), None),
-        "code_versions": [ser.code_version(c) for c in codes],
-        "test_runs": [ser.test_run(r) | {"node_name": nodes.get(r.node_id, "")} for r in runs],
+        "code_versions": [ser.code_version(c) | ({} if admin else {"code": ""}) for c in codes],
+        "test_runs": [
+            ser.test_run(r) | {"node_name": nodes.get(r.node_id, "")} | ({} if admin else {"macro": ser.hide_code(r.macro)})
+            for r in runs
+        ],
         "approvals": [
             {
                 "stage": a.stage,
@@ -110,17 +118,26 @@ async def get_task(tid: int, s: AsyncSession = Depends(get_session), svc: Servic
             }
             for a in approvals
         ],
+        "code_visible": admin,
     }
+    return out
 
 
 @router.get("/{tid}/trace")
-async def get_trace(tid: int, s: AsyncSession = Depends(get_session), full: bool = False):
+async def get_trace(
+    tid: int,
+    s: AsyncSession = Depends(get_session),
+    full: bool = False,
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    full = full and is_admin(user, svc)  # model calls carry code and knowledge: their contents are for admins
     rows = (await s.execute(select(TraceEvent).where(TraceEvent.task_id == tid).order_by(TraceEvent.id))).scalars().all()
     return [ser.trace(e, full) for e in rows]
 
 
 @router.get("/{tid}/trace/{eid}")
-async def get_trace_event(tid: int, eid: int, s: AsyncSession = Depends(get_session)):
+async def get_trace_event(tid: int, eid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
     e = await s.get(TraceEvent, eid)
     if e is None or e.task_id != tid:
         raise HTTPException(404)
@@ -128,7 +145,7 @@ async def get_trace_event(tid: int, eid: int, s: AsyncSession = Depends(get_sess
 
 
 @router.get("/{tid}/code/{version}/full")
-async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_session)):
+async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
     """User code assembled with runtime + function library (what actually runs in CATIA)."""
     t = await _task(s, tid)
     cv = (
@@ -231,10 +248,9 @@ async def reject(
 
 
 async def _review_guard(s: AsyncSession, svc: Services, t: Task, user: User) -> None:
-    """A catia-mcp tool goes into the package every node runs: only administrators review its code."""
-    req = await s.get(Requirement, t.requirement_id)
-    if t.stage == "review" and req is not None and get_language(req.language).is_mcp and not is_admin(user, svc):
-        raise HTTPException(403, "catia-mcp 工具的代码评审只能由管理员完成")
+    """Only administrators see code, so only they do the code review (the spec is confirmed by developers)."""
+    if t.stage == "review" and not is_admin(user, svc):
+        raise HTTPException(403, "人工评审只能由管理员完成")
 
 
 class RetryIn(BaseModel):
@@ -392,11 +408,17 @@ class TaskChatIn(BaseModel):
 
 
 @router.post("/{tid}/chat")
-async def task_chat_message(tid: int, body: TaskChatIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+async def task_chat_message(
+    tid: int,
+    body: TaskChatIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    user: User = Depends(current_user),
+):
     """Discuss a stopped task, the spec awaiting confirmation or the code under review; kept in the task."""
     _, out = await _spec_call(s, tid, lambda *a: task_chat.chat(svc, *a), body.message, body.spec)
     await s.commit()
-    return out
+    return out if is_admin(user, svc) else ser.hide_code(out)
 
 
 class ChatActionIn(BaseModel):
@@ -435,10 +457,12 @@ async def task_chat_action(
 
 
 @router.post("/{tid}/chat-conclude")
-async def task_chat_conclude(tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+async def task_chat_conclude(
+    tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
+):
     """The discussion as an instruction for the designer to edit, then send with retry (or as the review comment)."""
     _, text = await _spec_call(s, tid, lambda *a: task_chat.conclude(svc, *a))
-    return {"text": text}
+    return {"text": text if is_admin(user, svc) else ser.hide_code(text)}
 
 
 class RunIn(BaseModel):
@@ -489,9 +513,10 @@ async def edit_code(
     tid: int,
     body: CodeIn,
     s: AsyncSession = Depends(get_session),
-    user: User = Depends(current_user),
+    user: User = Depends(require_admin),
     svc: Services = Depends(get_svc),
 ):
+    """Admins only: they review and edit code."""
     t = await _task(s, tid)
     try:
         cv = await actions.edit_code(s, t, user, body.code, body.note)
@@ -503,7 +528,9 @@ async def edit_code(
 
 
 @router.post("/check")
-async def check_only(body: CodeIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+async def check_only(
+    body: CodeIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _: User = Depends(require_admin)
+):
     """Run the static checker (script) or the pre-compile lint (C#/VB.NET) on arbitrary code."""
     api = await svc.kb.api_model(s)
     lang = get_language(body.language)

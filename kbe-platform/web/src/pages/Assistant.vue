@@ -2,6 +2,7 @@
 // Design assistant / CATIA console: chat with the model, which operates the designer's CATIA through catia-mcp.
 // Read-only tools (query, measure, interference, screenshot) run directly; tools that change the model come back
 // as a plan ("pending") and only run after the user clicks 执行.
+import { allows } from "../session";
 import PageHeader from "../components/PageHeader.vue";
 import FoldText from "../components/FoldText.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
@@ -282,7 +283,7 @@ const EXAMPLES = [
       <el-button @click="refreshStatus">刷新状态</el-button>
       <el-button :disabled="!msgs.length" @click="msgs = []">清空对话</el-button>
       <el-button :loading="exporting" title="下载对话、每一步 CATIA 操作的参数和结果，以及平台记录的模型调用（最近 24 小时），用于排查问题" @click="exportLog">导出日志</el-button>
-      <el-button title="把在 CATIA 中录制的宏（工具 → 宏 → 开始录制）整理成操作配方，供 C# / Python 程序生成参考" @click="macroOpen = true">录制宏 → 配方</el-button>
+      <el-button v-if="allows('admin')" title="把在 CATIA 中录制的宏（工具 → 宏 → 开始录制）整理成操作配方，供 C# / Python 程序生成参考" @click="macroOpen = true">录制宏 → 配方</el-button>
       <el-button type="primary" :disabled="!msgs.some((m) => m.role === 'user') || busy" :loading="drafting" title="把这段对话中的操作整理成 KBE 工具需求，确认后提交给平台生成代码" @click="toRequirement">生成 KBE 工具</el-button>
     </PageHeader>
 

@@ -150,7 +150,7 @@ def test_chm_files_are_documents_and_the_catia_help_is_api_help(tmp_path, monkey
         )
         monkeypatch.setattr(chm, "decompile", _fake_chm({f"p{i}.htm": member.format(i=i) for i in range(25)}))
         refused = c.post("/api/kb/upload", files={"file": ("V5Automation.chm", b"ITSF-help")}, headers={"X-KBE-User": "erin"})
-        assert refused.status_code == 400 and "管理员" in refused.text
+        assert refused.status_code == 403 and "管理员" in refused.text  # the knowledge base is for admins only
         assert not (tmp_path / "data" / "uploads" / "V5Automation.chm").exists()
 
         (tmp_path / "data" / "uploads" / "V5Automation.chm").write_bytes(b"ITSF-help")  # put into the folder

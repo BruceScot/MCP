@@ -28,6 +28,8 @@ pytestmark = pytest.mark.skipif(
     not (shutil.which("javac") and shutil.which("jar") and TCMCP.is_dir()), reason="needs a JDK and teamcenter-mcp"
 )
 
+ADMIN = {"X-KBE-User": "dev"}  # an administrator: knowledge base, code, call details, code review
+
 
 def build_jars(out: Path) -> Path:
     """teamcenter-mcp.jar + fake-soa.jar into out/ (what build.sh does, without touching the repository)."""
@@ -75,7 +77,7 @@ async def test_teamcenter_pipeline(server):  # noqa: F811 - pytest fixture
         tid = r["task"]["id"]
         t = await wait_status(c, tid, {"waiting_human"})
         assert t["stage"] == "spec_review" and t["context"]["spec"]["inputs"][0]["name"] == "source"
-        assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 200
+        assert (await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)).status_code == 200
 
         # the lint passes; compiling needs a Teamcenter node
         t = await wait_status(c, tid, {"waiting_node"})
@@ -118,16 +120,16 @@ async def test_teamcenter_pipeline(server):  # noqa: F811 - pytest fixture
             nodes = (await c.get("/api/nodes")).json()
             assert nodes[0]["stack"] == "teamcenter" and nodes[0]["live"]["stack"] == "teamcenter"
 
-            assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 200
+            assert (await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)).status_code == 200
             await wait_status(c, tid, {"done"})
             rel = (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json()[0]
             assert {"KbeTool.java", "Kbe.java", "KbeMain.java", "build.cmd", "run.cmd", "README.md"} <= set(rel["files"])
             readme = (await c.get(f"/api/releases/{rel['id']}/files/README.md", headers={"X-KBE-User": "dev"})).text
             assert "KBE_TC_USER" in readme
-            queue = (await c.get("/api/kb/review")).json()
+            queue = (await c.get("/api/kb/review", headers=ADMIN)).json()
             case = next(d for d in queue if d["kind"] == "case")
             assert case["language"] == "tcjava"
-            doc = (await c.get(f"/api/kb/docs/{case['id']}")).json()
+            doc = (await c.get(f"/api/kb/docs/{case['id']}", headers=ADMIN)).json()
             assert doc["stack"] == "teamcenter"
         finally:
             btask.cancel()
