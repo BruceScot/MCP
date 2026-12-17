@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 180.0
     # Cap on completion tokens; reasoning models count their thinking against it. None = the profile's value.
     llm_max_output_tokens: int | None = None
+    llm_native_tools: bool | None = None  # override the profile's native_tools (set per model in models.toml)
     # Several models by role (reasoning / general / vision / premium, embedding, rerank) with their API keys.
     # Default: models.toml in the working directory or the repository root. See models.example.toml.
     models_file: Path | None = None

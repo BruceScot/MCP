@@ -217,7 +217,7 @@ async def trace(
             select(TraceEvent)
             .where(TraceEvent.stage == "assistant", TraceEvent.user_id == user.id, TraceEvent.created_at >= since)
             .order_by(TraceEvent.id.desc())
-            .limit(500)
+            .limit(5000)
         )
     ).scalars()
     return [
@@ -299,7 +299,7 @@ def _text(result: Any, limit: int = 8000) -> str:
 async def chat(
     body: ChatIn, s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
 ):
-    profile = svc.llm.profile
+    profile = svc.llm.route("assistant").profile
     tracer = svc.tracer(None, "assistant", user.id)
     images: list[dict[str, str]] = []
     catia: dict[str, ToolDef] = {}

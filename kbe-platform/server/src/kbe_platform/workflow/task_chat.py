@@ -40,41 +40,68 @@ ACTIONS = {
     "retry": "重试当前阶段（说明交给之后的每个阶段）",
     "restart": "从需求规格开始重新运行整条流水线",
     "respec": "按说明修改规格，之后重新生成方案、代码和测试",
+    "spec_revise": "按讨论修订规格（生成新的规格版本，仍停在规格确认）",
+    "approve_spec": "确认规格，进入选型（讨论中还有没写进规格的回复时，先按讨论修订再确认）",
+    "choose": "选定技术方案并回答选型问题（说明写“方案字母：对问题的回答”，如 `A：隐藏状态显示为空`）",
+    "approach_mode": "设置选型方式（说明写 auto 或 manual）",
+    "test_mode": "设置测试方式（说明写 auto、semi 或 manual）",
+    "verdict": "给出半自动 / 手动测试的结论（说明以“通过”开头，或以“不通过：”开头并写明哪里不符合需求）",
+    "run": "在设计师的 CATIA 中手动运行最新一版程序（对话框弹出，阶段不变）",
     "skip": "跳过当前阶段",
+    "approve": "评审通过并发布（仅管理员）",
+    "reject": "评审驳回（说明写原因；以“规格：”或“测试：”开头时改规格或重新设计测试，否则修改代码；仅管理员）",
     "cancel": "取消任务（正在运行时先停止）",
 }
-_ACTION_LINE = re.compile(r"^[ \t]*【操作】[ \t]*([a-z]+)[ \t]*[:：]?[ \t]*(.*)$", re.M)
+_ACTION_LINE = re.compile(r"^[ \t]*【操作】[ \t]*([a-z_]+)[ \t]*[:：]?[ \t]*(.*)$", re.M)
+_WAITING = ("waiting_human", "needs_human", "failed", "cancelled", "waiting_node")
 
 
-def allowed_actions(task: Task) -> list[str]:
-    st = task.status
+def allowed_actions(task: Task, admin: bool = False) -> list[str]:
+    """Every control of the pipeline the task's state allows; the designer confirms each one with a button."""
+    st, stage = task.status, task.stage
+    waiting = st == "waiting_human"
     out = []
     if st in ("failed", "needs_human", "cancelled", "waiting_node"):
         out.append("retry")
     if st not in ("running", "queued"):
         out.append("restart")
-    if st not in ("running", "queued", "done"):
+    if waiting and stage == "spec_review":
+        out += ["spec_revise", "approve_spec"]
+    elif st not in ("running", "queued", "done"):
         out.append("respec")
-    if st in SKIPPABLE_STATUS:
+    if waiting and stage == "approach":
+        out.append("choose")
+    if st not in ("running", "queued") and stage in ("spec", "spec_review", "approach"):
+        out.append("approach_mode")
+    if st not in ("running", "queued", "done"):
+        out.append("test_mode")
+    if waiting and stage == "execute":
+        out.append("verdict")
+    if st not in ("running", "queued") and stage in ("check", "testspec", "execute", "review", "done"):
+        out.append("run")  # compiled programs only: the platform says so when the language cannot be run by hand
+    if st in SKIPPABLE_STATUS and (stage != "review" or admin):
         out.append("skip")
+    if admin and waiting and stage == "review":
+        out += ["approve", "reject"]
     if st not in ("done", "cancelled"):
         out.append("cancel")
-    return out
+    return list(dict.fromkeys(out))
 
 
-def _actions_prompt(task: Task) -> str:
-    names = allowed_actions(task)
+def _actions_prompt(task: Task, admin: bool = False) -> str:
+    names = allowed_actions(task, admin)
     if not names:
         return "（当前状态没有可执行的操作）"
     lines = "\n".join(f"- {n}：{ACTIONS[n]}" for n in names)
     return (
-        f"{lines}\n只有设计师明确要求平台执行这些操作时，才在回答最后单独写一行：`【操作】名称：给平台的说明`"
-        "（例如 `【操作】retry：断言改用 value_mm 比较`；restart、cancel 可以不写说明，respec 必须写清规格怎么改）。"
-        "平台会请设计师确认后执行。设计师只是提问时不要写这一行。"
+        f"{lines}\n设计师要求平台执行操作（例如“继续”“确认规格”“选 A”“重试”“按讨论改规格”）时，在回答最后单独写一行："
+        "`【操作】名称：给平台的说明`（例如 `【操作】retry：断言改用 value_mm 比较`、`【操作】choose：A：…`）。"
+        "一次只写一个操作；设计师已经在讨论中回答过的问题，写进说明里交给平台，不要再问一遍。"
+        "平台会请设计师点按钮确认后执行。设计师只是提问时不要写这一行。"
     )
 
 
-def take_action(answer: str, task: Task) -> tuple[str, dict[str, Any] | None]:
+def take_action(answer: str, task: Task, admin: bool = False) -> tuple[str, dict[str, Any] | None]:
     """The operation the answer asks for (removed from the text), if the task's state allows it."""
     found = list(_ACTION_LINE.finditer(answer))
     if not found:
@@ -84,8 +111,8 @@ def take_action(answer: str, task: Task) -> tuple[str, dict[str, Any] | None]:
     name, note = m.group(1), m.group(2).strip().strip("`").strip()
     if name not in ACTIONS:
         return text, None
-    if name not in allowed_actions(task):
-        return text + f"\n\n（任务当前状态为 {task.status}，不能执行：{ACTIONS[name]}）", None
+    if name not in allowed_actions(task, admin):
+        return text + f"\n\n（任务当前在 {task.stage} 阶段、状态 {task.status}，不能执行：{ACTIONS[name]}）", None
     return text, {"name": name, "label": ACTIONS[name], "note": note}
 
 
@@ -103,7 +130,7 @@ def mark_action_done(task: Task, index: int) -> dict[str, Any]:
 
 
 def can_chat(task: Task) -> bool:
-    return task.status in CHAT_STATUSES or (task.status == "waiting_human" and task.stage in ("review", "spec_review", "execute"))
+    return task.status in CHAT_STATUSES or task.status == "waiting_human"
 
 
 def _spec_review(task: Task) -> bool:
@@ -160,7 +187,13 @@ async def _situation(s: AsyncSession, task: Task) -> str:
 
 
 async def chat(
-    svc: Services, s: AsyncSession, task: Task, req: Requirement, message: str, spec: dict[str, Any] | None = None
+    svc: Services,
+    s: AsyncSession,
+    task: Task,
+    req: Requirement,
+    message: str,
+    spec: dict[str, Any] | None = None,
+    admin: bool = False,
 ) -> dict[str, Any]:
     ctx = task.context or {}
     asked = _now()
@@ -179,7 +212,14 @@ async def chat(
         stack=get_language(req.language).stack,
     )
     if on_spec:
-        system = prompts.render("spec_chat", title=req.title, description=req.description, spec=dumps(spec), knowledge=knowledge)
+        system = prompts.render(
+            "spec_chat",
+            title=req.title,
+            description=req.description,
+            spec=dumps(spec),
+            knowledge=knowledge,
+            actions=_actions_prompt(task, admin),
+        )
     else:
         system = prompts.render(
             "task_chat",
@@ -188,7 +228,7 @@ async def chat(
             spec=dumps(spec) if spec else "（尚未生成）",
             situation=await _situation(s, task),
             knowledge=knowledge,
-            actions=_actions_prompt(task),
+            actions=_actions_prompt(task, admin),
         )
     messages = [{"role": "system", "content": system}]
     messages += [{"role": m["role"], "content": m["content"]} for m in history[-HISTORY_SENT:]]
@@ -196,7 +236,7 @@ async def chat(
     tools = kb_tools(svc.kb, s, svc.llm.profile.rag_doc_k)
     result = await run_agent(svc.llm, messages, tools, purpose="spec_chat" if on_spec else "task_chat", tracer=tracer)
     steps = [{"tool": st["tool"], "args": st.get("args"), "ok": st.get("ok")} for st in result.steps]
-    answer, action = (result.answer, None) if on_spec else take_action(result.answer, task)
+    answer, action = take_action(result.answer, task, admin)
     reply = {"role": "assistant", "content": answer, "at": _now(), "stage": task.stage, "steps": steps}
     history += [
         {"role": "user", "content": message, "at": asked, "stage": task.stage},

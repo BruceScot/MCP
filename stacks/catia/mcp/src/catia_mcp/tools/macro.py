@@ -25,7 +25,7 @@ from ..registry import tool
 FILE_EXTS = (".catscript", ".catvbs")
 VBA_EXTS = (".catvba",)
 LOG_PLACEHOLDER = "{log}"
-MAX_LOG_CHARS = 20000
+MAX_LOG_CHARS = 400000
 
 
 def _read_log(path) -> Optional[str]:

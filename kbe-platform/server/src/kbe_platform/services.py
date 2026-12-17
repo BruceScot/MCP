@@ -72,7 +72,7 @@ class Services:
         return _trace
 
 
-def _clip(ev: dict[str, Any], limit: int = 60000) -> dict[str, Any]:
+def _clip(ev: dict[str, Any], limit: int = 2_000_000) -> dict[str, Any]:
     import json
 
     out = dict(ev)

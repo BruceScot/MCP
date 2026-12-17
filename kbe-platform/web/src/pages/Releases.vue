@@ -31,9 +31,20 @@ async function run(row: any) {
     result.value = { row, ...(await post(`/api/releases/${row.id}/run`)) };
   } catch (e: any) {
     ElMessage.error(e.message);
+    result.value = { row, ok: false, error: e.message, at: new Date().toISOString() }; // kept for the exported log
   } finally {
     running.value = null;
   }
+}
+// everything about this run (tool, version, results, complete log, program output) for analysing a problem
+function exportRun() {
+  const { row, ...run } = result.value;
+  const log = { format: "kbe-tool-run/1", exported_at: new Date().toISOString(), user: me.value?.username, tool: row, run };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(log, null, 1)], { type: "application/json" }));
+  a.download = `kbe_tool_run_${row.id}_${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 </script>
 
@@ -100,6 +111,10 @@ async function run(row: any) {
         <el-collapse class="res">
           <el-collapse-item title="运行日志"><pre class="log">{{ result.log || "（无）" }}</pre></el-collapse-item>
         </el-collapse>
+      </template>
+      <template #footer>
+        <el-button title="下载这次运行的完整记录（结果、日志、程序输出），发给管理员分析问题" @click="exportRun">导出日志</el-button>
+        <el-button type="primary" @click="result = null">关闭</el-button>
       </template>
     </el-dialog>
   </div>

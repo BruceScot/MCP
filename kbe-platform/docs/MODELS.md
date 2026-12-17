@@ -74,6 +74,7 @@ testspec = "premium"
 ## 4. 待验证（本环境无法验证）
 
 - 公司平台各模型的接口是否完全兼容 OpenAI 格式：`/chat/completions`、`/embeddings`、`/rerank`（Jina / Cohere 格式），以及图片输入格式（`image_url` + `data:image/png;base64,...`）。
+- `native_tools`：可选，`true` = 这个模型的接口支持 OpenAI `tools`（function calling），设计助手、过程讨论等需要调用工具的对话改用原生工具调用；不写时按档案（`maas` 由平台在提示词中模拟）。只影响工具调用，流水线各阶段的结构化输出不变。网页“系统 → 大模型”中每个角色后的“原生工具调用”复选框就是它。打开前先确认接口确实返回 `tool_calls`（请求带 `tools`，回答的 `finish_reason` 为 `tool_calls`）。
 - `max_output_tokens`：可选，不写时平台不设上限（请求中不带 `max_tokens`，由模型服务决定，网页上显示“不限”）。个别服务不带 `max_tokens` 时默认值很小；回复被截断时再写一个足够大的数。思考型模型的思考也计入上限。
 - Embedding 模型的维度和中英文混合检索效果：接入后用 `eval/rag_eval.py` 跑一次检索评测，记录到 [RAG.md](RAG.md) 第 7 节。
 - 本次实现只用替身模型（fake）验证了路由、升级、截图描述和页面；真实公司模型未验证。

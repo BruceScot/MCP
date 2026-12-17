@@ -81,7 +81,7 @@
 **装不上或连不上时怎么查**：
 
 - `install.cmd` 的窗口里会说明缺什么（没有解压完整、没有 `bridge.toml`）。
-- Bridge 的窗口在任务栏中最小化，点开可以看到日志。正常时依次出现 `connected to ws://…`、`catia-mcp package … installed`、`catia-mcp … tools=…`。
+- Bridge 的窗口在任务栏中最小化，点开可以看到日志；同样的日志写在安装目录的 `logs\kbe-bridge.log`（每天一个文件，保留 30 天，UTF-8），排查问题时把它发给管理员。窗口和日志统一用 UTF-8，与电脑的代码页无关（启动脚本执行 `chcp 65001`）。正常时依次出现 `connected to ws://…`、`catia-mcp package … installed`、`catia-mcp … tools=…`。
 - 也可以在命令提示符中手动运行，看完整的报错：
   ```bat
   cd /d 安装文件夹\KBE-Bridge

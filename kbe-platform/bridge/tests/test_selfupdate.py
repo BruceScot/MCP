@@ -48,3 +48,13 @@ def test_home_only_under_the_launcher(tmp_path, monkeypatch):
     assert selfupdate.home() is None
     monkeypatch.setenv(selfupdate.HOME_ENV, str(tmp_path))
     assert selfupdate.home() == tmp_path
+
+
+def test_the_installed_bridge_logs_next_to_itself(tmp_path, monkeypatch):
+    from kbe_bridge.__main__ import log_dir, utf8_console
+
+    monkeypatch.setenv("KBE_BRIDGE_HOME", str(tmp_path))
+    assert log_dir() == tmp_path / "logs"
+    monkeypatch.delenv("KBE_BRIDGE_HOME")
+    assert log_dir() is None  # run from source: no log file unless configured
+    utf8_console()  # never fails, whatever the console

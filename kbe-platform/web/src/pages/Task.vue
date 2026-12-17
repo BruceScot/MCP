@@ -91,7 +91,8 @@ const stepNote = computed(() => {
 });
 const stepStatus = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "finish" : "process"));
 // stopped, or waiting for spec confirmation / code review: the designer can discuss it with the model
-const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node"].includes(task.value?.status) || (task.value?.status === "waiting_human" && ["spec_review", "review", "execute"].includes(task.value?.stage)));
+// the discussion can drive the whole pipeline (every operation is confirmed with a button): open whenever it waits
+const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node", "waiting_human"].includes(task.value?.status));
 // at review after a verification problem, retry designs the test again
 const redoTest = computed(() => task.value?.status === "waiting_human" && ctx.value.blocker?.category === "verification");
 const acceptanceText = (n: number) => ctx.value.spec?.acceptance?.[n - 1] ?? `验收标准 ${n}`;
@@ -379,7 +380,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-button v-if="!['running', 'queued'].includes(task.status)" @click="restart">重新开始</el-button>
           <el-button v-if="!['done', 'cancelled', 'running'].includes(task.status)" @click="act('cancel')">取消</el-button>
           <el-button v-if="task.status === 'running'" type="danger" plain @click="stop">停止</el-button>
-          <el-button title="下载任务的全部记录（JSON），用于分析卡住的原因" @click="exportTask">导出</el-button>
+          <el-button :title="admin ? '下载任务的全部记录（JSON），用于分析卡住的原因' : '下载任务的全部记录（JSON，不含代码），发给管理员分析卡住的原因'" @click="exportTask">导出日志</el-button>
         </div>
       </div>
       <div class="steps">

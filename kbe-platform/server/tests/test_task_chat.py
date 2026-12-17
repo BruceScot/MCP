@@ -80,7 +80,7 @@ async def test_only_stopped_tasks_or_code_review_hand_a_conclusion_over(svc):
             ("running", "execute", False),
             ("waiting_human", "review", True),
             ("waiting_human", "spec_review", True),
-            ("waiting_human", "publish", False),
+            ("waiting_human", "approach", True),  # the discussion drives the pipeline wherever it waits
         ]:
             t.status, t.stage = status, stage
             assert task_chat.can_chat(t) is ok

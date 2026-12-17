@@ -18,7 +18,7 @@ function fill(v: any) {
   const c = JSON.parse(JSON.stringify(v.config));
   c.providerList = Object.entries(c.providers).map(([name, p]: [string, any]) => ({ name, ...p, model: p.model ?? "" }));
   c.enabled = Object.fromEntries(ROLE_ORDER.map((r) => [r, !!c.models[r]]));
-  for (const r of ROLE_ORDER) c.models[r] ??= { provider: c.providerList[0]?.name ?? "", model: "", profile: "maas", max_output_tokens: null };
+  for (const r of ROLE_ORDER) c.models[r] ??= { provider: c.providerList[0]?.name ?? "", model: "", profile: "maas", max_output_tokens: null, native_tools: null };
   c.embedOn = !!c.embedding;
   c.embedding ??= { provider: c.providerList[0]?.name ?? "", model: "", dim: 1024 };
   c.rerankOn = !!c.rerank;
@@ -54,7 +54,7 @@ function body() {
   const models: any = {};
   for (const r of ROLE_ORDER) if (c.enabled[r]) {
     const m = c.models[r];
-    models[r] = { provider: m.provider, model: modelOf(m.provider), profile: m.profile || "maas", ...(m.max_output_tokens ? { max_output_tokens: m.max_output_tokens } : {}) };
+    models[r] = { provider: m.provider, model: modelOf(m.provider), profile: m.profile || "maas", ...(m.max_output_tokens ? { max_output_tokens: m.max_output_tokens } : {}), ...(m.native_tools ? { native_tools: true } : {}) };
   }
   // a purpose routed to a role that is switched off falls back to the reasoning model
   const routes = Object.fromEntries(Object.entries(c.routes).map(([p, r]) => [p, c.enabled[r as string] ? r : "reasoning"]));
@@ -144,9 +144,10 @@ const roleLabel = (r: string) => view.value?.roles[r]?.label ?? r;
           <el-option v-for="p in view.profiles" :key="p" :label="`档案 ${p}`" :value="p" />
         </el-select>
         <el-input-number v-model="cfg.models[r].max_output_tokens" :min="256" :step="1024" placeholder="不限" controls-position="right" class="w-tok" />
+        <el-checkbox v-model="cfg.models[r].native_tools" title="接口已确认支持 OpenAI tools（function calling）时勾选：设计助手、过程讨论改用原生工具调用；不勾选由平台在提示词中模拟">原生工具调用</el-checkbox>
       </div>
     </div>
-    <div class="muted hint">档案 maas：只用 /chat/completions，不依赖 function calling / guided decoding（推荐）。最大输出 Token 留空使用档案默认；推理型模型的思考也计入，太小会被截断成空回复。</div>
+    <div class="muted hint">档案 maas：只用 /chat/completions，不依赖 function calling / guided decoding（推荐）。最大输出 Token 留空使用档案默认；推理型模型的思考也计入，太小会被截断成空回复。“原生工具调用”只影响设计助手、过程讨论等需要调用工具的对话（流水线各阶段的结构化输出不变），先用文档中的方法确认接口返回 tool_calls 再勾选。</div>
 
     <h4>3. 知识库模型 <span class="muted hint">选择接口，模型名称来自接口；修改后需要重启平台</span></h4>
     <div class="role">

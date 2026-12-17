@@ -7,9 +7,30 @@ import asyncio
 import logging
 import os
 import sys
+from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 
 from .config import TEMPLATE, BridgeConfig, default_config_path
+
+
+def utf8_console() -> None:
+    """Chinese text the same on every PC, whatever its code page: the console shows UTF-8, Python writes UTF-8."""
+    if sys.platform == "win32":  # pragma: no cover - Windows console
+        import ctypes
+
+        ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+        ctypes.windll.kernel32.SetConsoleCP(65001)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def log_dir() -> Path | None:
+    """logs\\ in the folder the bridge is installed in (next to kbe-bridge.cmd); none when run from source."""
+    from .selfupdate import home
+
+    root = home() or (Path(sys.executable).resolve().parent.parent if getattr(sys, "frozen", False) else None)
+    return root / "logs" if root else None
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -100,9 +121,13 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     cfg = BridgeConfig.load(getattr(args, "config", None))
+    utf8_console()
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     if cfg.log_file:
         handlers.append(logging.FileHandler(cfg.log_file, encoding="utf-8"))
+    elif folder := log_dir():  # the installed bridge: <install folder>\logs, one file per day, 30 days kept
+        folder.mkdir(parents=True, exist_ok=True)
+        handlers.append(TimedRotatingFileHandler(folder / "kbe-bridge.log", when="midnight", backupCount=30, encoding="utf-8"))
     logging.basicConfig(
         level=getattr(args, "log_level", "INFO").upper(),
         handlers=handlers,

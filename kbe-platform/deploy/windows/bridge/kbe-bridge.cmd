@@ -4,6 +4,10 @@ rem a new version into staged\ (staged.ok present): swap it in, keep app.old, an
 rem If a freshly installed version fails at once, the previous one is restored.
 rem bridge.toml next to this file (written by the web installer) is used when present.
 setlocal
+rem UTF-8 everywhere: the window shows Chinese the same on every PC, whatever its code page; logs go to logs\
+chcp 65001 >nul
+set PYTHONUTF8=1
+set PYTHONIOENCODING=utf-8
 set "KBE_BRIDGE_HOME=%~dp0"
 if "%KBE_BRIDGE_HOME:~-1%"=="\" set "KBE_BRIDGE_HOME=%KBE_BRIDGE_HOME:~0,-1%"
 set "H=%KBE_BRIDGE_HOME%"

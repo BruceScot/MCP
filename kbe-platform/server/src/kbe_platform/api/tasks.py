@@ -17,8 +17,8 @@ from ..codecheck.languages import get_language
 from ..codecheck.runtime import assemble
 from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
 from ..services import Services
-from ..workflow import actions, task_chat
-from ..workflow.export import export_task
+from ..workflow import actions, spec_versions, task_chat
+from ..workflow.export import export_task, without_code
 from ..workflow.manual_run import ManualRunError, manual_run
 from . import serializers as ser
 from .deps import current_user, get_session, get_svc, is_admin, require_admin
@@ -74,9 +74,14 @@ async def export_tasks(
 
 
 @router.get("/{tid}/export")
-async def export_one(tid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
-    """Admins only. One task as a JSON file (for analysing where and why it stopped)."""
+async def export_one(
+    tid: int, s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
+):
+    """One task as a JSON file (for analysing where and why it stopped): every record, prompts and model answers
+    included. Non-admins get it without program code."""
     data = await export_task(s, await _task(s, tid))
+    if not is_admin(user, svc):
+        data = without_code(data)
     body = json.dumps(data, ensure_ascii=False, indent=1, default=str)
     disposition = f'attachment; filename="kbe_task_{tid}.json"'
     return Response(body, media_type="application/json", headers={"Content-Disposition": disposition})
@@ -416,9 +421,10 @@ async def task_chat_message(
     user: User = Depends(current_user),
 ):
     """Discuss a stopped task, the spec awaiting confirmation or the code under review; kept in the task."""
-    _, out = await _spec_call(s, tid, lambda *a: task_chat.chat(svc, *a), body.message, body.spec)
+    admin = is_admin(user, svc)
+    _, out = await _spec_call(s, tid, lambda *a: task_chat.chat(svc, *a, admin=admin), body.message, body.spec)
     await s.commit()
-    return out if is_admin(user, svc) else ser.hide_code(out)
+    return out if admin else ser.hide_code(out)
 
 
 class ChatActionIn(BaseModel):
@@ -440,6 +446,8 @@ async def task_chat_action(
     except actions.ActionError as exc:
         raise HTTPException(409, str(exc)) from exc
     name, note = action["name"], action.get("note") or ""
+    if name not in task_chat.allowed_actions(t, is_admin(user, svc)):  # the task moved on since it was proposed
+        raise HTTPException(409, f"任务现在在 {t.stage} 阶段、状态 {t.status}，不能再执行：{action['label']}")
     if name == "retry":
         out = await retry(tid, RetryIn(guidance=note), s, svc)
     elif name == "restart":
@@ -448,12 +456,62 @@ async def task_chat_action(
         if not note:
             raise HTTPException(409, "没有说明规格要怎么改：请在讨论中说清楚，或用“修改规格”按钮")
         out = await respec(tid, RespecIn(comment=note), s, user, svc)
+    elif name in ("spec_revise", "approve_spec"):
+        out = await _spec_from_discussion(t, s, user, svc, note, approve=name == "approve_spec")
+    elif name == "choose":
+        key, _, answer = note.partition("：") if "：" in note else note.partition(":")
+        out = await choose_approach(tid, ApproachChoiceIn(key=key.strip()[:8] or "?", note=answer.strip()), s, user, svc)
+    elif name == "approach_mode":
+        out = await set_approach_mode(tid, ApproachModeIn(mode=_word(note, ("auto", "manual"))), s, svc)
+    elif name == "test_mode":
+        out = await set_test_mode(tid, TestModeIn(mode=_word(note, ("auto", "semi", "manual"))), s, svc)
+    elif name == "verdict":
+        ok = not note.startswith(("不通过", "不合格", "失败"))
+        out = await verdict(tid, VerdictIn(ok=ok, comment=note), s, user, svc)
+    elif name == "run":
+        out = await run_manually(tid, RunIn(), s, user, svc)
     elif name == "skip":
         out = await skip(tid, SkipIn(reason=note), s, user, svc)
+    elif name == "approve":
+        out = await approve(tid, Decision(comment=note), s, user, svc)
+    elif name == "reject":
+        target = "spec" if note.startswith("规格") else "test" if note.startswith("测试") else "code"
+        out = await reject(tid, Decision(comment=note or "讨论中驳回", target=target), s, user, svc)
     else:
         out = await cancel(tid, s, svc)
     await s.commit()  # the operation is marked as done in the discussion
     return out
+
+
+def _word(note: str, words: tuple[str, ...]) -> str:
+    found = [w for w in words if w in note.lower()]
+    if not found:
+        raise HTTPException(409, f"说明中没有写选哪一种（{' / '.join(words)}）")
+    return found[0]
+
+
+async def _spec_from_discussion(t: Task, s: AsyncSession, user: User, svc: Services, note: str, approve: bool) -> dict:
+    """Write what the discussion settled into the spec (a new version); with ``approve`` confirm it as well. A spec
+    with nothing left to apply from the discussion is confirmed as it is."""
+    req = await s.get(Requirement, t.requirement_id)
+    by = user.display_name or user.username
+    pending = spec_versions.unapplied_discussion(t.context or {})
+    spec = None
+    if pending or not approve:
+        try:
+            spec = await task_chat.revise_spec(svc, s, t, req, None, note, by=by)
+        except (actions.ActionError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+    if not approve:
+        await s.commit()
+        return {"spec": spec}
+    try:
+        await actions.approve(s, t, user, note, ignore_discussion=True)  # the revision is already the current spec
+    except (actions.ActionError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await s.commit()
+    svc.extras["engine"].wake()
+    return {"ok": True, "spec": spec}
 
 
 @router.post("/{tid}/chat-conclude")

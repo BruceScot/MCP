@@ -172,7 +172,7 @@ async def build(workdir: Path, tc: Toolchain, args: dict[str, Any], timeout: flo
         cache.mkdir(parents=True, exist_ok=True)
         code, text = await _run(_args(tc, tc.csc, "library", rt_dll, RUNTIME_REFS, rt_sources), src, timeout)
         if code != 0 or not rt_dll.exists():
-            result.update(runtime_ok=False, runtime_output=text[-6000:], error="Kbe.Runtime.dll failed to compile")
+            result.update(runtime_ok=False, runtime_output=text[-60000:], error="Kbe.Runtime.dll failed to compile")
             return result
     shutil.copy2(rt_dll, bin_ / "Kbe.Runtime.dll")
 
@@ -190,7 +190,9 @@ async def build(workdir: Path, tc: Toolchain, args: dict[str, Any], timeout: flo
         cmd.insert(1, "-optionstrict-")
     code, text = await _run(cmd, src, timeout)
     result.update(
-        ok=code == 0 and (bin_ / f"{assembly}.exe").exists(), output=text[-8000:], duration_s=round(time.monotonic() - started, 2)
+        ok=code == 0 and (bin_ / f"{assembly}.exe").exists(),
+        output=text[-60000:],
+        duration_s=round(time.monotonic() - started, 2),
     )
     return result
 

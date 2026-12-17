@@ -104,7 +104,7 @@ async def build(
             tmp_dll = src / "Kbe.Runtime.dll"
             code, text = await _run(_args(compiler, compiler.csc, "library", tmp_dll, RUNTIME_REFS, rt_sources), src, timeout)
             if code != 0 or not tmp_dll.exists():
-                result.update(runtime_ok=False, runtime_output=text[-6000:], error="Kbe.Runtime.dll failed to compile")
+                result.update(runtime_ok=False, runtime_output=text[-60000:], error="Kbe.Runtime.dll failed to compile")
                 return result
             shutil.copy2(tmp_dll, rt_dll)
         # 2. the tool, referencing the runtime
@@ -116,7 +116,7 @@ async def build(
             cmd.insert(1, "-optionstrict-")
         code, text = await _run(cmd, src, timeout)
         ok = code == 0 and exe.exists()
-        result.update(ok=ok, output=text[-8000:], duration_s=round(time.monotonic() - started, 2))
+        result.update(ok=ok, output=text[-60000:], duration_s=round(time.monotonic() - started, 2))
         if ok:
             result["payload"] = payload(rt_dll.read_bytes(), exe.read_bytes())
     return result

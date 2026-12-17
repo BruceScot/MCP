@@ -170,6 +170,10 @@ class LLMGateway:
         """One model does everything (no models.toml)."""
         return role == "reasoning"
 
+    def route(self, purpose: str, role: str | None = None) -> LLMGateway:
+        """The gateway that serves this purpose: this one (no models.toml)."""
+        return self
+
     # ------------------------------------------------------------------ raw
     async def _complete(self, body: dict[str, Any], purpose: str) -> dict[str, Any]:
         """Streamed (SSE) so that gateways which cut non-streamed requests after 60 s let long answers through;
@@ -386,6 +390,8 @@ def _single(settings: Settings) -> LLMGateway:
     profile = load_profile(settings.llm_profile)
     if settings.llm_max_output_tokens:
         profile.max_output_tokens = settings.llm_max_output_tokens
+    if settings.llm_native_tools is not None:
+        profile.native_tools = settings.llm_native_tools
     if settings.llm_provider == "fake":
         from .fake import FakeTransport
 

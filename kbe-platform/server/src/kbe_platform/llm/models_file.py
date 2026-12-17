@@ -87,6 +87,9 @@ class RoleModel(BaseModel):
     profile: str = "maas"
     max_output_tokens: int | None = Field(None, ge=256)
     timeout_s: float | None = Field(None, gt=0)
+    # true: the interface parses OpenAI 'tools' (function calling) for this model; the design assistant and the
+    # process discussion then call tools natively. Unset: as the profile says (maas: emulated in the prompt).
+    native_tools: bool | None = None
 
 
 class Embedding(BaseModel):
@@ -149,6 +152,7 @@ class ModelsFile(BaseModel):
             "llm_profile": m.profile,
             "llm_timeout_s": m.timeout_s or p.timeout_s,
             "llm_max_output_tokens": m.max_output_tokens,
+            "llm_native_tools": m.native_tools,
         }
         return base.model_copy(update=update)
 
@@ -193,6 +197,7 @@ def apply(settings: Settings, mf: ModelsFile, kb: bool = True) -> None:
     for key in ("llm_provider", "llm_base_url", "llm_api_key", "llm_model", "llm_profile", "llm_timeout_s"):
         setattr(settings, key, getattr(main, key))
     settings.llm_max_output_tokens = main.llm_max_output_tokens
+    settings.llm_native_tools = main.llm_native_tools
     if not kb:
         return
     if mf.embedding:
@@ -215,6 +220,7 @@ def view(mf: ModelsFile) -> dict[str, Any]:
             "provider": m.provider,
             "base_url": mf.providers[m.provider].base_url,
             "profile": m.profile,
+            "native_tools": m.native_tools,
             "api_key_set": mf.providers[m.provider].api_key not in ("", "EMPTY"),
         }
         for r, m in mf.models.items()

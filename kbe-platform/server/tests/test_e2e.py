@@ -23,6 +23,7 @@ pytest.importorskip("kbe_bridge")
 from kbe_bridge.config import BridgeConfig  # noqa: E402
 from kbe_bridge.relay import Bridge  # noqa: E402
 
+from kbe_platform.api.serializers import HIDDEN  # noqa: E402
 from kbe_platform.config import Settings  # noqa: E402
 from kbe_platform.main import create_app  # noqa: E402
 
@@ -795,7 +796,8 @@ async def test_a_failed_assertion_is_checked_against_the_model_before_repair(ser
                 ("result", "第 2 版测试通过：断言 7/7 条通过"),
             ]
             # export: one task as JSON, the stopped ones as a zip with an index
-            assert (await c.get(f"/api/tasks/{tid}/export")).status_code == 403  # holds the code: admins only
+            mine = (await c.get(f"/api/tasks/{tid}/export")).json()  # developers too: everything but the code
+            assert mine["code_hidden"] and mine["summary"]["test_runs"] == 2
             admin = {"X-KBE-User": "dev"}
             data = (await c.get(f"/api/tasks/{tid}/export", headers=admin)).json()
             assert data["format"] == "kbe-task-export/1" and data["summary"]["test_runs"] == 2
@@ -837,6 +839,11 @@ async def test_generated_and_repaired_code_is_reviewed_before_it_runs(server):
             assert (await c.get(f"/api/tasks/{tid}/code/1/full")).status_code == 403
             assert all("input" not in e for e in (await c.get(f"/api/tasks/{tid}/trace", params={"full": True})).json())
             assert (await c.post(f"/api/tasks/{tid}/code", json={"code": "x"})).status_code == 403
+            mine = (await c.get(f"/api/tasks/{tid}/export")).json()  # a developer's export: complete, without code
+            assert mine["code_hidden"] and all(v["code"] == "" for v in mine["code_versions"])
+            assert any(e["kind"] == "llm" and e["input"] for e in mine["trace"])  # prompts and answers are in it
+            assert all(e["input"] == HIDDEN for e in mine["trace"] if e["kind"] == "llm" and e["name"].startswith("generate"))
+            assert "' reviewed: " not in json.dumps(mine, ensure_ascii=False)
             assert (await c.post(f"/api/tasks/{tid}/approve", json={})).status_code == 403  # admins review code
             versions = (await c.get(f"/api/tasks/{tid}", headers=ADMIN)).json()["code_versions"]
             # one version per generate / repair: the reviewed code, with what the review found in its notes

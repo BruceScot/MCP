@@ -92,7 +92,9 @@ async def _run_interactive(ctx, conn, code: str, run_dir: str, label: str, conse
         "error": out.get("error") or ("；".join(log.errors)[:800] if log.errors else ""),
         "results": log.results,
         "messages": log.messages,
-        "log": log.text[-6000:],
+        "log": log.text,  # complete: the exported log is used to analyse problems
+        "stdout": out.get("stdout") or "",
+        "stderr": out.get("stderr") or "",
         "duration_s": round((datetime.now(UTC) - started).total_seconds(), 1),
     }
 

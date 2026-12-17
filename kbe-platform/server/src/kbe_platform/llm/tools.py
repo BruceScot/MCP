@@ -219,8 +219,10 @@ async def run_agent(
     A successful call of a ``final`` tool ends the loop with its result.
     ``hidden`` tools can be called but are not listed in the prompt (the model finds them with a search tool);
     with native function calling they are declared like the others."""
-    native = llm.profile.native_tools if native is None else native
-    max_steps = max_steps or llm.profile.assistant_max_steps
+    route = getattr(llm, "route", None)  # the model that serves this purpose (models.toml may route it elsewhere)
+    profile = route(purpose).profile if route else llm.profile
+    native = profile.native_tools if native is None else native
+    max_steps = max_steps or profile.assistant_max_steps
     if native:
         tools = list(tools) + list(hidden or [])
     by_name = {t.name: t for t in [*(hidden or []), *tools]}

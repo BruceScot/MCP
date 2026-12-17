@@ -539,7 +539,7 @@ async def check(cfg: dict[str, Any]) -> bool:
         )
         used = any(s["tool"] == "add" and s["ok"] for s in res.steps)
         verdict = "通过" if used and "42" in res.answer else "警告"
-        how = "原生" if gw.profile.native_tools else "平台模拟"
+        how = "原生" if gw.route("check").profile.native_tools else "平台模拟"
         print(f"[{verdict}] 工具调用（{how}）：调用 {len(res.steps)} 次，回答：{res.answer[:60]}")
     except Exception as exc:  # noqa: BLE001
         ok = False

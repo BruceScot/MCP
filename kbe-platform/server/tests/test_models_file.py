@@ -289,3 +289,20 @@ def _answers(text):
         return httpx.Response(200, json={"choices": [{"index": 0, "message": msg, "finish_reason": "length"}]})
 
     return handle
+
+
+async def test_native_tool_calls_are_switched_on_per_model(tmp_path):
+    """models.toml native_tools = true: that model calls tools natively; the others stay emulated (profile maas)."""
+    path = tmp_path / "models.toml"
+    text = NO_EMBEDDING.replace('model = "general-1"', 'model = "general-1"\nnative_tools = true')
+    path.write_text(text.replace("[routes]\nspec_chat", '[routes]\nassistant = "general"\nspec_chat'), encoding="utf-8")
+    mf = models_file.parse(path)
+    assert mf.models["general"].native_tools is True and mf.models["reasoning"].native_tools is None
+    assert "native_tools = true" in models_file.dump(mf)  # kept when the System page saves the file
+    gw = gateway.make_gateway(_settings(tmp_path, path))
+    try:
+        assert gw.route("assistant").profile.native_tools is True
+        assert gw.route("generate").profile.native_tools is False
+        assert gw.profile.native_tools is False  # the reasoning model
+    finally:
+        await gw.aclose()

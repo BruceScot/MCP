@@ -39,7 +39,13 @@ async def _task(s, stage: str, status: str, context: dict | None = None) -> tupl
 
 def test_operations_follow_the_task_state():
     t = Task(stage="repair", status="needs_human")
-    assert task_chat.allowed_actions(t) == ["retry", "restart", "respec", "skip", "cancel"]
+    assert task_chat.allowed_actions(t) == ["retry", "restart", "respec", "test_mode", "skip", "cancel"]
+    t.stage, t.status = "approach", "waiting_human"  # task 28: "继续执行选型" in the discussion had no operation
+    assert {"choose", "approach_mode", "respec"} <= set(task_chat.allowed_actions(t))
+    t.stage = "review"
+    assert "approve" not in task_chat.allowed_actions(t) and "approve" in task_chat.allowed_actions(t, admin=True)
+    t.stage = "repair"
+    t.status = "needs_human"
     t.status = "running"
     assert task_chat.allowed_actions(t) == ["cancel"]
     text, action = task_chat.take_action("好的，重新开始。\n【操作】restart", t)
@@ -179,3 +185,45 @@ def test_chosen_route_carries_the_selection_answers_and_its_own_test():
     )
     assert "间距由用户输入" in text and "间距怎么给？" in text and "只关于 A" not in text
     assert "按推荐方案 A 写的" in text  # B chosen: the overall test method must be adapted
+
+
+def test_the_discussion_drives_the_pipeline(tmp_path):
+    """Confirming the spec and choosing a route with the answers, from the discussion (task 28)."""
+    from fastapi.testclient import TestClient
+
+    from kbe_platform.main import create_app
+
+    app = create_app(
+        Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/k.db", data_dir=tmp_path / "d", llm_provider="fake"),
+        start_engine=False,
+    )
+    with TestClient(app) as c:
+        tid = c.post("/api/requirements", json={"title": "t", "description": "d", "language": "csharp"}).json()["task"]["id"]
+        svc = app.state.svc
+
+        async def waiting(stage: str, action: dict, extra: dict | None = None):
+            async with svc.sm() as s:
+                t = await s.get(Task, tid)
+                t.status, t.stage = "waiting_human", stage
+                chat = [{"role": "user", "content": "继续"}, {"role": "assistant", "content": "好", "action": action}]
+                t.context = {"spec": {"summary": "s"}, "task_chat": chat} | (extra or {})
+                await s.commit()
+
+        c.portal.call(waiting, "spec_review", {"name": "approve_spec", "label": "确认规格", "note": ""})
+        r = c.post(f"/api/tasks/{tid}/chat-action", json={"index": 1})
+        assert r.status_code == 200, r.text
+        t = c.get(f"/api/tasks/{tid}").json()
+        assert (t["stage"], t["status"]) == ("approach", "queued")
+
+        options = {"options": [{"key": "A", "title": "函数库", "how": "x"}, {"key": "B", "title": "原生", "how": "y"}]}
+        note = "A：隐藏状态显示为空；写入用 ValuateFromString"
+        c.portal.call(waiting, "approach", {"name": "choose", "label": "选型", "note": note}, {"approach": options})
+        r = c.post(f"/api/tasks/{tid}/chat-action", json={"index": 1})
+        assert r.status_code == 200, r.text
+        t = c.get(f"/api/tasks/{tid}").json()
+        assert (t["stage"], t["status"]) == ("plan", "queued")
+        assert t["context"]["approach_choice"]["key"] == "A" and "ValuateFromString" in t["context"]["approach_choice"]["note"]
+
+        c.portal.call(waiting, "review", {"name": "approve", "label": "评审通过", "note": ""})
+        r = c.post(f"/api/tasks/{tid}/chat-action", json={"index": 1}, headers={"X-KBE-User": "bob"})
+        assert r.status_code == 409  # a developer cannot pass the code review through the discussion either

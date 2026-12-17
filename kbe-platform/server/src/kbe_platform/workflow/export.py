@@ -39,6 +39,24 @@ def summary(task: Task, codes: list[CodeVersion], runs: list[TestRun], events: l
     }
 
 
+# model calls whose prompts and answers are program code throughout (other texts only lose their ``` blocks)
+CODE_CALLS = {"generate", "repair", "code_review", "investigate", "learn_fix"}
+
+
+def without_code(data: dict[str, Any]) -> dict[str, Any]:
+    """The export as non-admins get it: everything except program code (admins export the same task in full)."""
+    out = ser.hide_code({k: v for k, v in data.items() if k != "trace"})
+    out["code_versions"] = [c | {"code": ""} for c in out["code_versions"]]
+    trace = []
+    for e in data["trace"]:
+        if e["kind"] == "llm" and e["name"].split("#")[0] in CODE_CALLS:
+            e = e | {"input": ser.HIDDEN, "output": ser.HIDDEN}
+        trace.append(ser.hide_code(e))
+    out["trace"] = trace
+    out["code_hidden"] = "代码只有管理员可见：管理员导出同一任务可得到含代码的完整记录"
+    return out
+
+
 async def export_task(s: AsyncSession, task: Task) -> dict[str, Any]:
     req = await s.get(Requirement, task.requirement_id)
     tid = task.id
