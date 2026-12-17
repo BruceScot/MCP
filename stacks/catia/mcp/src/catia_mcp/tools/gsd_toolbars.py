@@ -1,0 +1,692 @@
+"""Generative Shape Design, the rest of the Wireframe, Surfaces and Operations toolbars.
+
+gsd.py has the common commands (point, line, plane offset / angle / normal / 3 points, circle, spline, projection,
+intersection, extrude, revolve, offset, sweep, multi-sections, fill, blend, join, split, trim, symmetry, translate,
+rotate); this module adds the other commands of the three toolbars that the Automation API offers.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal, Optional
+
+from pydantic import Field
+
+from ..core import refs
+from ..core.session import Session
+from ..registry import tool
+from ._types import Angle, NewName, Ref, RefList
+from .gsd import Direction, GeoSet, _build, _direction
+
+
+def _r(s: Session, d: Any, p: Any, token: str) -> Any:
+    return refs.resolve(s, d, p, token)
+
+
+# ================================================================== Wireframe: points
+@tool("gsd", tier="write")
+def catia_gsd_point_on_plane(
+    s: Session,
+    plane: Annotated[Ref, Field(description="Plane the point lies on.")],
+    h: Annotated[float, Field(description="H coordinate on the plane (mm).")],
+    v: Annotated[float, Field(description="V coordinate on the plane (mm).")],
+    reference_point: Annotated[Optional[Ref], Field(description="Origin of H/V. Default: the plane's origin.")] = None,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Point on a plane at (H, V) from the plane origin or a reference point (Point: On plane)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        if reference_point:
+            return f.AddNewPointOnPlaneWithReference(_r(s, d, p, plane), _r(s, d, p, reference_point), h, v)
+        return f.AddNewPointOnPlane(_r(s, d, p, plane), h, v)
+
+    return _build(s, "Point", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_point_on_surface(
+    s: Session,
+    surface: Annotated[Ref, Field(description="Surface the point lies on.")],
+    direction: Direction,
+    distance: Annotated[float, Field(description="Distance along the surface from the reference point (mm).")],
+    reference_point: Annotated[
+        Optional[Ref], Field(description="Start point on the surface. Default: the surface's middle point.")
+    ] = None,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Point on a surface at a distance in a direction from a reference point (Point: On surface)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        sup, dr = _r(s, d, p, surface), _direction(s, d, p, f, direction)
+        if reference_point:
+            return f.AddNewPointOnSurfaceWithReference(sup, _r(s, d, p, reference_point), dr, distance)
+        return f.AddNewPointOnSurface(sup, dr, distance)
+
+    return _build(s, "Point", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_point_center(
+    s: Session,
+    curve: Annotated[Ref, Field(description="Circle, arc or circular edge.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Centre point of a circle or arc (Point: Circle / Sphere center)."""
+    return _build(s, "Point", name, geo_set, lambda d, p, f: f.AddNewPointCenter(_r(s, d, p, curve)))
+
+
+@tool("gsd", tier="write")
+def catia_gsd_point_between(
+    s: Session,
+    point1: Ref,
+    point2: Ref,
+    ratio: Annotated[float, Field(ge=0, le=1, description="0 = point1, 1 = point2, 0.5 = middle.")] = 0.5,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Point between two points at a ratio (Point: Between; 0.5 = midpoint)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewPointBetween(_r(s, d, p, point1), _r(s, d, p, point2), ratio, 1)
+
+    return _build(s, "Point", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_point_tangent(
+    s: Session,
+    curve: Ref,
+    direction: Direction,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Point on a curve where the curve is tangent to a direction (Point: Tangent on curve)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewPointTangent(_r(s, d, p, curve), _direction(s, d, p, f, direction))
+
+    return _build(s, "Point", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_extremum(
+    s: Session,
+    element: Annotated[Ref, Field(description="Curve, surface or solid.")],
+    direction: Direction,
+    maximum: Annotated[bool, Field(description="True: furthest along the direction; False: nearest.")] = True,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Extreme element (point, edge or face) of an element in a direction, e.g. the highest point (Extremum)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewExtremum(_r(s, d, p, element), _direction(s, d, p, f, direction), 1 if maximum else 0)
+
+    return _build(s, "Extremum", name, geo_set, make)
+
+
+# ================================================================== Wireframe: lines, polyline
+@tool("gsd", tier="write")
+def catia_gsd_line_angle(
+    s: Session,
+    curve: Annotated[Ref, Field(description="Reference curve.")],
+    surface: Annotated[Ref, Field(description="Support surface or plane containing the curve.")],
+    point: Annotated[Ref, Field(description="Point on the curve where the line starts.")],
+    angle: Angle,
+    length: Annotated[float, Field(description="Length in the line direction (mm).")],
+    length_back: Annotated[float, Field(description="Length in the opposite direction (mm).")] = 0.0,
+    geodesic: bool = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Line at an angle to a curve, on a support, through a point of the curve (Line: Angle/Normal to curve;
+    angle 90 = normal to the curve)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        c, sup, pt = _r(s, d, p, curve), _r(s, d, p, surface), _r(s, d, p, point)
+        return f.AddNewLineAngle(c, sup, pt, geodesic, -length_back, length, angle, False)
+
+    return _build(s, "Line", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_line_normal(
+    s: Session,
+    surface: Annotated[Ref, Field(description="Surface or plane.")],
+    point: Annotated[Ref, Field(description="Point the line goes through (on or off the surface).")],
+    length: Annotated[float, Field(description="Length along the normal (mm).")],
+    length_back: Annotated[float, Field(description="Length on the other side (mm).")] = 0.0,
+    reverse: bool = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Line normal to a surface through a point (Line: Normal to surface)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewLineNormal(_r(s, d, p, surface), _r(s, d, p, point), -length_back, length, reverse)
+
+    return _build(s, "Line", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_line_tangent(
+    s: Session,
+    curve: Ref,
+    point: Annotated[Ref, Field(description="Point on the curve.")],
+    length: Annotated[float, Field(description="Length along the tangent (mm).")],
+    length_back: Annotated[float, Field(description="Length on the other side (mm).")] = 0.0,
+    reverse: bool = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Line tangent to a curve at a point of the curve (Line: Tangent to curve)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewLineTangency(_r(s, d, p, curve), _r(s, d, p, point), -length_back, length, reverse)
+
+    return _build(s, "Line", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_polyline(
+    s: Session,
+    points: Annotated[RefList, Field(min_length=2, description="Vertices in order.")],
+    closed: bool = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Polyline through points in order, open or closed (Polyline)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        pl = f.AddNewPolyline()
+        for i, r in enumerate(refs.resolve_many(s, d, p, points), start=1):
+            pl.InsertElement(r, i)
+        pl.Closure = closed
+        return pl
+
+    return _build(s, "Polyline", name, geo_set, make, vertices=len(points))
+
+
+# ================================================================== Wireframe: planes
+@tool("gsd", tier="write")
+def catia_gsd_plane_tangent(
+    s: Session,
+    surface: Ref,
+    point: Annotated[Ref, Field(description="Point on the surface where the plane touches it.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Plane tangent to a surface at a point (Plane: Tangent to surface)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewPlaneTangent(_r(s, d, p, surface), _r(s, d, p, point))
+
+    return _build(s, "Plane", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_plane_through(
+    s: Session,
+    mode: Annotated[
+        Literal["parallel_through_point", "two_lines", "point_and_line", "planar_curve"],
+        Field(
+            description="parallel_through_point: parallel to `reference` plane through `point`; two_lines: through "
+            "`line1` and `line2`; point_and_line: through `point` and `line1`; planar_curve: the plane of `curve`."
+        ),
+    ],
+    reference: Optional[Ref] = None,
+    point: Optional[Ref] = None,
+    line1: Optional[Ref] = None,
+    line2: Optional[Ref] = None,
+    curve: Optional[Ref] = None,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Plane through existing elements: parallel through a point, through two lines, through a point and a line,
+    or through a planar curve (Plane types)."""
+    need = {
+        "parallel_through_point": ("reference", "point"),
+        "two_lines": ("line1", "line2"),
+        "point_and_line": ("point", "line1"),
+        "planar_curve": ("curve",),
+    }[mode]
+    given = {"reference": reference, "point": point, "line1": line1, "line2": line2, "curve": curve}
+    missing = [k for k in need if not given[k]]
+    if missing:
+        from ..core.errors import ValidationError_
+
+        raise ValidationError_(f"mode {mode} needs: {', '.join(missing)}")
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        a = [_r(s, d, p, given[k]) for k in need]
+        if mode == "parallel_through_point":
+            return f.AddNewPlaneOffsetPt(*a)
+        if mode == "two_lines":
+            return f.AddNewPlane2Lines(*a)
+        if mode == "point_and_line":
+            return f.AddNewPlanePointLine(*a)
+        return f.AddNewPlane1Curve(*a)
+
+    return _build(s, "Plane", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_plane_equation(
+    s: Session,
+    a: float,
+    b: float,
+    c: float,
+    d: Annotated[float, Field(description="Ax + By + Cz = D (mm).")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Plane from its equation Ax + By + Cz = D (Plane: Equation)."""
+    return _build(s, "Plane", name, geo_set, lambda doc, p, f: f.AddNewPlaneEquation(a, b, c, d))
+
+
+# ================================================================== Wireframe: curves
+@tool("gsd", tier="write")
+def catia_gsd_combine(
+    s: Session,
+    curve1: Ref,
+    curve2: Ref,
+    nearest: Annotated[bool, Field(description="Keep only the nearest solution when there are several.")] = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Combined curve: intersection of the extrusions of two curves (Combine, normal mode)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewCombine(_r(s, d, p, curve1), _r(s, d, p, curve2), 1 if nearest else 0)
+
+    return _build(s, "Combine", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_reflect_line(
+    s: Session,
+    support: Annotated[Ref, Field(description="Surface.")],
+    direction: Direction,
+    angle: Annotated[float, Field(description="Angle between the direction and the surface normal (deg).")] = 90.0,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Reflect line: curve on a surface where the normal makes a given angle with a direction (silhouette at 90°)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewReflectLine(_r(s, d, p, support), _direction(s, d, p, f, direction), angle, 1, 1)
+
+    return _build(s, "ReflectLine", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_parallel_curve(
+    s: Session,
+    curve: Ref,
+    support: Annotated[Ref, Field(description="Plane or surface containing the curve.")],
+    distance: Annotated[float, Field(description="Offset distance on the support (mm).")],
+    reverse: bool = False,
+    geodesic: bool = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Curve parallel to a curve at a distance on a support (Parallel Curve)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewCurvePar(_r(s, d, p, curve), _r(s, d, p, support), distance, reverse, geodesic)
+
+    return _build(s, "Parallel", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_corner(
+    s: Session,
+    element1: Annotated[Ref, Field(description="First curve or point.")],
+    element2: Annotated[Ref, Field(description="Second curve.")],
+    support: Annotated[Ref, Field(description="Plane or surface the curves lie on.")],
+    radius: Annotated[float, Field(gt=0, description="Corner radius (mm).")],
+    trim: Annotated[bool, Field(description="Trim the two curves and join them with the corner.")] = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Corner (fillet arc) between two curves on a support (Corner)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        e1, e2, sup = _r(s, d, p, element1), _r(s, d, p, element2), _r(s, d, p, support)
+        return f.AddNewCorner(e1, e2, sup, radius, 1, 1, trim)
+
+    return _build(s, "Corner", name, geo_set, make)
+
+
+_CONTINUITY = {"point": 0, "tangency": 1, "curvature": 2}
+
+
+@tool("gsd", tier="write")
+def catia_gsd_connect_curve(
+    s: Session,
+    curve1: Ref,
+    point1: Annotated[Ref, Field(description="Point on curve1 where the connection starts.")],
+    curve2: Ref,
+    point2: Annotated[Ref, Field(description="Point on curve2 where the connection ends.")],
+    continuity: Literal["point", "tangency", "curvature"] = "tangency",
+    tension: Annotated[float, Field(gt=0)] = 1.0,
+    trim: bool = False,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Connect curve joining two curves at given points with point / tangent / curvature continuity."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        c = _CONTINUITY[continuity]
+        a = (_r(s, d, p, curve1), _r(s, d, p, point1), 1, c, tension)
+        b = (_r(s, d, p, curve2), _r(s, d, p, point2), 1, c, tension)
+        return f.AddNewConnect(*a, *b, trim)
+
+    return _build(s, "Connect", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_helix(
+    s: Session,
+    axis: Annotated[Ref, Field(description="Axis line.")],
+    start_point: Annotated[Ref, Field(description="Start point (its distance to the axis is the radius).")],
+    pitch: Annotated[float, Field(gt=0, description="Pitch (mm per turn).")],
+    height: Annotated[float, Field(gt=0, description="Height along the axis (mm).")],
+    clockwise: bool = False,
+    taper_angle: Annotated[float, Field(description="Taper angle (deg), 0 = cylindrical.")] = 0.0,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Helix around an axis from a start point (Helix)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        ax, start = _r(s, d, p, axis), _r(s, d, p, start_point)
+        return f.AddNewHelix(ax, False, start, pitch, height, clockwise, 0.0, taper_angle, False)
+
+    return _build(s, "Helix", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_spine(
+    s: Session,
+    sections: Annotated[
+        Optional[list[str]], Field(description="Planar sections (or planes) the spine is normal to, in order.")
+    ] = None,
+    guides: Annotated[Optional[list[str]], Field(description="Guide curves.")] = None,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Spine curve normal to sections / planes, or following guides (Spine, for sweeps and multi-sections)."""
+    if not sections and not guides:
+        from ..core.errors import ValidationError_
+
+        raise ValidationError_("give sections or guides")
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        sp = f.AddNewSpine()
+        for r in refs.resolve_many(s, d, p, sections) if sections else []:
+            sp.AddSection(r)
+        for r in refs.resolve_many(s, d, p, guides) if guides else []:
+            sp.AddGuide(r)
+        return sp
+
+    return _build(s, "Spine", name, geo_set, make)
+
+
+# ================================================================== Surfaces
+@tool("gsd", tier="write")
+def catia_gsd_sphere(
+    s: Session,
+    center: Ref,
+    radius: Annotated[float, Field(gt=0, description="Radius (mm).")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Whole spherical surface around a centre point (Sphere)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        sp = f.AddNewSphere(_r(s, d, p, center), None, radius, -90.0, 90.0, 0.0, 360.0)
+        sp.SetLimitation(1)  # whole sphere
+        return sp
+
+    return _build(s, "Sphere", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_cylinder(
+    s: Session,
+    center: Annotated[Ref, Field(description="Point on the axis.")],
+    radius: Annotated[float, Field(gt=0, description="Radius (mm).")],
+    direction: Direction,
+    length1: Annotated[float, Field(description="Length along the direction (mm).")],
+    length2: Annotated[float, Field(description="Length in the opposite direction (mm).")] = 0.0,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Cylindrical surface around a point and a direction (Cylinder)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewCylinder(_r(s, d, p, center), radius, length1, length2, _direction(s, d, p, f, direction))
+
+    return _build(s, "Cylinder", name, geo_set, make)
+
+
+# ================================================================== Operations
+@tool("gsd", tier="write")
+def catia_gsd_healing(
+    s: Session,
+    elements: Annotated[RefList, Field(description="Surfaces to heal (close small gaps between them).")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Healing: close small gaps between surfaces (default merging distance)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        r = refs.resolve_many(s, d, p, elements)
+        h = f.AddNewHealing(r[0])
+        for extra in r[1:]:
+            h.AddBodyToHeal(extra)
+        return h
+
+    return _build(s, "Healing", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_curve_smooth(
+    s: Session,
+    curve: Ref,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Curve smooth: remove small tangency / curvature discontinuities of a curve (default thresholds)."""
+    return _build(s, "CurveSmooth", name, geo_set, lambda d, p, f: f.AddNewCurveSmooth(_r(s, d, p, curve)))
+
+
+@tool("gsd", tier="write")
+def catia_gsd_boundary(
+    s: Session,
+    surface: Ref,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Boundary curve of a surface (Boundary, complete boundary)."""
+    return _build(s, "Boundary", name, geo_set, lambda d, p, f: f.AddNewBoundaryOfSurface(_r(s, d, p, surface)))
+
+
+_PROPAGATION = {"point": 1, "tangent": 2, "none": 3}
+
+
+@tool("gsd", tier="write")
+def catia_gsd_extract(
+    s: Session,
+    element: Annotated[Ref, Field(description="Face, edge or element to extract (e.g. a face of a solid).")],
+    propagation: Annotated[
+        Literal["point", "tangent", "none"],
+        Field(description="Also take neighbours connected by point continuity, by tangency, or nothing."),
+    ] = "none",
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Extract a face or edge (with tangent / point propagation) as a separate surface or curve (Extract)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        ex = f.AddNewExtract(_r(s, d, p, element))
+        ex.PropagationType = _PROPAGATION[propagation]
+        return ex
+
+    return _build(s, "Extract", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_shape_fillet(
+    s: Session,
+    surface1: Ref,
+    surface2: Ref,
+    radius: Annotated[float, Field(gt=0, description="Fillet radius (mm).")],
+    flip1: Annotated[bool, Field(description="Fillet on the other side of surface1.")] = False,
+    flip2: Annotated[bool, Field(description="Fillet on the other side of surface2.")] = False,
+    trim: Annotated[bool, Field(description="Trim both surfaces and join them with the fillet.")] = True,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Bi-tangent fillet between two surfaces (Shape Fillet)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        a, b = _r(s, d, p, surface1), _r(s, d, p, surface2)
+        return f.AddNewFilletBiTangent(a, b, radius, -1 if flip1 else 1, -1 if flip2 else 1, 1 if trim else 0, 0)
+
+    return _build(s, "Fillet", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_tritangent_fillet(
+    s: Session,
+    surface1: Ref,
+    surface2: Ref,
+    removed: Annotated[Ref, Field(description="Surface replaced by the fillet (between surface1 and surface2).")],
+    trim: bool = True,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Tritangent fillet: replaces a surface by a fillet tangent to it and to two others (Tritangent Fillet)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        a, b, c = _r(s, d, p, surface1), _r(s, d, p, surface2), _r(s, d, p, removed)
+        return f.AddNewFilletTriTangent(a, b, c, 1, 1, 1, 1 if trim else 0, 0)
+
+    return _build(s, "Fillet", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_edge_fillet(
+    s: Session,
+    edge: Annotated[Ref, Field(description="Sharp edge of a joined surface.")],
+    radius: Annotated[float, Field(gt=0, description="Fillet radius (mm).")],
+    tangent_propagation: bool = True,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Constant-radius fillet on an edge of a surface (Edge Fillet)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewEdgeFilletWithConstantRadius(_r(s, d, p, edge), 1 if tangent_propagation else 0, radius)
+
+    return _build(s, "EdgeFillet", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_scaling(
+    s: Session,
+    element: Ref,
+    center: Annotated[Ref, Field(description="Reference point (or plane) of the scaling.")],
+    ratio: Annotated[float, Field(gt=0, description="Scale factor, 1 = unchanged.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Scaled copy of an element about a point (Scaling)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewHybridScaling(_r(s, d, p, element), _r(s, d, p, center), ratio)
+
+    return _build(s, "Scaling", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_affinity(
+    s: Session,
+    element: Ref,
+    x_ratio: Annotated[float, Field(gt=0)] = 1.0,
+    y_ratio: Annotated[float, Field(gt=0)] = 1.0,
+    z_ratio: Annotated[float, Field(gt=0)] = 1.0,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Copy of an element scaled differently along X, Y and Z of the absolute axis system (Affinity)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewAffinity(_r(s, d, p, element), x_ratio, y_ratio, z_ratio)
+
+    return _build(s, "Affinity", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_axis_to_axis(
+    s: Session,
+    element: Ref,
+    reference_axis: Annotated[Ref, Field(description="Axis system the element is in now.")],
+    target_axis: Annotated[Ref, Field(description="Axis system to move it to.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Copy of an element moved from one axis system to another (Axis To Axis)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewAxisToAxis(_r(s, d, p, element), _r(s, d, p, reference_axis), _r(s, d, p, target_axis))
+
+    return _build(s, "AxisToAxis", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_extrapolate(
+    s: Session,
+    boundary: Annotated[Ref, Field(description="Boundary edge (surface) or end point (curve) to extend from.")],
+    element: Annotated[Ref, Field(description="Surface or curve to extend.")],
+    length: Annotated[float, Field(gt=0, description="Extension length (mm).")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Extend a surface or curve beyond a boundary by a length (Extrapolate, length mode)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewExtrapolLength(_r(s, d, p, boundary), _r(s, d, p, element), length)
+
+    return _build(s, "Extrapol", name, geo_set, make)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_invert_orientation(
+    s: Session,
+    element: Annotated[Ref, Field(description="Surface or curve.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Copy of a surface or curve with the orientation reversed (Invert Orientation)."""
+    return _build(s, "Inverse", name, geo_set, lambda d, p, f: f.AddNewInverse(_r(s, d, p, element), -1))
+
+
+@tool("gsd", tier="write")
+def catia_gsd_near(
+    s: Session,
+    element: Annotated[Ref, Field(description="Element made of several separate pieces.")],
+    reference: Annotated[Ref, Field(description="Element the wanted piece is nearest to.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """The piece of a multi-piece element nearest to a reference (Near / Far)."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewNear(_r(s, d, p, element), _r(s, d, p, reference))
+
+    return _build(s, "Near", name, geo_set, make)

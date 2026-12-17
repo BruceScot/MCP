@@ -426,6 +426,142 @@
   "插入": [
    "add",
    "component"
+  ],
+  "切平面": [
+   "plane",
+   "tangent"
+  ],
+  "相切": [
+   "tangent"
+  ],
+  "切线": [
+   "line",
+   "tangent"
+  ],
+  "曲面法线": [
+   "line",
+   "normal",
+   "surface"
+  ],
+  "中点": [
+   "point",
+   "between"
+  ],
+  "两点之间": [
+   "point",
+   "between"
+  ],
+  "圆心": [
+   "point",
+   "center"
+  ],
+  "极值": [
+   "extremum"
+  ],
+  "最高点": [
+   "extremum"
+  ],
+  "折线": [
+   "polyline"
+  ],
+  "多段线": [
+   "polyline"
+  ],
+  "平行平面": [
+   "plane",
+   "parallel"
+  ],
+  "方程": [
+   "equation"
+  ],
+  "组合曲线": [
+   "combine"
+  ],
+  "反射线": [
+   "reflect"
+  ],
+  "平行曲线": [
+   "parallel",
+   "curve"
+  ],
+  "圆角曲线": [
+   "corner"
+  ],
+  "连接曲线": [
+   "connect",
+   "curve"
+  ],
+  "螺旋线": [
+   "helix"
+  ],
+  "脊线": [
+   "spine"
+  ],
+  "球面": [
+   "sphere"
+  ],
+  "球": [
+   "sphere"
+  ],
+  "圆柱面": [
+   "cylinder"
+  ],
+  "修复": [
+   "healing"
+  ],
+  "愈合": [
+   "healing"
+  ],
+  "光顺": [
+   "smooth"
+  ],
+  "边界": [
+   "boundary"
+  ],
+  "提取": [
+   "extract"
+  ],
+  "缩放": [
+   "scaling"
+  ],
+  "仿射": [
+   "affinity"
+  ],
+  "轴到轴": [
+   "axis",
+   "to"
+  ],
+  "外插": [
+   "extrapolate"
+  ],
+  "延伸": [
+   "extrapolate"
+  ],
+  "反转方向": [
+   "invert",
+   "orientation"
+  ],
+  "最近": [
+   "near"
+  ],
+  "桥接": [
+   "blend"
+  ],
+  "曲面倒圆": [
+   "fillet",
+   "shape"
+  ],
+  "三切圆角": [
+   "fillet",
+   "tritangent"
+  ],
+  "曲面上的点": [
+   "point",
+   "surface"
+  ],
+  "平面上的点": [
+   "point",
+   "plane"
   ]
  }
 }

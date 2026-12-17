@@ -404,6 +404,20 @@ class HybridShapeFactory:
     def AddNewRotate(self, elem, axis, angle):
         return HShape("Rotate", elem=elem, axis=axis, angle=angle)
 
+    def __getattr__(self, name):
+        """Any other AddNew* method: a shape that keeps its arguments (``args``) for the tests to check."""
+        if not name.startswith("AddNew"):
+            raise AttributeError(name)
+
+        def add(*args):
+            sh = HShape(name[6:], args=args, added=[])
+            sh.SetLimitation = lambda v: setattr(sh, "limitation", v)
+            for m in ("InsertElement", "AddBodyToHeal", "AddSection", "AddGuide"):
+                setattr(sh, m, lambda *a, m=m: sh.added.append((m, *a)))
+            return sh
+
+        return add
+
 
 class ShapeFactory:
     def __init__(self, part):

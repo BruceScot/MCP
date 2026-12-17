@@ -33,7 +33,8 @@ def validate_steps(cfg: Config, steps: list[Step]) -> tuple[list[tuple[ToolSpec,
             errors.append({"step": i, "tool": step.tool, "error": f"needs safety tier '{spec.tier}'"})
             continue
         try:
-            plan.append((spec, spec.validate(step.args)))
+            # "reason" is commentary some models add to every step, not an argument
+            plan.append((spec, spec.validate({k: v for k, v in step.args.items() if k != "reason"})))
         except pydantic.ValidationError as exc:
             msgs = [f"{'.'.join(str(x) for x in e['loc'])}: {e['msg']}" for e in exc.errors()]
             errors.append({"step": i, "tool": step.tool, "error": "; ".join(msgs)})

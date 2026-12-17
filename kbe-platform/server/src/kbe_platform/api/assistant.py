@@ -69,6 +69,30 @@ def _mcp_tool(t: dict[str, Any], call, confirm: bool = False) -> ToolDef:
     return ToolDef(t["name"], t.get("description") or "", schema, handler, confirm=confirm)
 
 
+def _batch_tool(tool: ToolDef, known: set[str]) -> ToolDef:
+    """catia_batch, checked before the user is asked: every step names an existing tool (site log 12-17: a made-up
+    catia_gsd_plane_tangent); the "reason" some models add to each step is dropped (catia-mcp rejects extra keys)."""
+
+    def check(args: dict[str, Any]) -> str | None:
+        steps = args.get("steps") if isinstance(args.get("steps"), list) else []
+        unknown = sorted({str(st.get("tool")) for st in steps if isinstance(st, dict) and st.get("tool") not in known})
+        if unknown:
+            return (
+                f"没有这些工具：{'、'.join(unknown)}。请先用 catia_find_tools 查找可用的工具；"
+                "确实没有时用 request_catia_capability 提出需求"
+            )
+        return None
+
+    async def handler(args: dict[str, Any]) -> Any:
+        steps = [
+            {**st, "args": {k: v for k, v in (st.get("args") or {}).items() if k != "reason"}} if isinstance(st, dict) else st
+            for st in args.get("steps") or []
+        ]
+        return await tool.handler({**args, "steps": steps})
+
+    return ToolDef(tool.name, tool.description, tool.parameters, handler, confirm=tool.confirm, check=check)
+
+
 REQUEST_TOOL = "request_catia_capability"
 REQUEST_SCHEMA = {
     "type": "object",
@@ -95,6 +119,8 @@ BATCH = "catia_batch"  # several model changes in one call: the user confirms th
 _TIER_ORDER = ("read", "write", "macro", "dangerous")
 SHOWN_TOOLS = 14
 FIND_TOOL = "catia_find_tools"
+# runs a program the platform built (tests, the tool library): the assistant has no program to give it
+NOT_FOR_ASSISTANT = {"catia_run_program"}
 
 
 def _split_tools(catalog: ToolCatalog, catia: dict[str, ToolDef], query: str) -> tuple[list[ToolDef], list[ToolDef]]:
@@ -325,12 +351,16 @@ async def chat(
             return result
 
         for t in conn.mcp.tools:
+            if t["name"] in NOT_FOR_ASSISTANT:
+                continue
             infos[t["name"]] = tool_info(t)
             catia[t["name"]] = _mcp_tool(t, catia_call, confirm=infos[t["name"]]["confirm"])
+        if BATCH in catia:
+            catia[BATCH] = _batch_tool(catia[BATCH], set(catia))
     tools: list[ToolDef] = kb_tools(svc.kb, s, profile.rag_doc_k)
     hidden: list[ToolDef] = []
     if catia:
-        catalog = ToolCatalog(list(conn.mcp.tools))
+        catalog = ToolCatalog([t for t in conn.mcp.tools if t["name"] in catia])
         recent = [m.content for m in body.messages if m.role == "user"][-3:]
         shown, hidden = _split_tools(catalog, catia, "\n".join(recent + ([body.confirmed.tool] if body.confirmed else [])))
         tools = shown + tools + [_find_tool(catalog), _request_tool(s, user, svc, catalog, tracer)]

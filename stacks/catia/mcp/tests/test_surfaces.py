@@ -97,3 +97,76 @@ def test_surfaces_and_operations(tools, s, app, wire):
     assert sh["TubeR"].ref.target is app.ActiveDocument.Part.OriginElements.PlaneZX
     assert sh["TubeM"].dist == 20 and sh["TubeM"].dir.v == (1, 0, 0)
     assert math.isclose(sh["TubeRot"].angle, 90)
+
+
+def test_wireframe_toolbar(tools, s, app, wire):
+    """Wireframe toolbar commands beyond point / line / plane / circle / spline (site log 12-17: tangent plane)."""
+    call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=0, name="Base", geo_set="Inputs")
+    call(tools, s, "catia_gsd_point_on_plane", plane="Base", h=10, v=20, name="OnPlane", geo_set="Inputs")
+    call(tools, s, "catia_gsd_point_on_plane", plane="Base", h=5, v=0, reference_point="P2", name="OnPlane2")
+    call(tools, s, "catia_gsd_point_on_surface", surface="Base", direction=[1, 0, 0], distance=15, name="OnSurf")
+    call(tools, s, "catia_gsd_point_between", point1="P1", point2="P2", name="Mid")
+    call(tools, s, "catia_gsd_extremum", element="L1", direction=[1, 0, 0], name="Far")
+    call(tools, s, "catia_gsd_line_normal", surface="Base", point="P3", length=30, length_back=5, name="Normal")
+    call(tools, s, "catia_gsd_line_tangent", curve="L1", point="Mid", length=10, name="Tan")
+    call(tools, s, "catia_gsd_line_angle", curve="L1", surface="Base", point="Mid", angle=90, length=40, name="Ang")
+    r = call(tools, s, "catia_gsd_polyline", points=["P1", "P2", "P3"], closed=True, name="Tri")
+    assert r["vertices"] == 3
+    call(tools, s, "catia_gsd_plane_tangent", surface="Base", point="OnPlane", name="TangentPlane")
+    call(tools, s, "catia_gsd_plane_through", mode="parallel_through_point", reference="xy", point="P3", name="Par")
+    call(tools, s, "catia_gsd_plane_through", mode="point_and_line", point="P3", line1="L1", name="PL")
+    with pytest.raises(ValidationError_):
+        call(tools, s, "catia_gsd_plane_through", mode="two_lines", line1="L1")
+    call(tools, s, "catia_gsd_plane_equation", a=0, b=0, c=1, d=25, name="Z25")
+    call(tools, s, "catia_gsd_parallel_curve", curve="L1", support="Base", distance=8, name="L1par")
+    call(tools, s, "catia_gsd_corner", element1="L1", element2="Normal", support="Base", radius=3, name="Cor")
+    call(tools, s, "catia_gsd_connect_curve", curve1="L1", point1="P2", curve2="Tan", point2="Mid", name="Con")
+    call(tools, s, "catia_gsd_helix", axis="L1", start_point="P3", pitch=5, height=50, name="Hx")
+    call(tools, s, "catia_gsd_spine", guides=["L1"], name="Sp")
+    sh = _shapes(app)
+    on = sh["OnPlane"].args
+    assert on[0].target is sh["Base"] and on[1:] == (10, 20)
+    assert sh["OnPlane2"]._type_name == "PointOnPlaneWithReference" and sh["OnPlane2"].args[1].target is sh["P2"]
+    assert sh["OnSurf"].args[1].v == (1, 0, 0) and sh["OnSurf"].args[2] == 15
+    assert sh["Mid"].args[2] == 0.5 and sh["Far"].args[2] == 1
+    assert sh["Normal"].args[2:4] == (-5, 30)
+    assert [a[1].target.Name for a in sh["Tri"].added] == ["P1", "P2", "P3"] and sh["Tri"].Closure is True
+    tp = sh["TangentPlane"]
+    assert tp._type_name == "PlaneTangent" and tp.args[0].target is sh["Base"] and tp.args[1].target is sh["OnPlane"]
+    assert sh["Par"]._type_name == "PlaneOffsetPt" and sh["PL"]._type_name == "PlanePointLine"
+    assert sh["Z25"].args == (0, 0, 1, 25)
+    assert sh["Con"].args[3] == 1 and sh["Hx"].args[3:5] == (5, 50)
+    assert sh["Sp"].added[0][0] == "AddGuide"
+
+
+def test_surfaces_and_operations_toolbars(tools, s, app, wire):
+    call(tools, s, "catia_gsd_sphere", center="P1", radius=20, name="Ball", geo_set="Inputs")
+    call(tools, s, "catia_gsd_cylinder", center="P1", radius=5, direction=[0, 0, 1], length1=30, name="Cyl")
+    call(tools, s, "catia_gsd_healing", elements=["Ball", "Cyl"], name="Healed")
+    call(tools, s, "catia_gsd_boundary", surface="Cyl", name="Edge")
+    call(tools, s, "catia_gsd_extract", element="Cyl", propagation="tangent", name="Ex")
+    call(tools, s, "catia_gsd_shape_fillet", surface1="Ball", surface2="Cyl", radius=2, flip2=True, name="F")
+    call(tools, s, "catia_gsd_scaling", element="Ball", center="P1", ratio=2, name="Big")
+    call(tools, s, "catia_gsd_affinity", element="Ball", z_ratio=0.5, name="Flat")
+    call(tools, s, "catia_gsd_extrapolate", boundary="Edge", element="Cyl", length=10, name="Longer")
+    call(tools, s, "catia_gsd_invert_orientation", element="Cyl", name="Inv")
+    call(tools, s, "catia_gsd_near", element="Healed", reference="P1", name="Piece")
+    sh = _shapes(app)
+    assert sh["Ball"].args[2] == 20 and sh["Ball"].limitation == 1
+    assert sh["Cyl"].args[1:4] == (5, 30, 0) and sh["Cyl"].args[4].v == (0, 0, 1)
+    assert sh["Healed"].added[0][1].target is sh["Cyl"]
+    assert sh["Ex"].PropagationType == 2
+    assert sh["F"].args[2:5] == (2, 1, -1)
+    assert sh["Big"].args[2] == 2 and sh["Flat"].args[1:] == (1.0, 1.0, 0.5)
+    assert sh["Longer"].args[2] == 10 and sh["Inv"].args[1] == -1
+
+
+def test_batch_steps_may_carry_a_reason(tools, s, app, wire):
+    """Some models add "reason" to every batch step (site log 12-17): it is commentary, not an argument."""
+    r = call(
+        tools,
+        s,
+        "catia_batch",
+        steps=[{"tool": "catia_gsd_point", "args": {"x": 1, "y": 2, "z": 3, "reason": "输入点"}}],
+    )
+    assert r["ok"] and r["executed"] == 1

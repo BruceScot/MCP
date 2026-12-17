@@ -63,6 +63,22 @@ _DS_CALL = re.compile(
 )
 
 
+# The design assistant page writes an earlier turn's proposed call into the history as
+# "【计划调用】<tool> 参数：{...}"; a model may copy that line instead of answering in JSON (site log 12-17).
+_PLAN_LINE = re.compile(r"【计划调用】\s*([A-Za-z_][\w.\-]*)\s*参数[:：]\s*(\{.*)", re.S)
+
+
+def plan_line_call(text: str) -> tuple[str, dict[str, Any]] | None:
+    m = _PLAN_LINE.search(text or "")
+    if not m:
+        return None
+    try:
+        args = extract_json(m.group(2))
+    except json.JSONDecodeError:
+        return None
+    return (m.group(1), args) if isinstance(args, dict) else None
+
+
 def native_markup_call(text: str) -> tuple[str, dict[str, Any]] | None:
     """The first tool call written in a model's native markup, or None."""
     m = _DSML_INVOKE.search(text or "")
@@ -103,6 +119,7 @@ class ToolDef:
     handler: Handler
     confirm: bool = False  # changes the model: stop and ask the user before running it
     final: bool = False  # ends the loop once run (unless its result says "final": False); "message" is the answer
+    check: Callable[[dict[str, Any]], str | None] | None = None  # extra argument check: a problem, or None
 
     def openai(self) -> dict[str, Any]:
         return {
@@ -177,7 +194,9 @@ def _check_call(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> s
     if tool is None:
         return f"没有工具 {name}，可用工具：{', '.join(tools)}"
     problems = validate_args(tool.parameters, args)
-    return "参数不合法：" + "；".join(problems) if problems else None
+    if problems:
+        return "参数不合法：" + "；".join(problems)
+    return tool.check(args) if tool.check else None
 
 
 def _final(tools: dict[str, ToolDef], name: str, ok: bool, result: Any, steps: list[dict[str, Any]]) -> AgentResult | None:
@@ -293,6 +312,8 @@ async def run_agent(
                         data["arguments"] = {}
             elif native_call and native_call[0] in by_name:  # the model's own call markup: run it like the JSON form
                 data = {"action": "call", "tool": native_call[0], "arguments": native_call[1]}
+            elif plan := plan_line_call(content):  # the history's plan line, copied: it is the call the model means
+                data = {"action": "call", "tool": plan[0], "arguments": plan[1]}
         if not isinstance(data, dict) or data.get("action") not in ("call", "final"):
             # A plain-text reply is taken as the final answer (mid-size models often skip the JSON for it),
             # unless it looks like a broken tool call, or only announces the next step (reminded once).

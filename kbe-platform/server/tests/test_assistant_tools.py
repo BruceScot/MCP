@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from kbe_platform.api.assistant import CORE_TOOLS, FIND_TOOL, SHOWN_TOOLS, _find_tool, _split_tools
@@ -34,6 +36,9 @@ def _defs(tools: list[dict]) -> dict[str, ToolDef]:
         ("检查装配中零件之间有没有干涉", "catia_check_interference"),
         ("把零件的材料设置为钢", "catia_apply_material"),
         ("两个零件之间的最小距离是多少", "catia_measure_components"),
+        ("对于每个随机点，创建与曲面相切的平面", "catia_gsd_plane_tangent"),  # site log 12-17
+        ("在曲线上创建螺旋线", "catia_gsd_helix"),
+        ("提取实体的一个面", "catia_gsd_extract"),
     ],
 )
 def test_relevant_tools_are_listed(question, expected):
@@ -125,3 +130,43 @@ def test_a_refused_model_call_is_a_readable_error(tmp_path, monkeypatch):
         r = c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "你好"}]})
         assert r.status_code == 502, r.text
         assert "白名单" in r.json()["detail"] and "access_denied" in r.json()["detail"]
+
+
+async def test_a_copied_plan_line_and_made_up_batch_steps_are_handled():
+    """Site log 12-17: the model copied the page's "【计划调用】" history line instead of answering in JSON, with a
+    batch step for a tool that does not exist; batch steps carried a "reason" catia-mcp rejects."""
+    from kbe_platform.api.assistant import _batch_tool
+
+    sent = []
+
+    async def run_batch(args):
+        sent.append(args)
+        return {"ok": True}
+
+    batch = _batch_tool(
+        ToolDef("catia_batch", "d", {"type": "object", "properties": {"steps": {"type": "array"}}}, run_batch, confirm=True),
+        {"catia_batch", "catia_gsd_point"},
+    )
+    made_up = {"steps": [{"tool": "catia_gsd_plane_tangent", "args": {}}]}
+    good = {"steps": [{"tool": "catia_gsd_point", "args": {"x": 1, "y": 2, "z": 3, "reason": "输入点"}}]}
+    calls = iter(
+        [
+            {"content": "准备执行 catia_batch，请确认。\n【计划调用】catia_batch 参数：" + json.dumps(made_up)},
+            {"content": json.dumps({"action": "call", "tool": "catia_batch", "arguments": good})},
+        ]
+    )
+
+    class Llm:
+        class profile:  # noqa: N801
+            native_tools = False
+            assistant_max_steps = 6
+
+        async def chat(self, msgs, **kw):
+            return next(calls)
+
+    result = await run_agent(Llm(), [{"role": "system", "content": "s"}], [batch], purpose="assistant")
+    assert result.steps[0]["tool"] == "catia_batch" and not result.steps[0]["ok"]  # rejected before asking the user
+    assert "catia_gsd_plane_tangent" in str(result.steps[0]["result"])
+    assert result.pending == {"tool": "catia_batch", "args": good}  # the corrected call waits for the user
+    await batch.handler(good)
+    assert sent[0]["steps"][0]["args"] == {"x": 1, "y": 2, "z": 3}
