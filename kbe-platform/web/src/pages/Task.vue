@@ -9,7 +9,7 @@ import TaskChat from "../components/TaskChat.vue";
 import SpecView from "../components/SpecView.vue";
 import TestSpecView from "../components/TestSpecView.vue";
 import { KINDS, kindRank } from "../kinds";
-import { api, assertionText, authHeaders, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES, STATUS } from "../api";
+import { api, assertionText, authHeaders, editorLanguage, fmtTime, langLabel, languageStack, post, stackLabel, STAGES } from "../api";
 
 const TERMINAL = new Set(["done", "cancelled", "failed", "needs_human", "waiting_human"]);
 const route = useRoute();
@@ -84,12 +84,11 @@ const activity = computed(() => {
   const secs = Math.max(0, Math.round((now.value - new Date(a.since).getTime()) / 1000));
   return secs >= 3 ? `${a.text} · ${secs} 秒` : a.text;
 });
+// the state of a stage that is not running, after the stage name (the running one shows its activity there)
 const stepNote = computed(() => {
   const st = task.value?.status;
-  if (st === "running") return task.value.activity?.text.split(/[：（]/)[0] || "运行中"; // short: the bar has the details
   return ({ queued: "排队中", waiting_human: "待人工处理", needs_human: "需人工处理", failed: "失败", waiting_node: "等待执行节点" } as Record<string, string>)[st] ?? "";
 });
-const stepStatus = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "finish" : "process"));
 // stopped, or waiting for spec confirmation / code review: the designer can discuss it with the model
 // the discussion can drive the whole pipeline (every operation is confirmed with a button): open whenever it waits
 const canDiscuss = computed(() => ["needs_human", "failed", "cancelled", "waiting_node", "waiting_human"].includes(task.value?.status));
@@ -358,9 +357,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 
 <template>
   <div v-if="task" class="page">
-    <PageHeader :title="task.requirement.title" :subtitle="`需求 #${task.requirement.id} · 任务 #${task.id} · ${stackLabel(languageStack(lang))} · ${langLabel(lang)}`">
-      <el-tag :type="STATUS[task.status]?.type" size="large">{{ STATUS[task.status]?.text ?? task.status }}</el-tag>
-    </PageHeader>
+    <PageHeader :title="task.requirement.title" :subtitle="`需求 #${task.requirement.id} · 任务 #${task.id} · ${stackLabel(languageStack(lang))} · ${langLabel(lang)}`" />
 
     <el-card>
       <div class="bar">
@@ -368,6 +365,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <span class="muted">当前阶段</span>
           <b>{{ task.status === "done" ? "已完成" : stageTitle(task.stage) }}</b>
           <span v-if="task.status === 'running'" class="activity"><span class="pulse" />{{ activity || "运行中" }}</span>
+          <span v-else-if="stepNote" :class="['state', task.status]">{{ stepNote }}</span>
         </div>
         <div class="actions">
           <template v-if="task.status === 'waiting_human' && (task.stage === 'spec_review' || (task.stage === 'review' && admin))">
@@ -384,8 +382,8 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         </div>
       </div>
       <div class="steps">
-        <el-steps :active="current" :process-status="stepStatus" finish-status="success" align-center style="min-width: 900px">
-          <el-step v-for="(s, i) in STAGES" :key="s.key" :title="s.title" :description="i === current && task.status !== 'done' ? stepNote : ''" />
+        <el-steps :active="task.status === 'done' ? STAGES.length : current" process-status="process" finish-status="success" align-center style="min-width: 900px">
+          <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
         </el-steps>
       </div>
       <div v-if="chosen && !approach" class="chosen gap">
@@ -797,6 +795,9 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .now .muted { font-size: 13px; }
 .now b { font-size: 17px; }
 .now { flex-wrap: wrap; }
+.steps :deep(.el-step__head.is-process) { color: var(--kbe-orange); border-color: var(--kbe-orange); }
+.state { font-size: 13px; color: var(--kbe-orange); }
+.state.failed, .state.needs_human { color: var(--kbe-red); }
 .activity { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--el-color-primary); }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--el-color-primary); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }

@@ -108,20 +108,30 @@ async function conclude() {
 async function apply() {
   const text = (conclusion.value ?? "").trim();
   if (!text) return ElMessage.error("请填写说明");
-  const spec = editorSpec();
-  if (!spec) return;
   busy.value = "send";
   try {
-    if (onSpec.value) {
-      emit("revised", (await post(`/api/tasks/${props.taskId}/spec-revise`, { instruction: text, ...spec })).spec);
-      ElMessage.success("已按讨论修订规格并保存为新版本：请在“需求规格”中核对改动，确认无误后点“确认规格”");
-      conclusion.value = null;
-      return;
-    }
     if (review.value) await post(`/api/tasks/${props.taskId}/reject`, { comment: text });
     else await post(`/api/tasks/${props.taskId}/retry`, { guidance: text });
     ElMessage.success(review.value ? "已按意见驳回，平台会修改代码并重新测试" : props.retest ? "已按说明重新设计测试" : "已按说明重试；后面每个阶段都会看到这段说明");
     conclusion.value = null;
+    emit("changed");
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    busy.value = "";
+  }
+}
+
+// spec review: the discussion so far (and what is still in the input box) becomes a new spec version at once
+async function submitSpec() {
+  const spec = editorSpec();
+  if (!spec) return;
+  const text = input.value.trim();
+  busy.value = "send";
+  try {
+    emit("revised", (await post(`/api/tasks/${props.taskId}/spec-revise`, { instruction: text, ...spec })).spec);
+    input.value = "";
+    ElMessage.success("已按讨论生成新版本规格：请在“需求规格”中核对改动，无误后点“确认规格”");
     emit("changed");
   } catch (e: any) {
     ElMessage.error(e.message);
@@ -163,14 +173,14 @@ const HINT = computed(() =>
   !props.canChat
     ? "平台每一步的分析、遇到的问题、做出的决定和结果都记在这里；可以随时问 AI 进展，或让它安排重试、重新开始、修改规格、取消"
     : onSpec.value
-    ? "AI 能看到原始需求和编辑器中的规格，可检索设计规范、案例和 API；可以直接让它“按讨论修订规格”“确认规格”，点按钮确认后执行"
+    ? "AI 能看到原始需求和编辑器中的规格，可检索设计规范、案例和 API；讨论完点“提交”，平台按讨论直接生成新版本规格，核对后点“确认规格”"
     : "AI 能看到停下的原因、失败详情、测试结果和最新代码，可检索知识库；可以直接让它重试、选方案、改测试方式、给结论等，点按钮确认后执行",
 );
 const CONCLUSION = computed(() =>
-  onSpec.value ? "规格修改意见（平台据此生成修订版规格）" : review.value ? "评审意见（发给自动修复）" : "交给平台的说明（重试后每个阶段都会遵守）",
+  review.value ? "评审意见（发给自动修复）" : "交给平台的说明（重试后每个阶段都会遵守）",
 );
 const APPLY = computed(() =>
-  onSpec.value ? "按此意见修订规格" : review.value ? "按此意见驳回修改" : props.retest ? "按此说明重新设计测试" : "按此说明重试",
+  review.value ? "按此意见驳回修改" : props.retest ? "按此说明重新设计测试" : "按此说明重试",
 );
 </script>
 
@@ -204,7 +214,7 @@ const APPLY = computed(() =>
           <div v-if="it.msg.steps?.length" class="steps">
             <span v-for="(st, j) in it.msg.steps" :key="j" :class="['step', { bad: st.ok === false }]">{{ toolText(st) }}</span>
           </div>
-          <div v-if="it.msg.action" class="op">
+          <div v-if="it.msg.action && it.msg.stage !== 'spec_review'" class="op">
             <template v-if="it.msg.action.done"><span class="muted">已执行：{{ it.msg.action.label }}</span></template>
             <template v-else>
               <span>{{ it.msg.action.label }}<span v-if="it.msg.action.note" class="muted">：{{ it.msg.action.note }}</span></span>
@@ -218,13 +228,14 @@ const APPLY = computed(() =>
     </div>
     <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="向 AI 提问或要求操作（如“重试测试设计”“重新开始”），Enter 发送，Shift+Enter 换行" :disabled="busy === 'chat'" @keydown="onKey" />
     <div class="actions">
-      <template v-if="canChat">
+      <el-button v-if="onSpec" :loading="busy === 'send'" :disabled="(!hasStageMsgs && !input.trim()) || (!!busy && busy !== 'send')" @click="submitSpec">提交（生成新版本规格）</el-button>
+      <template v-else-if="canChat">
         <el-button link @click="conclusion = conclusion ?? ''">直接写说明</el-button>
         <el-button :disabled="!hasStageMsgs || busy === 'chat'" :loading="busy === 'conclude'" @click="conclude">生成结论</el-button>
       </template>
       <el-button type="primary" :loading="busy === 'chat'" :disabled="!!busy && busy !== 'chat'" @click="send">发送</el-button>
     </div>
-    <template v-if="canChat">
+    <template v-if="canChat && !onSpec">
       <div v-if="conclusion !== null" class="conclusion">
         <div class="muted">{{ CONCLUSION }}，可修改：</div>
         <el-input v-model="conclusion" type="textarea" :autosize="{ minRows: 3, maxRows: 10 }" />

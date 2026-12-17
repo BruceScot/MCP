@@ -218,7 +218,7 @@ async def chat(
             description=req.description,
             spec=dumps(spec),
             knowledge=knowledge,
-            actions=_actions_prompt(task, admin),
+            actions="（无：设计师点“提交”生成新版本规格，点“确认规格”确认）",  # for prompts edited before 12-17
         )
     else:
         system = prompts.render(
@@ -236,7 +236,9 @@ async def chat(
     tools = kb_tools(svc.kb, s, svc.llm.profile.rag_doc_k)
     result = await run_agent(svc.llm, messages, tools, purpose="spec_chat" if on_spec else "task_chat", tracer=tracer)
     steps = [{"tool": st["tool"], "args": st.get("args"), "ok": st.get("ok")} for st in result.steps]
-    answer, action = take_action(result.answer, task, admin)
+    # in spec review the designer submits the discussion (a new spec version) or confirms the spec with the page's
+    # buttons: the answers carry no operations
+    answer, action = (result.answer, None) if on_spec else take_action(result.answer, task, admin)
     reply = {"role": "assistant", "content": answer, "at": _now(), "stage": task.stage, "steps": steps}
     history += [
         {"role": "user", "content": message, "at": asked, "stage": task.stage},

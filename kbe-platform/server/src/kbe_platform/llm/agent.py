@@ -10,6 +10,8 @@ Only plain chat completions are used (no function calling, no guided decoding):
   answers with prose around the JSON are cut down to the JSON before the framework validates them
 * the framework's validation feedback is sent in Chinese, as ``LLMGateway.structured`` did
 * function tools are not supported yet (tool use stays in ``llm/tools.py``)
+
+Every structured output of the platform runs here: ``LLMGateway.structured`` is ``structured`` below.
 """
 
 from __future__ import annotations
@@ -108,9 +110,10 @@ class GatewayModel(Model):
 
 
 def to_openai(messages: list[ModelMessage], tail: str = "") -> list[Message]:
-    """Pydantic AI messages as chat-completion messages; ``tail`` (the output instructions) ends the first user
-    message, where ``LLMGateway.structured`` put them."""
+    """Pydantic AI messages as chat-completion messages; ``tail`` (the output instructions) ends the last user
+    prompt (not the validation feedback after it)."""
     out: list[Message] = []
+    prompt_at: int | None = None
     instructions = next((m.instructions for m in reversed(messages) if isinstance(m, ModelRequest) and m.instructions), None)
     if instructions:
         out.append({"role": "system", "content": instructions})
@@ -124,13 +127,12 @@ def to_openai(messages: list[ModelMessage], tail: str = "") -> list[Message]:
             elif isinstance(p, UserPromptPart):
                 content = p.content if isinstance(p.content, str) else "".join(c for c in p.content if isinstance(c, str))
                 out.append({"role": "user", "content": content})
+                prompt_at = len(out) - 1
             elif isinstance(p, RetryFeedbackPart | RetryPromptPart):
                 error = p.content if isinstance(p.content, str) else json.dumps(p.content, ensure_ascii=False, default=str)
                 out.append({"role": "user", "content": RETRY_TEMPLATE.format(error=error[:2000])})
-    if tail:
-        first = next((i for i, x in enumerate(out) if x["role"] == "user"), None)
-        if first is not None:
-            out[first] = {**out[first], "content": f"{out[first]['content']}\n\n{tail}"}
+    if tail and prompt_at is not None:
+        out[prompt_at] = {**out[prompt_at], "content": f"{out[prompt_at]['content']}\n\n{tail}"}
     return out
 
 
@@ -143,12 +145,53 @@ async def run(
     system: str,
     tracer: Tracer | None = None,
     role: str | None = None,
+    history: list[ModelMessage] | None = None,
 ) -> T:
     """One agent run over the gateway; output retries as configured for the model (profile.json_retries).
     The framework's failures (no valid output after the retries) are LLMErrors like the gateway's own."""
     model = GatewayModel(gateway, purpose=purpose, tracer=tracer, role=role)
     try:
-        result = await agent.run(prompt, instructions=system, model=model, retries=model.gateway.profile.json_retries)
+        result = await agent.run(
+            prompt,
+            instructions=system or None,
+            message_history=history or None,
+            model=model,
+            retries=model.gateway.profile.json_retries,
+        )
     except AgentRunError as exc:
         raise LLMError(f"{purpose}: {exc}") from exc
     return result.output
+
+
+_AGENTS: dict[type, Agent[Any, Any]] = {}
+
+
+def agent_for(output_type: type[T]) -> Agent[Any, T]:
+    """One agent per output type (the agents hold no state between runs)."""
+    if output_type not in _AGENTS:
+        _AGENTS[output_type] = Agent(output_type=prompted(output_type), name=output_type.__name__)
+    return _AGENTS[output_type]
+
+
+def from_openai(messages: list[Message]) -> tuple[str, list[ModelMessage], str]:
+    """Chat-completion messages as (system, earlier turns, last user prompt) for an agent run."""
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system" and m.get("content"))
+    turns = [m for m in messages if m["role"] != "system"]
+    if not turns or turns[-1]["role"] != "user":
+        raise ValueError("structured output needs a user message last")
+    history: list[ModelMessage] = []
+    for m in turns[:-1]:
+        if m["role"] == "assistant":
+            history.append(ModelResponse(parts=[TextPart(m.get("content") or "")]))
+        else:
+            history.append(ModelRequest(parts=[UserPromptPart(m.get("content") or "")]))
+    return system, history, turns[-1].get("content") or ""
+
+
+async def structured(
+    gateway: LLMGateway, messages: list[Message], output_type: type[T], *, purpose: str, tracer: Tracer | None = None
+) -> T:
+    """``LLMGateway.structured`` as an agent run: same messages in, validated ``output_type`` out."""
+    system, history, prompt = from_openai(messages)
+    agent = agent_for(output_type)
+    return await run(agent, prompt, gateway=gateway, purpose=purpose, system=system, tracer=tracer, history=history)

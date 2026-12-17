@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, TypeVar
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from .. import progress
 from ..config import Settings
@@ -283,32 +283,11 @@ class LLMGateway:
     async def structured(
         self, messages: list[Message], model: type[T], *, purpose: str, tracer: Tracer | None = None, role: str | None = None
     ) -> T:
-        schema_text = json.dumps(model.model_json_schema(), ensure_ascii=False)
-        msgs = list(messages)
-        msgs[-1] = {
-            **msgs[-1],
-            "content": f"{msgs[-1]['content']}\n\n只输出一个符合以下 JSON Schema 的 JSON 对象，不要输出其他文字：\n{schema_text}",
-        }
-        response_format, extra = self.format_args(model.__name__, model.model_json_schema())
-        last_error = ""
-        for attempt in range(self.profile.json_retries + 1):
-            msg = await self.chat(
-                msgs,
-                purpose=purpose if attempt == 0 else f"{purpose}#retry{attempt}",
-                response_format=response_format,
-                extra_body=extra,
-                tracer=tracer,
-            )
-            content = msg.get("content") or ""
-            try:
-                return model.model_validate(extract_json(content))
-            except (json.JSONDecodeError, ValidationError) as exc:
-                last_error = str(exc)[:2000]
-                msgs = msgs + [
-                    {"role": "assistant", "content": content},
-                    {"role": "user", "content": f"上面的输出不合法：{last_error}\n请修正后只输出合法的 JSON。"},
-                ]
-        raise LLMError(f"{purpose}: model did not return valid {model.__name__}: {last_error}")
+        """A validated ``model`` from the reply: a Pydantic AI run (llm/agent.py) whose model turns are ``chat``
+        calls; the JSON Schema goes into the last user message and invalid output is sent back to be fixed."""
+        from .agent import structured  # agent.py builds on this module
+
+        return await structured(self, messages, model, purpose=purpose, tracer=tracer)
 
     async def code(
         self,

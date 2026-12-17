@@ -52,6 +52,22 @@ async def test_an_agent_answer_is_read_from_prose_and_corrected_in_chinese():
     assert "tools" not in calls[-1]  # no function calling
 
 
+async def test_every_structured_output_runs_through_the_framework():
+    calls: list[dict] = []
+    gw = gateway(['{"a": "x"}', '{"a": 5}'], calls)
+    history = [
+        {"role": "system", "content": "系统"},
+        {"role": "user", "content": "第一问"},
+        {"role": "assistant", "content": "第一答"},
+        {"role": "user", "content": "第二问"},
+    ]
+    assert await gw.structured(history, Out, purpose="plan") == Out(a=5)
+    msgs = calls[-1]["messages"]
+    assert [m["content"][:3] for m in msgs[:4]] == ["系统", "第一问", "第一答", "第二问"]
+    assert "JSON Schema" in msgs[3]["content"] and "JSON Schema" not in msgs[1]["content"]  # on the last prompt
+    assert msgs[-1]["content"].startswith("上面的输出不合法")
+
+
 async def test_an_agent_that_never_answers_validly_fails_like_the_gateway():
     calls: list[dict] = []
     with pytest.raises(LLMError):
