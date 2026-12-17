@@ -315,7 +315,37 @@ async function restart() {
   }
   act("restart");
 }
-const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始", respec: "修改规格" };
+const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始", respec: "修改规格", optimize: "优化工具", cancel_optimize: "取消优化" };
+// optimising a published tool: back to repair with the request; publishing it again makes the next version
+const releases = computed<any[]>(() => task.value?.releases ?? []);
+const optimizing = computed<any>(() => ctx.value.optimizing);
+const currentRelease = computed(() => releases.value.find((r) => r.current));
+async function optimize() {
+  let request = "";
+  try {
+    const r = await ElMessageBox.prompt(
+      `写下要优化的内容。流水线回到“自动修复”按要求修改代码，再检查、重新设计测试、运行验证和评审；评审通过后发布为 v${Math.max(0, ...releases.value.map((x) => x.version)) + 1}。优化期间用户仍使用当前版本；不满意可以“取消优化”。`,
+      "优化工具",
+      { inputType: "textarea", inputPlaceholder: "例如：结果对话框增加干涉位置列表；角度步长改为可输入", confirmButtonText: "开始优化", inputValidator: (v) => !!v?.trim() || "请填写优化内容" },
+    );
+    request = r.value ?? "";
+  } catch {
+    return;
+  }
+  act("optimize", { request });
+}
+async function cancelOptimize() {
+  try {
+    await ElMessageBox.confirm(
+      `取消这次优化？优化中生成的代码版本和测试记录会被删除，任务回到已发布的 v${optimizing.value.release_version}。`,
+      "取消优化",
+      { type: "warning", confirmButtonText: "取消优化", cancelButtonText: "继续优化" },
+    );
+  } catch {
+    return;
+  }
+  act("optimize/cancel");
+}
 async function showFull() { fullSource.value = (await api(`/api/tasks/${id}/code/${cv.value.version}/full`)).source; }
 // manual run of a compiled version on the designer's CATIA, with its dialog (server: workflow/manual_run.py)
 const canRun = computed(() => ["csharp", "vbnet"].includes(lang.value) && cv.value?.check?.compiled && cv.value?.check?.ok);
@@ -375,12 +405,27 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-button v-if="['failed', 'needs_human', 'cancelled', 'waiting_node'].includes(task.status) || redoTest" @click="act('retry')">{{ redoTest ? "重新设计测试" : "重试" }}</el-button>
           <el-button v-if="canRespec && task.stage !== 'spec_review'" @click="comment = ''; respecing = true">修改规格</el-button>
           <el-button v-if="canSkip" @click="skip">跳过此阶段</el-button>
-          <el-button v-if="!['running', 'queued'].includes(task.status)" @click="restart">重新开始</el-button>
+          <el-button v-if="task.status === 'done' && releases.length && !optimizing" type="primary" plain @click="optimize">优化工具</el-button>
+          <el-button v-if="!['running', 'queued'].includes(task.status) && !optimizing" @click="restart">重新开始</el-button>
           <el-button v-if="!['done', 'cancelled', 'running'].includes(task.status)" @click="act('cancel')">取消</el-button>
           <el-button v-if="task.status === 'running'" type="danger" plain @click="stop">停止</el-button>
           <el-button :title="admin ? '下载任务的全部记录（JSON），用于分析卡住的原因' : '下载任务的全部记录（JSON，不含代码），发给管理员分析卡住的原因'" @click="exportTask">导出日志</el-button>
         </div>
       </div>
+      <div v-if="releases.length" class="versions gap">
+        <span class="muted">已发布：</span>
+        <el-tag v-for="r in releases" :key="r.id" size="small" :type="r.current ? 'success' : 'info'" effect="plain" :title="r.notes">v{{ r.version }}{{ r.current ? "（当前）" : "" }}</el-tag>
+        <router-link to="/releases" class="muted">工具库</router-link>
+      </div>
+      <el-alert v-if="optimizing" type="warning" :closable="false" show-icon class="gap">
+        <template #title>正在优化已发布的 v{{ optimizing.release_version }}{{ optimizing.by ? `（${optimizing.by}）` : "" }}：{{ optimizing.request }}</template>
+        <div class="opt">
+          <span>评审通过后发布为新版本；在此之前用户仍使用 v{{ currentRelease?.version ?? optimizing.release_version }}。</span>
+          <el-tooltip :disabled="task.status !== 'running'" content="请先点“停止”" placement="top">
+            <el-button size="small" type="danger" plain :disabled="task.status === 'running'" @click="cancelOptimize">取消优化</el-button>
+          </el-tooltip>
+        </div>
+      </el-alert>
       <div class="steps">
         <el-steps :active="task.status === 'done' ? STAGES.length : current" process-status="process" finish-status="success" align-center style="min-width: 900px">
           <el-step v-for="s in STAGES" :key="s.key" :title="s.title" />
@@ -874,4 +919,6 @@ h4 { margin: 0 0 10px; font-size: 14px; }
 .run-dir { font-size: 12px; margin-bottom: 6px; word-break: break-all; }
 @media (max-width: 1100px) { .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 768px) { .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .original { margin-bottom: 12px; } }
+.versions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; margin-bottom: 8px; }
+.opt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 </style>

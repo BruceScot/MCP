@@ -1,20 +1,43 @@
 <script setup lang="ts">
 import PageHeader from "../components/PageHeader.vue";
 import { computed, onMounted, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { api, fmtTime, langLabel, post, STACKS, stackLabel, stackTag } from "../api";
 import { me } from "../session";
 
 const rows = ref<any[]>([]);
 const loading = ref(true);
 const stack = ref("");
-onMounted(() =>
+const load = () =>
   api<any[]>("/api/releases")
     .then((r) => (rows.value = r))
     .catch((e) => ElMessage.error(e.message))
-    .finally(() => (loading.value = false)),
-);
+    .finally(() => (loading.value = false));
+onMounted(load);
 const shown = computed(() => (stack.value ? rows.value.filter((r) => r.stack === stack.value) : rows.value));
+// one row per tool (requirement): the current version, with every published version underneath
+const tools = computed(() => {
+  const by = new Map<number, any[]>();
+  for (const r of shown.value) by.set(r.requirement_id, [...(by.get(r.requirement_id) ?? []), r]);
+  return [...by.values()].map((versions) => {
+    versions.sort((a, b) => b.version - a.version);
+    return { ...(versions.find((v) => v.current) ?? versions[0]), versions };
+  });
+});
+async function makeCurrent(row: any) {
+  try {
+    await ElMessageBox.confirm(`把 v${row.version} 设为当前版本？用户点“运行”时将使用这个版本。`, "设为当前版本", { type: "warning", confirmButtonText: "设为当前" });
+  } catch {
+    return;
+  }
+  try {
+    await post(`/api/releases/${row.id}/current`);
+    ElMessage.success(`当前版本：v${row.version}`);
+    load();
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  }
+}
 // what each file is for, so the designer knows which one to take
 const KIND: Record<string, string> = { CATScript: "宏", bas: "VBA 模块", exe: "程序", dll: "运行库", md: "说明", json: "测试设计", cmd: "脚本", cs: "源码", vb: "源码", java: "源码", py: "源码" };
 const kind = (f: string) => KIND[f.split(".").pop() ?? ""] ?? "文件";
@@ -60,13 +83,49 @@ function exportRun() {
           <el-radio-button value="">全部技术栈</el-radio-button>
           <el-radio-button v-for="s in STACKS" :key="s.value" :value="s.value">{{ s.label }}</el-radio-button>
         </el-radio-group>
-        <span class="muted count">共 {{ shown.length }} 个版本</span>
+        <span class="muted count">共 {{ tools.length }} 个工具、{{ shown.length }} 个版本</span>
       </div>
-      <el-table v-loading="loading" :data="shown" empty-text="还没有发布的工具">
+      <el-table v-loading="loading" :data="tools" row-key="requirement_id" empty-text="还没有发布的工具">
+        <el-table-column type="expand">
+          <template #default="{ row: tool }">
+            <div class="history">
+              <div class="muted">版本记录（共 {{ tool.versions.length }} 个；用户运行的是当前版本{{ admin ? "，管理员可回退到任一版本" : "" }}）</div>
+              <el-table :data="tool.versions" size="small">
+                <el-table-column label="版本" width="110">
+                  <template #default="{ row }">
+                    <span class="ver">v{{ row.version }}</span>
+                    <el-tag v-if="row.current" size="small" type="success" class="cur">当前</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="说明" min-width="220">
+                  <template #default="{ row }">{{ row.notes || "—" }}</template>
+                </el-table-column>
+                <el-table-column label="发布" width="170">
+                  <template #default="{ row }">{{ fmtTime(row.created_at) }}<div class="sub">{{ row.released_by_name || "-" }}</div></template>
+                </el-table-column>
+                <el-table-column v-if="developer" label="来源" width="90">
+                  <template #default="{ row }"><router-link :to="`/tasks/${row.task_id}`">任务 #{{ row.task_id }}</router-link></template>
+                </el-table-column>
+                <el-table-column v-if="admin" label="操作（管理员）" min-width="200">
+                  <template #default="{ row }">
+                    <el-button v-if="!row.current" size="small" @click="makeCurrent(row)">设为当前</el-button>
+                    <el-button v-if="row.runnable && !row.current" size="small" :loading="running === row.id" :disabled="running !== null && running !== row.id" @click="run(row)">运行此版本</el-button>
+                    <div class="files">
+                      <a v-for="f in row.files" :key="f" :href="`/api/releases/${row.id}/files/${encodeURIComponent(f)}`" class="file">
+                        <span class="kind">{{ kind(f) }}</span>{{ f }}
+                      </a>
+                    </div>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="工具" min-width="220">
           <template #default="{ row }">
             <b>{{ row.title || row.name }}</b> <span class="ver">v{{ row.version }}</span>
-            <div class="sub">{{ row.name }}</div>
+            <span v-if="row.versions.length > 1" class="sub"> 共 {{ row.versions.length }} 个版本</span>
+            <div class="sub">{{ row.notes || row.name }}</div>
           </template>
         </el-table-column>
         <el-table-column label="技术栈 / 语言" width="150">
@@ -123,6 +182,8 @@ function exportRun() {
 <style scoped>
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .count { font-size: 13px; }
+.history { padding: 4px 12px 8px 48px; display: flex; flex-direction: column; gap: 6px; }
+.cur { margin-left: 4px; }
 .ver { font-size: 12px; color: var(--kbe-accent); background: var(--kbe-accent-soft); border-radius: 980px; padding: 0 7px; margin-left: 4px; }
 .sub { font-size: 12px; color: var(--kbe-text-3); }
 .files { display: flex; flex-wrap: wrap; gap: 6px; }

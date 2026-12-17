@@ -154,6 +154,7 @@ def release(r: ToolRelease, req: Requirement | None = None, names: dict[int, str
         "task_id": r.task_id,
         "name": r.name,
         "version": r.version,
+        "notes": r.notes or "",
         "files": sorted(r.files),
         "released_by": r.released_by,
         "created_at": dt(r.created_at),

@@ -387,6 +387,74 @@ async def restart(s: AsyncSession, task: Task, user: User) -> None:
     _requeue(task, "spec", "重新开始：从需求规格开始重新运行流水线", f"操作人：{user.username}")
 
 
+async def optimize(s: AsyncSession, task: Task, user: User, request: str) -> None:
+    """Improve a published tool: back to repair with the designer's request; publishing it makes a new version.
+
+    The task as it was is kept in ``optimizing`` so that cancel_optimize can put everything back."""
+    from sqlalchemy import select
+
+    from ..models import ToolRelease
+    from .task_chat import add_guidance
+
+    if task.stage != "done" or task.status != "done":
+        raise ActionError("只有已完成（已发布）的任务才能优化")
+    rel = (
+        await s.execute(select(ToolRelease).where(ToolRelease.task_id == task.id).order_by(ToolRelease.version.desc()).limit(1))
+    ).scalar_one_or_none()
+    cv = await _latest_code(s, task)
+    if rel is None or cv is None:
+        raise ActionError("这个任务还没有发布工具，不能优化")
+    old = dict(task.context or {})
+    snapshot = {k: v for k, v in old.items() if k != "journal"}
+    by = user.display_name or user.username
+    ctx = {k: v for k, v in old.items() if k not in _STALE and k not in _TEST_STATE}
+    ctx["optimizing"] = {
+        "request": request.strip(),
+        "by": by,
+        "at": utcnow().isoformat(),
+        "from_code": cv.version,
+        "release_id": rel.id,
+        "release_version": rel.version,
+        "message": task.message,
+        "repair_round": task.repair_round,
+        "context": snapshot,
+    }
+    want = request.strip()
+    hint = f"设计师要求优化已发布的工具：{want}\n请按要求设计测试：断言要检查优化后的结果。"
+    # repaired like a reviewer's comment (no score, no rollback to an earlier version), named as an optimisation
+    ctx["last_failure"] = {"kind": "review", "label": "optimize", "summary": want, "detail": f"优化要求：{want}"}
+    ctx["testspec_hint"] = hint
+    task.context = ctx
+    add_guidance(task, f"优化已发布的 v{rel.version}：{request.strip()}")
+    s.add(Approval(task_id=task.id, stage="publish", decision="optimize", comment=request.strip(), user_id=user.id))
+    task.repair_round = 0
+    _requeue(task, "repair", f"优化工具（基于 v{rel.version}）：{request.strip()}", f"操作人：{by}")
+
+
+async def cancel_optimize(s: AsyncSession, task: Task, user: User) -> None:
+    """Drop an optimisation: delete the code versions and test runs it made, and restore the task as published."""
+    from sqlalchemy import delete, select
+
+    from ..models import TestRun
+    from .harness import record
+
+    opt = (task.context or {}).get("optimizing")
+    if not opt:
+        raise ActionError("这个任务没有进行中的优化")
+    if task.status == "running":
+        raise ActionError("任务正在运行，请先点“停止”再取消优化")
+    made = select(CodeVersion.id).where(CodeVersion.task_id == task.id, CodeVersion.version > opt["from_code"])
+    await s.execute(delete(TestRun).where(TestRun.code_version_id.in_(made)))
+    await s.execute(delete(CodeVersion).where(CodeVersion.task_id == task.id, CodeVersion.version > opt["from_code"]))
+    journal = (task.context or {}).get("journal")
+    task.context = dict(opt["context"]) | ({"journal": journal} if journal is not None else {})
+    by = user.display_name or user.username
+    s.add(Approval(task_id=task.id, stage=task.stage, decision="cancel_optimize", comment=opt["request"], user_id=user.id))
+    record(task, task.stage, "action", f"取消优化，恢复到已发布的 v{opt['release_version']}", f"操作人：{by}")
+    task.stage, task.status, task.repair_round = "done", "done", opt.get("repair_round", 0)
+    task.message, task.updated_at = opt.get("message") or f"已发布 v{opt['release_version']}", utcnow()
+
+
 async def edit_code(s: AsyncSession, task: Task, user: User, code: str, note: str = "") -> CodeVersion:
     if task.status == "running":
         raise ActionError("任务正在运行，请稍后再提交代码")

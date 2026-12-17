@@ -152,6 +152,33 @@ def test_tool_library_runs_but_only_admins_download(client, tmp_path):
     assert c.get("/api/releases").json()[0]["files"] == ["KbeTool.cs"]
     assert c.get(f"/api/releases/{rel['id']}/files/KbeTool.cs").status_code == 200
 
+    # versions: v2 becomes current; users may run only the current version, the admin can roll back
+    async def publish_v2(s):
+        s.add(
+            ToolRelease(
+                requirement_id=rel["requirement_id"],
+                task_id=rel["task_id"],
+                code_version_id=1,
+                name="KbeRotCheck",
+                version=2,
+                files={},
+                released_by=1,
+                notes="优化（基于 v1）：加快",
+            )
+        )
+
+    run_db(c, publish_v2)
+    rels = {r["version"]: r for r in c.get("/api/releases").json()}
+    assert rels[2]["current"] and not rels[1]["current"] and rels[2]["notes"] == "优化（基于 v1）：加快"
+    login(c, "zhao")
+    assert c.post(f"/api/releases/{rels[1]['id']}/run").status_code == 403
+    assert c.post(f"/api/releases/{rels[1]['id']}/current").status_code == 403
+    login(c, "boss")
+    assert c.post(f"/api/releases/{rels[1]['id']}/current").status_code == 200
+    login(c, "zhao")
+    assert c.post(f"/api/releases/{rels[2]['id']}/run").status_code == 403
+    assert c.post(f"/api/releases/{rels[1]['id']}/run").status_code == 409  # allowed, but no PC connected
+
 
 def test_prompts_are_published_versioned_and_restored(client):
     c = client

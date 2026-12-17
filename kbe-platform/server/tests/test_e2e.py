@@ -432,9 +432,49 @@ async def test_dotnet_pipeline(server, language):
             rel = next(r for r in (await c.get("/api/releases", headers={"X-KBE-User": "dev"})).json() if r["task_id"] == tid)
             ext = "vb" if language == "vbnet" else "cs"
             assert {f"KbeTool.{ext}", "KbeRuntime.cs", "build.cmd", "KbeTool.exe", "Kbe.Runtime.dll"} <= set(rel["files"])
+            if language == "csharp":
+                await _optimize_published_tool(c, tid, rel)
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)
+
+
+async def _optimize_published_tool(c: httpx.AsyncClient, tid: int, v1: dict) -> None:
+    """Optimise a published tool: back to repair, published again as v2; a second optimisation is cancelled."""
+    assert v1["current"] and v1["notes"] == "首次发布"
+    n_code = len((await c.get(f"/api/tasks/{tid}")).json()["code_versions"])
+    r = await c.post(f"/api/tasks/{tid}/optimize", json={"request": "点数改为 5 个"})
+    assert r.status_code == 200, r.text
+    t = (await c.get(f"/api/tasks/{tid}")).json()
+    assert t["stage"] == "repair" and t["context"]["optimizing"]["release_version"] == 1
+    assert "context" not in t["context"]["optimizing"]  # the saved state is not sent to the page
+    t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+    assert t["stage"] == "review", t["message"]
+    assert len(t["code_versions"]) > n_code
+    await c.post(f"/api/tasks/{tid}/approve", json={}, headers=ADMIN)
+    t = await wait_status(c, tid, {"done"})
+    assert "optimizing" not in t["context"]
+    rels = sorted((r for r in (await _json(c, "/api/releases")) if r["task_id"] == tid), key=lambda r: r["version"])
+    assert [r["version"] for r in rels] == [1, 2] and [r["current"] for r in rels] == [False, True]
+    assert rels[1]["notes"] == "优化（基于 v1）：点数改为 5 个"
+    assert [r["current"] for r in t["releases"]] == [False, True]
+
+    # a second optimisation is cancelled: its code is deleted and the task is back as published
+    n_code = len(t["code_versions"])
+    await c.post(f"/api/tasks/{tid}/optimize", json={"request": "再加一个按钮"})
+    await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+    r = await c.post(f"/api/tasks/{tid}/optimize/cancel")
+    assert r.status_code == 200, r.text
+    t = (await c.get(f"/api/tasks/{tid}")).json()
+    assert (t["stage"], t["status"]) == ("done", "done") and "optimizing" not in t["context"]
+    assert len(t["code_versions"]) == n_code
+    assert t["context"]["journal"][-1]["title"] == "取消优化，恢复到已发布的 v2"
+    assert (await c.post(f"/api/tasks/{tid}/optimize/cancel")).status_code == 409
+
+    # roll back: the admin makes v1 current again
+    assert (await c.post(f"/api/releases/{rels[0]['id']}/current", headers=ADMIN)).status_code == 200
+    rels = sorted((r for r in (await _json(c, "/api/releases")) if r["task_id"] == tid), key=lambda r: r["version"])
+    assert [r["current"] for r in rels] == [True, False]
 
 
 RECORDED_MACRO = """Language="VBSCRIPT"

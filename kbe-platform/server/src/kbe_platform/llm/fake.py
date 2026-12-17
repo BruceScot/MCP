@@ -361,6 +361,9 @@ def _code_answer(user: str, repair: bool) -> str:
         # first version: implicit double -> int (CS0266), found only by the compiler
         code = CSHARP.replace("{INT}", "int ").replace("{CAST}", "(int)" if repair else "")
         note = "double 不能隐式转换为 int，已加显式转换。\n" if repair else ""
+        if repair and "优化要求：" in user:  # optimising a published tool: change what was asked
+            want = user.split("优化要求：", 1)[1].splitlines()[0]
+            code, note = f"// optimised: {want}\n" + code, f"按优化要求修改：{want}\n"
         return note + "```csharp\n" + code + "```"
     if "```vbnet" in user:
         return "```vbnet\n" + VBNET + "```"

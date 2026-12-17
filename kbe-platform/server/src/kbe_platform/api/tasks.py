@@ -8,14 +8,14 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import progress
 from ..codecheck import check_code, pyauto
 from ..codecheck.languages import get_language
 from ..codecheck.runtime import assemble
-from ..models import Approval, CodeVersion, Requirement, Task, TestRun, TraceEvent, User
+from ..models import Approval, CodeVersion, Requirement, Task, TestRun, ToolRelease, TraceEvent, User
 from ..services import Services
 from ..workflow import actions, spec_versions, task_chat
 from ..workflow.export import export_task, without_code
@@ -101,10 +101,19 @@ async def get_task(
     names = await ser.user_names(s, [t.owner_id, req.created_by, *(a.user_id for a in approvals)])
     nodes = await ser.node_names(s, [r.node_id for r in runs])
     admin = is_admin(user, svc)
+    rels = (await s.execute(select(ToolRelease).where(ToolRelease.task_id == tid).order_by(ToolRelease.version))).scalars().all()
+    cur = req.current_release_id
+    if cur is None:  # released before version management: the newest release is the current one
+        q = select(func.max(ToolRelease.id)).where(ToolRelease.requirement_id == req.id)
+        cur = (await s.execute(q)).scalar_one()
+    context = dict(t.context or {})
+    if isinstance(context.get("optimizing"), dict):  # the saved state to restore on cancel is not for the page
+        context["optimizing"] = {k: v for k, v in context["optimizing"].items() if k != "context"}
     out = ser.task_brief(t) | {
         "owner_name": names.get(t.owner_id, ""),
         "requirement": ser.requirement(req, names=names),
-        "context": t.context if admin else ser.hide_code(t.context),
+        "context": context if admin else ser.hide_code(context),
+        "releases": [{"id": r.id, "version": r.version, "notes": r.notes or "", "current": r.id == cur} for r in rels],
         "activity": progress.of(t.id),  # what the running stage does right now
         "catia_queue": next((q for c in svc.hub.conns.values() if (q := c.task_queue(t.id))), None),
         "code_versions": [ser.code_version(c) | ({} if admin else {"code": ""}) for c in codes],
@@ -405,6 +414,30 @@ async def restart(
 ):
     """Run the whole pipeline again from the spec (code versions and test runs are kept as history)."""
     return await _act(s, svc, actions.restart, await _task(s, tid), user)
+
+
+class OptimizeIn(BaseModel):
+    request: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/{tid}/optimize")
+async def optimize(
+    tid: int,
+    body: OptimizeIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    """Improve a published tool: back to repair with the request; publishing it again makes a new version."""
+    return await _act(s, svc, actions.optimize, await _task(s, tid), user, body.request)
+
+
+@router.post("/{tid}/optimize/cancel")
+async def cancel_optimize(
+    tid: int, s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
+):
+    """Drop the optimisation: its code versions and test runs are deleted, the task is back to the published state."""
+    return await _act(s, svc, actions.cancel_optimize, await _task(s, tid), user)
 
 
 class TaskChatIn(BaseModel):

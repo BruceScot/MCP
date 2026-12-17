@@ -152,6 +152,7 @@ FAILURE_NAMES = {
     "assertion": "自动验证",
     "review": "人工评审",
     "designer": "设计师测试",
+    "optimize": "优化要求",
 }
 
 
@@ -1095,7 +1096,7 @@ async def stage_repair(ctx: StageContext) -> Transition:
         "repair",
         stack=ctx.stack.key,
         lang=ctx.lang.key,
-        failure_kind=FAILURE_NAMES.get(failure.get("kind", ""), "检查"),
+        failure_kind=FAILURE_NAMES.get(failure.get("label") or failure.get("kind", ""), "检查"),
         spec=dumps(ctx.spec),
         version=cv.version,
         code=cv.code,
@@ -2053,10 +2054,10 @@ async def stage_publish(ctx: StageContext) -> Transition:
     cv = await ctx.latest_code()
     title = ctx.spec.get("title") or ctx.req.title
     name = module_name(title, f"KBE_Tool_{ctx.req.id}")
-    n = (
-        await ctx.s.execute(select(func.count()).select_from(ToolRelease).where(ToolRelease.requirement_id == ctx.req.id))
-    ).scalar_one()
-    version = n + 1
+    n = (await ctx.s.execute(select(func.max(ToolRelease.version)).where(ToolRelease.requirement_id == ctx.req.id))).scalar_one()
+    version = (n or 0) + 1
+    opt = ctx.get("optimizing") or {}
+    notes = f"优化（基于 v{opt['release_version']}）：{opt['request']}" if opt else "首次发布" if version == 1 else "重新发布"
     readme = _readme(ctx, title, version)
     if ctx.lang.is_mcp:
         name = ctx.mcp_module()
@@ -2088,8 +2089,15 @@ async def stage_publish(ctx: StageContext) -> Transition:
             version=version,
             files=stored,
             released_by=ctx.task.owner_id,
+            notes=notes,
         )
     )
+    await ctx.s.flush()
+    ctx.req.current_release_id = (
+        await ctx.s.execute(select(func.max(ToolRelease.id)).where(ToolRelease.requirement_id == ctx.req.id))
+    ).scalar_one()
+    if opt:  # the optimisation is published: nothing left to cancel
+        ctx.pop("optimizing")
     await _learn(ctx, cv, title)
     if ctx.lang.is_mcp:
         tools = await _adopt_module(ctx, cv, title)

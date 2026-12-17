@@ -89,6 +89,8 @@ class Requirement(TimestampMixin, Base):
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     # a catia-mcp tool (language mcppy) developed for a capability request: publishing it serves that request
     capability_request_id: Mapped[int | None] = mapped_column(ForeignKey("capability_requests.id", use_alter=True), nullable=True)
+    # the tool version users run (set on publish, changed by an admin to roll back); NULL = the latest release
+    current_release_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tasks: Mapped[list[Task]] = relationship(back_populates="requirement", order_by="Task.id")
 
 
@@ -239,6 +241,7 @@ class ToolRelease(TimestampMixin, UpdatedMixin, Base):
     version: Mapped[int] = mapped_column(Integer)
     files: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)  # file name -> path under data_dir
     released_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)  # what changed in this version (optimisation request)
 
 
 class SystemMeta(Base):
