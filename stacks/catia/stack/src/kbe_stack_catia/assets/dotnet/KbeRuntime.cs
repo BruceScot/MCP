@@ -662,6 +662,26 @@ internal static class Style
         }
     }
 
+    /// <summary>The dialog as large as its content, but never larger than the screen's working area (the content
+    /// scrolls then); placed where it was last time when that is still on screen, else centred.</summary>
+    internal static void FitToScreen(Form f, Control page, Control buttons, System.Drawing.Point? last)
+    {
+        System.Drawing.Rectangle wa = Screen.FromPoint(last ?? Cursor.Position).WorkingArea;
+        System.Drawing.Size chrome = f.Size - f.ClientSize;
+        System.Drawing.Size content = page.GetPreferredSize(System.Drawing.Size.Empty);
+        System.Drawing.Size bar = buttons.GetPreferredSize(System.Drawing.Size.Empty);
+        int w = Math.Max(content.Width, bar.Width) + f.Padding.Horizontal;
+        int h = content.Height + bar.Height + buttons.Margin.Vertical + f.Padding.Vertical;
+        int maxH = wa.Height - chrome.Height;
+        if (h > maxH) w += SystemInformation.VerticalScrollBarWidth;
+        f.ClientSize = new System.Drawing.Size(Math.Min(w, wa.Width - chrome.Width), Math.Min(h, maxH));
+        f.MinimumSize = new System.Drawing.Size(Math.Min(f.Width, 320), Math.Min(f.Height, bar.Height + chrome.Height + f.Padding.Vertical + 80));
+        System.Drawing.Point at = last ?? new System.Drawing.Point(wa.Left + (wa.Width - f.Width) / 2, wa.Top + (wa.Height - f.Height) / 2);
+        at.X = Math.Max(wa.Left, Math.Min(at.X, wa.Right - f.Width));
+        at.Y = Math.Max(wa.Top, Math.Min(at.Y, wa.Bottom - f.Height));
+        f.Location = at;
+    }
+
     internal static TableLayoutPanel Grid()
     {
         TableLayoutPanel g = new TableLayoutPanel();
@@ -935,16 +955,12 @@ internal static class NativeUi
             {
                 f.Text = string.IsNullOrEmpty(title) ? "KBE" : title;
                 f.Font = Style.Font;
-                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                // resizable: a dialog taller than the screen scrolls, and the buttons stay at the bottom
+                f.FormBorderStyle = FormBorderStyle.Sizable;
                 f.MaximizeBox = false;
                 f.MinimizeBox = false;
                 f.ShowIcon = false;
-                f.StartPosition = FormStartPosition.CenterScreen;
-                if (outputs != null && _lastLocation.HasValue)
-                {
-                    f.StartPosition = FormStartPosition.Manual;
-                    f.Location = _lastLocation.Value;
-                }
+                f.StartPosition = FormStartPosition.Manual;
                 // in front when it opens (CATIA has the focus), but not always on top: the designer can switch to CATIA
                 f.TopMost = true;
                 f.Shown += delegate { f.TopMost = false; f.Activate(); };
@@ -955,7 +971,7 @@ internal static class NativeUi
                 page.ColumnCount = 1;
                 page.AutoSize = true;
                 page.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-                page.Dock = DockStyle.Fill;
+                page.Location = new System.Drawing.Point(0, 0);
                 List<Control> lockable = new List<Control>();
                 inputs = lockable;
                 List<Func<string>> readers = new List<Func<string>>();
@@ -1021,7 +1037,7 @@ internal static class NativeUi
                 FlowLayoutPanel buttons = new FlowLayoutPanel();
                 buttons.FlowDirection = FlowDirection.RightToLeft;
                 buttons.AutoSize = true;
-                buttons.Dock = DockStyle.Fill;
+                buttons.Dock = DockStyle.Bottom;
                 buttons.Margin = new Padding(0, 12, 0, 0);
                 Button cancel = Style.Button(cancelText, 88);
                 cancel.DialogResult = DialogResult.Cancel;
@@ -1044,12 +1060,15 @@ internal static class NativeUi
                     }
                 }
                 lockable.Add(buttons);
-                page.Controls.Add(buttons);
-                f.Controls.Add(page);
+                Panel scroll = new Panel();
+                scroll.AutoScroll = true;
+                scroll.Dock = DockStyle.Fill;
+                scroll.Controls.Add(page);
+                f.Controls.Add(scroll);  // docked after the buttons: it fills what they leave
+                f.Controls.Add(buttons);
                 f.AcceptButton = ok;
                 f.CancelButton = cancel;
-                f.AutoSize = true;
-                f.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                f.Load += delegate { Style.FitToScreen(f, page, buttons, outputs != null ? _lastLocation : null); };
                 form = f;
                 f.FormClosing += delegate(object sender, FormClosingEventArgs e) { if (picking) e.Cancel = true; };
                 DialogResult answer = f.ShowDialog();

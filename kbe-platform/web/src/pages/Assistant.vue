@@ -312,7 +312,7 @@ const EXAMPLES = [
             <button v-for="e in EXAMPLES" :key="e" class="example" @click="input = e">{{ e }}</button>
           </div>
           <div v-for="(m, i) in msgs" :key="i" :class="['msg', `r-${m.role}`]">
-            <div v-if="m.content" class="bubble"><FoldText :text="m.content" /></div>
+            <div v-if="m.content" class="bubble"><FoldText :text="m.content" :markdown="m.role === 'assistant'" /></div>
             <div v-if="m.steps?.length" class="steps">
               <el-popover v-for="(s, j) in m.steps" :key="j" placement="bottom-start" :width="420" trigger="click">
                 <template #reference>
