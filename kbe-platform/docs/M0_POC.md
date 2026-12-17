@@ -182,6 +182,9 @@ End Sub
 - [ ] `Kbe.Look`：`ActiveViewer.CaptureToFile(5, …)`（JPEG）在 R34 中从外部程序调用能截图；截图大小是否合适（太大时视觉模型可能拒绝）。
 - [ ] 公司视觉模型接收 `data:image/jpeg;base64,…` 形式的图片。
 
+- [ ] `catia_analyze_part` 的关系：R34 中各类元素的输入属性名（`HybridShapeLinePtPt.PtOrigin`、`HybridShapePlaneOffset.Plane`、`Pad.FirstLimit.LimitingElement`、`RectPattern.ItemToCopy` 等）能读出、`Reference.DisplayName` 的格式；公式的 `NbInParameters` / `GetInParameter` 是否可用（不可用时只有表达式文字）。草图的支持面读不到（Automation 没有对应属性），顺序中草图排在第一个使用它的特征之前。
+- [ ] `catia_set_visibility`：`Selection.VisProperties.SetShow(1)` 隐藏、`SetShow(0)` 显示；投影时 `hide_input=true` 隐藏投影前的点。
+
 ## 5. 模型
 
 - [ ] 运行 `kbe-local check`（或使用相同配置），确认对话、JSON 结构化输出、平台模拟的工具调用三项都通过。MaaS 不支持 guided decoding 和 function calling，档案使用 `maas`。

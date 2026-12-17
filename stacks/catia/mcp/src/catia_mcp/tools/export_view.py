@@ -7,7 +7,7 @@ import os
 import tempfile
 from typing import Annotated, Literal, Optional
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from ..compat import Image
 from ..core import enums
@@ -67,8 +67,25 @@ _VIEWS = {
     "+z": ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)),
     "-z": ((0.0, 0.0, -1.0), (0.0, 1.0, 0.0)),
 }
+# names models use for the same views ('isometric' was rejected and the screenshot looked failed to the user)
+_VIEW_ALIASES = {
+    "isometric": "iso",
+    "isometry": "iso",
+    "axonometric": "iso",
+    "等轴测": "iso",
+    "轴测": "iso",
+    "top": "-z",
+}
+_VIEW_ALIASES |= {"bottom": "+z", "俯视": "-z", "仰视": "+z"}
+
+
+def _view_alias(v: object) -> object:
+    return _VIEW_ALIASES.get(v.strip().lower(), v.strip().lower()) if isinstance(v, str) else v
+
+
 ViewName = Annotated[
     Literal["iso", "+x", "-x", "+y", "-y", "+z", "-z"],
+    BeforeValidator(_view_alias),
     Field(description="Camera looking direction: 'iso', or along an axis ('-z' = looking down from above)."),
 ]
 
@@ -88,6 +105,28 @@ def catia_set_view(s: Session, view: ViewName = "iso") -> dict:
     """Orient the 3D view and fit everything in the window."""
     _set_view(s, view)
     return {"ok": True, "view": view}
+
+
+@tool("view", tier="write")
+def catia_set_visibility(
+    s: Session,
+    elements: Annotated[
+        list[str], Field(min_length=1, description="Tree names of the elements, e.g. ['Point.1', 'Project.3'].")
+    ],
+    show: Annotated[bool, Field(description="false = hide (CATIA Hide/Show), true = show again.")] = False,
+) -> dict:
+    """Hide or show elements of the active part (CATIA Hide/Show). Use it for construction elements that are only
+    inputs of the result (e.g. the points before a projection), so the user sees the result; nothing is deleted.
+    The user's selection in CATIA is cleared."""
+    doc, part = s.part_doc()
+    objs = [s.find(part, n) for n in elements]
+    sel = doc.Selection
+    sel.Clear()
+    for o in objs:
+        sel.Add(o)
+    sel.VisProperties.SetShow(0 if show else 1)  # catVisPropertyShowAttr / catVisPropertyNoShowAttr
+    sel.Clear()
+    return {"ok": True, "shown" if show else "hidden": [str(o.Name) for o in objs]}
 
 
 @tool("view", tier="read")

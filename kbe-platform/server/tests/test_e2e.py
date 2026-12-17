@@ -233,6 +233,9 @@ async def test_full_pipeline_with_bridge(server):
             assert [d["kind"] for d in mk["drafts"]] == ["case", "rule", "recipe"], mk
             assert all(d["status"] == "pending" for d in mk["drafts"]) and mk["questions"]
             assert mk["images"] and mk["document"].endswith(".CATPart")
+            assert mk["relations"] and mk["order"]  # what each element is built from decides the order
+            case = (await c.get(f"/api/kb/docs/{mk['drafts'][0]['id']}", headers=ADMIN)).json()
+            assert "建模顺序" in case["chunks_text"][0] and "KBE_Line ← P1" in case["chunks_text"][0]
             ids = [d["id"] for d in mk["drafts"]]
             assert (await c.post("/api/kb/docs/delete", json={"ids": ids}, headers=ADMIN)).status_code == 200
 

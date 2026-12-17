@@ -399,6 +399,13 @@ class ModelKnowledge(BaseModel):
     rules: list[KnowledgeDraftOut] = Field(default_factory=list, max_length=8, description="可检查的设计规则，最多 8 条")
     recipe: KnowledgeDraftOut | None = Field(None, description="重建这类结构的调用链配方；看不出建模过程时为 null")
     questions: list[str] = Field(default_factory=list, description="需要设计师确认的地方")
+    relations: list[str] = Field(
+        default_factory=list, max_length=30, description="元素之间的关系：被建立的元素 ← 用到的元素（关系说明）"
+    )
+    order: list[str] = Field(default_factory=list, description="重建时的操作顺序，被引用的元素在前")
+
+
+RELATION_KEYS = ("dependencies", "creation_order", "formulas")
 
 
 class ModelKnowledgeIn(BaseModel):
@@ -437,10 +444,13 @@ async def model_knowledge(
     elif images:
         picture = "（没有配置视觉模型，截图未使用）"
     document = str((analysis or {}).get("document") or "未命名数模")
+    analysis = dict(analysis or {})
+    relations = {k: analysis.pop(k) for k in RELATION_KEYS if k in analysis}  # its own section: not cut off
     user = prompts.render(
         "model_knowledge",
         note=body.note.strip() or "（无）",
         analysis=_text(analysis, 20000),
+        relations=_text(relations, 12000) if relations else "（分析中没有关系信息：catia-mcp 版本较旧）",
         selection=_text(selection, 6000) if selection and selection.get("count") else "（没有选中）",
         picture=picture,
     )
@@ -452,7 +462,12 @@ async def model_knowledge(
     by = me.display_name or me.username
     meta = {"from_model": document, "drafted_by": by, "questions": out.questions}
     where = f"来源：设计数模 {document}（{by} 整理，待审核）"
-    drafts = [("case", f"案例：{out.case.title}", out.case.text)]
+    case = out.case.text
+    if out.relations:
+        case += "\n\n元素之间的关系：\n" + "\n".join(f"- {r}" for r in out.relations)
+    if out.order:
+        case += "\n\n建模顺序：\n" + "\n".join(f"{i}. {o}" for i, o in enumerate(out.order, 1))
+    drafts = [("case", f"案例：{out.case.title}", case)]
     drafts += [("rule", f"规则：{r.title}", r.text) for r in out.rules]
     if out.recipe:
         drafts.append(("recipe", f"配方：{out.recipe.title}（设计数模）", out.recipe.text))
@@ -477,6 +492,8 @@ async def model_knowledge(
         "document": document,
         "picture": picture,
         "questions": out.questions,
+        "relations": out.relations,
+        "order": out.order,
         "drafts": [ser.kdoc(d, 1) for d in docs],
         "images": images[-1:],
     }

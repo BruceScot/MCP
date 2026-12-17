@@ -583,6 +583,9 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
             },
             "questions": ["这些点的位置是由零件尺寸决定的吗？"],
         }
+        if '"creation_order"' in user:  # the relations section reached the model
+            out["relations"] = ["KBE_Line ← P1、P2（两点连线）"]
+            out["order"] = ["建坐标点 P1、P2", "用 P1、P2 建直线 KBE_Line"]
         return {"content": json.dumps(out, ensure_ascii=False)}
     if purpose == "task_chat":  # discussion of a stopped task, and its conclusion
         if "## 讨论" in user:

@@ -56,6 +56,24 @@ def test_curves(tools, s, app, wire):
     assert sh["X1"].a.target is sh["L1"]
 
 
+def test_construction_inputs_can_be_hidden(tools, s, app, wire):
+    """Points projected onto a surface: the user should see the projected points, not the points before."""
+    r = call(tools, s, "catia_gsd_project", element="P2", support="xy", name="OnXY", hide_input=True)
+    sh = _shapes(app)
+    assert r["hidden"] == ["P2"] and sh["P2"]._hidden and not getattr(sh["OnXY"], "_hidden", False)
+    r = call(tools, s, "catia_set_visibility", elements=["P2"], show=True)
+    assert r["shown"] == ["P2"] and not sh["P2"]._hidden
+    assert call(tools, s, "catia_set_visibility", elements=["P1", "L1"])["hidden"] == ["P1", "L1"]
+
+
+def test_isometric_is_accepted_as_a_view_name(tools):
+    spec = tools["catia_screenshot"]
+    assert spec.validate({"view": "isometric"})["view"] == "iso"
+    assert spec.validate({"view": "Top"})["view"] == "-z"
+    with pytest.raises(Exception):  # noqa: B017 - pydantic error
+        spec.validate({"view": "sideways"})
+
+
 def test_surfaces_and_operations(tools, s, app, wire):
     call(tools, s, "catia_gsd_circle", center="P1", support="yz", radius=5, name="C1")
     call(tools, s, "catia_gsd_circle", center="P2", support="yz", radius=8, name="C2")

@@ -255,6 +255,33 @@ def test_the_part_design_is_analysed_in_one_call(tools, s, app):
     assert "truncated" not in r and app.ActiveDocument.Part.MainBody.Shapes.Count == 2  # nothing changed
 
 
+def test_the_analysis_shows_what_each_element_is_built_from(tools, s, app):
+    """Relationships decide the order of operations: a line needs its points, a formula drives a parameter."""
+    _block(tools, s)
+    part = app.ActiveDocument.Part
+    hb = part.HybridBodies.Add()
+    hb.Name = "Pins"
+    p1, p2 = fake_catia.HShape("HybridShapePointCoord"), fake_catia.HShape("HybridShapePointCoord")
+    p1.Name, p2.Name = "P1", "P2"
+    line = fake_catia.HShape(
+        "HybridShapeLinePtPt", PtOrigin=fake_catia.Reference(p1), PtExtremity=fake_catia.Reference(p2)
+    )
+    line.Name = "PinAxis"
+    for sh in (p1, line, p2):  # the line sits before one of its points in the tree
+        hb.HybridShapes._add(sh)
+    width = part.Parameters.CreateDimension("Width", "LENGTH", 40.0)
+    part.Relations.CreateFormula("WidthRule", "", width, "Gap * 2")
+    r = call(tools, s, "catia_analyze_part")
+    els = {e["name"]: e for e in r["geometrical_sets"][0]["elements"]}
+    assert els["PinAxis"]["uses"] == [{"role": "PtOrigin", "element": "P1"}, {"role": "PtExtremity", "element": "P2"}]
+    assert "uses" not in els["P1"]
+    order = r["creation_order"]
+    assert order.index("P2") < order.index("PinAxis") and order.index("Base") < order.index("Block")
+    assert {"element": "PinAxis", "uses": ["P1", "P2"]} in r["dependencies"]
+    assert r["relations"] == 1 and r["formulas"][0]["expression"] == "Gap * 2"
+    assert r["formulas"][0]["outputs"] == [width.Name]
+
+
 def test_picked_elements_are_measured_on_request(tools, s, app):
     _block(tools, s)
     edge = fake_catia.Reference(None, "edge", point=(0, 0, 0), length=80.0)

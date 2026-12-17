@@ -356,6 +356,9 @@ def catia_gsd_project(
     ] = None,
     name: NewName = None,
     geo_set: GeoSet = None,
+    hide_input: Annotated[
+        bool, Field(description="Hide the projected element afterwards (it is only a construction input).")
+    ] = False,
 ) -> dict:
     """Projection of a point or curve onto a plane or surface (normal, or along a direction)."""
 
@@ -366,7 +369,15 @@ def catia_gsd_project(
             pr.Direction = _direction(s, d, p, f, direction)
         return pr
 
-    return _build(s, "Project", name, geo_set, make)
+    out = _build(s, "Project", name, geo_set, make)
+    if hide_input:
+        from .export_view import catia_set_visibility
+
+        try:
+            out["hidden"] = catia_set_visibility(s, [element])["hidden"]
+        except Exception as exc:  # noqa: BLE001 - the projection itself is done
+            out["hide_error"] = str(exc)
+    return out
 
 
 @tool("gsd", tier="write")

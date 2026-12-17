@@ -453,6 +453,14 @@ const EXAMPLES = [
           <span>{{ d.title }}</span>
           <el-tag size="small" type="info" effect="plain">待审核</el-tag>
         </div>
+        <div v-if="modelResult.relations?.length" class="questions">
+          <div class="muted">元素之间的关系（被引用的元素要先建，已写入案例）：</div>
+          <div v-for="(r, i) in modelResult.relations" :key="i">· {{ r }}</div>
+        </div>
+        <div v-if="modelResult.order?.length" class="questions">
+          <div class="muted">建模顺序：</div>
+          <div v-for="(o, i) in modelResult.order" :key="i">{{ i + 1 }}. {{ o }}</div>
+        </div>
         <div class="muted prio">知识库优先级（检索命中后放进 Prompt 的先后，数字小的在前）：{{ PRIORITY_TEXT }}</div>
         <div v-if="modelResult.questions?.length" class="questions">
           <div class="muted">需要你确认：</div>

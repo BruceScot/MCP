@@ -402,6 +402,9 @@ class Sim:
             ],
             "user_parameters": [{"name": k, "value": str(v)} for k, v in d.get("params", {}).items()],
             "relations": 0,
+            "formulas": [],
+            "dependencies": [],
+            "creation_order": [e for els in d["sets"].values() for e in els],
             "feature_counts": {},
         }
 

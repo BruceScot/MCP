@@ -276,6 +276,7 @@ _FEATURE_PARAMS: dict[str, dict[str, str]] = {
         "symmetric": "IsSymmetric",
     },
     "Hole": {
+        "sketch": "Sketch.Name",
         "diameter_mm": "Diameter.Value",
         "depth_mm": "BottomLimit.Dimension.Value",
         "hole_type": "Type",
@@ -305,6 +306,112 @@ _FEATURE_PARAMS: dict[str, dict[str, str]] = {
 }
 
 
+# Inputs of each kind of element, by Automation property: what it was built from (the order the elements can be
+# created in follows these references). Types not listed are tried with the generic names.
+_INPUTS: dict[str, tuple[str, ...]] = {
+    "Pad": ("FirstLimit.LimitingElement", "SecondLimit.LimitingElement"),
+    "Pocket": ("FirstLimit.LimitingElement", "SecondLimit.LimitingElement"),
+    "RectPattern": ("ItemToCopy",),
+    "CircPattern": ("ItemToCopy",),
+    "HybridShapePointCoord": ("RefPoint", "RefAxisSystem"),
+    "HybridShapePointOnCurve": ("Curve", "Point"),
+    "HybridShapePointOnPlane": ("Plane", "Point"),
+    "HybridShapePointOnSurface": ("Surface", "Point", "Direction"),
+    "HybridShapePointCenter": ("Element",),
+    "HybridShapePointBetween": ("FirstPoint", "SecondPoint"),
+    "HybridShapeLinePtPt": ("PtOrigin", "PtExtremity", "Support"),
+    "HybridShapeLinePtDir": ("FirstElem", "Dir", "Support"),
+    "HybridShapeLineAngle": ("Curve", "Surface", "Point"),
+    "HybridShapeLineNormal": ("Surface", "Point"),
+    "HybridShapePlaneOffsetPt": ("Plane", "Point"),
+    "HybridShapePlaneOffset": ("Plane",),
+    "HybridShapePlane3Points": ("First", "Second", "Third"),
+    "HybridShapePlane2Lines": ("First", "Second"),
+    "HybridShapePlaneAngle": ("Plane", "RevolAxis"),
+    "HybridShapePlaneNormal": ("Curve", "Point"),
+    "HybridShapeCircleCtrRad": ("Center", "Support"),
+    "HybridShapeExtrude": ("ExtrudedObject", "Direction"),
+    "HybridShapeRevol": ("FirstElem", "Axis"),
+    "HybridShapeOffset": ("Surface",),
+    "HybridShapeSplit": ("ElemToCut", "CuttingElem"),
+    "HybridShapeTrim": ("FirstElem", "SecondElem"),
+    "HybridShapeProject": ("ElemToProject", "Support"),
+    "HybridShapeIntersection": ("FirstElem", "SecondElem"),
+    "HybridShapeTranslate": ("ElemToTranslate", "Direction"),
+    "HybridShapeRotate": ("ElemToRotate", "Axis"),
+    "HybridShapeSymmetry": ("ElemToSymmetry", "Reference"),
+}
+_GENERIC_INPUTS = ("FirstElem", "SecondElem", "Support", "Curve", "Point", "Plane", "Surface", "Axis")
+
+
+def _ref_name(v: Any) -> str | None:
+    """Name of the element a reference points to (``Part1\\Point.1`` -> ``Point.1``; sub-elements keep their text)."""
+    if v is None:
+        return None
+    dn = safe_get(v, "DisplayName")
+    if dn is None:  # a direction made from an element
+        dn = safe_get(safe_get(v, "RefElement"), "DisplayName")
+    if dn is None:
+        return None
+    dn = str(dn)
+    return (dn if "(" in dn else dn.replace("/", "\\").split("\\")[-1])[:160] or None
+
+
+def _uses(sh: Any, kind: str) -> list[dict[str, str]]:
+    names = next((v for k, v in _INPUTS.items() if kind.startswith(k)), None)
+    if names is None:
+        names = _GENERIC_INPUTS if kind.startswith("HybridShape") else ()
+    out = []
+    for attr in names:
+        ref = _ref_name(_path(sh, attr))
+        if ref:
+            out.append({"role": attr.split(".")[0], "element": ref})
+    return out
+
+
+def _creation_order(nodes: list[str], deps: dict[str, list[str]]) -> list[str]:
+    """Tree order, but every element after the elements it uses (they must exist first)."""
+    order: list[str] = []
+    state: dict[str, int] = {}
+
+    def visit(n: str) -> None:
+        if state.get(n):
+            return  # done, or a cycle (keep tree order)
+        state[n] = 1
+        for d in deps.get(n, []):
+            if d in deps or d in nodes:
+                visit(d)
+        state[n] = 2
+        order.append(n)
+
+    for n in nodes:
+        visit(n)
+    return order
+
+
+def _formulas(part: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    rels = safe_get(part, "Relations")
+    if rels is None:
+        return out
+    for rel in iter_collection(rels):
+        r: dict[str, Any] = {"name": str(safe_get(rel, "Name", "")), "type": type_name(rel)}
+        expr = safe_get(rel, "Value")
+        if expr is not None:
+            r["expression"] = str(expr)[:500]
+        for key, count, get in (
+            ("inputs", "NbInParameters", "GetInParameter"),
+            ("outputs", "NbOutParameters", "GetOutParameter"),
+        ):
+            n = _try(lambda rel=rel, count=count: int(getattr(rel, count)))
+            if n:
+                r[key] = [
+                    str(_try(lambda i=i, rel=rel, get=get: getattr(rel, get)(i).Name) or "") for i in range(1, n + 1)
+                ]
+        out.append(r)
+    return out
+
+
 def _path(obj: Any, path: str) -> Any:
     for name in path.split("."):
         obj = safe_get(obj, name)
@@ -330,6 +437,9 @@ def _feature(sh: Any) -> dict[str, Any]:
         v = _path(sh, path)
         if v is not None:
             out[key] = _plain(v)
+    uses = _uses(sh, kind)
+    if uses:
+        out["uses"] = uses
     return out
 
 
@@ -346,6 +456,11 @@ def catia_analyze_part(
     elements, user parameters, the number of relations, the main body's volume / area / centre of gravity, its
     bounding box, and feature counts by type. Combine with catia_get_selection(details=true) for the faces, edges
     and points the user picked, and catia_screenshot to see the shape.
+
+    Relationships: ``uses`` on features and geometrical-set elements names the elements each one was built from
+    (points of a line, plane of an offset, sketch of a pad, limit of an up-to pad, source of a pattern); ``formulas``
+    lists the relations with their expression and parameters; ``dependencies`` collects all of them and
+    ``creation_order`` is the tree order with every element after the elements it uses.
     """
     doc, part = s.part_doc()
     left = max_features
@@ -372,7 +487,14 @@ def catia_analyze_part(
     for hb in iter_collection(part.HybridBodies):
         if str(hb.Name) == TMP_SET_NAME:
             continue
-        elements = [{"name": str(sh.Name), "type": type_name(sh)} for sh in iter_collection(hb.HybridShapes)]
+        elements = []
+        for i, sh in enumerate(iter_collection(hb.HybridShapes)):
+            e: dict[str, Any] = {"name": str(sh.Name), "type": type_name(sh)}
+            if i < 200:
+                uses = _uses(sh, e["type"])
+                if uses:
+                    e["uses"] = uses
+            elements.append(e)
         sets.append({"name": str(hb.Name), "elements": elements[:200], "total": len(elements)})
     params = []
     for p in iter_collection(part.Parameters):
@@ -380,6 +502,20 @@ def catia_analyze_part(
         if name.replace("/", "\\").count("\\") <= 1:
             value = _try(lambda p=p: p.ValueAsString()) or _plain(safe_get(p, "Value"))
             params.append({"name": name, "value": str(value)})
+    tree: list[str] = []
+    deps: dict[str, list[str]] = {}
+    for b in bodies:
+        tree += [sk["name"] for sk in b["sketches"]]
+    for item in [f for b in bodies for f in b["features"]] + [e for st in sets for e in st["elements"]]:
+        tree.append(item["name"])
+        used = [u["element"] for u in item.get("uses", [])]
+        used += [item[k] for k in ("sketch", "body") if isinstance(item.get(k), str)]
+        if used:
+            deps[item["name"]] = used
+    formulas = _formulas(part)
+    for f in formulas:
+        for o in f.get("outputs", []):
+            deps.setdefault(o, []).extend(f.get("inputs", []))
     out: dict[str, Any] = {
         "document": str(doc.Name),
         "part": str(part.Name),
@@ -387,7 +523,10 @@ def catia_analyze_part(
         "bodies": bodies,
         "geometrical_sets": sets,
         "user_parameters": params[:200],
-        "relations": _plain(_path(part, "Relations.Count")) or 0,
+        "relations": len(formulas),
+        "formulas": formulas[:200],
+        "dependencies": [{"element": k, "uses": v} for k, v in deps.items()][:500],
+        "creation_order": _creation_order(tree, deps)[:500],
         "feature_counts": counts,
     }
     if left <= 0:

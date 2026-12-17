@@ -551,6 +551,11 @@ class Formula(Obj):
         if name:
             self.Name = name
         self.Value, self.Comment, self.Activated, self.target = expr, "", True, target
+        self.NbOutParameters = 1
+        self.NbInParameters = 0
+
+    def GetOutParameter(self, i):
+        return self.target
 
 
 class DesignTable(Obj):
@@ -680,6 +685,17 @@ class Selection:
 
     def Add(self, obj):
         self._items.append(obj)
+
+    @property
+    def VisProperties(self):
+        items = self._items
+
+        class Vis:
+            def SetShow(self, v):
+                for o in items:
+                    o._hidden = v == 1
+
+        return Vis()
 
     @property
     def Count(self):
