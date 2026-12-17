@@ -14,7 +14,7 @@ from pydantic import Field
 from ..core import refs
 from ..core.com import describe_exception
 from ..core.errors import FeatureError
-from ..core.session import Session, safe_get, type_name
+from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get, type_name
 from ..registry import tool
 from ._types import Ref
 
@@ -256,3 +256,146 @@ def catia_bounding_box(s: Session, scope: Scope = None) -> dict:
         "size": _round([hi[i] - lo[i] for i in range(3)]),
         "edges": len(all_refs),
     }
+
+
+# ------------------------------------------------------------------ design analysis
+# feature type (CATIA TypeName, matched by prefix) -> what to read from it: result key -> attribute path
+_FEATURE_PARAMS: dict[str, dict[str, str]] = {
+    "Pad": {
+        "sketch": "Sketch.Name",
+        "length_mm": "FirstLimit.Dimension.Value",
+        "second_length_mm": "SecondLimit.Dimension.Value",
+        "limit_mode": "FirstLimit.LimitMode",
+        "symmetric": "IsSymmetric",
+    },
+    "Pocket": {
+        "sketch": "Sketch.Name",
+        "depth_mm": "FirstLimit.Dimension.Value",
+        "second_depth_mm": "SecondLimit.Dimension.Value",
+        "limit_mode": "FirstLimit.LimitMode",
+        "symmetric": "IsSymmetric",
+    },
+    "Hole": {
+        "diameter_mm": "Diameter.Value",
+        "depth_mm": "BottomLimit.Dimension.Value",
+        "hole_type": "Type",
+        "threaded": "ThreadingMode",
+    },
+    "Shaft": {"sketch": "Sketch.Name", "angle_deg": "FirstAngle.Value", "second_angle_deg": "SecondAngle.Value"},
+    "Groove": {"sketch": "Sketch.Name", "angle_deg": "FirstAngle.Value", "second_angle_deg": "SecondAngle.Value"},
+    "ConstRadEdgeFillet": {"radius_mm": "Radius.Value"},
+    "EdgeFillet": {"radius_mm": "Radius.Value"},
+    "Chamfer": {"length_mm": "Length1.Value", "angle_deg": "Angle.Value"},
+    "Shell": {"inside_mm": "InternalThickness.Value", "outside_mm": "ExternalThickness.Value"},
+    "Thickness": {"offset_mm": "Offset.Value"},
+    "RectPattern": {
+        "count_1": "FirstDirectionRepartition.InstancesCount.Value",
+        "spacing_1_mm": "FirstDirectionRepartition.Spacing.Value",
+        "count_2": "SecondDirectionRepartition.InstancesCount.Value",
+        "spacing_2_mm": "SecondDirectionRepartition.Spacing.Value",
+    },
+    "CircPattern": {
+        "count": "AngularRepartition.InstancesCount.Value",
+        "angle_step_deg": "AngularRepartition.AngularSpacing.Value",
+    },
+    "Add": {"body": "Body.Name"},
+    "Remove": {"body": "Body.Name"},
+    "Assemble": {"body": "Body.Name"},
+    "Intersect": {"body": "Body.Name"},
+}
+
+
+def _path(obj: Any, path: str) -> Any:
+    for name in path.split("."):
+        obj = safe_get(obj, name)
+        if obj is None:
+            return None
+    return obj
+
+
+def _plain(v: Any) -> Any:
+    if isinstance(v, bool | int | str):
+        return v
+    try:
+        return round(float(v), 6)
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _feature(sh: Any) -> dict[str, Any]:
+    kind = type_name(sh)
+    out: dict[str, Any] = {"name": str(safe_get(sh, "Name", "")), "type": kind}
+    spec = next((p for k, p in _FEATURE_PARAMS.items() if kind.startswith(k)), {})
+    for key, path in spec.items():
+        v = _path(sh, path)
+        if v is not None:
+            out[key] = _plain(v)
+    return out
+
+
+@tool("measure", tier="read")
+def catia_analyze_part(
+    s: Session,
+    max_features: Annotated[int, Field(ge=1, le=2000, description="Stop listing features after this many.")] = 300,
+) -> dict:
+    """Analyse the design of the active part in one call, for understanding how it was built (nothing is changed).
+
+    Returns per body the features in tree order with their key values (pad length, pocket depth, hole diameter and
+    depth, fillet radius, chamfer, shell thickness, pattern counts and spacing, the sketch each profile feature uses,
+    the body of each boolean), each sketch with its geometry / constraint counts, the geometrical sets and their
+    elements, user parameters, the number of relations, the main body's volume / area / centre of gravity, its
+    bounding box, and feature counts by type. Combine with catia_get_selection(details=true) for the faces, edges
+    and points the user picked, and catia_screenshot to see the shape.
+    """
+    doc, part = s.part_doc()
+    left = max_features
+    counts: dict[str, int] = {}
+    bodies = []
+    for body in iter_collection(part.Bodies):
+        b: dict[str, Any] = {"name": str(body.Name), "features": [], "sketches": []}
+        for sk in iter_collection(body.Sketches):
+            b["sketches"].append(
+                {
+                    "name": str(safe_get(sk, "Name", "")),
+                    "geometry": _plain(_path(sk, "GeometricElements.Count")),
+                    "constraints": _plain(_path(sk, "Constraints.Count")),
+                }
+            )
+        for sh in iter_collection(body.Shapes):
+            f = _feature(sh)
+            counts[f["type"]] = counts.get(f["type"], 0) + 1
+            if left > 0:
+                b["features"].append(f)
+                left -= 1
+        bodies.append(b)
+    sets = []
+    for hb in iter_collection(part.HybridBodies):
+        if str(hb.Name) == TMP_SET_NAME:
+            continue
+        elements = [{"name": str(sh.Name), "type": type_name(sh)} for sh in iter_collection(hb.HybridShapes)]
+        sets.append({"name": str(hb.Name), "elements": elements[:200], "total": len(elements)})
+    params = []
+    for p in iter_collection(part.Parameters):
+        name = str(p.Name)
+        if name.replace("/", "\\").count("\\") <= 1:
+            value = _try(lambda p=p: p.ValueAsString()) or _plain(safe_get(p, "Value"))
+            params.append({"name": name, "value": str(value)})
+    out: dict[str, Any] = {
+        "document": str(doc.Name),
+        "part": str(part.Name),
+        "main_body": str(part.MainBody.Name),
+        "bodies": bodies,
+        "geometrical_sets": sets,
+        "user_parameters": params[:200],
+        "relations": _plain(_path(part, "Relations.Count")) or 0,
+        "feature_counts": counts,
+    }
+    if left <= 0:
+        out["truncated"] = f"features listed up to {max_features}; raise max_features"
+    main = _try(lambda: _measure_all(s, s.spa(doc).GetMeasurable(s.ref(part, part.MainBody))))
+    if main:
+        out["main_body_measure"] = main
+    box = _try(lambda: catia_bounding_box(s, str(part.MainBody.Name)))
+    if box:
+        out["bounding_box"] = {k: box[k] for k in ("min", "max", "size")}
+    return out

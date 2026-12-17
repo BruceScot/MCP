@@ -565,6 +565,19 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
             "notes": "偏移方向按对话推断为 X，请确认。",
         }
         return {"content": json.dumps(draft, ensure_ascii=False)}
+    if purpose == "model_knowledge":  # a design model in the simulator: points in a geometrical set
+        out = {
+            "case": {"title": "坐标点定位基准", "text": "零件由一个几何集中的坐标点构成，点用作定位基准（推断）。"},
+            "rules": [{"title": "定位点集中放置", "text": "定位点放在同一个几何集中，按 P1、P2 命名（推断）。"}],
+            "recipe": {
+                "title": "几何集中建坐标点",
+                "text": "标题：几何集中建坐标点\n适用：零件设计\n调用链：\n"
+                "1. Part.HybridShapeFactory.AddNewPointCoord(x, y, z) → 点\n"
+                "2. HybridBody.AppendHybridShape(点) → 放入几何集\n要点：\n- 最后 Part.Update",
+            },
+            "questions": ["这些点的位置是由零件尺寸决定的吗？"],
+        }
+        return {"content": json.dumps(out, ensure_ascii=False)}
     if purpose == "task_chat":  # discussion of a stopped task, and its conclusion
         if "## 讨论" in user:
             return {"content": "- 点的名称统一用 KBE_P1、KBE_P2\n- 坐标按 mm 输出，测试时用 catia_measure 读取点坐标"}

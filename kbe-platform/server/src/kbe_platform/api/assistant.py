@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import capabilities, prompts
+from ..llm.gateway import LLMError
 from ..llm.tools import ToolDef, run_agent, validate_args
 from ..models import TraceEvent, User
 from ..nodes.catalog import GROUP_LABELS, ToolCatalog, describe, group_of, tier_of
@@ -25,6 +26,7 @@ from ..nodes.hub import NodeConnection
 from ..nodes.mcp_client import McpError
 from ..services import Services
 from ..workflow.context import kb_tools
+from . import serializers as ser
 from .deps import current_user, get_session, get_svc
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
@@ -81,7 +83,14 @@ REQUEST_SCHEMA = {
 # Listed in every prompt; the others are found by relevance (and with catia_find_tools), so a mid-size model is not
 # handed ~90 tool descriptions at once.
 QUEUE_WAIT_S = 600  # the assistant waits this long for CATIA behind tests before giving up
-CORE_TOOLS = ("catia_status", "catia_get_tree", "catia_list_documents", "catia_screenshot", "catia_batch")
+CORE_TOOLS = (
+    "catia_status",
+    "catia_get_tree",
+    "catia_list_documents",
+    "catia_screenshot",
+    "catia_batch",
+    "catia_analyze_part",
+)
 BATCH = "catia_batch"  # several model changes in one call: the user confirms them once
 _TIER_ORDER = ("read", "write", "macro", "dangerous")
 SHOWN_TOOLS = 14
@@ -376,4 +385,98 @@ async def chat(
         "images": images,
         "capability_request": result.final if result.final and "request_id" in result.final else None,
         "mode": "native" if profile.native_tools else "emulated",
+    }
+
+
+# ------------------------------------------------------------------ design model -> knowledge drafts
+class KnowledgeDraftOut(BaseModel):
+    title: str = Field(description="标题，二十字以内")
+    text: str = Field(description="正文")
+
+
+class ModelKnowledge(BaseModel):
+    case: KnowledgeDraftOut = Field(description="案例：这个设计数模的构成、关键尺寸和意图")
+    rules: list[KnowledgeDraftOut] = Field(default_factory=list, max_length=8, description="可检查的设计规则，最多 8 条")
+    recipe: KnowledgeDraftOut | None = Field(None, description="重建这类结构的调用链配方；看不出建模过程时为 null")
+    questions: list[str] = Field(default_factory=list, description="需要设计师确认的地方")
+
+
+class ModelKnowledgeIn(BaseModel):
+    note: str = Field("", max_length=4000)
+
+
+@router.post("/model-knowledge")
+async def model_knowledge(
+    body: ModelKnowledgeIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    me: User = Depends(current_user),
+):
+    """The design model open in the designer's CATIA (and what they selected in it) -> a case, design rules and a
+    recipe, all pending: nothing is retrieved before an administrator approves it on the knowledge review page."""
+    conn = svc.hub.for_user(me.id)
+    if not _ready(conn):
+        raise HTTPException(409, "执行节点未连接或未就绪：请先启动本机 Bridge 和 CATIA")
+    tracer = svc.tracer(None, "assistant", me.id)
+    try:
+        analysis = await _call(conn, "catia_analyze_part", {})
+    except McpError as exc:
+        raise HTTPException(409, f"分析数模失败（请在 CATIA 中打开要整理的零件，并设为当前文档）：{exc}") from exc
+    try:
+        selection = await _call(conn, "catia_get_selection", {"details": True})
+    except McpError:
+        selection = None
+    images: list[dict[str, str]] = []
+    picture = "（没有截图）"
+    try:
+        await _call(conn, "catia_screenshot", {"view": "iso"}, images)
+    except McpError:
+        pass
+    if images and svc.llm.has_role("vision"):
+        picture = await _describe(svc, images[-1], "这个设计数模是什么零件或检具？有哪些主要结构和特征？", tracer)
+    elif images:
+        picture = "（没有配置视觉模型，截图未使用）"
+    document = str((analysis or {}).get("document") or "未命名数模")
+    user = prompts.render(
+        "model_knowledge",
+        note=body.note.strip() or "（无）",
+        analysis=_text(analysis, 20000),
+        selection=_text(selection, 6000) if selection and selection.get("count") else "（没有选中）",
+        picture=picture,
+    )
+    try:
+        messages = [{"role": "user", "content": user}]
+        out = await svc.llm.structured(messages, ModelKnowledge, purpose="model_knowledge", tracer=tracer)
+    except LLMError as exc:
+        raise HTTPException(502, f"大模型调用失败：{exc}") from exc
+    by = me.display_name or me.username
+    meta = {"from_model": document, "drafted_by": by, "questions": out.questions}
+    where = f"来源：设计数模 {document}（{by} 整理，待审核）"
+    drafts = [("case", f"案例：{out.case.title}", out.case.text)]
+    drafts += [("rule", f"规则：{r.title}", r.text) for r in out.rules]
+    if out.recipe:
+        drafts.append(("recipe", f"配方：{out.recipe.title}（设计数模）", out.recipe.text))
+    docs = []
+    for kind, title, text in drafts:
+        docs.append(
+            await svc.kb.add_document(
+                s,
+                kind=kind,
+                title=title[:200],
+                content="",
+                source=f"model:{document}",
+                origin="auto",
+                meta=meta | ({"recipe_from": "model", "verified": False} if kind == "recipe" else {}),
+                chunks=[f"{text}\n{where}"],
+                status="pending",
+                stack="catia",
+            )
+        )
+    await s.commit()
+    return {
+        "document": document,
+        "picture": picture,
+        "questions": out.questions,
+        "drafts": [ser.kdoc(d, 1) for d in docs],
+        "images": images[-1:],
     }

@@ -12,6 +12,7 @@ from ..core.errors import DocumentError
 from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get, type_name
 from ..registry import tool
 from ._types import DocName
+from .measure import _measure_all
 
 
 def _doc_summary(s: Session, doc: Any) -> dict[str, Any]:
@@ -51,12 +52,19 @@ def catia_status(s: Session) -> dict:
 
 
 @tool("session", tier="read")
-def catia_get_selection(s: Session) -> dict:
+def catia_get_selection(
+    s: Session,
+    details: Annotated[
+        bool, Field(description="Also measure each selected element (area, length, radius, centre, normal, point).")
+    ] = False,
+) -> dict:
     """List what the user has selected in CATIA (tree or 3D view) in the active document.
 
     A selected assembly component gives its instance name (e.g. Part2.1), usable as 'instance' / group
     members of the assembly tools. Use it when the work is about "the parts I selected": ask the user to
-    select them in CATIA first. Nothing is changed (the selection is kept).
+    select them in CATIA first. With details=true each selected face, edge, point or body is also measured
+    ('measure': area / length / radius / centre / plane normal / point xyz), the way to read the inputs the user
+    picked by hand. Nothing is changed (the selection is kept).
     """
     doc = s.active_document()
     sel = doc.Selection
@@ -68,6 +76,11 @@ def catia_get_selection(s: Session) -> dict:
         part_number = safe_get(value, "PartNumber")
         if part_number is not None:  # a product / component: Name is the instance name
             item["part_number"] = str(part_number)
+        elif details:
+            try:
+                item["measure"] = _measure_all(s, s.spa(doc).GetMeasurable(el.Reference))
+            except Exception as exc:  # noqa: BLE001 - not every selection is measurable (e.g. a sketch)
+                item["measure_error"] = describe_exception(exc)
         items.append(item)
     return {"document": str(doc.Name), "count": len(items), "items": items}
 

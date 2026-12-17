@@ -49,6 +49,7 @@ TOOLS = {
     "catia_get_properties": "Product properties of the active document or a component.",
     "catia_set_properties": "Set product properties.",
     "catia_screenshot": "Capture the active CATIA window.",
+    "catia_analyze_part": "Analyse the design of the active part: features with key values, sets, parameters, measures.",
 }
 # group / tier as catia-mcp reports them in tools/list _meta
 META = {
@@ -79,6 +80,7 @@ META = {
     "catia_get_properties": ("properties", "read"),
     "catia_set_properties": ("properties", "write"),
     "catia_screenshot": ("view", "read"),
+    "catia_analyze_part": ("measure", "read"),
 }
 SCHEMAS = {  # only where the platform looks at the schema
     "catia_run_program": {
@@ -363,7 +365,23 @@ class Sim:
             ],
         }
 
-    def catia_get_selection(self) -> dict:
+    def catia_analyze_part(self, **_: Any) -> dict:
+        d = self._part()
+        return {
+            "document": d["name"],
+            "part": d["name"].split(".")[0],
+            "main_body": "PartBody",
+            "bodies": [{"name": "PartBody", "features": [], "sketches": []}],
+            "geometrical_sets": [
+                {"name": n, "elements": [{"name": e, "type": "HybridShapePointCoord"} for e in els]}
+                for n, els in d["sets"].items()
+            ],
+            "user_parameters": [{"name": k, "value": str(v)} for k, v in d.get("params", {}).items()],
+            "relations": 0,
+            "feature_counts": {},
+        }
+
+    def catia_get_selection(self, details: bool = False) -> dict:
         items = [{"name": n, "type": "Product", "part_number": n.split(".")[0]} for n in self.selection if n in self.components]
         return {"document": "Product1.CATProduct", "count": len(items), "items": items}
 

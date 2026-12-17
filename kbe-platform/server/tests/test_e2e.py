@@ -228,6 +228,14 @@ async def test_full_pipeline_with_bridge(server):
             assert r["steps"][0]["tool"] == "catia_batch" and r["steps"][0]["confirmed"] and r["steps"][0]["ok"]
             assert '"failed": 0' in r["steps"][0]["result"], r["steps"][0]["result"]
 
+            # the open design model -> a case, rules and a recipe, all waiting for an administrator's review
+            mk = (await c.post("/api/assistant/model-knowledge", json={"note": "定位点"})).json()
+            assert [d["kind"] for d in mk["drafts"]] == ["case", "rule", "recipe"], mk
+            assert all(d["status"] == "pending" for d in mk["drafts"]) and mk["questions"]
+            assert mk["images"] and mk["document"].endswith(".CATPart")
+            ids = [d["id"] for d in mk["drafts"]]
+            assert (await c.post("/api/kb/docs/delete", json={"ids": ids}, headers=ADMIN)).status_code == 200
+
             # the model wrongly says no tool reads point coordinates: checked against the catalog, nothing is filed
             r = (await c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "读取点 P1 的坐标"}]})).json()
             assert r["capability_request"] is None and "catia_measure" in r["answer"], r

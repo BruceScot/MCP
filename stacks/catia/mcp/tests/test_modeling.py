@@ -232,3 +232,34 @@ def test_save_to_folder_saves_the_assembly_with_its_parts_outside_the_work_folde
     assert (other / "Shaft.CATPart").read_text() == "keep me"
     with pytest.raises(Exception, match="not absolute"):
         call(tools, s, "catia_save_to_folder", folder="relative/dir")
+
+
+def test_the_part_design_is_analysed_in_one_call(tools, s, app):
+    _block(tools, s)
+    call(tools, s, "catia_create_sketch", elements=[{"type": "circle", "cx": 0, "cy": 0, "r": 10}], name="HoleSk")
+    call(tools, s, "catia_pocket", sketch="HoleSk", depth=8, name="Bore")
+    r = call(tools, s, "catia_analyze_part")
+    body = r["bodies"][0]
+    assert body["features"][0] == {
+        "name": "Block",
+        "type": "Pad",
+        "sketch": "Base",
+        "length_mm": 20.0,
+        "second_length_mm": 0.0,
+        "limit_mode": 0,
+        "symmetric": False,
+    }
+    assert body["features"][1]["type"] == "Pocket" and body["features"][1]["depth_mm"] == 8.0
+    assert [sk["name"] for sk in body["sketches"]] == ["Base", "HoleSk"]
+    assert r["feature_counts"] == {"Pad": 1, "Pocket": 1} and r["main_body_measure"]["volume_mm3"] > 0
+    assert "truncated" not in r and app.ActiveDocument.Part.MainBody.Shapes.Count == 2  # nothing changed
+
+
+def test_picked_elements_are_measured_on_request(tools, s, app):
+    _block(tools, s)
+    edge = fake_catia.Reference(None, "edge", point=(0, 0, 0), length=80.0)
+    app.ActiveDocument.Selection.Add(edge)  # the designer picks an edge in CATIA
+    plain = call(tools, s, "catia_get_selection")["items"][0]
+    assert "measure" not in plain
+    item = call(tools, s, "catia_get_selection", details=True)["items"][0]
+    assert item["measure"]["length_mm"] == 80.0 and app.ActiveDocument.Selection.Count == 1

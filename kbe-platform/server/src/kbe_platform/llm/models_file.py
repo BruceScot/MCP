@@ -59,6 +59,7 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "recipe": ("整理操作配方：录制宏 / 教材 / 已发布工具 → 与语言无关的调用链（知识库管理，默认用高端模型）", "premium"),
     "testspec": ("测试设计：把验收标准变成 CATIA 中的检查", "reasoning"),
     "investigate": ("断言失败时查看实际模型：判断是代码还是断言的问题", "reasoning"),
+    "model_knowledge": ("从设计数模整理知识：数模分析和截图 → 案例、设计规则、配方草稿（知识库管理，默认用高端模型）", "premium"),
     "learn_fix": ("发布时总结人工修复：从代码改动写出修复经验（知识库管理，默认用高端模型）", "premium"),
     "capability_check": ("能力判断：现有 catia-mcp 工具能否满足某项需要", "reasoning"),
     "assistant": ("设计助手：对话操作 CATIA", "reasoning"),

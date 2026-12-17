@@ -72,6 +72,25 @@ async function exportLog() {
     exporting.value = false;
   }
 }
+// The design model open in CATIA (and what is selected in it) -> case / rule / recipe drafts for review.
+const modelOpen = ref(false);
+const modelBusy = ref(false);
+const modelNote = ref("");
+const modelResult = ref<any>(null);
+const KIND_LABEL: Record<string, string> = { case: "案例", rule: "设计规则", recipe: "配方" };
+async function analyseModel() {
+  modelBusy.value = true;
+  modelResult.value = null;
+  try {
+    modelResult.value = await post("/api/assistant/model-knowledge", { note: modelNote.value });
+    ElMessage.success(`已生成 ${modelResult.value.drafts.length} 条知识草稿，管理员在“知识审核”中确认后才会使用`);
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    modelBusy.value = false;
+  }
+}
+
 // A macro the designer recorded in CATIA -> an operation recipe draft (call chain for C# / Python programs).
 const macroOpen = ref(false);
 const macroSaving = ref(false);
@@ -299,6 +318,7 @@ const EXAMPLES = [
       <el-button @click="refreshStatus">刷新状态</el-button>
       <el-button :disabled="!msgs.length" @click="msgs = []">清空对话</el-button>
       <el-button :loading="exporting" title="下载对话、每一步 CATIA 操作的参数和结果，以及平台记录的模型调用（最近 24 小时），用于排查问题" @click="exportLog">导出日志</el-button>
+      <el-button title="分析 CATIA 中打开的设计数模（和选中的元素），整理成案例、设计规则和配方草稿" @click="modelOpen = true">数模 → 知识</el-button>
       <el-button v-if="allows('admin')" title="把在 CATIA 中录制的宏（工具 → 宏 → 开始录制）整理成操作配方，供 C# / Python 程序生成参考" @click="macroOpen = true">录制宏 → 配方</el-button>
       <el-button type="primary" :disabled="!msgs.some((m) => m.role === 'user') || busy" :loading="drafting" title="把这段对话中的操作整理成 KBE 工具需求，确认后提交给平台生成代码" @click="toRequirement">生成 KBE 工具</el-button>
     </PageHeader>
@@ -414,6 +434,32 @@ const EXAMPLES = [
       </el-card>
     </div>
 
+    <el-dialog v-model="modelOpen" title="设计数模 → 知识" width="min(720px, 94vw)">
+      <p class="muted macro-tip">
+        在 CATIA 中打开一个已有的设计数模并设为当前文档；需要重点说明的面、边、点或特征可以先在 CATIA 中选中（按住 Ctrl 多选）。
+        平台读取特征、尺寸、参数和选中元素的测量值，截一张图交给视觉模型，再由大模型整理成<b>案例、设计规则和配方</b>草稿。
+        草稿都进入“知识审核”，管理员确认后才会被检索使用。
+      </p>
+      <el-input v-model="modelNote" type="textarea" :rows="3" maxlength="4000" placeholder="说明（可选）：这是什么零件 / 检具，选中的元素是什么，哪些尺寸由零件决定" />
+      <div v-if="modelResult" class="model-result">
+        <div class="muted">数模：{{ modelResult.document }}</div>
+        <div v-for="d in modelResult.drafts" :key="d.id" class="draft">
+          <el-tag size="small" :type="d.kind === 'recipe' ? 'warning' : d.kind === 'rule' ? 'success' : 'info'">{{ KIND_LABEL[d.kind] ?? d.kind }}</el-tag>
+          <span>{{ d.title }}</span>
+        </div>
+        <div v-if="modelResult.questions?.length" class="questions">
+          <div class="muted">需要你确认：</div>
+          <div v-for="(q, i) in modelResult.questions" :key="i">· {{ q }}</div>
+        </div>
+        <details class="picture"><summary>截图描述</summary><FoldText :text="modelResult.picture" /></details>
+      </div>
+      <template #footer>
+        <el-button @click="modelOpen = false">关闭</el-button>
+        <el-button v-if="modelResult && allows('admin')" @click="router.push('/review')">去知识审核</el-button>
+        <el-button type="primary" :loading="modelBusy" :disabled="!node.ready" @click="analyseModel">{{ modelResult ? "重新分析" : "分析并生成知识草稿" }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="macroOpen" title="录制宏 → 操作配方" width="min(680px, 94vw)">
       <p class="muted macro-tip">
         在 CATIA 中“工具 → 宏 → 开始录制”，做一遍要自动化的操作，停止录制后把宏文件（.CATScript / .catvbs）选进来或粘贴。
@@ -442,6 +488,10 @@ const EXAMPLES = [
 </template>
 
 <style scoped>
+.model-result { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.model-result .draft { display: flex; gap: 8px; align-items: center; }
+.model-result .questions { margin-top: 4px; line-height: 1.6; }
+.model-result .picture summary { cursor: pointer; color: var(--kbe-text-2); }
 .macro-tip { margin: 0 0 12px; font-size: 13px; line-height: 1.6; }
 .macro-code { display: flex; flex-direction: column; gap: 8px; width: 100%; }
 .mono :deep(textarea) { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }

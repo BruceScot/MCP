@@ -19,7 +19,7 @@ from .. import prompts
 from ..models import KnowledgeChunk, KnowledgeDoc
 
 RECIPE_LANGS = ("csharp", "pyauto")
-SOURCES = {"macro": "录制宏", "textbook": "教材", "task": "已发布工具，CATIA 中测试通过"}
+SOURCES = {"macro": "录制宏", "textbook": "教材", "task": "已发布工具，CATIA 中测试通过", "model": "设计数模"}
 MAX_MATERIAL = 12000
 _TITLE = re.compile(r"^\s*标题[:：]\s*(.+)$", re.M)
 

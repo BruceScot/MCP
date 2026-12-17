@@ -261,6 +261,7 @@ class Prism(Feature):
     def __init__(self, base, body, part, sketch, length, sign):
         super().__init__(base, body, part)
         self.sketch = sketch
+        self.Sketch = sketch
         self.sign = sign
         self.FirstLimit = Limit(length)
         self.SecondLimit = Limit(0.0)
