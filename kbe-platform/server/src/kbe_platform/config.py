@@ -87,7 +87,10 @@ class Settings(BaseSettings):
     requeue_interval_s: float = 15.0
 
     # --- .NET (C# / VB.NET) code -----------------------------------------------
-    # Generated programs are compiled on an execution node (KBE Bridge with a C#/VB compiler).
+    # Where generated programs are compiled. auto: on the server with the .NET Framework csc / vbc that ships with
+    # Windows; the user's PC only gets the program in memory (KbeLoader), never its code. Elsewhere (Linux), and for
+    # older nodes, on the execution node as before. node: always on the node. fake: simulated (tests). Or a csc path.
+    dotnet_compiler: str = "auto"
     dotnet_build_timeout_s: float = 180.0
 
     # --- auth / web ---------------------------------------------------------

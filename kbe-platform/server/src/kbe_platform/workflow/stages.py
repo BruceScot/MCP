@@ -27,8 +27,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import capabilities, prompts, toolgen
-from ..codecheck import check_code, pyauto
+from .. import capabilities, progress, prompts, toolgen
+from ..codecheck import check_code, dotnet_build, pyauto
 from ..codecheck.checker import CheckResult, Issue
 from ..codecheck.languages import Language, get_language
 from ..codecheck.pycom import unknown_members
@@ -222,8 +222,17 @@ class StageContext:
     def node(self) -> NodeConnection | None:
         return self.svc.hub.for_user(self.task.owner_id, self.stack.key)
 
+    def server_compiler(self) -> dotnet_build.Compiler | None:
+        """C# / VB.NET are compiled on the server when it has a compiler (the source never reaches the PC)."""
+        if not self.lang.is_dotnet:
+            return None
+        c = dotnet_build.discover(self.svc.settings.dotnet_compiler)
+        return c if c and c.can(self.lang.key) else None
+
     def build_caps(self) -> dict[str, Any]:
-        """What the node's compiler for this language family can do (hello info 'dotnet' / 'java')."""
+        """What the compiler for this language family can do: the server's, else the node's (hello info 'dotnet' / 'java')."""
+        if self.server_compiler():
+            return {self.lang.key: True, "compiler": "server", "csharp_version": "5", "interop": False}
         conn = self.node()
         return ((conn.hello.get("info") or {}).get(self.lang.family) or {}) if conn else {}
 
@@ -909,29 +918,70 @@ def _line_of(text: str) -> int:
     return int(m.group(1)) if m else 0
 
 
-async def _build(ctx: StageContext, conn: NodeConnection, code: str, out_dir: str) -> dict[str, Any]:
+def memory_run(conn: NodeConnection | None, run_tool: str) -> bool:
+    """The node can run a server-compiled program from memory (bridge loader + catia-mcp stdin)."""
+    if conn is None or not ((conn.hello.get("info") or {}).get("dotnet") or {}).get("memory_run"):
+        return False
+    tool = next((t for t in conn.mcp.tools if t.get("name") == run_tool), None)
+    return bool(tool) and "stdin_b64" in ((tool.get("inputSchema") or {}).get("properties") or {})
+
+
+async def _build(
+    ctx: StageContext, conn: NodeConnection | None, code: str, out_dir: str, run: bool = True, keep: bool = False
+) -> dict[str, Any]:
+    """Compile a program. ``run``: also prepare it on the node; the result's ``run`` holds the catia-mcp run arguments
+    (path, and the program itself as ``stdin_b64`` when it was compiled on the server and runs from memory).
+    ``keep``: keep the server-compiled program as ``payload`` (for the release)."""
     t0 = datetime.now(UTC)
-    args = {
-        "language": ctx.lang.key,
-        "out_dir": out_dir,
-        "assembly": ctx.lang.toolkit.ASSEMBLY,
-        "files": ctx.lang.toolkit.build_files(code, ctx.lang.key),
-    }
+    kit = ctx.lang.toolkit
+    files = kit.build_files(code, ctx.lang.key)
+    server = ctx.server_compiler()
+    if server and run and not memory_run(conn, ctx.stack.run_program_tool):
+        server = None  # an older node: compile and run there, as before
     ok, res = True, None
     try:
-        res = await conn.request("build", args, timeout=ctx.svc.settings.dotnet_build_timeout_s)
+        if server is None:
+            res = await conn.request(
+                "build",
+                {"language": ctx.lang.key, "out_dir": out_dir, "assembly": kit.ASSEMBLY, "files": files},
+                timeout=ctx.svc.settings.dotnet_build_timeout_s,
+            )
+            if ctx.lang.is_dotnet:
+                res["run"] = {"path": res.get("exe") or f"{out_dir}/bin/{kit.ASSEMBLY}.exe"}
+            return res
+        with progress.doing("服务器编译程序"):
+            res = await dotnet_build.build(
+                server,
+                files,
+                ctx.lang.key,
+                kit.ASSEMBLY,
+                Path(ctx.svc.settings.data_dir) / "dotnet_cache",
+                ctx.svc.settings.dotnet_build_timeout_s,
+            )
+        program = res.get("payload") if keep else res.pop("payload", None)
+        if run and res.get("ok"):
+            loader = await conn.request("loader", {"source": kit.asset("KbeLoader.cs")}, timeout=120)
+            if not loader.get("ok"):
+                res.update(ok=False, error="执行节点上的程序加载器编译失败：" + str(loader.get("output") or "")[-1500:])
+            else:
+                res["run"] = {"path": loader["path"], "stdin_b64": program}
         return res
     except NodeError as exc:
         ok, res = False, str(exc)
         raise
     finally:
+        shown = res
+        if isinstance(res, dict):  # the program itself does not go into the trace
+            shown = {k: v for k, v in res.items() if k not in ("run", "payload")}
+            if "run" in res:
+                shown["run_path"] = res["run"].get("path")
         await ctx.trace(
             {
                 "kind": "tool",
                 "name": "build",
                 "ok": ok and bool(isinstance(res, dict) and res.get("ok")),
-                "input": {"out_dir": out_dir, "language": ctx.lang.key},
-                "output": res,
+                "input": {"out_dir": out_dir, "language": ctx.lang.key, "where": "server" if server else "node"},
+                "output": shown,
                 "duration_ms": int((datetime.now(UTC) - t0).total_seconds() * 1000),
             }
         )
@@ -955,7 +1005,7 @@ async def _compiled_check(ctx: StageContext, cv: CodeVersion, api) -> tuple[Chec
         return lint, None
     conn = ctx.node()
     caps = ctx.build_caps()
-    if conn is None:
+    if conn is None and not ctx.server_compiler():
         cv.check = lint.to_dict() | {"compiled": False}
         need = "需要 JDK 和 teamcenter-mcp" if ctx.lang.family == "java" else "需要 .NET Framework 编译器"
         return lint, Transition(
@@ -964,7 +1014,7 @@ async def _compiled_check(ctx: StageContext, cv: CodeVersion, api) -> tuple[Chec
     if not caps.get(ctx.lang.key):  # connected, but it cannot compile this language: waiting will not help
         cv.check = lint.to_dict() | {"compiled": False}
         return lint, await stop_with(ctx, "check", _no_compiler(ctx))
-    build = await _build(ctx, conn, cv.code, f"kbe_builds/task{ctx.task.id}_v{cv.version}")
+    build = await _build(ctx, conn, cv.code, f"kbe_builds/task{ctx.task.id}_v{cv.version}", run=False)
     issues = lint.issues + compile_issues(build, ctx.lang, api)
     errors = [i for i in issues if i.severity == "error"]
     result = CheckResult(
@@ -1540,8 +1590,10 @@ async def stage_execute(ctx: StageContext) -> Transition:
                 return Transition("execute", "needs_human", "用户拒绝了本次测试运行；可在任务页面点击重试")
             run = TestRun(task_id=ctx.task.id, code_version_id=cv.id, node_id=conn.node_id, run_dir=run_dir)
             ctx.s.add(run)
+            program: dict[str, Any] = {}
             if ctx.lang.is_compiled:
                 build = await _build(ctx, conn, cv.code, run_dir)
+                program = build.get("run") or {}
                 if not build.get("ok"):
                     run.macro = {"build": {k: v for k, v in build.items() if k != "files"}}
                     return await compile_failure(ctx, cv, build)
@@ -1584,7 +1636,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
             if ts.setup:  # the program works on the active document: make it the test model, whatever setup left active
                 await _activate_test_model(ctx, mcp, setup)
             before = await _before(mcp, ts.assertions)
-            macro = await _run_once(ctx, mcp, run_tool, target, ts.inputs, f"{run_dir}/run.log")
+            macro = await _run_once(ctx, mcp, run_tool, target, ts.inputs, f"{run_dir}/run.log", program)
             created = list(macro.get("created") or [])
             log = MacroLog.parse(macro.get("log"))
             model = ""
@@ -1608,7 +1660,8 @@ async def stage_execute(ctx: StageContext) -> Transition:
                         results.append(failed | {"scenario": sc.name})
                         continue
                 before = await _before(mcp, sc.assertions)
-                m = await _run_once(ctx, mcp, tool, target, ts.inputs | sc.inputs, f"{run_dir}/run_s{i}.log")
+                log_i = f"{run_dir}/run_s{i}.log"
+                m = await _run_once(ctx, mcp, tool, target, ts.inputs | sc.inputs, log_i, program if tool == run_tool else None)
                 created += list(m.get("created") or [])
                 checks = sc.assertions
                 if not any(a.type in ("macro_ok", "macro_error") for a in checks):
@@ -1908,9 +1961,16 @@ def _failed_text(result: dict, acceptance: list[str]) -> str:
 
 
 async def _run_once(
-    ctx: StageContext, mcp: McpClient, run_tool: str, target: str, inputs: dict[str, str], log_path: str
+    ctx: StageContext,
+    mcp: McpClient,
+    run_tool: str,
+    target: str,
+    inputs: dict[str, str],
+    log_path: str,
+    program: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One run of the tool under test with these inputs (macro, compiled program, or catia-mcp tool)."""
+    """One run of the tool under test with these inputs (macro, compiled program, or catia-mcp tool).
+    ``program``: the build's run arguments (a server-compiled .NET program runs from memory through the loader)."""
     st = ctx.svc.settings
     if ctx.lang.is_mcp:  # inputs are JSON values written as text; the tool's own error is the run's error
         try:
@@ -1920,6 +1980,7 @@ async def _run_once(
         return {"ok": True, "result": out}
     if ctx.lang.is_program:
         run_args = {"path": target, "args": ["{log}", arg_text(inputs)], "log_path": log_path, "timeout_s": st.macro_timeout_s}
+        run_args |= program or {}
         if ctx.lang.family == "java":
             run_args["main_class"] = ctx.lang.toolkit.MAIN_CLASS
         return await _call(ctx, mcp, run_tool, run_args, timeout=st.macro_timeout_s + 30)
@@ -1964,7 +2025,7 @@ async def _call(ctx: StageContext, mcp, tool: str, args: dict[str, Any], timeout
                 "kind": "tool",
                 "name": tool,
                 "ok": ok,
-                "input": args,
+                "input": {k: ("（程序，从内存运行）" if k == "stdin_b64" else v) for k, v in args.items()},
                 "output": out,
                 "duration_ms": int((datetime.now(UTC) - t0).total_seconds() * 1000),
             }
@@ -2053,7 +2114,17 @@ async def _adopt_module(ctx: StageContext, cv: CodeVersion, title: str) -> list[
 
 
 async def _fetch_binaries(ctx: StageContext, cv: CodeVersion, rel_dir: Path) -> dict[str, str]:
-    """Copy the tested KbeTool.exe + Kbe.Runtime.dll from the node (sources and build.cmd are always released)."""
+    """KbeTool.exe + Kbe.Runtime.dll of the tested version: compiled on the server again, or copied from the node that
+    built them (sources and build.cmd are always released)."""
+    names = (f"{ctx.lang.toolkit.ASSEMBLY}.exe", "Kbe.Runtime.dll")
+    if ctx.server_compiler():
+        res = await _build(ctx, None, cv.code, "", run=False, keep=True)
+        if not res.get("ok"):
+            return {}
+        tool, runtime = dotnet_build.unpack(res["payload"])[::-1]
+        for fname, data in zip(names, (tool, runtime), strict=True):
+            (rel_dir / fname).write_bytes(data)
+        return {fname: str(rel_dir / fname) for fname in names}
     run = (
         await ctx.s.execute(
             select(TestRun).where(TestRun.code_version_id == cv.id, TestRun.ok.is_(True)).order_by(TestRun.id.desc()).limit(1)
@@ -2063,7 +2134,7 @@ async def _fetch_binaries(ctx: StageContext, cv: CodeVersion, rel_dir: Path) -> 
     out: dict[str, str] = {}
     if run is None or conn is None:
         return out
-    for fname in (f"{ctx.lang.toolkit.ASSEMBLY}.exe", "Kbe.Runtime.dll"):
+    for fname in names:
         try:
             data = await conn.get_file(f"{run.run_dir}/bin/{fname}")
         except NodeError as exc:

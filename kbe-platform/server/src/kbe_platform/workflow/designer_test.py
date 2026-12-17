@@ -101,6 +101,7 @@ async def run(ctx, conn) -> Any:
                 await _activate_test_model(ctx, mcp, setup)
             before = await _before(mcp, ts.assertions) if mode == "semi" else None
             args = {"path": exe, "args": ["{log}", arg_text(ts.inputs), "--interactive"], "log_path": f"{run_dir}/run.log"}
+            args |= build.get("run") or {}
             out = await _call(
                 ctx, mcp, ctx.stack.run_program_tool, args | {"timeout_s": RUN_TIMEOUT_S}, timeout=RUN_TIMEOUT_S + 30
             )

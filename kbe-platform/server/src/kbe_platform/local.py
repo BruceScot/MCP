@@ -65,6 +65,7 @@ rerank = "none"                          # none / llm（让大模型对检索结
 # api_db_path = "data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
 # catia_mcp_src = "stacks/catia/mcp"     # catia-mcp 源码（开发 catia-mcp 工具、构建新包；默认：仓库中的 stacks/catia/mcp）
 # macro_encoding = "ansi"
+# dotnet_compiler = "node"               # C#/VB.NET 默认在本机平台上编译、程序在内存中运行；node = 交给 Bridge 编译（旧方式）
 
 [rag]
 # 向量 + 重排服务（kbe-embed，本机 NVIDIA 显卡运行 BGE-M3 / bge-reranker-v2-m3），见 docs/RAG.md
@@ -158,8 +159,11 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         env["KBE_MODELS_FILE"] = str(models)
     if llm.get("max_output_tokens"):
         env["KBE_LLM_MAX_OUTPUT_TOKENS"] = str(llm["max_output_tokens"])
+    if plat.get("dotnet_compiler"):
+        env["KBE_DOTNET_COMPILER"] = plat["dotnet_compiler"]
     if fake_catia or cfg.get("bridge", {}).get("fake_catia"):
         env["KBE_MACRO_ENCODING"] = plat.get("macro_encoding", "utf-8")
+        env.setdefault("KBE_DOTNET_COMPILER", "node")  # the CATIA simulator reads the source the node compiled
     elif plat.get("macro_encoding"):
         env["KBE_MACRO_ENCODING"] = plat["macro_encoding"]
     rag = cfg.get("rag", {})

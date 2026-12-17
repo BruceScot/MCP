@@ -28,7 +28,6 @@ from typing import Any
 
 from .files import safe_path
 
-
 # Kbe.Runtime.dll: dynamic CATIA objects and the parameter dialog (Kbe.ShowForm)
 RUNTIME_REFS = ["Microsoft.CSharp.dll", "System.Core.dll", "System.Windows.Forms.dll", "System.Drawing.dll"]
 
@@ -50,6 +49,7 @@ class Toolchain:
             "csharp_version": self.csharp_version,
             "interop": bool(self.interop_libs),
             "interop_libs": self.interop_libs,
+            "memory_run": bool(self.csc),  # can build KbeLoader: programs compiled on the server run from memory
         }
 
 
@@ -247,6 +247,32 @@ def fake_build(src: Path, bin_: Path, assembly: str, language: str, result: dict
         (bin_ / f"{assembly}.exe").write_bytes(b"MZ-KBE-SIMULATED\n")
         (bin_ / "Kbe.Runtime.dll").write_bytes(b"MZ-KBE-SIMULATED\n")
     result["ok"] = not errors
+    return result
+
+
+async def build_loader(workdir: Path, tc: Toolchain, args: dict[str, Any], timeout: float = 120) -> dict[str, Any]:
+    """Compile the platform's program loader (once per version). Programs compiled on the server are given to it on
+    standard input and run from memory: their code is never written to this PC."""
+    source: str = args["source"]
+    key = hashlib.sha256(f"{tc.kind}:{tc.csc}".encode() + source.encode("utf-8")).hexdigest()[:16]
+    folder = workdir / ".kbe_cache" / f"loader-{key}"
+    exe = folder / "KbeLoader.exe"
+    result: dict[str, Any] = {"ok": True, "path": str(exe.relative_to(workdir)).replace("\\", "/")}
+    if exe.exists():
+        return result | {"cached": True}
+    if not tc.csc:
+        return {"ok": False, "output": "no C# compiler on this PC (.NET Framework 4.x)"}
+    folder.mkdir(parents=True, exist_ok=True)
+    if tc.kind == "fake":
+        exe.write_bytes(b"MZ-KBE-SIMULATED\n")
+        return result
+    src = folder / "KbeLoader.cs"
+    src.write_text(source, encoding="utf-8-sig")
+    tmp = folder / "KbeLoader.tmp.exe"
+    code, text = await _run(_args(tc, tc.csc, "exe", tmp, [], [src]), folder, timeout)
+    if code != 0 or not tmp.exists():
+        return {"ok": False, "output": text[-4000:]}
+    tmp.replace(exe)  # only a complete loader is ever cached
     return result
 
 

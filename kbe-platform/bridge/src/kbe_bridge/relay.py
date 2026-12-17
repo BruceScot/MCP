@@ -15,7 +15,7 @@ from typing import Any
 import websockets
 
 from . import __version__
-from .builder import build, discover
+from .builder import build, build_loader, discover
 from .config import BridgeConfig
 from .consent import ask
 from .files import FileOpError, file_get, file_put
@@ -160,6 +160,8 @@ class Bridge:
                 }
             elif op == "build" and args.get("language") == "tcjava":
                 result = await build_java(self.cfg.workdir, self.java, args, float(args.get("timeout", 180)))
+            elif op == "loader":
+                result = await build_loader(self.cfg.workdir, self.toolchain, args)
             elif op == "build":
                 result = await build(self.cfg.workdir, self.toolchain, args, float(args.get("timeout", 180)))
             elif op == "restart_mcp":

@@ -80,6 +80,16 @@ META = {
     "catia_set_properties": ("properties", "write"),
     "catia_screenshot": ("view", "read"),
 }
+SCHEMAS = {  # only where the platform looks at the schema
+    "catia_run_program": {
+        "path": {"type": "string"},
+        "args": {"type": "array"},
+        "log_path": {"type": "string"},
+        "timeout_s": {"type": "number"},
+        "stdin_b64": {"type": "string"},
+    }
+}
+SIMULATED = b"KBE-SIMULATED-PROGRAM\n"  # a program "compiled" by the platform's simulated compiler: then its source
 CUBE = 10.0  # simulated components are 10 mm cubes; position = their minimum corner
 
 
@@ -301,14 +311,24 @@ class Sim:
         return lines
 
     def catia_run_program(
-        self, path: str, args: list[str] | None = None, log_path: str | None = None, timeout_s: float = 600
+        self,
+        path: str,
+        args: list[str] | None = None,
+        log_path: str | None = None,
+        timeout_s: float = 600,
+        stdin_b64: str | None = None,
     ) -> dict:
         exe = self._path(path)
         if not exe.exists() or exe.suffix.lower() not in (".exe", ".py"):
             raise RuntimeError(f"{exe} is not a program in the workdir")
         log_file = self._path(log_path) if log_path else None
         args = [str(log_file) if a == "{log}" and log_file else a for a in (args or [])]
-        if exe.suffix.lower() == ".py":  # a Python Automation script: the tool's code comes before the runtime
+        if stdin_b64:  # the platform's loader: the program comes on standard input
+            data = base64.b64decode(stdin_b64)
+            if not data.startswith(SIMULATED):
+                raise RuntimeError("the simulator runs only programs from the platform's simulated compiler")
+            user = data[len(SIMULATED) :].decode("utf-8")
+        elif exe.suffix.lower() == ".py":  # a Python Automation script: the tool's code comes before the runtime
             user = exe.read_text(encoding="utf-8-sig").split("# ===================== KBE Python Runtime")[0]
         else:
             src_dir = exe.parent.parent / "src"
@@ -487,7 +507,7 @@ def handle(sim: Sim, msg: dict[str, Any]) -> dict | None:
                     {
                         "name": n,
                         "description": d,
-                        "inputSchema": {"type": "object", "properties": {}},
+                        "inputSchema": {"type": "object", "properties": SCHEMAS.get(n, {})},
                         "annotations": {
                             "title": n.removeprefix("catia_").replace("_", " "),
                             "readOnlyHint": META[n][1] == "read",

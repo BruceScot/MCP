@@ -64,7 +64,7 @@ def test_run_program(tools, s, ws, monkeypatch):
     seen = {}
 
     def fake_run(cmd, **kw):
-        seen["cmd"] = cmd
+        seen["cmd"], seen["input"] = cmd, kw.get("input")
         with open(cmd[-2], "w", encoding="utf-8") as f:
             f.write("START\nEND OK\n")
         return subprocess.CompletedProcess(cmd, 0, b"hi", b"")
@@ -73,6 +73,20 @@ def test_run_program(tools, s, ws, monkeypatch):
     r = call(tools, s, "catia_run_program", path="bin/tool.exe", args=["{log}", "a=1"], log_path="bin/run.log")
     assert r["ok"] and r["exit_code"] == 0 and "END OK" in r["log"]
     assert seen["cmd"][-2:] == [str(ws / "bin" / "run.log"), "a=1"]
+    assert seen["input"] is None
+
+    import base64  # a program compiled on the server goes to the loader on standard input
+
+    r = call(
+        tools,
+        s,
+        "catia_run_program",
+        path="bin/tool.exe",
+        args=["{log}", ""],
+        log_path="bin/run2.log",
+        stdin_b64=base64.b64encode(b"\x01\x02").decode(),
+    )
+    assert r["ok"] and seen["input"] == b"\x01\x02"
 
     def failing(cmd, **kw):
         raise subprocess.TimeoutExpired(cmd, 1)

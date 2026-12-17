@@ -69,11 +69,12 @@ async def _run_interactive(ctx, conn, code: str, run_dir: str, label: str, conse
         async with conn.use(label, "task", ctx.task.id):
             if consent and not await conn.consent("KBE 手动运行", consent):
                 raise ManualRunError("CATIA 所在电脑的用户拒绝了这次运行")
+            mcp = await conn.wait_mcp()  # before the build: whether the program can run from memory depends on catia-mcp
             build = await _build(ctx, conn, code, run_dir)
             if not build.get("ok"):
                 raise ManualRunError("编译失败：" + str(build.get("error") or build.get("output") or "")[:800])
-            mcp = await conn.wait_mcp()
             args = {"path": exe, "args": ["{log}", "", "--interactive"], "log_path": f"{run_dir}/run.log"}
+            args |= build.get("run") or {}
             out = await _call(
                 ctx,
                 mcp,

@@ -9,6 +9,7 @@ the caller gets the CATIA error text and the macro's own log in one result.
 
 from __future__ import annotations
 
+import base64
 import os
 import time
 from typing import Annotated, Literal, Optional
@@ -130,6 +131,13 @@ def catia_run_program(
         ),
     ] = None,
     timeout_s: Annotated[float, Field(gt=0, le=3600, description="Kill the program after this many seconds.")] = 600,
+    stdin_b64: Annotated[
+        Optional[str],
+        Field(
+            description="Base64 bytes given to the program on standard input (the KBE loader reads the program "
+            "compiled on the server from it, so the program is never written to disk)."
+        ),
+    ] = None,
 ) -> dict:
     """Run a KBE program (C#/VB.NET .exe or Python .py Automation client) against this CATIA; return exit code and log.
 
@@ -163,7 +171,10 @@ def catia_run_program(
         cmd = ["mono", *cmd]
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        r = subprocess.run(cmd, cwd=str(p.parent), capture_output=True, timeout=timeout_s, creationflags=flags)
+        data = base64.b64decode(stdin_b64) if stdin_b64 else None
+        r = subprocess.run(
+            cmd, cwd=str(p.parent), input=data, capture_output=True, timeout=timeout_s, creationflags=flags
+        )
         out["exit_code"] = r.returncode
         out["ok"] = r.returncode == 0
         out["stdout"] = r.stdout.decode("utf-8", "replace")[-MAX_LOG_CHARS:]

@@ -214,7 +214,7 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 | 语言 | 检查 | 运行 | 交付 |
 |---|---|---|---|
 | CATScript / VBA | 平台静态检查器（块结构、安全、API 校验） | `catia_run_macro` | `.CATScript`、`.bas` |
-| C# / VB.NET | 预检查（约定、安全、`Kbe.*` 函数、API 名称）+ **在用户电脑上编译**（Bridge 的 `build` 操作） | `catia_run_program` 运行 `KbeTool.exe` | 源码、`build.cmd`、`KbeTool.exe`、`Kbe.Runtime.dll` |
+| C# / VB.NET | 预检查（约定、安全、`Kbe.*` 函数、API 名称）+ **在服务器上编译**（`codecheck/dotnet_build.py`；服务器不是 Windows 或节点版本过旧时，仍由 Bridge 的 `build` 操作在用户电脑上编译） | `catia_run_program` 运行加载器 `KbeLoader.exe`，程序从标准输入传入、只在内存中运行 | 源码、`build.cmd`、`KbeTool.exe`、`Kbe.Runtime.dll`（发布时在服务器上编译，仅管理员可下载） |
 | Python 程序（Automation，`pyauto`） | 平台静态检查（`codecheck/pyauto.py`：语法、只允许 math / re / json 等标准库、禁止 open / eval / os / subprocess、入口 `run()`、`Kbe.*` 函数名、CATIA 成员名） | 平台把代码、运行时 `assets/python/kbe_runtime.py`（类 `Kbe`，pywin32 后期绑定）和启动代码拼成一个 `KbeTool.py`，`catia_run_program` 用 Python 运行（`python KbeTool.py 日志 参数`） | `KbeTool.py`、`README.md`（设计师电脑需要 Python 3.8+ 和 pywin32） |
 | Python（catia-mcp 工具，`mcppy`） | 静态安全检查 + 用真实 catia-mcp 注册表导入 | Bridge `mcp_dev` 临时加载模块并重启 catia-mcp，调用新工具，结束后卸载 | `gen_req<需求号>.py`（管理员构建 catia-mcp 包后发布到节点） |
 | Java（Teamcenter SOA，`tcjava`） | 预检查（约定、安全、禁止自行登录和写密码）+ 在 Teamcenter 节点上用 `javac` 编译 | `tc_run_program` 运行 `KbeMain`，结束后 `tc_delete_objects` 删除本次创建的对象 | `KbeTool.java`、`Kbe.java`、`KbeMain.java`、`build.cmd`、`run.cmd` |
@@ -232,6 +232,8 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 **对话框外观**（`NativeUi.ParameterForm` + `Style`，ShowForm / ShowTool 共用）：启用 Windows 视觉样式并声明 DPI 感知（高分屏不模糊），字体用“Microsoft YaHei UI”（没有时用系统消息框字体）；输入项放在“参数 / 输入参数”分组、结果项放在“计算结果”分组，三列对齐（说明、文本框、“选择…”），结果值加粗只读；运行状态和选择提示在分组下方，按钮统一大小靠右。生成的代码只能用平台对话框（规则禁止自写 Form），所以改运行时就改了所有工具的界面。只在 Mono + Xvfb 下截图看过，Windows 上的实际效果待现场确认。
 
 **手动运行**（`workflow/manual_run.py`，代码标签的“运行”按钮）：C# / VB.NET 代码编译通过后可以在设计师电脑上手动运行一次：平台拿到 CATIA 锁，编译到 `kbe_runs/task{id}_v{版本}_manual_{时间}`，以交互模式（`KbeTool.exe 日志 "" --interactive`）启动，对话框照常弹出，等待最长 1 小时。任务阶段不变；运行结果（是否出错、RESULT、日志）保存在 `context.manual_runs`（最近 5 次），显示在代码标签中。运行的人不是任务负责人时，节点上的设计师需要先同意。
+
+**服务器编译、用户电脑只在内存中运行**（设置 `dotnet_compiler`，默认 `auto`）：服务器用 Windows 自带的 .NET Framework 4 编译器（`Framework64\v4.0.30319\csc.exe` / `vbc.exe`，C# 5）编译 `Kbe.Runtime.dll`（按内容缓存在 `data_dir/dotnet_cache`）和 `KbeTool.exe`。用户电脑上只有一个通用的加载器 `KbeLoader.exe`（栈资源 `dotnet/KbeLoader.cs`，Bridge 的 `loader` 操作第一次用到时在本机编译，缓存在工作目录 `.kbe_cache/loader-*`）。运行时平台把两个程序集按“4 字节长度 + 内容”拼起来，经 `catia_run_program` 的 `stdin_b64` 交给加载器，加载器 `Assembly.Load` 后调用入口，工具的代码和程序文件都不落到用户电脑的磁盘上。自动测试、半自动 / 手动测试、代码页的“运行”、工具库的“运行”都走这条路；检查阶段的编译不再需要执行节点在线。追踪中不记录程序内容。节点的 Bridge 或 catia-mcp 版本过旧（没有 `memory_run` 能力或 `stdin_b64` 参数）时，自动退回到在用户电脑上编译。`dotnet_compiler = node` 恢复旧方式；单机版接 CATIA 模拟器时也用旧方式（模拟器读源码）。注意：内存中的程序集仍可能被转储后反编译，这只是提高门槛；需要时可在服务器编译后加混淆。
 
 编译器的错误会精确到行，并附上 API 库给出的“相近成员”提示，再交给修复阶段。生成互操作程序集（`kbe-bridge gen-interop`）之后，CATIA 对象可以使用强类型，编译器会检查接口和成员是否存在。
 
