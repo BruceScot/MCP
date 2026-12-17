@@ -27,7 +27,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import capabilities, progress, prompts, toolgen
+from .. import capabilities, progress, prompts, runtime_ai, toolgen
 from ..codecheck import check_code, dotnet_build, pyauto
 from ..codecheck.checker import CheckResult, Issue
 from ..codecheck.languages import Language, get_language
@@ -2010,11 +2010,26 @@ async def _restart_mcp(ctx: StageContext, conn: NodeConnection) -> None:
         await ctx.trace({"kind": "error", "name": "restart_mcp", "ok": False, "output": str(exc)})
 
 
+def _shown(key: str, value: Any) -> Any:
+    if key == "stdin_b64":
+        return "（程序，从内存运行）"
+    if key == "env":  # the run token is a credential
+        return {k: ("***" if k == runtime_ai.ENV_TOKEN else v) for k, v in value.items()}
+    return value
+
+
 async def _call(ctx: StageContext, mcp, tool: str, args: dict[str, Any], timeout: float = 120) -> dict[str, Any]:
     t0 = datetime.now(UTC)
     ok, out = True, None
     try:
-        out = await mcp.call_tool(tool, args, timeout=timeout)
+        if tool == ctx.stack.run_program_tool:  # the program may ask the AI during this run (Kbe.Ask / Look / Agent)
+            conn = next((c for c in ctx.svc.hub.conns.values() if c.mcp is mcp), None)
+            spec = next((t for t in getattr(mcp, "tools", []) if t.get("name") == tool), None)
+            async with runtime_ai.program_env(conn, spec, ctx.task.id, f"任务 #{ctx.task.id}") as extra:
+                args = args | extra
+                out = await mcp.call_tool(tool, args, timeout=timeout)
+        else:
+            out = await mcp.call_tool(tool, args, timeout=timeout)
         return out if isinstance(out, dict) else {"result": out}
     except McpError as exc:
         ok, out = False, str(exc)
@@ -2025,7 +2040,7 @@ async def _call(ctx: StageContext, mcp, tool: str, args: dict[str, Any], timeout
                 "kind": "tool",
                 "name": tool,
                 "ok": ok,
-                "input": {k: ("（程序，从内存运行）" if k == "stdin_b64" else v) for k, v in args.items()},
+                "input": {k: _shown(k, v) for k, v in args.items()},
                 "output": out,
                 "duration_ms": int((datetime.now(UTC) - t0).total_seconds() * 1000),
             }

@@ -152,7 +152,7 @@ async def _run(cmd: list[str], cwd: Path, timeout: float) -> tuple[int, str]:
 _FAKE_LIB = {
     "Step", "Log", "Result", "Message", "Fail", "Arg", "ToNumber", "Catia", "ActivePart", "FindGeoSet",
     "GetOrCreateGeoSet", "FindParam", "SetLength", "SetReal", "AddPoint", "AddLine", "Update", "Interactive",
-    "CurrentStep", "Field", "ShowForm",
+    "CurrentStep", "Field", "ShowForm", "Ask", "Look", "Agent",
 }  # fmt: skip
 
 

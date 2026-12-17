@@ -36,6 +36,10 @@ const PURPOSE: Record<string, string> = {
   assistant: "设计助手",
   requirement_draft: "设计助手：根据对话生成需求",
   vision_describe: "图片描述（视觉模型）",
+  model_knowledge: "设计数模 → 知识草稿",
+  runtime_ask: "KBE 程序运行中提问（Kbe.Ask）",
+  runtime_look: "KBE 程序运行中看图（Kbe.Look）",
+  runtime_agent: "KBE 程序运行中让 AI 操作 CATIA（Kbe.Agent）",
 };
 const SOURCE: Record<string, { text: string; type: "success" | "info" | "warning" }> = {
   published: { text: "已发布", type: "success" },

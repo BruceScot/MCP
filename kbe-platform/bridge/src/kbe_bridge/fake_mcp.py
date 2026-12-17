@@ -89,6 +89,7 @@ SCHEMAS = {  # only where the platform looks at the schema
         "log_path": {"type": "string"},
         "timeout_s": {"type": "number"},
         "stdin_b64": {"type": "string"},
+        "env": {"type": "object"},
     }
 }
 SIMULATED = b"KBE-SIMULATED-PROGRAM\n"  # a program "compiled" by the platform's simulated compiler: then its source
@@ -319,6 +320,7 @@ class Sim:
         log_path: str | None = None,
         timeout_s: float = 600,
         stdin_b64: str | None = None,
+        env: dict[str, str] | None = None,
     ) -> dict:
         exe = self._path(path)
         if not exe.exists() or exe.suffix.lower() not in (".exe", ".py"):
@@ -337,6 +339,10 @@ class Sim:
             user = "".join(p.read_text(encoding="utf-8-sig") for p in src_dir.glob("KbeTool.*")) if src_dir.is_dir() else ""
         argtext = args[1] if len(args) > 1 else ""
         lines = self._simulate(user, dict(kv.split("=", 1) for kv in argtext.split(";") if "=" in kv))
+        asks = re.findall(r'Kbe\.Ask\(\s*"([^"]*)"', user)
+        if asks and lines and lines[-1] == "END OK":  # like the runtime: ask the platform with this run's token
+            answers = [self._ask(env or {}, q) for q in asks]
+            lines[-1:-1] = [f"AI Q {q}" for q in asks] + [f"RESULT AiAnswer={a.splitlines()[0] if a else ''}" for a in answers]
         if log_file:
             log_file.parent.mkdir(parents=True, exist_ok=True)
             log_file.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
@@ -351,6 +357,24 @@ class Sim:
             "log_path": str(log_file) if log_file else None,
             "log": "\n".join(lines) + "\n" if log_file else None,
         }
+
+    @staticmethod
+    def _ask(env: dict[str, str], question: str) -> str:
+        import urllib.request
+
+        if not env.get("KBE_RUN_TOKEN"):
+            raise RuntimeError("AI 功能只能在平台启动的运行中使用：没有运行令牌")
+        req = urllib.request.Request(
+            env["KBE_SERVER"].rstrip("/") + "/api/runtime/ask",
+            data=json.dumps({"question": question, "context": ""}).encode("utf-8"),
+            headers={"X-KBE-Run": env["KBE_RUN_TOKEN"], "Content-Type": "application/json"},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=60) as r:
+            status, _, text = r.read().decode("utf-8").partition("\n")
+        if status != "OK":
+            raise RuntimeError(text)
+        return text.strip()
 
     def _comp(self, name: str) -> list[float]:
         if name not in self.components:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import sys
 from collections.abc import Callable
@@ -12,7 +13,7 @@ from .compat import SDK_MAJOR, Server, ToolAnnotations, ToolError
 from .config import Config
 from .core.com import Apartment, describe_exception
 from .core.errors import CatiaMcpError
-from .core.session import Session
+from .core.session import RetryPolicy, Session
 from .registry import ToolSpec, load_all
 
 log = logging.getLogger("catia_mcp")
@@ -36,12 +37,16 @@ CATIA V5 automation server (COM). Units: millimetres and degrees. Work method:
 """
 
 
-def _make_handler(spec: ToolSpec, apartment: Apartment) -> Callable[..., Any]:
+def _make_handler(spec: ToolSpec, apartment: Apartment, cfg: Config) -> Callable[..., Any]:
     fn = spec.fn
 
-    def handler(**kwargs: Any) -> Any:
+    def run(**kwargs: Any) -> Any:
         try:
-            # a tool with its own time limit (catia_run_program: interactive runs may take an hour) waits that long
+            if not spec.com:
+                # catia_run_program: the program attaches to CATIA itself, so the apartment stays free and the
+                # program can ask the platform to use other tools on this CATIA while it runs (KBE runtime AI)
+                return fn(Session(None, cfg, RetryPolicy(cfg.busy_timeout)), **kwargs)
+            # a tool with its own time limit waits that long
             limit = kwargs.get("timeout_s")
             wait = float(limit) + 60 if isinstance(limit, (int, float)) and limit > 0 else None
             return apartment.call(lambda s: fn(s, **kwargs), timeout=wait)
@@ -53,6 +58,13 @@ def _make_handler(spec: ToolSpec, apartment: Apartment) -> Callable[..., Any]:
         except Exception as exc:  # noqa: BLE001 - report COM details to the model
             log.exception("%s crashed", spec.name)
             raise ToolError(f"{spec.name} failed: {describe_exception(exc)}") from exc
+
+    async def handler(**kwargs: Any) -> Any:
+        # in a worker thread: a long tool (a running program) must not block other requests (mcp 1.x runs plain
+        # functions on the event loop)
+        import anyio.to_thread
+
+        return await anyio.to_thread.run_sync(functools.partial(run, **kwargs))
 
     sig = spec.public_signature
     handler.__name__ = spec.name
@@ -87,9 +99,9 @@ def build_server(cfg: Config, apartment: Apartment | None = None) -> tuple[Any, 
         # Clients (the KBE assistant) group tools by these; older SDKs without `meta` just omit them.
         meta = {"catia-mcp/group": spec.group, "catia-mcp/tier": spec.tier}
         try:
-            server.add_tool(_make_handler(spec, apartment), meta=meta, **kwargs)
+            server.add_tool(_make_handler(spec, apartment, cfg), meta=meta, **kwargs)
         except TypeError:
-            server.add_tool(_make_handler(spec, apartment), **kwargs)
+            server.add_tool(_make_handler(spec, apartment, cfg), **kwargs)
     return server, apartment
 
 

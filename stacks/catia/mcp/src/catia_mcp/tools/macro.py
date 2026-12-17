@@ -113,7 +113,7 @@ def catia_run_macro(
 PROGRAM_EXTS = (".exe", ".py")
 
 
-@tool("script", tier="macro", destructive=True)
+@tool("script", tier="macro", destructive=True, com=False)
 def catia_run_program(
     s: Session,
     path: Annotated[
@@ -138,16 +138,24 @@ def catia_run_program(
             "compiled on the server from it, so the program is never written to disk)."
         ),
     ] = None,
+    env: Annotated[
+        dict[str, str],
+        Field(description="Extra environment variables for the program; only names starting with KBE_."),
+    ] = {},  # noqa: B006 - pydantic copies defaults
 ) -> dict:
     """Run a KBE program (C#/VB.NET .exe or Python .py Automation client) against this CATIA; return exit code and log.
 
-    The program attaches to the running CATIA itself (GetActiveObject). Needs CATIA_MCP_SAFETY=macro or higher.
+    The program attaches to the running CATIA itself (GetActiveObject), so other tools stay usable while it runs.
+    Needs CATIA_MCP_SAFETY=macro or higher.
     .py scripts run with CATIA_MCP_PYTHON, else this Python (not in the frozen package); they need pywin32.
     Never raises for failures of the program: returns ok=false with exit code, output and log.
     """
     import subprocess
     import sys
 
+    bad = [k for k in env if not k.startswith("KBE_")]
+    if bad:
+        raise SafetyError(f"env: only KBE_* variables can be set, not {bad}.")
     p = s.check_path(path, for_write=False)
     if p.suffix.lower() not in PROGRAM_EXTS:
         raise SafetyError(f"{p.name}: only {PROGRAM_EXTS} programs can be run.")
@@ -173,7 +181,13 @@ def catia_run_program(
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         data = base64.b64decode(stdin_b64) if stdin_b64 else None
         r = subprocess.run(
-            cmd, cwd=str(p.parent), input=data, capture_output=True, timeout=timeout_s, creationflags=flags
+            cmd,
+            cwd=str(p.parent),
+            input=data,
+            capture_output=True,
+            timeout=timeout_s,
+            creationflags=flags,
+            env={**os.environ, **env} if env else None,
         )
         out["exit_code"] = r.returncode
         out["ok"] = r.returncode == 0

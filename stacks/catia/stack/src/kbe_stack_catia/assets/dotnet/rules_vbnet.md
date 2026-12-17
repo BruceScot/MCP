@@ -26,6 +26,7 @@
 - 知识库规范或选型要求用 DMU Kinematics（运动机构）做旋转校核时：`Dim m = Kbe.AddMechanism(product, 固定件)`，`Kbe.AddRevoluteJoint(m, product, 固定件, 轴线, 平面, 转动件, 轴线, 平面)`，每个角度 `Kbe.DriveAngle(m, 角度)`（绝对角度，不要累加）后再测量 / 干涉，`Finally` 里 `Kbe.DriveAngle(m, 0)` 复位；不要再用 SetPosition 转动。需要把每步的干涉对象留在 CATIA 中时用 `Kbe.SaveInterference`（每步一个名称）。需要在 CATIA 中显示每步的距离（3D 中的距离线和数值）时，每步用 `Kbe.SaveDistance(product, 件1, 件2, 名称)` 代替 `Kbe.MinDistance`（每步一个名称，如 `Dist_030deg`）；CATIA 没有可用的 3D 文字标注接口，不要去找。重新计算前用 `Kbe.RemoveKbeObjects(product, 前缀)` 删掉上一次留下的同前缀对象。两个零件里没有与转轴垂直的平面时，用 `Kbe.AddPlaneNormal` 在各零件中过转轴上同一点建一个。
 - 需求要求结果显示在对话框中（输入和结果在同一个对话框、只弹一次、可以反复计算）时：用 `Kbe.Field` / `Kbe.PickField` 声明输入，`Kbe.OutputField` 声明每个结果项，然后 `Kbe.ShowTool("标题", AddressOf Calculate)`；计算写在 `Calculate` 中（用 `Kbe.Arg` 读输入，`Kbe.Result(结果项名称, 值)` 输出，结果项名称与 OutputField 相同）。不要循环调用 `Kbe.ShowForm`，不要用 `Kbe.Message` 弹框显示结果。
 - 对话框中的固定选项（单选、下拉，如方向、模式）用 `Kbe.ChoiceField("名称", "说明", "选项1|选项2", "默认项")`；额外的按钮（如“上一步”“下一步”“复位”、手动步进）在 `Kbe.ShowTool` 之前用 `Kbe.ActionButton("按钮文字", AddressOf 方法)` 声明；对话框中的曲线图用 `Kbe.Chart("标题", "横轴说明", "纵轴说明")` 声明，计算中 `Kbe.ChartPoint("曲线名", x, y)` 加点。ChoiceField 在 `Kbe.ShowForm` 和 `Kbe.ShowTool` 中都能用，ActionButton 和 Chart 只能和 `Kbe.ShowTool` 一起用。不要用文本框代替选项或按钮，也不要因为“对话框做不到”而删掉这些需求。
+- 程序运行中遇到代码无法判断的事（需要推理或看图），或现有 Kbe 函数和 CATIA API 都做不到的操作：分别用 `Kbe.Ask("问题", 数据)`、`Kbe.Look("问题")`、`Kbe.Agent("要做的事和结果要求", 数据)`。AI 的回答和每一步修改都会先弹框给设计师确认；返回 null 表示设计师取消，必须处理（例如 `If answer Is Nothing Then Kbe.Fail("设计师取消了 AI 判断")`）。回答第一行是结论。能用代码算出或用 Kbe 函数完成的，不要交给 AI。
 - 长度单位 mm，角度单位 度。只使用知识库中给出的 CATIA 接口和成员，**不要编造 API**。
 
 ## 安全

@@ -403,6 +403,11 @@ async def test_dotnet_pipeline(server, language):
             run = t["test_runs"][-1]
             assert run["ok"], run["assertions"]
             assert "RESULT PointCount=3" in run["log"]
+            if language == "csharp":  # Kbe.Ask: the program asked the platform's model with this run's token
+                assert "RESULT AiAnswer=12 mm" in run["log"], run["log"]
+                trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True}, headers=ADMIN)).json()
+                runs = [e for e in trace if e["name"] == "catia_run_program"]
+                assert runs and runs[-1]["input"]["env"]["KBE_RUN_TOKEN"] == "***", runs[-1]["input"]
             exe = tmp / f"work_{language}" / run["run_dir"] / "bin" / "KbeTool.exe"
             assert exe.exists()
             full = (await c.get(f"/api/tasks/{tid}/code/{versions[-1]['version']}/full", headers=ADMIN)).json()

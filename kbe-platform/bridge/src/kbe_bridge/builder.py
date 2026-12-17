@@ -220,6 +220,9 @@ _FAKE_LIB = {
     "CurrentStep",
     "Field",
     "ShowForm",
+    "Ask",
+    "Look",
+    "Agent",
 }
 
 

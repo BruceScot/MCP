@@ -25,6 +25,7 @@ from .api import (
     prompts,
     releases,
     requirements,
+    runtime,
     semantics,
     system,
     tasks,
@@ -166,6 +167,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         (prompts.router, []),
         (bridge_packages.router, []),
         (builds.router, []),
+        (runtime.router, []),  # a running KBE program: run token, not a login
     ):
         app.include_router(r, dependencies=deps)
 

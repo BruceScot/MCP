@@ -68,7 +68,9 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "expand": ("检索词扩展：中文需求 → 中英文检索词和 API 名", "general"),
     "enrich": ("知识库离线增强：为资料生成摘要、问题和关键词（批量）", "general"),
     "rerank": ("检索结果重排（选择“大模型重排”时）", "general"),
-    "vision": ("截图理解：设计助手中的 CATIA 截图转成文字", "vision"),
+    "runtime_ask": ("KBE 程序运行中提问（Kbe.Ask）：程序代码无法判断的问题", "reasoning"),
+    "runtime_agent": ("KBE 程序运行中交给 AI 操作 CATIA（Kbe.Agent），每一步修改由设计师确认", "reasoning"),
+    "vision": ("截图理解：设计助手中的 CATIA 截图转成文字；KBE 程序运行中看图（Kbe.Look）", "vision"),
 }
 DEFAULT_ROUTES: dict[str, str] = {p: r for p, (_, r) in PURPOSES.items() if r != "reasoning"}
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")

@@ -201,6 +201,22 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 
 需求要求结果显示在对话框中（任务 6：“只弹一次对话框，用户输入和运行结果都放到这个对话框中”）时，C# / VB.NET 用 `Kbe.Field` / `Kbe.PickField` 声明输入、`Kbe.OutputField` 声明结果项，再 `Kbe.ShowTool("标题", Calculate)`：对话框按钮为“运行”“关闭”；点“运行”后在主线程执行计算（可以使用 CATIA），`Kbe.Result(同名, 值)` 显示在结果项中，`Kbe.Message` 和错误显示在对话框底部，对话框在原位置重新显示，可以改输入再算。自动测试时不弹框，用测试输入运行一次。以前模型只能循环调用 `ShowForm` 并用消息框显示结果。
 
+### 程序运行中使用 AI（`Kbe.Ask` / `Kbe.Look` / `Kbe.Agent`，`runtime_ai.py`、`api/runtime.py`）
+
+有些步骤靠代码做不到：需要推理（从测量数据判断零件类型、选一个标准尺寸）、需要看图，或者现有 Kbe 函数和 CATIA API 都做不到。C# / VB.NET 程序可以在运行中调用：
+
+| 函数 | 做什么 | 用的模型 |
+|---|---|---|
+| `Kbe.Ask(问题, 数据)` | 提问，回答第一行是结论 | 推理模型（用途 `runtime_ask`） |
+| `Kbe.Look(问题)` | 截取 CATIA 当前视图，看图回答 | 视觉模型（用途 `vision`） |
+| `Kbe.Agent(要做的事, 数据)` | AI 通过 catia-mcp 查询并操作同一个 CATIA | 推理模型（用途 `runtime_agent`） |
+
+- **都要确认**：AI 的回答先弹框给设计师确认（可以修改后采用，或取消，取消时函数返回 null）；`Kbe.Agent` 的每一步修改模型都先弹框，设计师可以“执行”，或写意见“不同意”（AI 按意见调整），不写意见则停止；最后的结论也要确认。只读查询（状态、结构树、测量、截图）不弹框。自动测试时没有人确认，回答直接采用，并写入运行日志（`AI Q` / `AI A` / `AI STEP`）。
+- **怎样连到平台**：平台启动程序（自动测试、手动运行、工具库“运行”）时生成一个**运行令牌**，连同服务器地址（Bridge 连接服务器用的地址）作为环境变量 `KBE_RUN_TOKEN`、`KBE_SERVER` 传给程序（`catia_run_program` 的 `env` 参数，只允许 `KBE_` 开头的变量）。程序调用 `/api/runtime/ask|look|agent`，令牌在运行结束时作废，代表的是这台电脑的用户。程序里没有模型地址和密钥。过程记录中令牌显示为 `***`。
+- **CATIA 同时被两边使用**：catia-mcp 运行程序时不再占用它的 COM 线程（`catia_run_program` 标为 `com=False`，在工作线程中等程序结束），所以程序运行期间平台仍能为 `Kbe.Agent` 调用其他工具。平台侧程序运行持有这台 CATIA 的队列，`Kbe.Agent` 的工具调用直接发给 catia-mcp，不再排队。AI 不能调用宏、运行程序这类 `macro` / `dangerous` 级别的工具。
+- **记录**：每次调用写入过程记录（阶段 `runtime`，有任务时挂在任务下）和执行节点的操作记录。
+- **限制**：Python Automation 运行时还没有这三个函数；需要先发布新的 catia-mcp（含 `env` 参数），旧版本节点上程序拿不到令牌，调用时提示“只能在平台启动的运行中使用”。
+
 ### 任务 6 日志排查后的修正
 
 - **测试模型没有关闭**：R34 的 `SaveAs` 会把文档名改成文件名的大写（`TestAsm.CATProduct` → `TESTASM.CATProduct`），关闭时按原名查找没找到，测试模型一直开着；下一次新建同零件号的产品时 CATIA 报 `PartNumber failed`，平台又反复重新设计测试。现在保存后重新读取文档名（不区分大小写）再关闭，关不掉的记入过程记录。

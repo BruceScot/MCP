@@ -35,6 +35,7 @@ class ToolSpec:
     tier: str
     destructive: bool
     description: str
+    com: bool = True  # False: the tool never touches CATIA and runs outside the COM apartment
     _model: type[pydantic.BaseModel] | None = field(default=None, repr=False)
 
     @property
@@ -67,7 +68,9 @@ class ToolSpec:
 REGISTRY: dict[str, ToolSpec] = {}
 
 
-def tool(group: str, tier: str = "write", destructive: bool = False) -> Callable[[Callable], Callable]:
+def tool(
+    group: str, tier: str = "write", destructive: bool = False, com: bool = True
+) -> Callable[[Callable], Callable]:
     if tier not in TIERS:
         raise ValueError(tier)
 
@@ -76,7 +79,7 @@ def tool(group: str, tier: str = "write", destructive: bool = False) -> Callable
         if name in REGISTRY:
             raise ValueError(f"duplicate tool {name}")
         doc = inspect.cleandoc(fn.__doc__ or name)
-        REGISTRY[name] = ToolSpec(name, fn, group, tier, destructive, doc)
+        REGISTRY[name] = ToolSpec(name, fn, group, tier, destructive, doc, com)
         return fn
 
     return deco

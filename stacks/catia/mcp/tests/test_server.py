@@ -89,20 +89,42 @@ def test_errors_reach_the_client_as_tool_errors(s):
         ap.shutdown()
 
 
-def test_a_tool_with_its_own_time_limit_is_waited_for_that_long(s, monkeypatch):
-    """Interactive test runs keep the program open up to an hour: the 600 s call limit must not cut them off."""
-    from catia_mcp.compat import ToolError
+def test_a_running_program_leaves_catia_tools_usable(s, tmp_path, monkeypatch):
+    """A KBE program attaches to CATIA itself; while it runs (up to an hour) the platform can still call other tools
+    on this CATIA for it (runtime AI), so the program run must not hold the COM apartment."""
+    import subprocess
+    import threading
 
+    (tmp_path / "tool.exe").write_bytes(b"MZ")
+    started, release, seen = threading.Event(), threading.Event(), {}
+
+    def slow_run(cmd, **kw):
+        seen["env"] = kw.get("env")
+        started.set()
+        assert release.wait(10)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", slow_run)
     ap = Apartment(lambda: s, com_init=False)
-    srv, _ = build_server(Config(safety="macro"), apartment=ap)
-    waits = []
-    real = ap.call
-    monkeypatch.setattr(ap, "call", lambda job, timeout=None: waits.append(timeout) or real(job, timeout))
+    srv, _ = build_server(Config(safety="macro", workdir=tmp_path), apartment=ap)
+
+    async def both():
+        run = asyncio.create_task(
+            srv.call_tool("catia_run_program", {"path": "tool.exe", "timeout_s": 3600, "env": {"KBE_RUN_TOKEN": "t"}})
+        )
+        await asyncio.to_thread(started.wait, 10)
+        status = await asyncio.wait_for(srv.call_tool("catia_status", {}), 10)  # not blocked by the program
+        release.set()
+        return status, await run
+
     try:
-        asyncio.run(srv.call_tool("catia_status", {}))
-        with pytest.raises(ToolError):
-            asyncio.run(srv.call_tool("catia_run_program", {"path": "missing.exe", "timeout_s": 3600}))
-        assert waits == [None, 3660.0]
+        status, run = asyncio.run(both())
+        assert "V5R34" in str(status) and '"ok": true' in str(run).replace("'ok': True", '"ok": true')
+        assert seen["env"]["KBE_RUN_TOKEN"] == "t"
+        from catia_mcp.compat import ToolError
+
+        with pytest.raises(ToolError):  # only KBE_* variables
+            asyncio.run(srv.call_tool("catia_run_program", {"path": "tool.exe", "env": {"PATH": "x"}}))
     finally:
         ap.shutdown()
 

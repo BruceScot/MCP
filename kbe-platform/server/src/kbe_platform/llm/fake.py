@@ -268,6 +268,8 @@ public static class KbeTool
         {INT}n = {CAST}Kbe.ToNumber(Kbe.Arg("Count", "5"));
         double spacing = Kbe.ToNumber(Kbe.Arg("Spacing", "10"));
         if (n < 1) Kbe.Fail("Count 必须大于 0");
+        string gap = Kbe.Ask("点间距是否合适？", "Spacing=" + spacing);
+        if (gap == null) Kbe.Fail("设计师取消了 AI 判断");
 
         Kbe.Step("获取零件和几何集");
         dynamic part = Kbe.ActivePart();
@@ -541,8 +543,12 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
     if purpose == "rerank":
         n = len(re.findall(r"^\[\d+\]", user, re.M))
         return {"content": json.dumps({"relevant": list(range(min(n, 5)))})}
-    if purpose == "assistant":
+    if purpose in ("assistant", "runtime_agent"):
         return _assistant(body)
+    if purpose == "runtime_ask":  # first line: the conclusion the program uses
+        return {"content": "12 mm\n依据：" + user.splitlines()[0][:60]}
+    if purpose == "vision":
+        return {"content": "看到一块矩形底板\n底板上有两个孔"}
     if purpose == "learn_fix":
         return {"content": "原因：两条边界曲线走向不一致。修复：生成点后按 X 升序排序再建样条。"}
     if purpose == "investigate":  # look at the tree once, then blame the code (the usual case)

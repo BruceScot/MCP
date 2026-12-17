@@ -25,7 +25,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from .. import activity, progress
+from .. import activity, progress, runtime_ai
 from ..models import BridgeToken, Node, User, utcnow
 from .mcp_client import McpClient, McpError
 from .protocol import PROTOCOL_VERSION
@@ -64,6 +64,7 @@ class NodeConnection:
         self.hostname = hostname
         self.hello = hello
         self.ip = ""  # the bridge's address as the server sees it
+        self.server_url = ""  # this server as the bridge reached it (programs on that PC call it back)
         self.workdir: str = hello.get("workdir", "")
         self.stack: str = (hello.get("info") or {}).get("stack") or "catia"
         self.lock = asyncio.Lock()  # FIFO: waiters get CATIA in arrival order
@@ -332,6 +333,7 @@ class NodeHub:
             old.close()
         conn = NodeConnection(ws, node_id, user_id, username, str(hello.get("hostname")), hello)
         conn.ip = ip
+        conn.server_url = runtime_ai.server_url(ws.url.scheme, ws.url.netloc)
         conn.note("bridge", f"Bridge {hello.get('bridge_version') or '?'} 已连接")
         conn.on_tools = self._tools_ready
         self.conns[node_id] = conn

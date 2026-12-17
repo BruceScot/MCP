@@ -1119,6 +1119,99 @@ internal static class NativeUi
         return result;
     }
 
+    // The AI's answer (or planned model change) for the designer to confirm. editable: the answer box can be changed.
+    // withNote: a change the designer may refuse with an opinion; returns "" for "执行", "\u0001" + opinion for a
+    // refusal with one, null for a plain refusal. Otherwise returns the (edited) answer, null when cancelled.
+    internal static string AiDialog(string title, string intro, string answer, bool editable, byte[] image,
+        string okText, string cancelText, bool withNote)
+    {
+        string result = null;
+        Thread t = new Thread(delegate()
+        {
+            Style.Init();
+            using (Form f = new Form())
+            {
+                f.Text = title;
+                f.Font = Style.Font;
+                f.FormBorderStyle = FormBorderStyle.Sizable;
+                f.MaximizeBox = false;
+                f.MinimizeBox = false;
+                f.ShowIcon = false;
+                f.StartPosition = FormStartPosition.Manual;
+                f.TopMost = true;
+                f.Shown += delegate { f.TopMost = false; f.Activate(); };
+                f.AutoScaleMode = AutoScaleMode.Dpi;
+                f.Padding = new Padding(14, 10, 14, 12);
+                TableLayoutPanel page = new TableLayoutPanel();
+                page.ColumnCount = 1;
+                page.AutoSize = true;
+                page.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                Label q = Style.Note(intro, System.Drawing.SystemColors.ControlText);
+                q.MaximumSize = new System.Drawing.Size(520, 0);
+                page.Controls.Add(q);
+                if (image != null)
+                {
+                    try
+                    {
+                        PictureBox pic = new PictureBox();
+                        pic.Image = System.Drawing.Image.FromStream(new MemoryStream(image));
+                        pic.SizeMode = PictureBoxSizeMode.Zoom;
+                        pic.Size = new System.Drawing.Size(520, 300);
+                        pic.Margin = new Padding(0, 6, 0, 0);
+                        page.Controls.Add(pic);
+                    }
+                    catch (Exception) { }
+                }
+                TextBox box = null;
+                if (!withNote || editable)
+                {
+                    Label cap = Style.Note(withNote ? "不同意时写下意见（AI 会按意见调整；不写则停止）：" : "AI 的回答（第一行是结论，可以修改）：",
+                        System.Drawing.SystemColors.GrayText);
+                    page.Controls.Add(cap);
+                    box = new TextBox();
+                    box.Multiline = true;
+                    box.ScrollBars = ScrollBars.Vertical;
+                    box.Size = new System.Drawing.Size(520, withNote ? 60 : 140);
+                    box.Margin = new Padding(0, 4, 0, 0);
+                    box.Text = (answer ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    page.Controls.Add(box);
+                }
+                FlowLayoutPanel buttons = new FlowLayoutPanel();
+                buttons.FlowDirection = FlowDirection.RightToLeft;
+                buttons.Dock = DockStyle.Bottom;
+                buttons.AutoSize = true;
+                buttons.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                buttons.Margin = new Padding(0, 10, 0, 0);
+                Button cancel = Style.Button(cancelText, 88);
+                cancel.DialogResult = DialogResult.Cancel;
+                Button ok = Style.Button(okText, 88);
+                ok.DialogResult = DialogResult.OK;
+                buttons.Controls.Add(cancel);
+                buttons.Controls.Add(ok);
+                Panel scroll = new Panel();
+                scroll.AutoScroll = true;
+                scroll.Dock = DockStyle.Fill;
+                scroll.Controls.Add(page);
+                f.Controls.Add(scroll);
+                f.Controls.Add(buttons);
+                f.AcceptButton = withNote ? ok : null;  // a multi-line answer box needs Enter
+                f.CancelButton = cancel;
+                f.Load += delegate { Style.FitToScreen(f, page, buttons, null); };
+                DialogResult r = f.ShowDialog();
+                if (withNote)
+                {
+                    string note = box == null ? "" : box.Text.Trim();
+                    result = r == DialogResult.OK ? "" : (note.Length > 0 ? "\u0001" + note : null);
+                }
+                else if (r == DialogResult.OK) result = box.Text.Replace("\r\n", "\n");
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        return result;
+    }
+
     // Microsoft.VisualBasic.Interaction.InputBox via reflection: no compile-time reference needed.
     internal static string InputBox(string prompt, string defaultValue)
     {
@@ -1133,5 +1226,157 @@ internal static class NativeUi
         }
         catch (Exception) { }
         return defaultValue;
+    }
+}
+
+// ===================== AI during the run: Kbe.Ask / Kbe.Look / Kbe.Agent =====================
+// The platform starts the program with KBE_RUN_TOKEN and KBE_SERVER (only for this run). Every answer of the AI is
+// shown to the designer first (it can be edited or refused); in automatic tests it is taken as is and logged.
+public static partial class Kbe
+{
+    /// <summary>向大模型提问：程序代码无法判断的事（例如从测量数据判断零件类型、选一个标准尺寸）。
+    /// context 是程序收集的数据（测量值、名称等），可为 ""。回答的第一行是结论。
+    /// 回答先显示给设计师确认（可修改）；返回采用的文字，设计师取消时返回 null。</summary>
+    public static string Ask(string question, string context)
+    {
+        string[] r = AiPost("ask", "{\"question\":" + Json(question) + ",\"context\":" + Json(context) + "}");
+        if (r[0] != "OK") throw new KbeException("AI 提问失败：" + r[1]);
+        return AiConfirm("AI 回答", question, r[1], null);
+    }
+
+    /// <summary>截取 CATIA 当前视图交给视觉模型，问一个看图才能回答的问题。回答先给设计师确认（可修改）；
+    /// 返回采用的文字，设计师取消时返回 null。</summary>
+    public static string Look(string question)
+    {
+        string file = Path.Combine(Path.GetTempPath(), "kbe_look_" + Guid.NewGuid().ToString("N") + ".jpg");
+        try
+        {
+            Catia.ActiveWindow.ActiveViewer.CaptureToFile(5, file);  // 5 = catCaptureFormatJPEG
+            byte[] image = File.ReadAllBytes(file);
+            string body = "{\"question\":" + Json(question) + ",\"image_b64\":\"" + Convert.ToBase64String(image) + "\",\"mime\":\"image/jpeg\"}";
+            string[] r = AiPost("look", body);
+            if (r[0] != "OK") throw new KbeException("AI 看图失败：" + r[1]);
+            return AiConfirm("AI 看图回答", question, r[1], image);
+        }
+        finally
+        {
+            try { File.Delete(file); } catch (Exception) { }
+        }
+    }
+
+    /// <summary>把一项程序做不到的工作交给 AI：AI 通过 catia-mcp 查询并操作同一个 CATIA。
+    /// 每一步修改模型前都弹出确认（设计师可以不同意并写意见，AI 会按意见调整）；最后的结论也要确认。
+    /// 返回结论文字（第一行是可直接使用的结果），设计师取消时返回 null。</summary>
+    public static string Agent(string goal, string context)
+    {
+        string[] r = AiPost("agent", "{\"goal\":" + Json(goal) + ",\"context\":" + Json(context) + "}");
+        while (true)
+        {
+            if (r[0] == "PENDING")
+            {
+                string note;
+                bool approve = AiStep(r[1], out note);
+                r = AiPost("agent/confirm", "{\"approve\":" + (approve ? "true" : "false") + ",\"note\":" + Json(note) + "}");
+            }
+            else if (r[0] == "DONE") return AiConfirm("AI 完成", goal, r[1], null);
+            else if (r[0] == "CANCELLED")
+            {
+                Log("AI CANCELLED " + r[1]);
+                return null;
+            }
+            else throw new KbeException("AI 操作失败：" + r[1]);
+        }
+    }
+
+    static string AiConfirm(string title, string question, string answer, byte[] image)
+    {
+        Log("AI Q " + OneLine(question));
+        Log("AI A " + OneLine(answer));
+        if (!_interactive) return answer;  // automatic test: taken as is
+        string taken = NativeUi.AiDialog(title + "（请确认，可修改）", question, answer, true, image, "采用", "取消", false);
+        Log(taken == null ? "AI REFUSED" : (taken == answer ? "AI ACCEPTED" : "AI EDITED " + OneLine(taken)));
+        return taken;
+    }
+
+    static bool AiStep(string plan, out string note)
+    {
+        Log("AI STEP " + OneLine(plan));
+        note = "";
+        if (!_interactive) return true;
+        string answer = NativeUi.AiDialog("AI 准备修改模型（请确认）", plan,
+            "", true, null, "执行", "不同意", true);
+        if (answer == null) { Log("AI STEP REFUSED"); return false; }
+        if (answer.StartsWith("\u0001"))  // refused with an opinion: the AI adjusts
+        {
+            note = answer.Substring(1);
+            Log("AI STEP REFUSED " + OneLine(note));
+            return false;
+        }
+        Log("AI STEP CONFIRMED");
+        return true;
+    }
+
+    static string OneLine(string s)
+    {
+        s = s ?? "";
+        s = s.Replace("\r", " ").Replace("\n", " / ");
+        return s.Length > 500 ? s.Substring(0, 500) + "…" : s;
+    }
+
+    internal static string Json(string s)
+    {
+        StringBuilder b = new StringBuilder("\"");
+        foreach (char c in s ?? "")
+        {
+            if (c == '"' || c == '\\') b.Append('\\').Append(c);
+            else if (c == '\n') b.Append("\\n");
+            else if (c == '\r') b.Append("\\r");
+            else if (c == '\t') b.Append("\\t");
+            else if (c < ' ') b.Append("\\u").Append(((int)c).ToString("x4"));
+            else b.Append(c);
+        }
+        return b.Append('"').ToString();
+    }
+
+    // POST to the platform with this run's token; returns { status, text } (status: first line of the answer).
+    static string[] AiPost(string path, string json)
+    {
+        string token = Environment.GetEnvironmentVariable("KBE_RUN_TOKEN");
+        string server = Environment.GetEnvironmentVariable("KBE_SERVER");
+        if (string.IsNullOrEmpty(token) || string.IsNullOrEmpty(server))
+            throw new KbeException("AI 功能只能在平台启动的运行中使用（测试、手动运行或工具库中的“运行”）：没有运行令牌");
+        string step = _step;
+        Step("AI：" + path);
+        System.Net.HttpWebRequest req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(server.TrimEnd('/') + "/api/runtime/" + path);
+        req.Method = "POST";
+        req.Proxy = null;  // the platform is reached directly, like the bridge does (no system proxy)
+        req.Timeout = 900000;  // an agent round may take minutes
+        req.ReadWriteTimeout = 900000;
+        req.ContentType = "application/json; charset=utf-8";
+        req.Headers["X-KBE-Run"] = token;
+        byte[] data = Encoding.UTF8.GetBytes(json);
+        string text;
+        try
+        {
+            using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);
+            using (System.Net.WebResponse resp = req.GetResponse())
+            using (StreamReader rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) text = rd.ReadToEnd();
+        }
+        catch (System.Net.WebException e)
+        {
+            string detail = e.Message;
+            if (e.Response != null)
+            {
+                try
+                {
+                    using (StreamReader rd = new StreamReader(e.Response.GetResponseStream(), Encoding.UTF8)) detail = rd.ReadToEnd();
+                }
+                catch (Exception) { }
+            }
+            throw new KbeException("连接平台的 AI 服务失败（" + server + "）：" + detail);
+        }
+        _step = step;
+        int nl = text.IndexOf('\n');
+        return nl < 0 ? new string[] { text.Trim(), "" } : new string[] { text.Substring(0, nl).Trim(), text.Substring(nl + 1).TrimEnd() };
     }
 }

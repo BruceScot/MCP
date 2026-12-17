@@ -175,6 +175,13 @@ End Sub
 - [ ] 现场：客户端 PowerShell 能 `GetActiveObject("CATIA.Application")`（返回 34），Bridge 却报 0x800401E3，且 Bridge 与 CNEXT 都不是“提升的权限”。待用 `kbe-bridge.exe doctor` 查 Bridge 的完整性级别 / 受限令牌（怀疑企业安全软件对用户目录下未签名的 exe 受限运行）。
 - [ ] 先启动 Bridge（catia-mcp）、后启动 CATIA：catia-mcp 每次调用时才连 CATIA，连不上不缓存；CATIA 关掉重开后，第一次调用遇到断开会自动重连重试一次。现场确认：CATIA 刚打开、还在加载时调用会失败，稍等再试；**Bridge 和 CATIA 必须以相同权限启动**（一个“以管理员身份运行”、另一个不是时，`GetActiveObject` 找不到 CATIA）。
 
+## 4.3 程序运行中使用 AI（只用模拟 CATIA 和替身模型验证过）
+
+- [ ] 程序运行（对话框打开、等待设计师确认）期间，catia-mcp 同时调用 CATIA 的其他工具（`Kbe.Agent` 的查询和修改）：两个 COM 客户端同时操作同一个 CATIA 是否稳定；程序的对话框是否挡住 CATIA 的响应。
+- [ ] 设计师电脑上的程序能直接访问 `KBE_SERVER`（Bridge 连接服务器用的地址）：公司代理、防火墙、杀毒软件是否拦截程序发出的 HTTP 请求（程序不使用系统代理）。
+- [ ] `Kbe.Look`：`ActiveViewer.CaptureToFile(5, …)`（JPEG）在 R34 中从外部程序调用能截图；截图大小是否合适（太大时视觉模型可能拒绝）。
+- [ ] 公司视觉模型接收 `data:image/jpeg;base64,…` 形式的图片。
+
 ## 5. 模型
 
 - [ ] 运行 `kbe-local check`（或使用相同配置），确认对话、JSON 结构化输出、平台模拟的工具调用三项都通过。MaaS 不支持 guided decoding 和 function calling，档案使用 `maas`。
