@@ -9,6 +9,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
 import { api, post } from "../api";
+import { KINDS, kindLabel, kindRank } from "../kinds";
 import { assistantBusy, assistantMode, assistantMsgs } from "../assistantState";
 
 type Step = { tool: string; args?: any; ok?: boolean; result?: string; confirmed?: boolean };
@@ -77,7 +78,11 @@ const modelOpen = ref(false);
 const modelBusy = ref(false);
 const modelNote = ref("");
 const modelResult = ref<any>(null);
-const KIND_LABEL: Record<string, string> = { case: "案例", rule: "设计规则", recipe: "配方" };
+// shown by knowledge-base priority (the order knowledge goes into prompts; 1 = first)
+const modelDrafts = computed(() =>
+  [...(modelResult.value?.drafts ?? [])].sort((a: any, b: any) => kindRank(a.kind) - kindRank(b.kind)),
+);
+const PRIORITY_TEXT = KINDS.map((k, i) => `${i + 1} ${k.label}`).join(" > ");
 async function analyseModel() {
   modelBusy.value = true;
   modelResult.value = null;
@@ -443,10 +448,12 @@ const EXAMPLES = [
       <el-input v-model="modelNote" type="textarea" :rows="3" maxlength="4000" placeholder="说明（可选）：这是什么零件 / 检具，选中的元素是什么，哪些尺寸由零件决定" />
       <div v-if="modelResult" class="model-result">
         <div class="muted">数模：{{ modelResult.document }}</div>
-        <div v-for="d in modelResult.drafts" :key="d.id" class="draft">
-          <el-tag size="small" :type="d.kind === 'recipe' ? 'warning' : d.kind === 'rule' ? 'success' : 'info'">{{ KIND_LABEL[d.kind] ?? d.kind }}</el-tag>
+        <div v-for="d in modelDrafts" :key="d.id" class="draft">
+          <el-tag size="small" :type="d.kind === 'recipe' ? 'warning' : d.kind === 'rule' ? 'success' : 'info'">{{ kindLabel(d.kind) }} · 优先级 {{ kindRank(d.kind) + 1 }}</el-tag>
           <span>{{ d.title }}</span>
+          <el-tag size="small" type="info" effect="plain">待审核</el-tag>
         </div>
+        <div class="muted prio">知识库优先级（检索命中后放进 Prompt 的先后，数字小的在前）：{{ PRIORITY_TEXT }}</div>
         <div v-if="modelResult.questions?.length" class="questions">
           <div class="muted">需要你确认：</div>
           <div v-for="(q, i) in modelResult.questions" :key="i">· {{ q }}</div>
@@ -490,6 +497,7 @@ const EXAMPLES = [
 <style scoped>
 .model-result { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .model-result .draft { display: flex; gap: 8px; align-items: center; }
+.model-result .prio { font-size: 12px; line-height: 1.6; }
 .model-result .questions { margin-top: 4px; line-height: 1.6; }
 .model-result .picture summary { cursor: pointer; color: var(--kbe-text-2); }
 .macro-tip { margin: 0 0 12px; font-size: 13px; line-height: 1.6; }
