@@ -69,3 +69,34 @@ def test_different_edges_through_one_point_stay_ambiguous(s, tools):
 
     with pytest.raises(ReferenceError_):
         refs.resolve(s, doc, part, "edge@0,-25,0")
+
+
+def test_selected_face_name_is_a_reference(s, tools, monkeypatch):
+    """catia_get_selection reports 'Selection_RSur:(Face:(Brp:...' (site log 12-19): it resolves as a reference."""
+    doc, part, body = _box(s, tools)
+    name = (
+        "Selection_RSur:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.43;%16)));None:();Cf14:());"
+        "ThickSurface.1_ResultOUT;Z0;G1)"
+    )
+    assert refs.parse(name).kind == "brep"
+    face = body._topology["face"][0]
+    seen = []
+    monkeypatch.setattr(unwrap(part), "CreateReferenceFromName", lambda n: seen.append(n) or face, raising=False)
+    assert unwrap(refs.resolve(s, doc, part, name)) is unwrap(face) and seen == [name]
+
+
+def test_adjacent_faces(s, tools, monkeypatch):
+    doc, part, body = _box(s, tools)
+    faces = body._topology["face"]
+    faces += [fake_catia.Reference(body, "face", (40, 0, 10)), fake_catia.Reference(body, "face", (-40, 0, 10))]
+    touching = {id(faces[1]), id(faces[2])}
+
+    def dist(self, other):
+        return 0.0 if id(other) in touching or other is faces[0] else 50.0
+
+    monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", dist)
+    r = call(tools, s, "catia_adjacent_faces", face="face#1")
+    assert r["count"] == 2 and [f["index"] for f in r["faces"]] == ["face#2", "face#3"]
+    r = call(tools, s, "catia_adjacent_faces", face="face#1", direction=[1, 0, 0.2], select=True)
+    assert [f["index"] for f in r["faces"]] == ["face#3"] and r["selected"]  # face#3 is at +x, face#2 above
+    assert doc.Selection.Count == 1

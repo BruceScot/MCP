@@ -12,7 +12,7 @@ from typing import Annotated, Any, Optional
 from pydantic import Field
 
 from ..core import refs
-from ..core.com import describe_exception
+from ..core.com import describe_exception, unwrap
 from ..core.errors import FeatureError
 from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get, type_name
 from ..registry import tool
@@ -228,6 +228,78 @@ def catia_list_faces(s: Session, scope: Scope = None, limit: Limit = 200) -> dic
             item["error"] = describe_exception(exc)
         items.append(item)
     return {"scope": scope or str(safe_get(s.work_body(part), "Name", "")), "total": len(all_refs), "faces": items}
+
+
+@tool("measure", tier="read")
+def catia_adjacent_faces(
+    s: Session,
+    face: Annotated[str, Field(description="The face, e.g. a selected face name from catia_get_selection or face#N.")],
+    scope: Scope = None,
+    direction: Annotated[
+        Optional[list[float]],
+        Field(
+            min_length=3,
+            max_length=3,
+            description="Keep only neighbours lying that way from the face, e.g. [0, 0, 1] for the ones above; "
+            "the best aligned comes first.",
+        ),
+    ] = None,
+    select: Annotated[bool, Field(description="Select the result in CATIA so the user sees it highlighted.")] = False,
+) -> dict:
+    """Faces of the same body that touch a face (share an edge or a corner), with face#N tokens.
+
+    With direction, only the neighbours on that side (centre-to-centre within 60 degrees), best aligned first:
+    "the face to the left of the one I picked". With select=true they are highlighted in CATIA for the user to check.
+
+    Use it to find the faces connected to a face the user picked, e.g. to extract or join a continuous region.
+    Each result has 'index' (face#N@scope, usable as a reference), 'area_mm2' and 'center_of_gravity'.
+    Slow on large bodies (one distance per face). For tangent-continuous neighbours, catia_gsd_extract with
+    propagation 'tangent' is the direct CATIA way.
+    """
+    doc, part = s.part_doc()
+    src = refs.resolve(s, doc, part, face)
+    spa = s.spa(doc)
+    src_m = spa.GetMeasurable(src)
+    own = refs._geom_signature(s, doc, "face", src, spa)
+    tol = s.cfg.topo_tolerance
+    suffix = f"@{scope}" if scope else ""
+    out = []
+    found = []
+    for i, r in enumerate(refs.topology(s, doc, part, "face", scope, unique=True), start=1):
+        try:
+            if float(src_m.GetMinimumDistance(r)) > tol:
+                continue
+            m = spa.GetMeasurable(r)
+            if unwrap(r) is unwrap(src) or (own is not None and refs._geom_signature(s, doc, "face", r, spa) == own):
+                continue  # the face itself
+            out.append({"index": f"face#{i}{suffix}", **_measure_all(s, m)})
+            found.append(r)
+        except Exception:  # noqa: BLE001 - unmeasurable sliver
+            continue
+    if direction is not None:
+        n = math.sqrt(sum(x * x for x in direction))
+        if n < 1e-12:
+            raise FeatureError("direction must not be the zero vector.")
+        d = [x / n for x in direction]
+        c0 = _measure_all(s, src_m).get("center_of_gravity")
+        scored = []
+        for item, r in zip(out, found, strict=True):
+            c = item.get("center_of_gravity")
+            if not c0 or not c:
+                continue
+            v = [b - a for a, b in zip(c0, c, strict=True)]
+            length = math.sqrt(sum(x * x for x in v)) or 1.0
+            cos = sum(a * b for a, b in zip(v, d, strict=True)) / length
+            if cos >= 0.5:
+                scored.append((cos, {**item, "alignment": round(cos, 3)}, r))
+        scored.sort(key=lambda x: -x[0])
+        out, found = [x[1] for x in scored], [x[2] for x in scored]
+    if select and found:
+        sel = doc.Selection
+        sel.Clear()
+        for r in found:
+            sel.Add(r)
+    return {"face": face, "count": len(out), "faces": out, "selected": bool(select and found)}
 
 
 @tool("measure", tier="read")

@@ -757,8 +757,20 @@ public static partial class Kbe
     static dynamic Ref(dynamic part, object obj)
     {
         if (obj == null) throw new KbeException("对象参数为空（传入的几何元素或特征不存在）");
-        if (obj is string) obj = FindElement(part, (string)obj);
+        string name = obj as string;
+        if (name != null && IsBRepName(name))
+        {
+            // 用户手选的面 / 边：选择集给出的名称（Selection_RSur:(Face:(Brp:(...)))...）
+            try { return part.CreateReferenceFromName(name); }
+            catch (Exception e) { throw new KbeException("选中的元素不在这个零件里（装配中先取对应零件）：" + e.Message); }
+        }
+        if (name != null) obj = FindElement(part, name);
         return part.CreateReferenceFromObject(obj);
+    }
+
+    static bool IsBRepName(string s)
+    {
+        return s.IndexOf("Brp:(", StringComparison.Ordinal) > 0 && s.IndexOf(":(", StringComparison.Ordinal) > 0;
     }
 
     static dynamic Finish(dynamic part, dynamic geoSet, dynamic shape, string name)
@@ -840,6 +852,42 @@ public static partial class Kbe
         double[] p = GetPosition(product, instance);
         p[9] += dx; p[10] += dy; p[11] += dz;
         SetPosition(product, instance, p);
+    }
+
+    /// <summary>装配中把零件组件 sourceInstance 的元素（树上的名称）复制到组件 targetInstance 的几何图形集 geoSetName
+    /// （没有则新建），作为结果粘贴（link 为 true 时保持与源的链接）。返回粘贴出的元素名称。检具设计常用：
+    /// 先把产品的曲面 / 边复制到检具零件，再在检具零件上加工。</summary>
+    public static System.Collections.Generic.List<string> CopyToComponent(dynamic product, string sourceInstance, string[] elements,
+        string targetInstance, string geoSetName, bool link)
+    {
+        if (elements == null || elements.Length == 0) throw new KbeException("要复制的元素为空");
+        dynamic src = Component(product, sourceInstance).ReferenceProduct.Parent.Part;
+        dynamic dst = Component(product, targetInstance).ReferenceProduct.Parent.Part;
+        var objs = new System.Collections.Generic.List<object>();
+        foreach (string e in elements) objs.Add(FindElement(src, e));
+        dynamic set = GetOrCreateGeoSet(dst, geoSetName);
+        var before = new System.Collections.Generic.HashSet<string>();
+        for (int i = 1; i <= (int)set.HybridShapes.Count; i++) before.Add(Convert.ToString(set.HybridShapes.Item(i).Name));
+        dynamic sel = product.Parent.Selection;  // 装配文档的选择集
+        try
+        {
+            sel.Clear();
+            foreach (object o in objs) sel.Add(o);
+            sel.Copy();
+            sel.Clear();
+            sel.Add(set);
+            sel.PasteSpecial(link ? "CATPrtResult" : "CATPrtResultWithOutLink");
+        }
+        catch (Exception e) { throw new KbeException("复制到 " + targetInstance + " 失败：" + e.Message); }
+        finally { try { sel.Clear(); } catch (Exception) { } }
+        Update(dst);
+        var r = new System.Collections.Generic.List<string>();
+        for (int i = 1; i <= (int)set.HybridShapes.Count; i++)
+        {
+            string n = Convert.ToString(set.HybridShapes.Item(i).Name);
+            if (!before.Contains(n)) r.Add(n);
+        }
+        return r;
     }
 
     /// <summary>装配下一层组件的实例名。</summary>
@@ -1720,6 +1768,75 @@ public static partial class Kbe
         return Topology(part, body, "Edge");
     }
 
+    /// <summary>与面 face 相接（共边或共顶点）的同一实体上的面（Reference 列表）；face 可以是 Reference、
+    /// 用户选中面的名称（Selection_RSur:...）。body 为 null 时取主几何体。面很多时较慢（每个面测一次距离）。</summary>
+    public static System.Collections.Generic.List<object> AdjacentFaces(dynamic part, dynamic body, object face)
+    {
+        dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        dynamic src = face is string ? Ref(part, face) : face;
+        dynamic m = ComDispatch.For((object)spa.GetMeasurable(src));
+        double area = Convert.ToDouble(m.Area);
+        double[] c0 = Cog(m);
+        var r = new System.Collections.Generic.List<object>();
+        foreach (object f in Topology(part, body, "Face"))
+        {
+            try
+            {
+                if (Convert.ToDouble(m.GetMinimumDistance(f)) > 0.001) continue;
+                dynamic fm = ComDispatch.For((object)spa.GetMeasurable(f));
+                double[] c = Cog(fm);
+                if (Math.Abs(Convert.ToDouble(fm.Area) - area) < 1e-9 && Dist(c, c0) < 1e-3) continue;  // 它自己
+                r.Add(f);
+            }
+            catch (Exception) { }
+        }
+        return r;
+    }
+
+    /// <summary>相接面中位于方向 (dx, dy, dz) 一侧的（中心连线与方向夹角 60° 以内），最对齐的排在前面。
+    /// 例：(0, 0, 1) 取选中面上方的相邻面。</summary>
+    public static System.Collections.Generic.List<object> AdjacentFacesToward(dynamic part, dynamic body, object face, double dx, double dy, double dz)
+    {
+        double n = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        if (n == 0) throw new KbeException("方向不能是 (0, 0, 0)");
+        dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        dynamic src = face is string ? Ref(part, face) : face;
+        double[] c0 = Cog(ComDispatch.For((object)spa.GetMeasurable(src)));
+        var scored = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<double, object>>();
+        foreach (object f in AdjacentFaces(part, body, src))
+        {
+            double[] c = Cog(ComDispatch.For((object)spa.GetMeasurable(f)));
+            double len = Dist(c, c0);
+            if (len == 0) continue;
+            double cos = ((c[0] - c0[0]) * dx + (c[1] - c0[1]) * dy + (c[2] - c0[2]) * dz) / (len * n);
+            if (cos >= 0.5) scored.Add(new System.Collections.Generic.KeyValuePair<double, object>(cos, f));
+        }
+        scored.Sort(delegate(System.Collections.Generic.KeyValuePair<double, object> a, System.Collections.Generic.KeyValuePair<double, object> b) { return b.Key.CompareTo(a.Key); });
+        var r = new System.Collections.Generic.List<object>();
+        foreach (var kv in scored) r.Add(kv.Value);
+        return r;
+    }
+
+    /// <summary>在 CATIA 中选中这些元素（高亮给设计师确认），elements 为 Reference 或对象。</summary>
+    public static void Highlight(dynamic part, System.Collections.Generic.IEnumerable<object> elements)
+    {
+        dynamic sel = Selection(part);
+        sel.Clear();
+        foreach (object e in elements) sel.Add(e);
+    }
+
+    static double[] Cog(dynamic m)
+    {
+        object[] p = new object[3];
+        m.GetCOG(p);
+        return Doubles(p);
+    }
+
+    static double Dist(double[] a, double[] b)
+    {
+        return Math.Sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+    }
+
     /// <summary>几何体实体的所有面（Reference 列表）；body 为 null 时取主几何体。抽壳、拔模、加厚、打孔用。</summary>
     public static System.Collections.Generic.List<object> Faces(dynamic part, dynamic body)
     {
@@ -1846,6 +1963,28 @@ public static partial class Kbe
     public static dynamic ThickSurface(dynamic part, object surface, double thickness1, double thickness2, string name)
     {
         return Solid(part, part.ShapeFactory.AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
+    }
+
+    /// <summary>缝合曲面：把搭在实体上的曲面 surface 缝到当前几何体，增 / 减材料到曲面；flip 换保留侧。</summary>
+    public static dynamic SewSurface(dynamic part, object surface, bool flip, string name)
+    {
+        return Solid(part, part.ShapeFactory.AddNewSewSurface(Ref(part, surface), flip ? 1 : 0), name);
+    }
+
+    /// <summary>面与面圆角：两个不共边的面 face1、face2 之间半径 radiusMm 的圆角（方法名各版本不同，依次尝试）。</summary>
+    public static dynamic FaceFillet(dynamic part, object face1, object face2, double radiusMm, string name)
+    {
+        dynamic sf = part.ShapeFactory;
+        dynamic a = Ref(part, face1), b = Ref(part, face2);
+        try { return Solid(part, sf.AddNewSolidFaceFillet(a, b, radiusMm), name); }
+        catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { }
+        catch (System.Reflection.TargetInvocationException) { }
+        catch (MissingMethodException) { }
+        catch (System.Runtime.InteropServices.COMException e)
+        {
+            if ((uint)e.ErrorCode != 0x80020006) throw;  // DISP_E_UNKNOWNNAME：没有这个方法名
+        }
+        return Solid(part, sf.AddNewFaceFillet(a, b, radiusMm), name);
     }
 
     /// <summary>封闭曲面（无缝隙）转为实体。</summary>

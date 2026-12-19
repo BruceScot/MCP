@@ -192,3 +192,24 @@ def test_drawing_step_by_step(tools, s, app):
     assert t["rows"] == 2 and sheet.Views.Item("Background View").Tables._items[0].cells[(2, 1)] == "Block"
     with pytest.raises(DocumentError):
         call(tools, s, "catia_drawing_list_dimensions", view="Nope")
+
+
+def test_sew_surface_and_face_fillet(tools, s, app):
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P1", geo_set="Inputs")
+    call(tools, s, "catia_gsd_point", x=100, y=0, z=0, name="P2", geo_set="Inputs")
+    call(tools, s, "catia_gsd_line", start="P1", end="P2", name="L1", geo_set="Inputs")
+    call(tools, s, "catia_gsd_extrude", profile="L1", direction=[0, 0, 1], length1=20, name="E")
+    part = app.ActiveDocument.Part
+    call(
+        tools,
+        s,
+        "catia_create_sketch",
+        support="xy",
+        elements=[{"type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 30}],
+    )
+    call(tools, s, "catia_pad", sketch=part.MainBody.Sketches._items[0].Name, length=10)
+    r = call(tools, s, "catia_sew_surface", surface="E", flip=True, name="Sew")
+    assert r["ok"] and part.MainBody.Shapes.Item("Sew").side == 1
+    r = call(tools, s, "catia_face_fillet", face1="P1", face2="P2", radius=3, name="FF")
+    assert r["ok"] and part.MainBody.Shapes.Item("FF").radius == 3

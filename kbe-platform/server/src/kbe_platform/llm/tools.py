@@ -291,10 +291,17 @@ async def run_agent(
     else:
         msgs.insert(0, {"role": "system", "content": protocol})
     format_errors = 0
+    empty_retried = False
     for _ in range(max_steps):
         msg = await llm.chat(msgs, purpose=purpose, tracer=tracer)
         content = msg.get("content") or ""
         msgs.append({"role": "assistant", "content": content})
+        if not clean_answer(content) and not empty_retried:
+            # reasoning models sometimes put the whole step in reasoning_content and reply nothing
+            # (site log 12-19): an empty reply is not an answer; ask once more
+            empty_retried = True
+            msgs.append({"role": "user", "content": "你的回复是空的。" + NUDGE.format(how='输出 {"action": "call", ...}')})
+            continue
         try:
             data = extract_json(clean_answer(content))
         except json.JSONDecodeError:

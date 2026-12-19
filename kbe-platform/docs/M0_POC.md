@@ -55,6 +55,18 @@ catia-mcp `tools/gsd_toolbars.py` 新增 33 个工具 + 查询工具 `catia_gsd_
 
 未实现（Automation 接口不全或参数太多，后续按需要再加）：可变 / 粗略偏移、扫掠的直线 / 圆 / 二次曲线模式、自适应扫掠、取消修剪、拆解、可变半径圆角、平均平面、螺线、等参数曲线。
 
+## 1.1b 检具设计所需能力（只用模拟 CATIA 验证过；C# 只做了 C# 5 编译检查）
+
+来自 12-19 设计助手日志（R34 现场）：选中的面在装配里读到的名称是 `Selection_RSur:(Face:(Brp:(ThickSurface.1;…)))…`，之前工具不认，模型改用重心坐标（不在曲面上，失败），最后靠列出 566 个面（2 分多钟）按面积匹配才提取成功。
+
+- [ ] 选中元素名称直接作引用：`Part.CreateReferenceFromName("Selection_RSur:…")`，失败再用 `CreateReferenceFromBRepName(去掉 Selection_ 的名称, 特征)`。待确认：在装配中编辑零件（零件设计模式）时，用产品选择集读到的名称在零件上能否建引用；`catia_edit_component` 后用户的选择会被清空（日志中第二次读选择为 0 个），但名称照样可用。
+- [ ] `catia_adjacent_faces` / `Kbe.AdjacentFaces`：与选中面距离为 0 的面即相接面（共边或共顶点）。待确认：R34 上 `GetMinimumDistance` 面对面的耗时（566 个面约多久）；共顶点的面是否需要剔除。方向筛选按面中心连线与方向的夹角（≤60°）。
+- [ ] 高亮：`Selection.Add(Reference)` 能否把拓扑面加进选择集并在图形区高亮。
+- [ ] `catia_copy_to_component` / `Kbe.CopyToComponent`：装配文档选择集 `Copy` → 目标零件几何图形集 `PasteSpecial("CATPrtResultWithOutLink" / "CATPrtResult")`。待确认：粘贴后几何是按两零件在装配中的位置换算（与产品重合），还是按源零件自身坐标（可能错位）；带链接时的行为。
+- [ ] `catia_sew_surface` / `Kbe.SewSurface`：`ShapeFactory.AddNewSewSurface(曲面, 侧)` 的侧取值。
+- [ ] `catia_face_fillet` / `Kbe.FaceFillet`：方法名依次试 `AddNewSolidFaceFillet`、`AddNewFaceFillet`（参数：面1、面2、半径），现场用 kb_api 查一下 R34 的实际名称。
+- 设计助手：模型回复为空（思考内容里有、正文为空）时自动追问一次；`catia_find_tools` 每次提问最多查 3 次，避免把 12 次工具调用全耗在查找上。
+
 ## 1.2 干涉、测量、移动 / 转动、属性（R34 实测：全部通过）
 
 2026-12-03 在 R34 SP3 上实测。**几何必须先激活**：组件由 `AddComponentsFromFiles` 加入后几何未加载，`Product.Analyze` 读数为 0、`GetMinimumDistance` 报 `CATIAMeasurable` 失败；对每个组件调用 `ActivateDefaultShape()` 后一切正常（`ApplyWorkMode` 无效）。工具已在测量/干涉前自动激活。

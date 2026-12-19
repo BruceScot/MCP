@@ -9,6 +9,8 @@ releases). Instead geometry is designated with short tokens:
   edge#N[@Scope]             N-th edge of Scope, as numbered by catia_list_edges
   face#N[@Scope]             N-th face of Scope, as numbered by catia_list_faces
   <tree name>                any named object: Pad.1, Plane.1, Sketch.2, Point.3
+  Selection_RSur:(Face:(...)) a face / edge / vertex name as catia_get_selection reports it (what the user
+                             picked by hand); also the bare form RSur:(...), REdge:(...)
 
 Scope is a body or feature name and defaults to the in-work body. Proximity
 tokens survive later edits (as long as the geometry is still there); index
@@ -30,11 +32,15 @@ TOKEN_HELP = (
     "Geometry reference: 'xy'|'yz'|'zx' (origin planes), a tree name ('Pad.1', 'Plane.2'), "
     "'face@X,Y,Z' / 'edge@X,Y,Z' (the face/edge through that point, mm), or "
     "'face#N' / 'edge#N' (numbering from catia_list_faces / catia_list_edges). "
-    "Append '@Scope' (body or feature name) to search a specific body."
+    "Append '@Scope' (body or feature name) to search a specific body. "
+    "A face / edge the user selected can be passed by the name catia_get_selection gives "
+    "('Selection_RSur:(Face:(...))...')."
 )
 
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _PROX = re.compile(rf"^(edge|face)@\s*({_NUM})\s*,\s*({_NUM})\s*,\s*({_NUM})\s*(?:@(.+))?$", re.I)
+_BREP = re.compile(r"^(?:Selection_)?[A-Za-z]+:\(.*Brp:\(", re.S)
+_BREP_FEATURE = re.compile(r"Brp:\(([^;()]+);")
 _INDEX = re.compile(r"^(edge|face)#\s*(\d+)\s*(?:@(.+))?$", re.I)
 ORIGIN_PLANES = {"xy": "PlaneXY", "yz": "PlaneYZ", "zx": "PlaneZX", "xz": "PlaneZX"}
 
@@ -46,7 +52,7 @@ _SEARCH = {
 
 @dataclass(frozen=True)
 class Token:
-    kind: str  # origin | name | proximity | index
+    kind: str  # origin | name | proximity | index | brep
     topo: str | None = None  # edge | face
     point: tuple[float, float, float] | None = None
     index: int | None = None
@@ -64,6 +70,8 @@ def parse(token: str) -> Token:
             low = low[: -len(suffix)]
     if low in ORIGIN_PLANES:
         return Token("origin", name=ORIGIN_PLANES[low])
+    if _BREP.match(t):
+        return Token("brep", name=t)
     m = _PROX.match(t)
     if m:
         pt = (float(m.group(2)), float(m.group(3)), float(m.group(4)))
@@ -170,6 +178,8 @@ def resolve_groups(s: Session, doc: Any, part: Any, tokens: list[str]) -> list[l
             out.append([s.ref(part, getattr(part.OriginElements, tok.name))])
         elif tok.kind == "name":
             out.append([s.ref(part, s.find(part, tok.name))])
+        elif tok.kind == "brep":
+            out.append([_brep_ref(s, part, tok.name)])
         elif tok.kind == "index":
             refs_all = topology(s, doc, part, tok.topo, tok.scope, unique=True)
             if tok.index > len(refs_all):
@@ -181,6 +191,25 @@ def resolve_groups(s: Session, doc: Any, part: Any, tokens: list[str]) -> list[l
         else:
             out.append(_proximity_group(s, doc, part, tok, token))
     return out
+
+
+def _brep_ref(s: Session, part: Any, name: str) -> Any:
+    """Reference from a BRep name: the face / edge the user selected by hand."""
+    try:
+        return part.CreateReferenceFromName(name)  # accepts the 'Selection_...' form the selection reports
+    except Exception as first:  # noqa: BLE001 - try the BRep form with its feature
+        label = name[len("Selection_") :] if name.startswith("Selection_") else name
+        m = _BREP_FEATURE.search(label)
+        try:
+            if m:
+                return part.CreateReferenceFromBRepName(label, s.find(part, m.group(1)))
+        except Exception:  # noqa: BLE001
+            pass
+        raise ReferenceError_(
+            f"Selected element {name[:80]!r}... is not in the part being edited: {first}",
+            hint="In an assembly, edit the component first (catia_edit_component), "
+            "or use face#N from catia_list_faces.",
+        ) from None
 
 
 def _proximity_group(s: Session, doc: Any, part: Any, tok: Token, token: str) -> list[Any]:

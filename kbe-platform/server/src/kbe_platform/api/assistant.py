@@ -119,6 +119,7 @@ BATCH = "catia_batch"  # several model changes in one call: the user confirms th
 _TIER_ORDER = ("read", "write", "macro", "dangerous")
 SHOWN_TOOLS = 14
 FIND_TOOL = "catia_find_tools"
+MAX_TOOL_SEARCHES = 3  # per question
 # runs a program the platform built (tests, the tool library): the assistant has no program to give it
 NOT_FOR_ASSISTANT = {"catia_run_program"}
 
@@ -132,7 +133,17 @@ def _split_tools(catalog: ToolCatalog, catia: dict[str, ToolDef], query: str) ->
 
 
 def _find_tool(catalog: ToolCatalog) -> ToolDef:
+    searches = [0]
+
     async def handler(args: dict[str, Any]) -> dict[str, Any]:
+        searches[0] += 1
+        if searches[0] > MAX_TOOL_SEARCHES:
+            # site log 12-19: eight searches with reworded queries used up the whole tool budget
+            return {
+                "tools": [],
+                "message": f"本轮已经查找了 {MAX_TOOL_SEARCHES} 次，不要再查。用已经找到的工具完成；"
+                "确实没有合适的工具时，直接告诉用户缺少什么能力。",
+            }
         found = catalog.search(str(args.get("query", "")), k=8)
         if not found:
             return {"tools": [], "message": "没有找到相关工具，可以换个说法（中文或英文）再查"}

@@ -19,7 +19,7 @@ KBE 函数库：`Kbe.ActiveDocument` `Kbe.OpenDocument` `Kbe.NewPart` `Kbe.NewPr
 能做什么：组件的插入、新建、定位（平移、旋转）、装配约束，遍历装配结构。
 入口：装配文档的 `Product` → `Products`；约束 `Product.Connections("CATIAConstraints")`。
 核心接口：Product、Products、Position（`GetComponents` / `SetComponents`，12 个数）、Constraints、Constraint。
-KBE 函数库：`Kbe.ActiveProduct` `Kbe.AddComponent` `Kbe.AddNewPart` `Kbe.GetPosition` `Kbe.SetPosition` `Kbe.Rotated` `Kbe.TranslateComponent` `Kbe.FixComponent` `Kbe.AddConstraint` `Kbe.ListComponents` `Kbe.ListConstraints`。
+KBE 函数库：`Kbe.ActiveProduct` `Kbe.AddComponent` `Kbe.AddNewPart` `Kbe.GetPosition` `Kbe.SetPosition` `Kbe.Rotated` `Kbe.TranslateComponent` `Kbe.FixComponent` `Kbe.AddConstraint` `Kbe.ListComponents` `Kbe.ListConstraints`；跨零件复制（检具设计取产品曲面）`Kbe.CopyToComponent`（catia-mcp：`catia_copy_to_component`）。
 核对工具：`catia_list_components` `catia_list_constraints` `catia_measure_component`。
 常见的坑：
 - 位置矩阵是按引用填写的数组，直接用后期绑定读出来是 0：用函数库或 catia-mcp 的读法。
@@ -30,7 +30,7 @@ KBE 函数库：`Kbe.ActiveProduct` `Kbe.AddComponent` `Kbe.AddNewPart` `Kbe.Get
 能做什么：几何体、基于草图的特征（凸台、凹槽、旋转体、孔）、修饰特征（圆角、倒角、抽壳、拔模、加厚）、阵列、镜像、布尔运算、分割。
 入口：零件文档的 `Part` → `ShapeFactory`、`Bodies`、`MainBody`、`InWorkObject`。
 核心接口：Part、Body、Shapes、ShapeFactory、Pad、Pocket、Shaft、Hole、ConstRadEdgeFillet、Chamfer、Limit。
-KBE 函数库：`Kbe.NewBody` `Kbe.SetInWork` `Kbe.Pad` `Kbe.Pocket` `Kbe.Shaft` `Kbe.Groove` `Kbe.Hole` `Kbe.Fillet` `Kbe.Chamfer` `Kbe.Shell` `Kbe.Draft` `Kbe.Thickness` `Kbe.RectPattern` `Kbe.CircPattern` `Kbe.UserPattern` `Kbe.Mirror` `Kbe.SplitSolid` `Kbe.Boolean` `Kbe.Edges` `Kbe.Faces` `Kbe.ListFeatures` `Kbe.DeleteObject` `Kbe.Update`。
+KBE 函数库：`Kbe.NewBody` `Kbe.SetInWork` `Kbe.Pad` `Kbe.Pocket` `Kbe.Shaft` `Kbe.Groove` `Kbe.Hole` `Kbe.Fillet` `Kbe.Chamfer` `Kbe.Shell` `Kbe.Draft` `Kbe.Thickness` `Kbe.RectPattern` `Kbe.CircPattern` `Kbe.UserPattern` `Kbe.Mirror` `Kbe.SplitSolid` `Kbe.Boolean` `Kbe.Edges` `Kbe.Faces` `Kbe.AdjacentFaces` `Kbe.AdjacentFacesToward` `Kbe.Highlight` `Kbe.SewSurface` `Kbe.FaceFillet` `Kbe.ListFeatures` `Kbe.DeleteObject` `Kbe.Update`。
 核对工具：`catia_get_tree` `catia_measure_body` `catia_list_edges` `catia_list_faces` `catia_bounding_box`。
 常见的坑：
 - 建完特征必须 `Update`，失败时函数库会列出更新失败的特征。

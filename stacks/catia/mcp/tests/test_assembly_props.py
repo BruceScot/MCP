@@ -277,3 +277,26 @@ def test_list_distances_reads_kept_distance_objects(tools, s, app):
     [r] = call(tools, s, "catia_list_distances")["distances"]
     assert r["name"] == "Dist_000deg" and r["value_mm"] == 15.0
     assert r["first"] == ["A.1"] and r["second"] == ["B.1"] and r["computation_type"] == 1
+
+
+def test_copy_elements_from_one_component_to_another(tools, s, app):
+    """Fixture design: the product's surface goes into the fixture part as a result (site 12-19)."""
+    call(tools, s, "catia_new_product", part_number="Asm")
+    call(tools, s, "catia_add_new_part", part_number="Product")
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P", geo_set="Skin")
+    call(tools, s, "catia_add_new_part", part_number="Fixture")
+    r = call(
+        tools, s, "catia_copy_to_component", source_instance="Product.1", elements=["P"], target_instance="Fixture.1"
+    )
+    assert r["ok"] and r["pasted"] == ["P"] and app.ActiveDocument.Selection.paste_format == "CATPrtResultWithOutLink"
+    fixture = s.find_document("Fixture.CATPart").Part
+    assert fixture.HybridBodies.Item("Copied").HybridShapes.Item("P")
+    with pytest.raises(DocumentError):
+        call(
+            tools,
+            s,
+            "catia_copy_to_component",
+            source_instance="Product.1",
+            elements=["Nope"],
+            target_instance="Fixture.1",
+        )

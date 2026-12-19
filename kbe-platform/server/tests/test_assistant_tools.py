@@ -170,3 +170,35 @@ async def test_a_copied_plan_line_and_made_up_batch_steps_are_handled():
     assert result.pending == {"tool": "catia_batch", "args": good}  # the corrected call waits for the user
     await batch.handler(good)
     assert sent[0]["steps"][0]["args"] == {"x": 1, "y": 2, "z": 3}
+
+
+async def test_an_empty_reply_is_asked_again_and_tool_search_is_capped():
+    """Site log 12-19: a reasoning model replied nothing (all in reasoning_content), and eight reworded
+    catia_find_tools searches used up the tool budget."""
+    from kbe_platform.api.assistant import MAX_TOOL_SEARCHES, _find_tool
+
+    class Catalog:
+        def search(self, query, k=8):
+            return []
+
+    find = _find_tool(Catalog())
+    for _ in range(MAX_TOOL_SEARCHES):
+        assert "不要再查" not in (await find.handler({"query": "x"}))["message"]
+    assert "不要再查" in (await find.handler({"query": "x"}))["message"]
+
+    seen = []
+    calls = iter([{"content": "", "reasoning_content": "should call catia_status"}, {"content": "好的，已完成。"}])
+
+    class Llm:
+        class profile:  # noqa: N801
+            native_tools = False
+            assistant_max_steps = 6
+
+        async def chat(self, msgs, **kw):
+            seen.append(msgs[-1]["content"])
+            return next(calls)
+
+    result = await run_agent(
+        Llm(), [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}], [], purpose="assistant"
+    )
+    assert result.answer == "好的，已完成。" and "回复是空的" in seen[1]

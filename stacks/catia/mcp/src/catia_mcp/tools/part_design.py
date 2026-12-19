@@ -595,6 +595,42 @@ def catia_thick_surface(
 
 
 @tool("part", tier="write")
+def catia_sew_surface(
+    s: Session,
+    surface: Annotated[Ref, Field(description="Surface to sew onto the solid, e.g. 'Join.1'.")],
+    flip: Annotated[bool, Field(description="Keep the material on the other side of the surface.")] = False,
+    name: NewName = None,
+) -> dict:
+    """Sew surface: add or remove material up to a surface that rests on the in-work body (Sew Surface)."""
+    doc, part = s.part_doc()
+    r = refs.resolve(s, doc, part, surface)
+    with FeatureBuilder(s, doc, part, label="SewSurface", name=name, expect="change") as fb:
+        fb.track(part.ShapeFactory.AddNewSewSurface(r, 1 if flip else 0))
+        return fb.commit(surface=surface)
+
+
+@tool("part", tier="write")
+def catia_face_fillet(
+    s: Session,
+    face1: Annotated[Ref, Field(description="First face (need not share an edge with the second).")],
+    face2: Ref,
+    radius: PositiveLength,
+    name: NewName = None,
+) -> dict:
+    """Face-face fillet between two faces of the body that do not share an edge (Face-Face Fillet)."""
+    doc, part = s.part_doc()
+    a, b = refs.resolve(s, doc, part, face1), refs.resolve(s, doc, part, face2)
+    sf = part.ShapeFactory
+    with FeatureBuilder(s, doc, part, label="FaceFillet", name=name, expect="change") as fb:
+        try:  # the name differs between releases (to verify on site)
+            f = sf.AddNewSolidFaceFillet(a, b, radius)
+        except AttributeError:
+            f = sf.AddNewFaceFillet(a, b, radius)
+        fb.track(f)
+        return fb.commit()
+
+
+@tool("part", tier="write")
 def catia_close_surface(
     s: Session,
     surface: Annotated[Ref, Field(description="Closed (watertight) surface, e.g. a Join of all faces.")],

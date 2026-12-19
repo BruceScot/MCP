@@ -107,6 +107,58 @@ def catia_edit_component(
     return {"ok": True, "editing": instance, "document": str(s.editing[1].Name) if s.editing else None}
 
 
+@tool("assembly", tier="write")
+def catia_copy_to_component(
+    s: Session,
+    source_instance: Annotated[str, Field(description="Part component to copy from, e.g. 'Part1.1'.")],
+    elements: Annotated[
+        list[str], Field(min_length=1, description="Tree names in the source part (surfaces, curves, points, bodies).")
+    ],
+    target_instance: Annotated[str, Field(description="Part component to paste into.")],
+    geo_set: Annotated[str, Field(description="Geometrical set of the target part (created if missing).")] = "Copied",
+    link: Annotated[bool, Field(description="Keep a link to the source (As Result With Link).")] = False,
+) -> dict:
+    """Copy elements from one part of the active product into another part, as result (Paste Special).
+
+    The usual first step of fixture design: take the product's surfaces / edges into the fixture part, then work
+    on the copies there (catia_edit_component on the target). Returns the names of the pasted elements.
+    """
+    doc, product = s.product_doc()
+    src_part = _part_of(_instance(product, source_instance))
+    dst_part = _part_of(_instance(product, target_instance))
+    objs = [s.find(src_part, e) for e in elements]  # all names first: nothing pasted on a typo
+    try:
+        target = s.find(dst_part, geo_set)
+    except DocumentError:
+        target = dst_part.HybridBodies.Add()
+        target.Name = geo_set
+    before = {str(x.Name) for x in iter_collection(target.HybridShapes)}
+    sel = doc.Selection
+    try:
+        sel.Clear()
+        for o in objs:
+            sel.Add(o)
+        sel.Copy()
+        sel.Clear()
+        sel.Add(target)
+        sel.PasteSpecial("CATPrtResult" if link else "CATPrtResultWithOutLink")
+    finally:
+        sel.Clear()
+    try:
+        dst_part.Update()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"Pasted, but the target part does not update: {describe_exception(exc)}"}
+    pasted = [str(x.Name) for x in iter_collection(target.HybridShapes) if str(x.Name) not in before]
+    return {"ok": True, "target": target_instance, "geo_set": geo_set, "pasted": pasted, "link": link}
+
+
+def _part_of(comp: Any) -> Any:
+    part_doc = safe_get(safe_get(comp, "ReferenceProduct"), "Parent")
+    if part_doc is None or safe_get(part_doc, "Part") is None:
+        raise DocumentError(f"Component {comp.Name} is not a part.")
+    return part_doc.Part
+
+
 def _unit(v: list[float], label: str) -> list[float]:
     n = math.sqrt(sum(x * x for x in v))
     if n < 1e-12:

@@ -513,6 +513,16 @@ class ShapeFactory:
     def AddNewThickSurface(self, surface, orientation, t1, t2):
         return self._add(Feature("ThickSurface", self._body(), self.part, volume_delta=1000.0 * (t1 + t2)))
 
+    def AddNewSewSurface(self, surface, side):
+        f = Feature("SewSurface", self._body(), self.part, volume_delta=500.0)
+        f.side = side
+        return self._add(f)
+
+    def AddNewSolidFaceFillet(self, f1, f2, radius):
+        f = Feature("FaceFillet", self._body(), self.part, volume_delta=-10.0)
+        f.radius = radius
+        return self._add(f)
+
     def AddNewCloseSurface(self, surface):
         return self._add(Feature("CloseSurface", self._body(), self.part, volume_delta=5000.0))
 
@@ -732,6 +742,17 @@ class Selection:
             for topo in getattr(obj, "_topology", {}).get(kind, []):
                 self._items.append(topo)
 
+    def Copy(self):
+        Selection.clipboard = list(self._items)
+
+    def PasteSpecial(self, fmt):
+        self.paste_format = fmt
+        for target in self._items:
+            for o in Selection.clipboard:
+                copy = HShape(getattr(o, "_type_name", "Copy"))
+                copy.Name = f"{o.Name}"
+                target.AppendHybridShape(copy)
+
     def Delete(self):
         part = self.doc.Part
         for obj in self._items:
@@ -817,8 +838,8 @@ class SystemService:
             return tuple(plane)
         if "GetCoordinates" in code:
             return tuple(args[0].xy)
-        if "GetCOG" in code:
-            return (0.0, 0.0, 0.0)
+        if "GetCOG" in code:  # a face reference: its representative point
+            return tuple(getattr(getattr(args[0], "ref", None), "point", None) or (0.0, 0.0, 0.0))
         if "GetComponents" in code:
             return tuple(args[0]._m)
         if "GetInertia" in code:

@@ -64,7 +64,9 @@ def catia_get_selection(
     members of the assembly tools. Use it when the work is about "the parts I selected": ask the user to
     select them in CATIA first. With details=true each selected face, edge, point or body is also measured
     ('measure': area / length / radius / centre / plane normal / point xyz), the way to read the inputs the user
-    picked by hand. Nothing is changed (the selection is kept).
+    picked by hand. The 'name' of a selected face / edge ('Selection_RSur:(Face:(...))...') is itself a
+    geometry reference: pass it as-is to other tools (extract, fillet, catia_adjacent_faces...); it stays valid
+    after the selection is cleared. Nothing is changed (the selection is kept).
     """
     doc = s.active_document()
     sel = doc.Selection
