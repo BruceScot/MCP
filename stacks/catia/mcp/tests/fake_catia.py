@@ -417,7 +417,7 @@ class HybridShapeFactory:
 
         def add(*args):
             sh = HShape(name[6:], args=args, added=[])  # no SetLimitation: only circles have it (sphere: property)
-            for m in ("InsertElement", "AddBodyToHeal", "AddSection", "AddGuide"):
+            for m in ("InsertElement", "AddBodyToHeal", "AddSection", "AddGuide", "AddPoint"):
                 setattr(sh, m, lambda *a, m=m: sh.added.append((m, *a)))
             return sh
 
@@ -787,6 +787,15 @@ class Selection:
         for obj in scope:
             for topo in getattr(obj, "_topology", {}).get(kind, []):
                 self._items.append(topo)
+
+    picks: list = []  # what the user will pick, in order (SelectElement2)
+
+    def SelectElement2(self, filters, prompt, multi):
+        self.prompts = getattr(self, "prompts", []) + [prompt]
+        if not Selection.picks:
+            return "Cancel"
+        self._items.append(Selection.picks.pop(0))
+        return "Normal"
 
     def Copy(self):
         Selection.clipboard = list(self._items)

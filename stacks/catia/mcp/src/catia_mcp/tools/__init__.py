@@ -16,4 +16,5 @@ from . import (  # noqa: F401
     properties,
     session_tools,
     sketch,
+    support,
 )

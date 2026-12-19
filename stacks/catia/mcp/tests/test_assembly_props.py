@@ -229,7 +229,21 @@ def test_the_user_selection_is_read_without_changing_it(tools, s, app):
     doc = app.ActiveDocument
     doc.Selection.Add(doc.Product.Products.Item("P2.1"))  # the designer picks P2 in the tree
     r = call(tools, s, "catia_get_selection")
-    assert r["items"] == [{"name": "P2.1", "type": "Product", "part_number": "P2"}] and doc.Selection.Count == 1
+    assert r["items"] == [{"order": 1, "name": "P2.1", "type": "Product", "part_number": "P2"}]
+    assert doc.Selection.Count == 1
+
+    # three objects picked in order: read back in that order, or asked for one at a time
+    doc.Selection.Clear()
+    for n in ("P2.1", "P1.1"):
+        doc.Selection.Add(doc.Product.Products.Item(n))
+    assert [i["name"] for i in call(tools, s, "catia_get_selection")["items"]] == ["P2.1", "P1.1"]
+    from .fake_catia import Selection
+
+    Selection.picks[:] = [doc.Product.Products.Item(n) for n in ("P1.1", "P2.1", "P1.1")]
+    r = call(tools, s, "catia_pick_in_order", prompts=["曲面 A", "曲面 B", "引导线"])
+    assert r["names"] == ["P1.1", "P2.1", "P1.1"] and doc.Selection.prompts[0].startswith("1/3 曲面 A")
+    r = call(tools, s, "catia_pick_in_order", prompts=["A"])  # nothing more to pick: Esc
+    assert r["cancelled"] and doc.Selection.Count == 0
 
 
 def test_stored_clashes_and_kinematics_mechanisms_are_listed(tools, s, app):

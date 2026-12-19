@@ -535,6 +535,38 @@ public static partial class Kbe
         }
     }
 
+    /// <summary>当前文档中用户已选对象的名称，按选择的先后顺序（第一个选的在最前）。
+    /// 面 / 边的名称（Selection_RSur:...）可直接作引用传给 Kbe 函数。没有选择时返回空列表。</summary>
+    public static System.Collections.Generic.List<string> SelectedNames()
+    {
+        var r = new System.Collections.Generic.List<string>();
+        dynamic sel = ActiveDocument().Selection;
+        for (int i = 1; i <= (int)sel.Count; i++) r.Add(Convert.ToString(sel.Item(i).Value.Name));
+        Log("SELECTED " + string.Join(" | ", r.ToArray()));
+        return r;
+    }
+
+    /// <summary>让用户在 CATIA 中依次选择几个对象（每个提示选一个，顺序严格按 prompts），返回名称数组；
+    /// 用户按 Esc 取消时返回 null。filter 为 CATIA 选择过滤类型（如 "Face"、"Edge"、"HybridShape"、"AnyObject"）。
+    /// 自动测试时不选择，取测试输入 Pick1、Pick2……</summary>
+    public static string[] PickInOrder(string filter, string[] prompts)
+    {
+        var names = new string[prompts.Length];
+        for (int i = 0; i < prompts.Length; i++)
+        {
+            if (!_interactive)
+            {
+                string v;
+                names[i] = _args.TryGetValue("Pick" + (i + 1), out v) ? v : null;
+                continue;
+            }
+            names[i] = PickInCatia(string.IsNullOrEmpty(filter) ? "AnyObject" : filter, (i + 1) + "/" + prompts.Length + " " + prompts[i]);
+            if (names[i] == null) return null;
+        }
+        Log("PICKED " + string.Join(" | ", names));
+        return names;
+    }
+
     public static double ToNumber(string text)
     {
         return double.Parse(text.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture);

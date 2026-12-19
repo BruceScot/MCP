@@ -1373,6 +1373,143 @@ public static partial class Kbe
         return created;
     }
 
+    // ---------- 检具支撑：包边（曲面 B）上与“垂直于 A 的面”相切的曲线 ----------
+    // 引导线（A/B 交线）上取点 → 垂直于引导线的平面 → 过点垂直于 A 的直线（方向 n）→ 平面与 B 的截线 →
+    // 截线上沿“平面内垂直于 n 的方向”最远的点（极值）就是切点。之后用等参线 / 平行曲线 / 多截面把切点延伸成曲线，
+    // 再用 SweepLineNormal(曲线, A, 90°) 做出支撑面。构造元素都放在 geoSet 中。
+
+    static dynamic Built(dynamic part, dynamic shape)
+    {
+        part.UpdateObject(shape);
+        return shape;
+    }
+
+    static double[] Cross(double[] a, double[] b)
+    {
+        double[] c = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+        double n = Math.Sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+        if (n < 1e-12) throw new KbeException("方向退化：A 的法线与引导线平行？");
+        return new double[] { c[0] / n, c[1] / n, c[2] / n };
+    }
+
+    /// <summary>切点：在引导线 guide（A 与包边 B 的交线）比例 ratio（0~1）处的截面上，垂直于 A 的直线与 B 相切的点。
+    /// 构造元素（引导线上的点、截面、A 的法线、B 的截线）留在 geoSet 中；读坐标用 GetPointCoords。</summary>
+    public static dynamic TangentPoint(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio, string name)
+    {
+        dynamic p = Built(part, AddPointOnCurve(part, geoSet, guide, ratio, null));
+        dynamic pl = Built(part, Finish(part, geoSet, part.HybridShapeFactory.AddNewPlaneNormal(Ref(part, guide), Ref(part, p)), null));
+        dynamic n = Built(part, AddLineNormal(part, geoSet, surfaceA, p, 10.0, null));
+        dynamic sec = Built(part, Intersect(part, geoSet, pl, surfaceB, null));
+        double[] a = Cross(GetPlaneNormal(part, pl), GetLineDirection(part, n));
+        double[] o = GetPointCoords(part, p);
+        dynamic best = null;
+        double reach = -1;
+        foreach (bool max in new[] { true, false })
+        {
+            dynamic e = Built(part, Extremum(part, geoSet, sec, a[0], a[1], a[2], max, null));
+            double[] x = GetPointCoords(part, e);
+            double r = Math.Abs((x[0] - o[0]) * a[0] + (x[1] - o[1]) * a[1] + (x[2] - o[2]) * a[2]);
+            if (r > reach)
+            {
+                if (best != null) DeleteObject(part, best);
+                best = e;
+                reach = r;
+            }
+            else DeleteObject(part, e);
+        }
+        if (!string.IsNullOrEmpty(name)) best.Name = name;
+        return best;
+    }
+
+    /// <summary>等参线：曲面 support 上过点 point 的等参数曲线（Isoparametric Curve）。Automation 文档里没有这个命令，
+    /// 函数依次试 AddNewIsoparametricCurve / AddNewCurveIsoparametric / AddNewIsoCurve；都没有时报错（改用平行曲线或多截面）。</summary>
+    public static dynamic IsoparametricCurve(dynamic part, dynamic geoSet, object support, object point, string name)
+    {
+        object f = part.HybridShapeFactory;
+        string[] methods = { "AddNewIsoparametricCurve", "AddNewCurveIsoparametric", "AddNewIsoCurve" };
+        object[][] argLists = { new object[] { Ref(part, support), Ref(part, point), 0 }, new object[] { Ref(part, support), Ref(part, point) } };
+        string last = "";
+        foreach (string m in methods)
+            foreach (object[] args in argLists)
+            {
+                try
+                {
+                    dynamic shape = f.GetType().InvokeMember(m, System.Reflection.BindingFlags.InvokeMethod, null, f, args);
+                    return Built(part, Finish(part, geoSet, shape, name));
+                }
+                catch (Exception e)
+                {
+                    Exception inner = e.InnerException ?? e;
+                    last = m + "：" + inner.Message;
+                }
+            }
+        throw new KbeException("这个 CATIA 的 Automation 没有等参线命令（" + last + "）；请改用 TangentCurveParallel / TangentCurveSections，"
+            + "或在 CATIA 中录制一次等参线的宏发给平台维护人员");
+    }
+
+    /// <summary>切点线（等参线法）：取 ratio 处的切点，做包边 B 上过切点的等参线。B 是沿边做的圆弧面时精确（现场手工测试：另一端距离 0）。</summary>
+    public static dynamic TangentCurveIso(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio, string name)
+    {
+        dynamic tp = TangentPoint(part, geoSet, guide, surfaceA, surfaceB, ratio, null);
+        return IsoparametricCurve(part, geoSet, surfaceB, tp, name);
+    }
+
+    /// <summary>切点线（平行曲线法）：引导线在 B 上的平行曲线（测地线距离），偏移量自动求解使曲线经过 ratio 处的切点。</summary>
+    public static dynamic TangentCurveParallel(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio, string name)
+    {
+        dynamic tp = TangentPoint(part, geoSet, guide, surfaceA, surfaceB, ratio, null);
+        double start = Math.Max(MeasureInPart(part, guide, tp), 0.01);
+        dynamic best = null;
+        double bestDev = double.MaxValue;
+        foreach (bool reverse in new[] { false, true })
+        {
+            dynamic c;
+            try { c = Built(part, Finish(part, geoSet, part.HybridShapeFactory.AddNewCurvePar(Ref(part, guide), Ref(part, surfaceB), start, reverse, true), null)); }
+            catch (Exception) { continue; }
+            Func<double, double> dev = off =>
+            {
+                try { c.Offset.Value = off; } catch (Exception) { c.Offset = off; }
+                part.UpdateObject(c);
+                return MeasureInPart(part, c, tp);
+            };
+            double lo = start * 0.8, hi = start * 2.0, k = (Math.Sqrt(5) - 1) / 2;
+            double a = hi - k * (hi - lo), b = lo + k * (hi - lo), fa = dev(a), fb = dev(b);
+            for (int i = 0; i < 40 && hi - lo > 1e-4; i++)
+            {
+                if (fa < fb) { hi = b; b = a; fb = fa; a = hi - k * (hi - lo); fa = dev(a); }
+                else { lo = a; a = b; fa = fb; b = lo + k * (hi - lo); fb = dev(b); }
+            }
+            double d = dev((lo + hi) / 2);
+            if (d < bestDev)
+            {
+                if (best != null) DeleteObject(part, best);
+                best = c;
+                bestDev = d;
+            }
+            else DeleteObject(part, c);
+        }
+        if (best == null) throw new KbeException("引导线在 B 上的平行曲线两侧都建不出来");
+        Log("TangentCurveParallel deviation=" + bestDev.ToString("0.#####", System.Globalization.CultureInfo.InvariantCulture) + " mm");
+        if (!string.IsNullOrEmpty(name)) best.Name = name;
+        return best;
+    }
+
+    /// <summary>切点线（多截面法，备用）：沿引导线均匀取 sections 个截面求切点，样条连接后投影到 B 上。不依赖 B 的参数方向。</summary>
+    public static dynamic TangentCurveSections(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, int sections, string name)
+    {
+        if (sections < 3) sections = 3;
+        object[] pts = new object[sections];
+        for (int i = 0; i < sections; i++) pts[i] = TangentPoint(part, geoSet, guide, surfaceA, surfaceB, (double)i / (sections - 1), null);
+        dynamic spline = Built(part, AddSpline(part, geoSet, pts, null));
+        return Built(part, Project(part, geoSet, spline, surfaceB, name));
+    }
+
+    /// <summary>查询：曲线 curve 到 ratio 处真实切点的距离（mm，0 表示该处精确），用于校验切点线；构造元素留在 geoSet 中。</summary>
+    public static double TangentDeviation(dynamic part, dynamic geoSet, object curve, object guide, object surfaceA, object surfaceB, double ratio)
+    {
+        return MeasureInPart(part, curve, TangentPoint(part, geoSet, guide, surfaceA, surfaceB, ratio, null));
+    }
+
     /// <summary>拉伸曲面：轮廓沿方向 (dx, dy, dz) 向两侧拉伸 limit1 / limit2 mm。</summary>
     public static dynamic Extrude(dynamic part, dynamic geoSet, object profile, double dx, double dy, double dz, double limit1, double limit2, string name)
     {

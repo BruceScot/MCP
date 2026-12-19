@@ -67,6 +67,12 @@ catia-mcp `tools/gsd_toolbars.py` 新增 33 个工具 + 查询工具 `catia_gsd_
 - [ ] `catia_face_fillet` / `Kbe.FaceFillet`：方法名依次试 `AddNewSolidFaceFillet`、`AddNewFaceFillet`（参数：面1、面2、半径），现场用 kb_api 查一下 R34 的实际名称。
 - [ ] 自适应扫掠（Adaptive Sweep）：V5 Automation 的 `HybridShapeFactory` 没有对应方法（按 pycatia 依据的 V5Automation 文档，扫掠只有 `AddNewSweepExplicit` / `AddNewSweepLine` / `AddNewSweepCircle` / `AddNewSweepConic`）；`catia_diagnose` 里加了 `AddNewAdaptiveSweep` 探测，现场跑一次确认确实没有。替代做法：设计师手工做一次自适应扫掠，发布成 PowerCopy（插入 > 知识工程模板 > PowerCopy 创建，输入起名如 Guide / SurfaceA / SurfaceB），用 `catia_instantiate_template` / `Kbe.InstantiateTemplate` 换输入复用。待确认：`GetCustomerFactory("InstanceFactory")`、`BeginInstanceFactory(名称, 模板文件全路径)` 是否需要先打开模板文档（工具失败时会自动打开一次再试）；`PutInputData` 的输入名大小写；实例化后自适应扫掠草图里的相切 / 垂直约束是否跟着新输入重算（IBM APAR HD99780：草图里用非规则的相交 / 偏移边作约束时不支持）。
 - [ ] 直线扫掠 `catia_gsd_sweep_line` / `Kbe.SweepLineNormal` / `Kbe.SweepLineTangent`：`AddNewSweepLine(导线)`，`Mode = 4`（参考曲面成角，`FirstGuideSurf` + `SetAngle(1, 角度)`）或 `Mode = 5`（相切曲面）；`SetLength(1/2)`、`SolutionNo`。待确认：模式 5 的曲面放在 `FirstGuideSurf` 还是 `SecondGuideSurf`（工具两种都试，结果里 `surface_property` 记下了实际用的，请反馈）；解编号 1~4 分别对应哪一侧（工具按 1→4 用第一个能建出的，方向不对时指定 `solution`）。
+- [ ] 检具包边支撑切点线 `catia_tangent_curve` / `Kbe.TangentCurveIso` / `TangentCurveParallel` / `TangentCurveSections`（设计师手工验证过等参线法和平行曲线法：在引导线另一端求切点，距离为 0）。切点：引导线上的点 → 垂直于引导线的平面 → 过点垂直于 A 的直线 → 平面与 B 的截线 → 截线沿“平面内垂直于 A 法线的方向”的极值（两个极值取离引导线远的那个）。待确认：
+  - 等参线：Automation 里是否有等参线命令（文档里没有）；工具依次试 `AddNewIsoparametricCurve` / `AddNewCurveIsoparametric` / `AddNewIsoCurve`，参数先试 (曲面, 点, 方向) 再试 (曲面, 点)。都没有时请在 CATIA 中录制一次等参线的宏发回来，按录到的写法改。
+  - 平行曲线：`AddNewCurvePar(引导线, B, 偏移, 反向, 测地线=True)`，偏移量用黄金分割法在 [0.8×弦长, 2×弦长] 内求解，改偏移用 `Offset.Value` + `UpdateObject`（每次约几十次更新，看耗时）；结果中 `deviation_mm` 应接近 0。
+  - 多截面：样条投影到 B 的 `SolutionType` / `Normal` 设置。
+  - 工具结果里的 `check`（引导线两端的切点到曲线的距离）与手工测量一致。
+- [ ] 按顺序选择：`catia_get_selection` 的 `order` 是否就是用户 Ctrl 多选的先后顺序（`Selection.Item(i)` 的顺序）；`catia_pick_in_order` / `Kbe.PickInOrder` 逐个 `SelectElement2`，顺序一定正确，但 catia-mcp 调用会阻塞到用户选完（注意 Bridge 工具调用超时）。
 - [ ] `Kbe.Agent` 改为对话窗口：设计师可随时发消息（`/api/runtime/agent/message`），待确认的修改点“执行这一步”，有待确认修改时发消息即视为不同意并按新要求调整，结论点“采用结论”。待确认：窗口在 CATIA 前后台切换时的表现；AI 处理期间（窗口不阻塞）设计师操作 CATIA 是否影响 AI 的工具调用。
 - 设计助手：模型回复为空（思考内容里有、正文为空）时自动追问一次；`catia_find_tools` 每次提问最多查 3 次，避免把 12 次工具调用全耗在查找上。
 

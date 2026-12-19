@@ -1,0 +1,80 @@
+"""Tangent curve on a hem for a checking-fixture support (geometry read-back is replaced: the fake has none)."""
+
+import pytest
+
+from catia_mcp.tools import support
+
+from .conftest import call
+
+
+@pytest.fixture
+def geo(tools, s, monkeypatch):
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P0", geo_set="Inputs")
+    call(tools, s, "catia_gsd_point", x=50, y=0, z=0, name="P1", geo_set="Inputs")
+    call(tools, s, "catia_gsd_line", start="P0", end="P1", name="Edge", geo_set="Inputs")
+    call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=0, name="A", geo_set="Inputs")
+    call(tools, s, "catia_gsd_plane_offset", reference="yz", offset=0, name="B", geo_set="Inputs")
+
+    monkeypatch.setattr(support, "_plane_normal", lambda s, n: [0.0, 0.0, 1.0])  # section plane
+    monkeypatch.setattr(support, "_line_dir", lambda s, n: [0.0, 1.0, 0.0])  # normal to A -> across = -X
+    monkeypatch.setattr(
+        support, "_xyz", lambda s, n: [10.0, 0, 0] if "Max" in n else [1.0, 0, 0] if "Min" in n else [0.0, 0, 0]
+    )
+    true_offset = 7.25
+
+    def dist(s, a, b):
+        if a == "Edge":
+            return 5.0  # guide -> tangent point (chord)
+        doc, part = s.part_doc()
+        try:
+            shape = support._find(part, a)
+        except Exception:  # noqa: BLE001
+            return 5.0  # guide -> tangent point (chord)
+        off = getattr(shape, "Offset", None)
+        return abs(off - true_offset) if isinstance(off, float) else 0.0
+
+    monkeypatch.setattr(support, "_dist", dist)
+    return true_offset
+
+
+def _names(app, geo_set):
+    part = app.ActiveDocument.Part
+    hb = next(h for h in part.HybridBodies._items if h.Name == geo_set)
+    return [x.Name for x in hb.HybridShapes._items]
+
+
+def test_tangent_point_keeps_the_furthest_extremum(tools, s, app, geo):
+    r = call(tools, s, "catia_tangent_point", guide="Edge", surface_a="A", surface_b="B", ratio=0.5)
+    assert r["point"].endswith("Max") and r["offset_across_mm"] == 10.0
+    names = _names(app, support.CONSTRUCTION)
+    assert r["point"] in names and not any(n.endswith("Min") for n in names)  # the other one is deleted
+
+
+def test_tangent_curve_three_methods(tools, s, app, geo):
+    r = call(
+        tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", name="TgIso", geo_set="Support"
+    )
+    assert r["factory_method"] == "AddNewIsoparametricCurve" and "TgIso" in _names(app, "Support")
+    assert [c["ratio"] for c in r["check"]] == [0.0, 1.0] and all(c["distance_mm"] == 0 for c in r["check"])
+    assert "sweep_line" in r["next"]
+
+    r = call(
+        tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", method="parallel", name="TgPar"
+    )
+    assert abs(r["offset_mm"] - geo) < 1e-3 and r["deviation_mm"] < 1e-3 and r["name"] == "TgPar"
+
+    r = call(
+        tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", method="sections",
+        sections=4, name="TgSec", geo_set="Support",
+    )  # fmt: skip
+    assert len(r["tangent_points"]) == 4 and "TgSec" in _names(app, "Support")
+
+
+def test_no_isoparametric_method_is_reported(tools, s, app, geo, monkeypatch):
+    monkeypatch.setattr(support, "_ISO_METHODS", ("AddNewNothingLikeThis",))
+    from catia_mcp.tools import support as sp
+
+    monkeypatch.setattr(sp, "safe_get", lambda o, n, d=None: None if n.startswith("AddNew") else getattr(o, n, d))
+    with pytest.raises(Exception, match="no isoparametric curve"):
+        call(tools, s, "catia_gsd_isoparametric_curve", support="B", point="P0")

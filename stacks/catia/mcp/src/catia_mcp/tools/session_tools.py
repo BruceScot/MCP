@@ -66,7 +66,8 @@ def catia_get_selection(
     ('measure': area / length / radius / centre / plane normal / point xyz), the way to read the inputs the user
     picked by hand. The 'name' of a selected face / edge ('Selection_RSur:(Face:(...))...') is itself a
     geometry reference: pass it as-is to other tools (extract, fillet, catia_adjacent_faces...); it stays valid
-    after the selection is cleared. Nothing is changed (the selection is kept).
+    after the selection is cleared. Items come in the order the user picked them ('order' 1, 2, 3...): when
+    the user selects "A, then B, then the guide", item 1 is A. Nothing is changed (the selection is kept).
     """
     doc = s.active_document()
     sel = doc.Selection
@@ -74,7 +75,11 @@ def catia_get_selection(
     for i in range(1, int(sel.Count) + 1):
         el = sel.Item(i)
         value = safe_get(el, "Value")
-        item = {"name": str(safe_get(value, "Name", "")), "type": str(safe_get(el, "Type", "") or type_name(value))}
+        item = {
+            "order": i,
+            "name": str(safe_get(value, "Name", "")),
+            "type": str(safe_get(el, "Type", "") or type_name(value)),
+        }
         part_number = safe_get(value, "PartNumber")
         if part_number is not None:  # a product / component: Name is the instance name
             item["part_number"] = str(part_number)
@@ -85,6 +90,37 @@ def catia_get_selection(
                 item["measure_error"] = describe_exception(exc)
         items.append(item)
     return {"document": str(doc.Name), "count": len(items), "items": items}
+
+
+@tool("session", tier="read")
+def catia_pick_in_order(
+    s: Session,
+    prompts: Annotated[
+        list[str], Field(min_length=1, max_length=20, description="One prompt per object, in the order to pick.")
+    ],
+    filter: Annotated[
+        str, Field(description="CATIA selection filter: 'Face', 'Edge', 'HybridShape', 'Product', 'AnyObject'...")
+    ] = "AnyObject",
+) -> dict:
+    """Ask the user to pick objects in CATIA one at a time, in a fixed order (e.g. surface A, surface B, guide).
+
+    Shows each prompt in CATIA's status bar and waits for the pick (Esc cancels). Returns the names in the order
+    of the prompts; a face / edge name is a geometry reference usable by other tools. Use it when the order
+    matters; catia_get_selection reads what is already selected (also in pick order).
+    """
+    doc = s.active_document()
+    sel = doc.Selection
+    picked: list[dict] = []
+    for i, prompt in enumerate(prompts, 1):
+        sel.Clear()
+        status = str(sel.SelectElement2([filter], f"{i}/{len(prompts)} {prompt}", False))
+        if status != "Normal" or int(sel.Count) == 0:
+            sel.Clear()
+            return {"cancelled": True, "status": status, "picked": picked}
+        value = safe_get(sel.Item(1), "Value")
+        picked.append({"order": i, "prompt": prompt, "name": str(safe_get(value, "Name", ""))})
+    sel.Clear()
+    return {"cancelled": False, "picked": picked, "names": [p["name"] for p in picked]}
 
 
 _PROBES = {
