@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import capabilities, progress, prompts
 from ..llm.gateway import LLMError
-from ..llm.tools import ToolDef, run_agent, validate_args
+from ..llm.tools import ToolDef, _empty_answer, run_agent, validate_args
 from ..models import TraceEvent, User
 from ..nodes.catalog import GROUP_LABELS, ToolCatalog, describe, group_of, tier_of
 from ..nodes.hub import NodeConnection
@@ -475,6 +475,8 @@ async def chat(
         if pending["tool"] == BATCH:
             pending |= _batch_plan(pending["args"], infos)
     answer = result.answer or (f"准备执行 {pending['tool']}，请确认。" if pending else "")
+    if not result.steps and steps and answer.startswith("（模型没有给出回复，"):  # report the confirmed step instead
+        answer = _empty_answer(steps)
     return {
         "answer": answer,
         "steps": steps,

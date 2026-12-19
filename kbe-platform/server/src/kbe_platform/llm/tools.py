@@ -221,6 +221,15 @@ async def _run_tool(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) 
         return False, {"error": str(exc)}
 
 
+def _empty_answer(steps: list[dict[str, Any]]) -> str:
+    last = steps[-1] if steps else None
+    if not last:
+        return "（模型没有给出回复，请换个说法再试一次。）"
+    state = "成功" if last.get("ok") else "失败"
+    result = str(last.get("result") or "")[:600]
+    return f"（模型没有给出回复。最后一步 {last['tool']} {state}：{result}）\n可以补充说明后再试一次。"
+
+
 async def run_agent(
     llm: LLMGateway,
     messages: list[Message],
@@ -304,6 +313,8 @@ async def run_agent(
             empty_retried = True
             msgs.append({"role": "user", "content": "你的回复是空的。" + NUDGE.format(how='输出 {"action": "call", ...}')})
             continue
+        if not clean_answer(content):  # empty again (site log 12-19): say where it stopped instead of a blank answer
+            return AgentResult(_empty_answer(steps), steps)
         try:
             data = extract_json(clean_answer(content))
         except json.JSONDecodeError:

@@ -78,7 +78,7 @@ class FeatureBuilder:
             return False
         tail = " The partial feature was removed." if removed else ""
         if isinstance(exc, CatiaMcpError):
-            raise FeatureError(f"{self.label} failed: {exc}{tail}", hint=exc.hint) from exc
+            raise FeatureError(f"{self.label} failed: {exc.args[0] if exc.args else exc}{tail}", hint=exc.hint) from exc
         raise FeatureError(
             f"{self.label} failed: {describe_exception(exc)}.{tail}", hint=_hint_for(self.label)
         ) from exc

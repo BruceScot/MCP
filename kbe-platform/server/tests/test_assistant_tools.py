@@ -203,6 +203,16 @@ async def test_an_empty_reply_is_asked_again_and_tool_search_is_capped():
     )
     assert result.answer == "好的，已完成。" and "回复是空的" in seen[1]
 
+    # empty twice (site log 12-19, after a failed step): the answer says where it stopped, not a blank bubble
+    calls = iter([{"content": ""}, {"content": ""}])
+    result = await run_agent(
+        Llm(), [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}], [], purpose="assistant"
+    )
+    assert result.answer.startswith("（模型没有给出回复")
+    from kbe_platform.llm.tools import _empty_answer
+
+    assert "catia_batch 失败：no iso" in _empty_answer([{"tool": "catia_batch", "ok": False, "result": "no iso"}])
+
 
 def test_assistant_thinking_is_live_and_the_turn_can_be_stopped(tmp_path, monkeypatch):
     """While a turn runs the page reads the model's reasoning; the stop button ends the turn."""

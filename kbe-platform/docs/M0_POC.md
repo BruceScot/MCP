@@ -69,6 +69,7 @@ catia-mcp `tools/gsd_toolbars.py` 新增 33 个工具 + 查询工具 `catia_gsd_
 - [ ] 直线扫掠 `catia_gsd_sweep_line` / `Kbe.SweepLineNormal` / `Kbe.SweepLineTangent`：`AddNewSweepLine(导线)`，`Mode = 4`（参考曲面成角，`FirstGuideSurf` + `SetAngle(1, 角度)`）或 `Mode = 5`（相切曲面）；`SetLength(1/2)`、`SolutionNo`。待确认：模式 5 的曲面放在 `FirstGuideSurf` 还是 `SecondGuideSurf`（工具两种都试，结果里 `surface_property` 记下了实际用的，请反馈）；解编号 1~4 分别对应哪一侧（工具按 1→4 用第一个能建出的，方向不对时指定 `solution`）。
 - [ ] 检具包边支撑切点线 `catia_tangent_curve` / `Kbe.TangentCurveIso` / `TangentCurveParallel` / `TangentCurveSections`（设计师手工验证过等参线法和平行曲线法：在引导线另一端求切点，距离为 0）。切点：引导线上的点 → 垂直于引导线的平面 → 过点垂直于 A 的直线 → 平面与 B 的截线 → 截线沿“平面内垂直于 A 法线的方向”的极值（两个极值取离引导线远的那个）。待确认：
   - 等参线：Automation 里是否有等参线命令（文档里没有）；工具依次试 `AddNewIsoparametricCurve` / `AddNewCurveIsoparametric` / `AddNewIsoCurve`，参数先试 (曲面, 点, 方向) 再试 (曲面, 点)。都没有时请在 CATIA 中录制一次等参线的宏发回来，按录到的写法改。
+    - 12-19 现场（V5R34 SP3）：三个名字都没有；平行曲线 + 过点（`through_point`）成功，过点偏差 0、偏置 1.57223 mm。工具现在还会读工厂对象的类型信息，自动找名字里带 Iso 的 AddNew* 方法；仍未找到时会在报错里说明。仍需录制等参线宏确认。
   - 平行曲线：`AddNewCurvePar(引导线, B, 偏移, 反向, 测地线=True)`，偏移量用黄金分割法在 [0.8×弦长, 2×弦长] 内求解，改偏移用 `Offset.Value` + `UpdateObject`（每次约几十次更新，看耗时）；结果中 `deviation_mm` 应接近 0。
   - 多截面：样条投影到 B 的 `SolutionType` / `Normal` 设置。
   - 工具结果里的 `check`（引导线两端的切点到曲线的距离）与手工测量一致。

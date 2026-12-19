@@ -80,6 +80,18 @@ def test_no_isoparametric_method_is_reported(tools, s, app, geo, monkeypatch):
         call(tools, s, "catia_gsd_isoparametric_curve", support="B", point="P0")
 
 
+def test_isoparametric_method_name_is_read_from_the_type_info(tools, s, app, geo, monkeypatch):
+    """None of the guessed names exists, but the factory declares one with 'Iso' in it: that one is used."""
+    from catia_mcp.tools import support as sp
+
+    monkeypatch.setattr(sp, "_ISO_METHODS", ("AddNewNothingLikeThis",))
+    monkeypatch.setattr(sp, "method_names", lambda o: ["AddNewLinePtPt", "AddNewSurfaceIsoCurve"])
+    real = sp.safe_get  # the fake factory answers any AddNew* name: only the declared one exists here
+    monkeypatch.setattr(sp, "safe_get", lambda o, n, d=None: None if n == "AddNewNothingLikeThis" else real(o, n, d))
+    r = call(tools, s, "catia_gsd_isoparametric_curve", support="B", point="P0", name="Iso2")
+    assert r["factory_method"] == "AddNewSurfaceIsoCurve" and r["name"] == "Iso2"
+
+
 def test_parallel_curve_through_a_point(tools, s, app, geo):
     """Site log 12-19: 'parallel curve on Extract.2 through the intersection point' — offset solved, not guessed."""
     r = call(tools, s, "catia_gsd_parallel_curve", curve="Edge", support="B", through_point="P1", name="ParThrough")

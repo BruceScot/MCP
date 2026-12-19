@@ -21,7 +21,7 @@ from pydantic import Field
 
 from ..core import refs
 from ..core.errors import FeatureError, ValidationError_
-from ..core.session import Session, iter_collection, safe_get
+from ..core.session import Session, iter_collection, method_names, safe_get
 from ..registry import tool
 from ._types import NewName, Ref
 from .gsd import (
@@ -158,14 +158,18 @@ def catia_gsd_isoparametric_curve(
     """
 
     def factory_method(f: Any) -> tuple[str, Any]:
-        for m in _ISO_METHODS:
+        # the factory's own method list (type info) tells the name this release uses, if it has one
+        declared = method_names(f)
+        found = [m for m in declared if m.startswith("AddNew") and "iso" in m.lower()]
+        for m in [*_ISO_METHODS, *found]:
             fn = safe_get(f, m)
             if fn is not None:
                 return m, fn
+        listed = f" The factory declares {len(declared)} methods, none with 'Iso' in the name." if declared else ""
         raise ValidationError_(
-            "This CATIA's Automation has no isoparametric curve (tried " + ", ".join(_ISO_METHODS) + ").",
-            hint="Use method 'parallel' or 'sections' of catia_tangent_curve, or record a macro of "
-            "Isoparametric Curve and send it to the platform team.",
+            "This CATIA's Automation has no isoparametric curve (tried " + ", ".join(_ISO_METHODS) + ")." + listed,
+            hint="Use catia_gsd_parallel_curve with through_point (or method 'parallel' / 'sections' of "
+            "catia_tangent_curve), or record a macro of Isoparametric Curve and send it to the platform team.",
         )
 
     used: dict[str, str] = {}
