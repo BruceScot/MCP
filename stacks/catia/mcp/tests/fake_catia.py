@@ -654,7 +654,7 @@ class HybridBodies(Coll):
 class InstanceFactory:
     """PowerCopy / UDF instantiation: the instance and one output land in the in-work geometrical set."""
 
-    templates = {("SupportSweep", "C:/tpl/support.CATPart")}
+    templates = {("SupportSweep", "support.CATPart")}  # (name, file name)
     log: list = []
 
     def __init__(self, part):
@@ -662,7 +662,7 @@ class InstanceFactory:
         self.inputs = {}
 
     def BeginInstanceFactory(self, name, path):
-        if (name, path) not in self.templates:
+        if (name, str(path).replace("\\", "/").rsplit("/", 1)[-1]) not in self.templates:
             raise ComErr(E_FAIL, "template not found")
         self.name = name
 

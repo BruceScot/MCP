@@ -220,7 +220,7 @@ def test_r30_fixes(tools, s, app, wire):
     assert _shapes(app)["EF"].args[1:] == (1, 2)
 
 
-def test_sweep_line_with_surfaces_and_template_instance(tools, s, app, wire):
+def test_sweep_line_with_surfaces_and_template_instance(tools, s, app, wire, tmp_path):
     """Support along a part edge: line sweep normal to A / tangent to B; adaptive sweep through a PowerCopy."""
     part = app.ActiveDocument.Part
     r = call(tools, s, "catia_gsd_sweep_line", guide="L1", surface="P1", angle=90, length1=15, name="Normal")
@@ -234,8 +234,14 @@ def test_sweep_line_with_surfaces_and_template_instance(tools, s, app, wire):
     assert r["solution"] == 2 and _shapes(app)["Tan"].Mode == 5
     part.fail_update_when = None
 
+    s.cfg.workdir = tmp_path  # the template must be inside CATIA_MCP_WORKDIR (like every opened file)
+    (tmp_path / "support.CATPart").write_text("x")
+    outside = tmp_path.parent / "support.CATPart"
+    outside.write_text("x")
+    with pytest.raises(Exception, match="outside CATIA_MCP_WORKDIR"):
+        call(tools, s, "catia_instantiate_template", template_path=str(outside), template_name="S", inputs={})
     r = call(
-        tools, s, "catia_instantiate_template", template_path="C:/tpl/support.CATPart",
+        tools, s, "catia_instantiate_template", template_path=str(tmp_path / "support.CATPart"),
         template_name="SupportSweep", inputs={"Guide": "L1", "SurfaceA": "P1"}, geo_set="Support",
     )  # fmt: skip
     assert r["ok"] and r["template"] == "SupportSweep" and len(r["created"]) == 2
@@ -243,4 +249,4 @@ def test_sweep_line_with_surfaces_and_template_instance(tools, s, app, wire):
 
     assert set(InstanceFactory.log[-1][1]) == {"Guide", "SurfaceA"}
     with pytest.raises(Exception, match="not found"):
-        call(tools, s, "catia_instantiate_template", template_path="C:/x.CATPart", template_name="X", inputs={})
+        call(tools, s, "catia_instantiate_template", template_path="support.CATPart", template_name="X", inputs={})

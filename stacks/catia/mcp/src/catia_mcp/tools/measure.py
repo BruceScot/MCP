@@ -593,6 +593,7 @@ def catia_analyze_part(
     """
     doc, part = s.part_doc()
     left = max_features
+    skipped = 0  # features not listed (beyond max_features)
     counts: dict[str, int] = {}
     bodies = []
     planes = _reference_planes(s, doc, part)
@@ -613,6 +614,8 @@ def catia_analyze_part(
             if left > 0:
                 b["features"].append(f)
                 left -= 1
+            else:
+                skipped += 1
         bodies.append(b)
     sets = []
     for hb in iter_collection(part.HybridBodies):
@@ -663,8 +666,8 @@ def catia_analyze_part(
         "creation_order": _creation_order(tree, deps)[:500],
         "feature_counts": counts,
     }
-    if left <= 0:
-        out["truncated"] = f"features listed up to {max_features}; raise max_features"
+    if skipped:
+        out["truncated"] = f"{skipped} more features not listed (max_features={max_features}); raise max_features"
     main = _try(lambda: _measure_all(s, s.spa(doc).GetMeasurable(s.ref(part, part.MainBody))))
     if main:
         out["main_body_measure"] = main

@@ -115,3 +115,14 @@ def test_parallel_curve_through_a_point(tools, s, app, geo):
     """Site log 12-19: 'parallel curve on Extract.2 through the intersection point' — offset solved, not guessed."""
     r = call(tools, s, "catia_gsd_parallel_curve", curve="Edge", support="B", through_point="P1", name="ParThrough")
     assert r["name"] == "ParThrough" and abs(r["offset_mm"] - geo) < 1e-3 and r["deviation_mm"] < 1e-3
+    # like other GSD tools: type and set given; without geo_set it is not put in the construction set
+    assert r["type"] and r["geometrical_set"] == "Inputs" and "ParThrough" in _names(app, "Inputs")
+
+
+def test_without_geo_set_a_new_element_goes_to_the_set_worked_in_last(tools, s, app):
+    """After a GSD feature the in-work object is that feature: its set is the default, not the first set."""
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P0", geo_set="Inputs")
+    call(tools, s, "catia_gsd_point", x=1, y=0, z=0, name="P1", geo_set="Support")
+    call(tools, s, "catia_gsd_point", x=2, y=0, z=0, name="P2")
+    assert _names(app, "Support") == ["P1", "P2"] and _names(app, "Inputs") == ["P0"]

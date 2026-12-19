@@ -28,6 +28,7 @@ from ._types import NewName, Ref
 from .gsd import (
     GeoSet,
     _build,
+    _target_set,
     catia_gsd_intersection,
     catia_gsd_plane_normal,
     catia_gsd_point_on_curve,
@@ -154,6 +155,12 @@ def catia_tangent_point(
     return _tangent_point(s, guide, surface_a, surface_b, ratio, _tag(s))
 
 
+def _default_set(s: Session) -> str:
+    """The geometrical set a new element goes to without geo_set (catia_gsd's rule)."""
+    _, part = s.part_doc()
+    return str(_target_set(s, part, None).Name)
+
+
 def _tag(s: Session) -> str:
     _, part = s.part_doc()
     n = 0
@@ -218,12 +225,14 @@ def catia_gsd_isoparametric_curve(
 def _parallel_through(
     s: Session, guide: str, surface_b: str, point: str, name: str | None, geo_set: str | None = None
 ) -> dict:
-    """Parallel curve of the guide on B whose offset is solved so that it passes through 'point'."""
+    """Parallel curve of the guide on B whose offset is solved so that it passes through 'point'.
+    Without geo_set it goes where other GSD elements go (the set worked in), not into the construction set."""
+    geo_set = geo_set or _default_set(s)
     start = max(_dist(s, guide, point), 0.01)
     best: dict | None = None
     for reverse in (False, True):
         try:
-            built = _build(s, "Parallel", None, geo_set or CONSTRUCTION,
+            built = _build(s, "Parallel", None, geo_set,
                            lambda d, p, f, r=reverse: f.AddNewCurvePar(refs.resolve(s, d, p, guide),
                                                                        refs.resolve(s, d, p, surface_b),
                                                                        start, r, True))  # fmt: skip
@@ -234,7 +243,8 @@ def _parallel_through(
         if best is None or dev < best["deviation_mm"]:
             if best:
                 _delete(s, best["name"])
-            best = {"name": shape_name, "deviation_mm": dev, "offset_mm": offset, "reverse": reverse}
+            best = {"name": shape_name, "type": built.get("type"), "geometrical_set": built.get("geometrical_set"),
+                    "deviation_mm": dev, "offset_mm": offset, "reverse": reverse}  # fmt: skip
         else:
             _delete(s, shape_name)
     if best is None:
@@ -304,7 +314,8 @@ def catia_tangent_curve(
     ratio: Annotated[float, Field(ge=0, le=1, description="Where the tangent point is taken (0..1).")] = 0.5,
     sections: Annotated[int, Field(ge=3, le=50, description="'sections': number of sections.")] = 7,
     check_ratios: Annotated[
-        list[float], Field(description="Where the curve is checked: distance to the true tangent point (mm).")
+        list[Annotated[float, Field(ge=0, le=1)]],
+        Field(max_length=20, description="Where the curve is checked (0..1): distance to the true tangent point (mm)."),
     ] = [0.0, 1.0],  # noqa: B006 - pydantic copies the default
     other_direction: Annotated[bool, Field(description="'isoparametric': the other parameter direction.")] = False,
     name: NewName = None,
@@ -316,6 +327,7 @@ def catia_tangent_curve(
     gives 'check': at each check ratio the true tangent point is built and its distance to the curve measured
     (0 = exact there), like the manual check at the other end of the guide.
     """
+    geo_set = geo_set or _default_set(s)  # taken before the construction set becomes the one worked in
     base = _tag(s)
     if method == "sections":
         pts = []
@@ -330,13 +342,12 @@ def catia_tangent_curve(
         if method == "isoparametric":
             out = catia_gsd_isoparametric_curve(s, surface_b, tp["point"], other_direction, name, geo_set)
         else:
-            par = _parallel_through(s, guide, surface_b, tp["point"], name, geo_set)
-            out = {"ok": True, **par, "geometrical_set": geo_set or CONSTRUCTION}
+            out = {"ok": True, **_parallel_through(s, guide, surface_b, tp["point"], name, geo_set)}
         out["tangent_point"] = tp["point"]
     curve = out["name"]
     out["check"] = []
-    for r in check_ratios:
-        tp = _tangent_point(s, guide, surface_a, surface_b, r, f"{base}C{int(r * 100)}")
+    for i, r in enumerate(check_ratios):
+        tp = _tangent_point(s, guide, surface_a, surface_b, r, f"{base}C{i + 1}")
         out["check"].append(
             {"ratio": r, "tangent_point": tp["point"], "distance_mm": round(_dist(s, curve, tp["point"]), 4)}
         )

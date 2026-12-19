@@ -946,6 +946,7 @@ def catia_instantiate_template(
     the feature once by hand, publishes it as a PowerCopy with named inputs, and this tool replays it on new
     inputs. Returns the instance and the elements it created; check them with catia_gsd_inspect.
     """
+    template_path = str(s.check_path(template_path, for_write=False))  # inside CATIA_MCP_WORKDIR, and exists
     doc, part = s.part_doc()
     hb = _target_set(s, part, geo_set)
     part.InWorkObject = hb

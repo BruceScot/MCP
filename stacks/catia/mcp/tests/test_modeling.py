@@ -253,6 +253,8 @@ def test_the_part_design_is_analysed_in_one_call(tools, s, app):
     assert [sk["name"] for sk in body["sketches"]] == ["Base", "HoleSk"]
     assert r["feature_counts"] == {"Pad": 1, "Pocket": 1} and r["main_body_measure"]["volume_mm3"] > 0
     assert "truncated" not in r and app.ActiveDocument.Part.MainBody.Shapes.Count == 2  # nothing changed
+    assert "truncated" not in call(tools, s, "catia_analyze_part", max_features=2)  # exactly all listed
+    assert call(tools, s, "catia_analyze_part", max_features=1)["truncated"].startswith("1 more")
 
 
 def test_the_analysis_shows_what_each_element_is_built_from(tools, s, app):

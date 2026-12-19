@@ -9,7 +9,7 @@ from pydantic import Field
 from ..core import refs
 from ..core.errors import FeatureError, ValidationError_
 from ..core.features import FeatureBuilder
-from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get
+from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get, type_name
 from ..registry import tool
 from ._types import Angle, NewName, Ref, RefList
 
@@ -27,9 +27,19 @@ def _target_set(s: Session, part: Any, geo_set: str | None) -> Any:
         hb = part.HybridBodies.Add()
         hb.Name = geo_set
         return hb
-    in_work = safe_get(part, "InWorkObject")
-    if in_work is not None and safe_get(in_work, "HybridShapes") is not None and safe_get(in_work, "Shapes") is None:
-        return in_work
+    # the in-work set; after a GSD feature the in-work object is that feature: its set is two parents up
+    # (feature -> HybridShapes -> HybridBody)
+    obj = safe_get(part, "InWorkObject")
+    for _ in range(3):
+        if obj is None:
+            break
+        if safe_get(obj, "Shapes") is not None:  # a body (or a feature in one): not a geometrical set
+            break
+        if safe_get(obj, "HybridShapes") is not None and safe_get(obj, "HybridBodies") is not None:
+            if str(safe_get(obj, "Name", "")) != TMP_SET_NAME and type_name(obj) != "Part":
+                return obj
+            break
+        obj = safe_get(obj, "Parent")
     for hb in iter_collection(part.HybridBodies):
         if str(hb.Name) != TMP_SET_NAME:
             return hb
