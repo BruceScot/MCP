@@ -3,11 +3,10 @@
 At a point of the guide (the A/B edge): the plane normal to the guide, and the line normal to A (direction n). The
 reflect line of B along n (90°: where B's normal is perpendicular to n) cut by that plane is where a line normal to A
 touches B (the designer's manual construction; Extremum of the section across n is the fallback).
-That tangent point is carried along the guide in one of three ways:
+That tangent point is carried along the guide in one of two ways:
 
 - 'parallel' (default): the curve parallel to the guide on B through the point (offset solved numerically;
   designer's test: 0 mm at the other end);
-- 'isoparametric': the isoparametric curve of B through the point (not in V5R34's Automation, site log 12-19);
 - 'sections': tangent points on several sections, joined by a spline projected onto B (backup, no assumption on B).
 
 The support face is then catia_gsd_sweep_line(guide=<curve>, surface=A, angle=90).
@@ -21,8 +20,8 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from ..core import refs
-from ..core.errors import FeatureError, ValidationError_
-from ..core.session import Session, iter_collection, method_names, safe_get
+from ..core.errors import FeatureError
+from ..core.session import Session, iter_collection, safe_get
 from ..registry import tool
 from ._types import NewName, Ref
 from .gsd import (
@@ -38,7 +37,6 @@ from .gsd import (
 from .gsd_toolbars import catia_gsd_extremum, catia_gsd_line_normal, catia_gsd_reflect_line
 
 CONSTRUCTION = "TangentConstruction"
-_ISO_METHODS = ("AddNewIsoparametricCurve", "AddNewCurveIsoparametric", "AddNewIsoCurve")
 
 
 # ---------------------------------------------------------------- geometry read back (patched in tests)
@@ -174,53 +172,6 @@ def _iter(coll: Any) -> list[Any]:
     return list(iter_collection(coll))
 
 
-# ---------------------------------------------------------------- isoparametric curve
-@tool("gsd", tier="write")
-def catia_gsd_isoparametric_curve(
-    s: Session,
-    support: Annotated[Ref, Field(description="Surface the curve lies on.")],
-    point: Annotated[Ref, Field(description="Point on the surface the curve goes through.")],
-    other_direction: Annotated[bool, Field(description="Use the other parameter direction (U <-> V).")] = False,
-    name: NewName = None,
-    geo_set: GeoSet = None,
-) -> dict:
-    """Isoparametric curve of a surface through a point (Isoparametric Curve).
-
-    The Automation API may not offer this command (it is missing from the V5 Automation reference); the method
-    names this release has are tried. When none exists the error says so: record a macro of the command in CATIA
-    to find the name, or make it a PowerCopy and use catia_instantiate_template.
-    """
-
-    def factory_method(f: Any) -> tuple[str, Any]:
-        # the factory's own method list (type info) tells the name this release uses, if it has one
-        declared = method_names(f)
-        found = [m for m in declared if m.startswith("AddNew") and "iso" in m.lower()]
-        for m in [*_ISO_METHODS, *found]:
-            fn = safe_get(f, m)
-            if fn is not None:
-                return m, fn
-        listed = f" The factory declares {len(declared)} methods, none with 'Iso' in the name." if declared else ""
-        raise ValidationError_(
-            "This CATIA's Automation has no isoparametric curve (tried " + ", ".join(_ISO_METHODS) + ")." + listed,
-            hint="Use catia_gsd_parallel_curve with through_point (or method 'parallel' / 'sections' of "
-            "catia_tangent_curve), or record a macro of Isoparametric Curve and send it to the platform team.",
-        )
-
-    used: dict[str, str] = {}
-
-    def make(d: Any, p: Any, f: Any) -> Any:
-        m, fn = factory_method(f)
-        used["method"] = m
-        sup, pt = refs.resolve(s, d, p, support), refs.resolve(s, d, p, point)
-        try:  # the argument list is not documented: (surface, point, direction) first, then (surface, point)
-            return fn(sup, pt, 1 if other_direction else 0)
-        except Exception:  # noqa: BLE001
-            return fn(sup, pt)
-
-    out = _build(s, "IsoparametricCurve", name, geo_set, make)
-    return {**out, "factory_method": used.get("method")}
-
-
 # ---------------------------------------------------------------- parallel curve through a point
 def _parallel_through(
     s: Session, guide: str, surface_b: str, point: str, name: str | None, geo_set: str | None = None
@@ -305,10 +256,10 @@ def catia_tangent_curve(
     surface_a: Annotated[Ref, Field(description="Surface A (the support face is normal to it).")],
     surface_b: Annotated[Ref, Field(description="Surface B, the hem arc.")],
     method: Annotated[
-        Literal["isoparametric", "parallel", "sections"],
+        Literal["parallel", "sections"],
         Field(
-            description="'isoparametric': iso curve of B through the tangent point; 'parallel': curve parallel "
-            "to the guide on B through it; 'sections': tangent points on several sections, spline on B."
+            description="'parallel': curve parallel to the guide on B through the tangent point; "
+            "'sections': tangent points on several sections, spline on B."
         ),
     ] = "parallel",
     ratio: Annotated[float, Field(ge=0, le=1, description="Where the tangent point is taken (0..1).")] = 0.5,
@@ -317,7 +268,6 @@ def catia_tangent_curve(
         list[Annotated[float, Field(ge=0, le=1)]],
         Field(max_length=20, description="Where the curve is checked (0..1): distance to the true tangent point (mm)."),
     ] = [0.0, 1.0],  # noqa: B006 - pydantic copies the default
-    other_direction: Annotated[bool, Field(description="'isoparametric': the other parameter direction.")] = False,
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
@@ -339,10 +289,7 @@ def catia_tangent_curve(
         out.update(tangent_points=pts, spline=spline)
     else:
         tp = _tangent_point(s, guide, surface_a, surface_b, ratio, base)
-        if method == "isoparametric":
-            out = catia_gsd_isoparametric_curve(s, surface_b, tp["point"], other_direction, name, geo_set)
-        else:
-            out = {"ok": True, **_parallel_through(s, guide, surface_b, tp["point"], name, geo_set)}
+        out = {"ok": True, **_parallel_through(s, guide, surface_b, tp["point"], name, geo_set)}
         out["tangent_point"] = tp["point"]
     curve = out["name"]
     out["check"] = []

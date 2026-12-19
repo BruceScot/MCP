@@ -1422,8 +1422,8 @@ public static partial class Kbe
     }
 
     // ---------- 检具支撑：包边（曲面 B）上与“垂直于 A 的面”相切的曲线 ----------
-    // 引导线（A/B 交线）上取点 → 垂直于引导线的平面 → 过点垂直于 A 的直线（方向 n）→ 平面与 B 的截线 →
-    // 截线上沿“平面内垂直于 n 的方向”最远的点（极值）就是切点。之后用等参线 / 平行曲线 / 多截面把切点延伸成曲线，
+    // 引导线（A/B 交线）上取点 → 垂直于引导线的平面 → 过点垂直于 A 的直线（方向 n）→ B 上沿 n 的反射线（90°）
+    // 与平面的交点就是切点（做不出时用截线极值）。之后用平行曲线 / 多截面把切点延伸成曲线，
     // 再用 SweepLineNormal(曲线, A, 90°) 做出支撑面。构造元素都放在 geoSet 中。
 
     static dynamic Built(dynamic part, dynamic shape)
@@ -1478,39 +1478,6 @@ public static partial class Kbe
         }
         if (!string.IsNullOrEmpty(name)) best.Name = name;
         return best;
-    }
-
-    /// <summary>等参线：曲面 support 上过点 point 的等参数曲线（Isoparametric Curve）。Automation 文档里没有这个命令，
-    /// 函数依次试 AddNewIsoparametricCurve / AddNewCurveIsoparametric / AddNewIsoCurve；都没有时报错（改用平行曲线或多截面）。</summary>
-    public static dynamic IsoparametricCurve(dynamic part, dynamic geoSet, object support, object point, string name)
-    {
-        object f = part.HybridShapeFactory;
-        string[] methods = { "AddNewIsoparametricCurve", "AddNewCurveIsoparametric", "AddNewIsoCurve" };
-        object[][] argLists = { new object[] { Ref(part, support), Ref(part, point), 0 }, new object[] { Ref(part, support), Ref(part, point) } };
-        string last = "";
-        foreach (string m in methods)
-            foreach (object[] args in argLists)
-            {
-                try
-                {
-                    dynamic shape = f.GetType().InvokeMember(m, System.Reflection.BindingFlags.InvokeMethod, null, f, args);
-                    return Built(part, Finish(part, geoSet, shape, name));
-                }
-                catch (Exception e)
-                {
-                    Exception inner = e.InnerException ?? e;
-                    last = m + "：" + inner.Message;
-                }
-            }
-        throw new KbeException("这个 CATIA 的 Automation 没有等参线命令（" + last + "）；请改用 TangentCurveParallel / TangentCurveSections，"
-            + "或在 CATIA 中录制一次等参线的宏发给平台维护人员");
-    }
-
-    /// <summary>切点线（等参线法）：取 ratio 处的切点，做包边 B 上过切点的等参线。B 是沿边做的圆弧面时精确（现场手工测试：另一端距离 0）。</summary>
-    public static dynamic TangentCurveIso(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio, string name)
-    {
-        dynamic tp = TangentPoint(part, geoSet, guide, surfaceA, surfaceB, ratio, null);
-        return IsoparametricCurve(part, geoSet, surfaceB, tp, name);
     }
 
     /// <summary>切点线（平行曲线法）：引导线在 B 上的平行曲线（测地线距离），偏移量自动求解使曲线经过 ratio 处的切点。</summary>

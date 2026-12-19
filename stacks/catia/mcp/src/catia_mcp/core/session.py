@@ -43,16 +43,6 @@ def type_name(obj: Any) -> str:
         return getattr(o, "_type_name", type(o).__name__)
 
 
-def method_names(obj: Any) -> list[str]:
-    """Names of the methods an Automation object declares (its type info); [] when it has none (fakes)."""
-    o = unwrap(obj)
-    try:
-        ti = o._oleobj_.GetTypeInfo()
-        return sorted({str(ti.GetNames(ti.GetFuncDesc(i).memid)[0]) for i in range(ti.GetTypeAttr().cFuncs)})
-    except Exception:  # noqa: BLE001 - fakes / objects without typeinfo
-        return list(getattr(o, "_method_names", []))
-
-
 def safe_get(obj: Any, attr: str, default: Any = None) -> Any:
     try:
         return getattr(obj, attr)

@@ -69,46 +69,18 @@ def test_tangent_point_falls_back_to_the_extremum_and_flags_an_arc_end(tools, s,
     assert "not a tangency" in r["warning"]
 
 
-def test_tangent_curve_three_methods(tools, s, app, geo):
-    r = call(
-        tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", method="isoparametric",
-        name="TgIso", geo_set="Support",
-    )  # fmt: skip
-    assert r["factory_method"] == "AddNewIsoparametricCurve" and "TgIso" in _names(app, "Support")
-    assert [c["ratio"] for c in r["check"]] == [0.0, 1.0] and all(c["distance_mm"] == 0 for c in r["check"])
-    assert "sweep_line" in r["next"]
-
-    r = call(
-        tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", method="parallel", name="TgPar"
-    )
+def test_tangent_curve_two_methods(tools, s, app, geo):
+    r = call(tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", name="TgPar")  # parallel
     assert abs(r["offset_mm"] - geo) < 1e-3 and r["deviation_mm"] < 1e-3 and r["name"] == "TgPar"
+    assert [c["ratio"] for c in r["check"]] == [0.0, 1.0] and "sweep_line" in r["next"]
+    with pytest.raises(Exception, match="parallel"):  # the isoparametric method was removed
+        call(tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", method="isoparametric")
 
     r = call(
         tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", method="sections",
         sections=4, name="TgSec", geo_set="Support",
     )  # fmt: skip
     assert len(r["tangent_points"]) == 4 and "TgSec" in _names(app, "Support")
-
-
-def test_no_isoparametric_method_is_reported(tools, s, app, geo, monkeypatch):
-    monkeypatch.setattr(support, "_ISO_METHODS", ("AddNewNothingLikeThis",))
-    from catia_mcp.tools import support as sp
-
-    monkeypatch.setattr(sp, "safe_get", lambda o, n, d=None: None if n.startswith("AddNew") else getattr(o, n, d))
-    with pytest.raises(Exception, match="no isoparametric curve"):
-        call(tools, s, "catia_gsd_isoparametric_curve", support="B", point="P0")
-
-
-def test_isoparametric_method_name_is_read_from_the_type_info(tools, s, app, geo, monkeypatch):
-    """None of the guessed names exists, but the factory declares one with 'Iso' in it: that one is used."""
-    from catia_mcp.tools import support as sp
-
-    monkeypatch.setattr(sp, "_ISO_METHODS", ("AddNewNothingLikeThis",))
-    monkeypatch.setattr(sp, "method_names", lambda o: ["AddNewLinePtPt", "AddNewSurfaceIsoCurve"])
-    real = sp.safe_get  # the fake factory answers any AddNew* name: only the declared one exists here
-    monkeypatch.setattr(sp, "safe_get", lambda o, n, d=None: None if n == "AddNewNothingLikeThis" else real(o, n, d))
-    r = call(tools, s, "catia_gsd_isoparametric_curve", support="B", point="P0", name="Iso2")
-    assert r["factory_method"] == "AddNewSurfaceIsoCurve" and r["name"] == "Iso2"
 
 
 def test_parallel_curve_through_a_point(tools, s, app, geo):
