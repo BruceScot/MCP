@@ -254,14 +254,28 @@ async def _call(conn: NodeConnection, name: str, args: dict[str, Any], images: l
 
 @router.get("/trace")
 async def trace(
-    hours: float = 24, s: AsyncSession = Depends(get_session), user: User = Depends(current_user)
+    hours: float = 24,
+    since: str | None = None,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
 ) -> list[dict[str, Any]]:
-    """This user's design-assistant model calls and tool calls of the last hours (for the exported log)."""
-    since = datetime.now(UTC) - timedelta(hours=max(0.1, min(hours, 24 * 7)))
+    """This user's design-assistant model calls and tool calls of the last hours (for the exported log).
+
+    since: ISO time the conversation was cleared; older calls are left out.
+    """
+    start = datetime.now(UTC) - timedelta(hours=max(0.1, min(hours, 24 * 7)))
+    if since:
+        try:
+            cleared = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(422, "since 不是有效时间") from exc
+        if cleared.tzinfo is None:
+            cleared = cleared.replace(tzinfo=UTC)
+        start = max(start, cleared)
     rows = (
         await s.execute(
             select(TraceEvent)
-            .where(TraceEvent.stage == "assistant", TraceEvent.user_id == user.id, TraceEvent.created_at >= since)
+            .where(TraceEvent.stage == "assistant", TraceEvent.user_id == user.id, TraceEvent.created_at >= start)
             .order_by(TraceEvent.id.desc())
             .limit(5000)
         )

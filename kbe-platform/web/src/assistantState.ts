@@ -31,3 +31,21 @@ watch(
   },
   { deep: true },
 );
+
+// When the conversation was last cleared: the exported log only holds model / tool calls after it.
+const CLEARED_KEY = "kbe.assistant.clearedAt";
+function restoreCleared(): string {
+  try {
+    return localStorage.getItem(CLEARED_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+export const assistantClearedAt = ref(restoreCleared());
+watch(assistantClearedAt, (v) => {
+  try {
+    localStorage.setItem(CLEARED_KEY, v);
+  } catch {
+    /* blocked storage: kept for this tab */
+  }
+});

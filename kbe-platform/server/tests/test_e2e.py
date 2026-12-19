@@ -207,6 +207,8 @@ async def test_full_pipeline_with_bridge(server):
             trace = (await c.get("/api/assistant/trace")).json()
             assert any(t["kind"] == "tool" and t["name"] == "catia_move_component" for t in trace)
             assert any(t["kind"] == "llm" for t in trace)
+            later = (await c.get("/api/assistant/trace", params={"since": "2999-01-01T00:00:00Z"})).json()
+            assert later == []  # cleared conversation: the exported log starts after it
             other = (await c.get("/api/assistant/trace", headers={"X-KBE-User": "someone-else"})).json()
             assert other == []
 

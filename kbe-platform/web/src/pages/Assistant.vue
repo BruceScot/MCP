@@ -10,7 +10,7 @@ import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
 import { api, post } from "../api";
 import { KINDS, kindLabel, kindRank } from "../kinds";
-import { assistantBusy, assistantMode, assistantMsgs } from "../assistantState";
+import { assistantBusy, assistantClearedAt, assistantMode, assistantMsgs } from "../assistantState";
 
 type Step = { tool: string; args?: any; ok?: boolean; result?: string; confirmed?: boolean };
 type PlanStep = { tool: string; title?: string | null; tier?: string | null; args: Record<string, any> };
@@ -47,12 +47,17 @@ async function toRequirement() {
   }
 }
 // For debugging: the conversation as shown (tool calls with arguments and results) plus the platform's record of
-// this user's assistant model and tool calls of the last 24 hours.
+// this user's assistant model and tool calls of the last 24 hours (since the conversation was last cleared).
 const exporting = ref(false);
+function clearChat() {
+  msgs.value = [];
+  assistantClearedAt.value = new Date().toISOString(); // the exported log starts here
+}
 async function exportLog() {
   exporting.value = true;
   try {
-    const trace = await api("/api/assistant/trace?hours=24");
+    const since = assistantClearedAt.value ? `&since=${encodeURIComponent(assistantClearedAt.value)}` : "";
+    const trace = await api(`/api/assistant/trace?hours=24${since}`);
     const log = {
       format: "kbe-assistant-log/1",
       exported_at: new Date().toISOString(),
@@ -321,7 +326,7 @@ const EXAMPLES = [
       <el-tag :type="nodeTag.type">{{ nodeTag.text }}</el-tag>
       <el-tag v-if="mode" type="info">工具调用：{{ mode === "native" ? "原生" : "平台模拟" }}</el-tag>
       <el-button @click="refreshStatus">刷新状态</el-button>
-      <el-button :disabled="!msgs.length" @click="msgs = []">清空对话</el-button>
+      <el-button :disabled="!msgs.length" title="同时清空导出日志中此前的模型和工具调用记录" @click="clearChat">清空对话</el-button>
       <el-button :loading="exporting" title="下载对话、每一步 CATIA 操作的参数和结果，以及平台记录的模型调用（最近 24 小时），用于排查问题" @click="exportLog">导出日志</el-button>
       <el-button title="分析 CATIA 中打开的设计数模（和选中的元素），整理成案例、设计规则和配方草稿" @click="modelOpen = true">数模 → 知识</el-button>
       <el-button v-if="allows('admin')" title="把在 CATIA 中录制的宏（工具 → 宏 → 开始录制）整理成操作配方，供 C# / Python 程序生成参考" @click="macroOpen = true">录制宏 → 配方</el-button>
