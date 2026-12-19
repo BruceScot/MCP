@@ -44,17 +44,36 @@ def _names(app, geo_set):
     return [x.Name for x in hb.HybridShapes._items]
 
 
-def test_tangent_point_keeps_the_furthest_extremum(tools, s, app, geo):
+def test_tangent_point_is_the_reflect_line_cut_by_the_section_plane(tools, s, app, geo):
+    """The designer's manual construction (site 12-19, 0 mm): reflect line of B along the normal to A, 90°."""
     r = call(tools, s, "catia_tangent_point", guide="Edge", surface_a="A", surface_b="B", ratio=0.5)
-    assert r["point"].endswith("Max") and r["offset_across_mm"] == 10.0
+    assert r["construction"] == "reflect_line" and r["point"].startswith("TgPoint")
+    part = app.ActiveDocument.Part
+    reflect = support._find(part, r["reflect_line"])
+    assert reflect.args[2] == 90.0  # angle between the normal to A and B's normal
+    assert r["point"] in _names(app, support.CONSTRUCTION)
+
+
+def test_tangent_point_falls_back_to_the_extremum_and_flags_an_arc_end(tools, s, app, geo, monkeypatch):
+    def no_reflect(*a, **kw):
+        raise RuntimeError("ReflectLine failed: no solution")
+
+    monkeypatch.setattr(support, "catia_gsd_reflect_line", no_reflect)
+    r = call(tools, s, "catia_tangent_point", guide="Edge", surface_a="A", surface_b="B", ratio=0.5)
+    assert r["construction"] == "extremum" and r["point"].endswith("Max") and "no solution" in r["reflect_failed"]
     names = _names(app, support.CONSTRUCTION)
     assert r["point"] in names and not any(n.endswith("Min") for n in names)  # the other one is deleted
+    assert "warning" not in r
+    monkeypatch.setattr(support, "_at_section_end", lambda s, sec, p: True)  # the site's symptom: arc ends only
+    r = call(tools, s, "catia_tangent_point", guide="Edge", surface_a="A", surface_b="B", ratio=0.5)
+    assert "not a tangency" in r["warning"]
 
 
 def test_tangent_curve_three_methods(tools, s, app, geo):
     r = call(
-        tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", name="TgIso", geo_set="Support"
-    )
+        tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", method="isoparametric",
+        name="TgIso", geo_set="Support",
+    )  # fmt: skip
     assert r["factory_method"] == "AddNewIsoparametricCurve" and "TgIso" in _names(app, "Support")
     assert [c["ratio"] for c in r["check"]] == [0.0, 1.0] and all(c["distance_mm"] == 0 for c in r["check"])
     assert "sweep_line" in r["next"]

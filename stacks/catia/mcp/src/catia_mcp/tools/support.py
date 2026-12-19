@@ -1,12 +1,13 @@
 """Checking-fixture supports: the tangent curve on a hem (surface B) for a support face normal to surface A.
 
-At a point of the guide (the A/B edge): the plane normal to the guide cuts B; the line normal to A gives the
-direction n; the point of that section that is furthest across n (Extremum) is where a line normal to A touches B.
+At a point of the guide (the A/B edge): the plane normal to the guide, and the line normal to A (direction n). The
+reflect line of B along n (90°: where B's normal is perpendicular to n) cut by that plane is where a line normal to A
+touches B (the designer's manual construction; Extremum of the section across n is the fallback).
 That tangent point is carried along the guide in one of three ways:
 
-- 'isoparametric': the isoparametric curve of B through the point (exact when B's parameter lines run along the
-  guide, as on a hem built along the edge; designer's manual test: 0 mm at the other end);
-- 'parallel': the curve parallel to the guide on B through the point (offset solved numerically);
+- 'parallel' (default): the curve parallel to the guide on B through the point (offset solved numerically;
+  designer's test: 0 mm at the other end);
+- 'isoparametric': the isoparametric curve of B through the point (not in V5R34's Automation, site log 12-19);
 - 'sections': tangent points on several sections, joined by a spline projected onto B (backup, no assumption on B).
 
 The support face is then catia_gsd_sweep_line(guide=<curve>, surface=A, angle=90).
@@ -33,7 +34,7 @@ from .gsd import (
     catia_gsd_project,
     catia_gsd_spline,
 )
-from .gsd_toolbars import catia_gsd_extremum, catia_gsd_line_normal
+from .gsd_toolbars import catia_gsd_extremum, catia_gsd_line_normal, catia_gsd_reflect_line
 
 CONSTRUCTION = "TangentConstruction"
 _ISO_METHODS = ("AddNewIsoparametricCurve", "AddNewCurveIsoparametric", "AddNewIsoCurve")
@@ -88,10 +89,20 @@ def _delete(s: Session, name: str) -> None:
 
 # ---------------------------------------------------------------- tangent point
 def _tangent_point(s: Session, guide: str, surface_a: str, surface_b: str, ratio: float, tag: str) -> dict:
+    """The designer's construction (verified on site, 0 mm): reflect line of B along the normal to A, cut by the
+    plane normal to the guide. Fallback when that fails: Extremum of B's section across the normal (an arc end is
+    reported: the section may not turn far enough to be tangent to the normal there)."""
     g = CONSTRUCTION
     p = catia_gsd_point_on_curve(s, guide, ratio, name=f"TgGuidePt{tag}", geo_set=g)["name"]
     plane = catia_gsd_plane_normal(s, guide, p, name=f"TgPlane{tag}", geo_set=g)["name"]
     normal = catia_gsd_line_normal(s, surface_a, p, 10.0, name=f"TgNormalA{tag}", geo_set=g)["name"]
+    out = {"guide_point": p, "plane": plane, "normal_to_a": normal}
+    try:
+        reflect = catia_gsd_reflect_line(s, surface_b, normal, 90.0, name=f"TgReflect{tag}", geo_set=g)["name"]
+        point = catia_gsd_intersection(s, plane, reflect, name=f"TgPoint{tag}", geo_set=g)["name"]
+        return out | {"point": point, "reflect_line": reflect, "construction": "reflect_line"}
+    except Exception as exc:  # noqa: BLE001 - e.g. B has no silhouette along the normal there
+        reason = str(exc).splitlines()[0]
     section = catia_gsd_intersection(s, plane, surface_b, name=f"TgSection{tag}", geo_set=g)["name"]
     across = _unit(_cross(_plane_normal(s, plane), _line_dir(s, normal)))  # in the plane, normal to n
     origin = _xyz(s, p)
@@ -107,8 +118,23 @@ def _tangent_point(s: Session, guide: str, surface_a: str, surface_b: str, ratio
         else:
             _delete(s, e["name"])
     assert best is not None
-    return {"point": best[1], "guide_point": p, "plane": plane, "normal_to_a": normal, "section": section,
-            "offset_across_mm": round(best[0], 4)}  # fmt: skip
+    out |= {"point": best[1], "section": section, "construction": "extremum", "reflect_failed": reason}
+    if _at_section_end(s, section, best[1]):
+        out["warning"] = (
+            "The point is an end of B's section, not a tangency: the line normal to A does not touch B there. "
+            "Check surface_a / surface_b (B must be the whole hem arc) and the guide."
+        )
+    return out
+
+
+def _at_section_end(s: Session, section: str, point: str) -> bool:
+    try:
+        doc, _ = s.part_doc()
+        ends = s.vbs_array(s.spa(doc).GetMeasurable(_ref(s, section)), "GetPointsOnCurve", 9)
+        x = _xyz(s, point)
+        return any(math.dist(x, ends[i : i + 3]) < 1e-3 for i in (0, 6))
+    except Exception:  # noqa: BLE001 - not measurable: no warning
+        return False
 
 
 @tool("gsd", tier="write")
@@ -122,7 +148,8 @@ def catia_tangent_point(
     """Point of B where a line normal to A touches B, on the section normal to the guide at 'ratio'.
 
     Built in the geometrical set 'TangentConstruction': point on the guide, plane normal to the guide, line normal
-    to A, section of B, Extremum of the section across that line (the furthest one is kept). Returns the names.
+    to A, reflect line of B along that line (90°), its intersection with the plane. If the reflect line fails:
+    Extremum of B's section across the normal ('warning' when that is only an end of the arc). Returns the names.
     """
     return _tangent_point(s, guide, surface_a, surface_b, ratio, _tag(s))
 
@@ -273,7 +300,7 @@ def catia_tangent_curve(
             description="'isoparametric': iso curve of B through the tangent point; 'parallel': curve parallel "
             "to the guide on B through it; 'sections': tangent points on several sections, spline on B."
         ),
-    ] = "isoparametric",
+    ] = "parallel",
     ratio: Annotated[float, Field(ge=0, le=1, description="Where the tangent point is taken (0..1).")] = 0.5,
     sections: Annotated[int, Field(ge=3, le=50, description="'sections': number of sections.")] = 7,
     check_ratios: Annotated[

@@ -1441,12 +1441,23 @@ public static partial class Kbe
     }
 
     /// <summary>切点：在引导线 guide（A 与包边 B 的交线）比例 ratio（0~1）处的截面上，垂直于 A 的直线与 B 相切的点。
-    /// 构造元素（引导线上的点、截面、A 的法线、B 的截线）留在 geoSet 中；读坐标用 GetPointCoords。</summary>
+    /// 做法与设计师手工验证的一致：B 上沿 A 的法线方向做反射线（90°），再与垂直于引导线的平面求交；
+    /// 反射线做不出来时，改用 B 的截线沿“截面内垂直于法线方向”的极值点。
+    /// 构造元素（引导线上的点、截面、A 的法线、反射线）留在 geoSet 中；读坐标用 GetPointCoords。</summary>
     public static dynamic TangentPoint(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio, string name)
     {
         dynamic p = Built(part, AddPointOnCurve(part, geoSet, guide, ratio, null));
         dynamic pl = Built(part, Finish(part, geoSet, part.HybridShapeFactory.AddNewPlaneNormal(Ref(part, guide), Ref(part, p)), null));
         dynamic n = Built(part, AddLineNormal(part, geoSet, surfaceA, p, 10.0, null));
+        try
+        {
+            dynamic f = part.HybridShapeFactory;
+            dynamic rl = Built(part, Finish(part, geoSet, f.AddNewReflectLine(Ref(part, surfaceB), f.AddNewDirection(Ref(part, n)), 90.0, 1, 1), null));
+            dynamic tp = Built(part, Intersect(part, geoSet, pl, rl, null));
+            if (!string.IsNullOrEmpty(name)) tp.Name = name;
+            return tp;
+        }
+        catch (Exception) { /* no reflect line here: fall back to the extremum of the section */ }
         dynamic sec = Built(part, Intersect(part, geoSet, pl, surfaceB, null));
         double[] a = Cross(GetPlaneNormal(part, pl), GetLineDirection(part, n));
         double[] o = GetPointCoords(part, p);
