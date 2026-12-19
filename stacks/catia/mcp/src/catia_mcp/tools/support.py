@@ -184,13 +184,15 @@ def catia_gsd_isoparametric_curve(
 
 
 # ---------------------------------------------------------------- parallel curve through a point
-def _parallel_through(s: Session, guide: str, surface_b: str, point: str, name: str | None) -> dict:
+def _parallel_through(
+    s: Session, guide: str, surface_b: str, point: str, name: str | None, geo_set: str | None = None
+) -> dict:
     """Parallel curve of the guide on B whose offset is solved so that it passes through 'point'."""
     start = max(_dist(s, guide, point), 0.01)
     best: dict | None = None
     for reverse in (False, True):
         try:
-            built = _build(s, "Parallel", None, CONSTRUCTION,
+            built = _build(s, "Parallel", None, geo_set or CONSTRUCTION,
                            lambda d, p, f, r=reverse: f.AddNewCurvePar(refs.resolve(s, d, p, guide),
                                                                        refs.resolve(s, d, p, surface_b),
                                                                        start, r, True))  # fmt: skip
@@ -297,8 +299,8 @@ def catia_tangent_curve(
         if method == "isoparametric":
             out = catia_gsd_isoparametric_curve(s, surface_b, tp["point"], other_direction, name, geo_set)
         else:
-            par = _parallel_through(s, guide, surface_b, tp["point"], name)
-            out = {"ok": True, **par, "geometrical_set": CONSTRUCTION}
+            par = _parallel_through(s, guide, surface_b, tp["point"], name, geo_set)
+            out = {"ok": True, **par, "geometrical_set": geo_set or CONSTRUCTION}
         out["tangent_point"] = tp["point"]
     curve = out["name"]
     out["check"] = []

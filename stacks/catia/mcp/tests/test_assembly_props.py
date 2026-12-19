@@ -237,6 +237,26 @@ def test_the_user_selection_is_read_without_changing_it(tools, s, app):
     for n in ("P2.1", "P1.1"):
         doc.Selection.Add(doc.Product.Products.Item(n))
     assert [i["name"] for i in call(tools, s, "catia_get_selection")["items"]] == ["P2.1", "P1.1"]
+    from . import fake_catia
+
+    class Leaf:
+        Name = "P1.1"
+
+    face = fake_catia.HShape("Face")
+    face.Name = "Selection_RSur:(Face:(Brp:(GSMPlane.12);None:();Cf14:());GSMPlane.12;Z0;G1)"
+    doc.Selection.Clear()
+    doc.Selection.Add(face)
+    orig = fake_catia.SelectedElement.__init__
+
+    def init(self, ref):
+        orig(self, ref)
+        self.LeafProduct = Leaf()
+
+    fake_catia.SelectedElement.__init__ = init
+    try:
+        assert call(tools, s, "catia_get_selection")["items"][0]["component"] == "P1.1"
+    finally:
+        fake_catia.SelectedElement.__init__ = orig
     from .fake_catia import Selection
 
     Selection.picks[:] = [doc.Product.Products.Item(n) for n in ("P1.1", "P2.1", "P1.1")]

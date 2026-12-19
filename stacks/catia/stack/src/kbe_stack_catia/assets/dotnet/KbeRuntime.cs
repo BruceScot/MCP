@@ -546,6 +546,21 @@ public static partial class Kbe
         return r;
     }
 
+    /// <summary>已选对象各自所属的组件实例名（与 SelectedNames 顺序一致；不在装配中或读不到时为空字符串）。
+    /// 在装配中建模时用 Kbe.ComponentPart(product, 实例名) 取这个组件的零件，在它里面使用选中的元素。</summary>
+    public static System.Collections.Generic.List<string> SelectedComponents()
+    {
+        var r = new System.Collections.Generic.List<string>();
+        dynamic sel = ActiveDocument().Selection;
+        for (int i = 1; i <= (int)sel.Count; i++)
+        {
+            string c = "";
+            try { c = Convert.ToString(sel.Item(i).LeafProduct.Name); } catch (Exception) { }
+            r.Add(c);
+        }
+        return r;
+    }
+
     /// <summary>让用户在 CATIA 中依次选择几个对象（每个提示选一个，顺序严格按 prompts），返回名称数组；
     /// 用户按 Esc 取消时返回 null。filter 为 CATIA 选择过滤类型（如 "Face"、"Edge"、"HybridShape"、"AnyObject"）。
     /// 自动测试时不选择，取测试输入 Pick1、Pick2……</summary>

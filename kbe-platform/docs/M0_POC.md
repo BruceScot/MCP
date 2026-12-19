@@ -73,8 +73,10 @@ catia-mcp `tools/gsd_toolbars.py` 新增 33 个工具 + 查询工具 `catia_gsd_
   - 多截面：样条投影到 B 的 `SolutionType` / `Normal` 设置。
   - 工具结果里的 `check`（引导线两端的切点到曲线的距离）与手工测量一致。
 - [ ] 按顺序选择：`catia_get_selection` 的 `order` 是否就是用户 Ctrl 多选的先后顺序（`Selection.Item(i)` 的顺序）；`catia_pick_in_order` / `Kbe.PickInOrder` 逐个 `SelectElement2`，顺序一定正确，但 catia-mcp 调用会阻塞到用户选完（注意 Bridge 工具调用超时）。
+- [ ] 装配中选中元素的引用（12-19 两份设计助手日志）：直接用 `Selection_...` 字符串建的引用在零件建模方法里报“发生意外”（反射线、相交、平行曲线都失败），改用特征名（`Extract.2`、`Line.73`、`Plane.12`）都成功。现在 catia-mcp 与 `Kbe` 依次用：①选中的是整个特征（`Brp:(GSMPlane.12)`、单面提取）时直接用特征；②CATIA 自己保存的零件内形式 `…;WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR29)` + 特征（内部名 `GSMLine.73` 先按原名找，找不到去掉 GSM 前缀）；③原字符串。待确认：②对实体面（`ThickSurface.1_ResultOUT`）和提取面的边（`BorderREdge`）是否被建模方法接受；R34 以外版本的 `MFBRepVersion_` 后缀。`catia_get_selection` 新增 `component`（`SelectedElement.LeafProduct`）：元素所属组件，避免编辑错零件（日志中先编辑了 16G_853_689）。
+- [ ] `catia_gsd_parallel_curve(through_point=…)` / `Kbe.ParallelCurveThrough`：经过点的平行曲线，偏移量自动求解（日志中模型估算 2.62 mm 后失败）。
 - [ ] `Kbe.Agent` 改为对话窗口：设计师可随时发消息（`/api/runtime/agent/message`），待确认的修改点“执行这一步”，有待确认修改时发消息即视为不同意并按新要求调整，结论点“采用结论”。待确认：窗口在 CATIA 前后台切换时的表现；AI 处理期间（窗口不阻塞）设计师操作 CATIA 是否影响 AI 的工具调用。
-- 设计助手：模型回复为空（思考内容里有、正文为空）时自动追问一次；`catia_find_tools` 每次提问最多查 3 次，避免把 12 次工具调用全耗在查找上。
+- 设计助手：模型回复为空（思考内容里有、正文为空）时自动追问一次；`catia_find_tools` 每次提问最多查 3 次，避免把工具调用次数全耗在查找上；maas 档的工具调用上限从 12 次提高到 20 次（12-19 日志中平行曲线一问用完了 12 次）。
 
 ## 1.2 干涉、测量、移动 / 转动、属性（R34 实测：全部通过）
 

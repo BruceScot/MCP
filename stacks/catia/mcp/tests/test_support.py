@@ -78,3 +78,9 @@ def test_no_isoparametric_method_is_reported(tools, s, app, geo, monkeypatch):
     monkeypatch.setattr(sp, "safe_get", lambda o, n, d=None: None if n.startswith("AddNew") else getattr(o, n, d))
     with pytest.raises(Exception, match="no isoparametric curve"):
         call(tools, s, "catia_gsd_isoparametric_curve", support="B", point="P0")
+
+
+def test_parallel_curve_through_a_point(tools, s, app, geo):
+    """Site log 12-19: 'parallel curve on Extract.2 through the intersection point' — offset solved, not guessed."""
+    r = call(tools, s, "catia_gsd_parallel_curve", curve="Edge", support="B", through_point="P1", name="ParThrough")
+    assert r["name"] == "ParThrough" and abs(r["offset_mm"] - geo) < 1e-3 and r["deviation_mm"] < 1e-3

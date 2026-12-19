@@ -100,3 +100,25 @@ def test_adjacent_faces(s, tools, monkeypatch):
     r = call(tools, s, "catia_adjacent_faces", face="face#1", direction=[1, 0, 0.2], select=True)
     assert [f["index"] for f in r["faces"]] == ["face#3"] and r["selected"]  # face#3 is at +x, face#2 above
     assert doc.Selection.Count == 1
+
+
+def test_assembly_selection_names_resolve_to_features_or_part_form(s, tools, monkeypatch):
+    """Site logs 12-19: the 'Selection_...' string fails in the factories; feature names worked."""
+    doc, part, body = _box(s, tools)
+    call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=5, name="Plane.12", geo_set="Boundaries.1")
+    call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=9, name="Extract.1", geo_set="Boundaries.1")
+    plane = "Selection_RSur:(Face:(Brp:(GSMPlane.12);None:();Cf14:());GSMPlane.12;Z0;G11486)"
+    r = refs.resolve(s, doc, part, plane)  # the whole plane: the feature itself
+    assert unwrap(r).target.Name == "Plane.12"
+
+    seen = []
+    monkeypatch.setattr(
+        unwrap(part), "CreateReferenceFromBRepName", lambda n, f: seen.append((n, f.Name)) or "edge-ref", raising=False
+    )
+    edge = (
+        "Selection_BorderREdge:(BEdge:(Brp:(FeatureRSUR.1;(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.1;%26)))));"
+        "None:(Limits1:();Limits2:();-1);Cf14:());GSMExtract.1;Z0;G11486)"
+    )
+    assert refs.resolve(s, doc, part, edge) == "edge-ref"  # an edge of the extract: the stored part form
+    assert seen[0][1] == "Extract.1" and seen[0][0].startswith("BorderREdge:(BEdge:")
+    assert seen[0][0].endswith(";WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR29)")

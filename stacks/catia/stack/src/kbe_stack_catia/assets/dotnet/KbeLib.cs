@@ -504,6 +504,12 @@ public static partial class Kbe
         return products.Item((int)products.Count);
     }
 
+    /// <summary>装配中组件实例 instance 的零件对象（ReferenceProduct.Parent.Part），用于在该零件中建模 / 查询。</summary>
+    public static dynamic ComponentPart(dynamic product, string instance)
+    {
+        return Component(product, instance).ReferenceProduct.Parent.Part;
+    }
+
     /// <summary>在装配中新建一个零件（零件号 partNumber），返回新的组件实例；它的零件是 instance.ReferenceProduct.Parent.Part。</summary>
     public static dynamic AddNewPart(dynamic product, string partNumber)
     {
@@ -760,12 +766,54 @@ public static partial class Kbe
         string name = obj as string;
         if (name != null && IsBRepName(name))
         {
-            // 用户手选的面 / 边：选择集给出的名称（Selection_RSur:(Face:(Brp:(...)))...）
+            // 用户手选的面 / 边：选择集给出的名称（Selection_RSur:(Face:(Brp:(...)))...;GSMLine.73;Z0;G11486)）。
+            // 在装配中编辑的零件里，直接用这个字符串建的引用会被建模方法拒绝（12-19 现场），依次改用：
+            // 整个特征（选的就是特征本身，如直线、平面、单面提取）→ CATIA 自己保存的零件内形式 → 原字符串。
+            dynamic r = BRepRef(part, name);
+            if (r != null) return r;
             try { return part.CreateReferenceFromName(name); }
             catch (Exception e) { throw new KbeException("选中的元素不在这个零件里（装配中先取对应零件）：" + e.Message); }
         }
         if (name != null) obj = FindElement(part, name);
         return part.CreateReferenceFromObject(obj);
+    }
+
+    static dynamic BRepRef(dynamic part, string name)
+    {
+        string label = name.StartsWith("Selection_", StringComparison.Ordinal) ? name.Substring(10) : name;
+        var m = System.Text.RegularExpressions.Regex.Match(label, @";([^;()]+);Z\d+;G\d+\)$");
+        if (!m.Success) return null;
+        string internalName = m.Groups[1].Value;
+        dynamic selecting = FeatureByInternalName(part, internalName);
+        if (selecting != null && (System.Text.RegularExpressions.Regex.IsMatch(label, @"Brp:\(" + System.Text.RegularExpressions.Regex.Escape(internalName) + @"[;)]")
+            || (label.StartsWith("RSur:", StringComparison.Ordinal) && internalName.StartsWith("GSMExtract", StringComparison.Ordinal))))
+            return part.CreateReferenceFromObject(selecting);
+        dynamic feature = selecting;
+        if (feature == null)
+        {
+            var b = System.Text.RegularExpressions.Regex.Match(label, @"Brp:\(([^;()]+)[;)]");
+            if (b.Success) feature = FeatureByInternalName(part, b.Groups[1].Value);
+        }
+        if (feature == null) return null;
+        try
+        {
+            return part.CreateReferenceFromBRepName(label.Substring(0, m.Index)
+                + ";WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR29)", feature);
+        }
+        catch (Exception) { return null; }
+    }
+
+    static dynamic FeatureByInternalName(dynamic part, string internalName)
+    {
+        foreach (string n in new[] { internalName, internalName.StartsWith("GSM", StringComparison.Ordinal) ? internalName.Substring(3) : null })
+        {
+            if (n == null) continue;
+            try { dynamic o = part.FindObjectByName(n); if (o != null) return o; }
+            catch (Exception) { }
+            try { return FindElement(part, n); }
+            catch (Exception) { }
+        }
+        return null;
     }
 
     static bool IsBRepName(string s)
@@ -1458,6 +1506,14 @@ public static partial class Kbe
     public static dynamic TangentCurveParallel(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio, string name)
     {
         dynamic tp = TangentPoint(part, geoSet, guide, surfaceA, surfaceB, ratio, null);
+        return ParallelCurveThrough(part, geoSet, guide, surfaceB, tp, name);
+    }
+
+    /// <summary>经过点的平行曲线：曲线 curve 在支持面 support 上的平行曲线（测地线距离），偏移量和方向自动求解，
+    /// 使曲线经过点 point（偏差写入日志，可用 MeasureInPart 读回）。</summary>
+    public static dynamic ParallelCurveThrough(dynamic part, dynamic geoSet, object curve, object support, object point, string name)
+    {
+        object guide = curve, surfaceB = support, tp = point;
         double start = Math.Max(MeasureInPart(part, guide, tp), 0.01);
         dynamic best = null;
         double bestDev = double.MaxValue;
@@ -1489,7 +1545,7 @@ public static partial class Kbe
             else DeleteObject(part, c);
         }
         if (best == null) throw new KbeException("引导线在 B 上的平行曲线两侧都建不出来");
-        Log("TangentCurveParallel deviation=" + bestDev.ToString("0.#####", System.Globalization.CultureInfo.InvariantCulture) + " mm");
+        Log("ParallelCurveThrough deviation=" + bestDev.ToString("0.#####", System.Globalization.CultureInfo.InvariantCulture) + " mm");
         if (!string.IsNullOrEmpty(name)) best.Name = name;
         return best;
     }

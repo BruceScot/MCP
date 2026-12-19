@@ -365,13 +365,27 @@ def catia_gsd_parallel_curve(
     s: Session,
     curve: Ref,
     support: Annotated[Ref, Field(description="Plane or surface containing the curve.")],
-    distance: Annotated[float, Field(description="Offset distance on the support (mm).")],
+    distance: Annotated[
+        float, Field(description="Offset distance on the support (mm); ignored with through_point.")
+    ] = 0.0,
     reverse: bool = False,
     geodesic: bool = False,
+    through_point: Annotated[
+        Optional[Ref],
+        Field(description="Point the parallel curve must pass through (offset solved, side chosen automatically)."),
+    ] = None,
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Curve parallel to a curve at a distance on a support (Parallel Curve)."""
+    """Curve parallel to a curve at a distance on a support (Parallel Curve), or through a point on the support.
+
+    With through_point the offset is solved numerically (geodesic) and 'deviation_mm' gives the remaining
+    distance from the point to the curve (0 = through it).
+    """
+    if through_point:
+        from .support import _parallel_through
+
+        return {"ok": True, **_parallel_through(s, curve, support, through_point, name, geo_set)}
 
     def make(d: Any, p: Any, f: Any) -> Any:
         return f.AddNewCurvePar(_r(s, d, p, curve), _r(s, d, p, support), distance, reverse, geodesic)

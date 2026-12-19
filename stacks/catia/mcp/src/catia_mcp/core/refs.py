@@ -194,15 +194,35 @@ def resolve_groups(s: Session, doc: Any, part: Any, tokens: list[str]) -> list[l
 
 
 def _brep_ref(s: Session, part: Any, name: str) -> Any:
-    """Reference from a BRep name: the face / edge the user selected by hand."""
+    """Reference from a BRep name: the face / edge the user selected by hand.
+
+    The selection reports 'Selection_<topo>;<selecting feature>;Z0;G...)' (site logs 12-19). In a part edited
+    inside an assembly the factories reject a reference made from that string as is (AddNewReflectLine /
+    AddNewIntersection / AddNewCurvePar "unexpected error"), while the feature names work. So, in order:
+    1. the whole feature when the selection is all of it (a line, plane, reflect line, one-face extract...);
+    2. the part form CATIA itself stores ('...;WithPermanentBody;...;MFBRepVersion_CXR29)') with that feature;
+    3. the selection string as is.
+    """
+    label = name[len("Selection_") :] if name.startswith("Selection_") else name
+    m = _SELECTING.search(label)
+    if m:
+        selecting = _feature(s, part, m.group(1))
+        if selecting is not None and _whole_feature(label, m.group(1)):
+            return part.CreateReferenceFromObject(selecting)
+        bm = _BREP_FEATURE.search(label) or re.search(r"Brp:\(([^;()]+)\)", label)
+        feature = selecting or (_feature(s, part, bm.group(1)) if bm else None)  # e.g. ThickSurface.1_ResultOUT
+        if feature is not None:
+            try:
+                return part.CreateReferenceFromBRepName(label[: m.start()] + _PART_TAIL, feature)
+            except Exception:  # noqa: BLE001 - try the selection form
+                pass
     try:
-        return part.CreateReferenceFromName(name)  # accepts the 'Selection_...' form the selection reports
-    except Exception as first:  # noqa: BLE001 - try the BRep form with its feature
-        label = name[len("Selection_") :] if name.startswith("Selection_") else name
-        m = _BREP_FEATURE.search(label)
+        return part.CreateReferenceFromName(name)
+    except Exception as first:  # noqa: BLE001
+        bm = _BREP_FEATURE.search(label)
         try:
-            if m:
-                return part.CreateReferenceFromBRepName(label, s.find(part, m.group(1)))
+            if bm:
+                return part.CreateReferenceFromBRepName(label, s.find(part, bm.group(1)))
         except Exception:  # noqa: BLE001
             pass
         raise ReferenceError_(
@@ -210,6 +230,29 @@ def _brep_ref(s: Session, part: Any, name: str) -> Any:
             hint="In an assembly, edit the component first (catia_edit_component), "
             "or use face#N from catia_list_faces.",
         ) from None
+
+
+_SELECTING = re.compile(r";([^;()]+);Z\d+;G\d+\)$")
+_PART_TAIL = ";WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR29)"
+
+
+def _feature(s: Session, part: Any, internal: str) -> Any:
+    """Feature by its internal name (GSMLine.73), else by the tree name it usually has (Line.73)."""
+    for n in (internal, internal[3:] if internal.startswith("GSM") else None):
+        if n:
+            try:
+                return s.find(part, n)
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+def _whole_feature(label: str, internal: str) -> bool:
+    """The selected face / edge is the feature's own geometry: 'Brp:(GSMPlane.12)' or 'Brp:(GSMLine.73)'."""
+    if re.search(r"Brp:\(" + re.escape(internal) + r"[;)]", label):
+        return True
+    # a one-face feature (e.g. an extract of one face): a face of its input, selected through the feature
+    return label.startswith("RSur:") and internal.startswith("GSMExtract")
 
 
 def _proximity_group(s: Session, doc: Any, part: Any, tok: Token, token: str) -> list[Any]:

@@ -67,7 +67,9 @@ def catia_get_selection(
     picked by hand. The 'name' of a selected face / edge ('Selection_RSur:(Face:(...))...') is itself a
     geometry reference: pass it as-is to other tools (extract, fillet, catia_adjacent_faces...); it stays valid
     after the selection is cleared. Items come in the order the user picked them ('order' 1, 2, 3...): when
-    the user selects "A, then B, then the guide", item 1 is A. Nothing is changed (the selection is kept).
+    the user selects "A, then B, then the guide", item 1 is A. In an assembly 'component' is the instance the
+    element belongs to: edit that component (catia_edit_component) before building with it.
+    Nothing is changed (the selection is kept).
     """
     doc = s.active_document()
     sel = doc.Selection
@@ -80,6 +82,9 @@ def catia_get_selection(
             "name": str(safe_get(value, "Name", "")),
             "type": str(safe_get(el, "Type", "") or type_name(value)),
         }
+        leaf = safe_get(el, "LeafProduct")  # in an assembly: the component the face / edge / feature belongs to
+        if leaf is not None and safe_get(value, "PartNumber") is None:
+            item["component"] = str(safe_get(leaf, "Name", ""))
         part_number = safe_get(value, "PartNumber")
         if part_number is not None:  # a product / component: Name is the instance name
             item["part_number"] = str(part_number)
