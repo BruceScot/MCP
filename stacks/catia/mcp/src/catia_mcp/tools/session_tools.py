@@ -116,6 +116,8 @@ _PROBES = {
         "AddNewSpline",
         "AddNewFill",
         "AddNewDirectionByCoord",
+        "AddNewSweepLine",
+        "AddNewAdaptiveSweep",  # expected missing: Adaptive Sweep is not in the Automation API (instantiate a template)
     ],
 }
 

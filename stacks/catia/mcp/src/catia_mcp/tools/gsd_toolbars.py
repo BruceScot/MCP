@@ -14,7 +14,7 @@ from pydantic import Field
 from ..core import refs
 from ..core.errors import FeatureError, ValidationError_
 from ..core.features import FeatureBuilder
-from ..core.session import Session
+from ..core.session import Session, iter_collection
 from ..registry import tool
 from ._types import Angle, NewName, Ref, RefList
 from .gsd import Direction, GeoSet, _build, _direction, _target_set
@@ -848,3 +848,129 @@ def catia_gsd_inspect(
     except Exception as exc:  # noqa: BLE001 - not evaluable (not updated, failed)
         out["geometry_error"] = str(exc)[:200]
     return out
+
+
+# ================================================================== Surfaces: line sweep, templates
+_SWEEP_LINE_MODES = {"reference_surface": 4, "tangency_surface": 5}  # CATGSMLinearSweep_GuideAndRefSurfaceAngle / ..
+
+
+@tool("gsd", tier="write")
+def catia_gsd_sweep_line(
+    s: Session,
+    guide: Annotated[Ref, Field(description="Guide curve the line profile is swept along.")],
+    surface: Annotated[Ref, Field(description="Reference surface (angle is measured to it) or tangency surface.")],
+    mode: Annotated[
+        Literal["reference_surface", "tangency_surface"],
+        Field(
+            description="'reference_surface': line at 'angle' to the surface (90 = normal to it), lengths from "
+            "the guide; 'tangency_surface': line from the guide tangent to the surface."
+        ),
+    ] = "reference_surface",
+    angle: Annotated[float, Field(description="reference_surface: angle to the surface (deg).")] = 90.0,
+    length1: Annotated[float, Field(description="Length on one side of the guide (mm).")] = 20.0,
+    length2: Annotated[float, Field(description="Length on the other side (mm).")] = 0.0,
+    solution: Annotated[
+        Optional[int], Field(description="Solution number (1..4). Default: try 1, 2, 3, 4 until CATIA accepts one.")
+    ] = None,
+    spine: Annotated[Optional[Ref], Field(description="Spine curve. Default: the guide.")] = None,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Line sweep (Sweep > Line profile) with a reference surface or a tangency surface.
+
+    For a support that follows a part edge: guide = the edge (or a curve on surface A), surface = A with
+    angle 90 gives a surface normal to A; mode 'tangency_surface' with surface = B gives a surface tangent to B.
+    Several solutions exist: check the result with catia_gsd_inspect / a screenshot and pass another
+    'solution' if it points the wrong way.
+    """
+    m = _SWEEP_LINE_MODES[mode]
+    # which property takes the surface for mode 5 is not documented: FirstGuideSurf first, then SecondGuideSurf
+    props = ["FirstGuideSurf"] if m == 4 else ["FirstGuideSurf", "SecondGuideSurf"]
+    tries = [(p, n) for p in props for n in ([solution] if solution else [1, 2, 3, 4])]
+    last: FeatureError | None = None
+    for prop, sol in tries:
+
+        def make(d: Any, p: Any, f: Any, prop: str = prop, sol: int = sol) -> Any:
+            sw = f.AddNewSweepLine(_r(s, d, p, guide))
+            sw.Mode = m
+            setattr(sw, prop, _r(s, d, p, surface))
+            if m == 4:
+                sw.SetAngle(1, angle)
+            sw.SetLength(1, length1)
+            sw.SetLength(2, length2)
+            sw.SolutionNo = sol
+            if spine:
+                sw.Spine = _r(s, d, p, spine)
+            return sw
+
+        try:
+            return _build(s, "Sweep", name, geo_set, make, mode=mode, surface_property=prop, solution=sol)
+        except FeatureError as exc:
+            last = exc
+    assert last is not None
+    raise FeatureError(f"{Exception.__str__(last)} Tried (property, solution): {tries}.", hint=last.hint)
+
+
+@tool("gsd", tier="write")
+def catia_instantiate_template(
+    s: Session,
+    template_path: Annotated[str, Field(description="Full path of the CATPart that holds the PowerCopy / UDF.")],
+    template_name: Annotated[str, Field(description="Name of the PowerCopy / UDF in that part, e.g. 'SupportSweep'.")],
+    inputs: Annotated[
+        dict[str, Ref],
+        Field(
+            description="Input role (as named when the template was defined) -> element, e.g. "
+            "{'Guide': 'Curve.3', 'SurfaceA': 'Extract.1', 'SurfaceB': 'Extract.2'}."
+        ),
+    ],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Instantiate a PowerCopy / User Feature from a template part into the active part.
+
+    The way to automate commands the Automation API does not offer (e.g. Adaptive Sweep): the designer builds
+    the feature once by hand, publishes it as a PowerCopy with named inputs, and this tool replays it on new
+    inputs. Returns the instance and the elements it created; check them with catia_gsd_inspect.
+    """
+    doc, part = s.part_doc()
+    hb = _target_set(s, part, geo_set)
+    part.InWorkObject = hb
+    before = {str(x.Name) for x in _shapes(hb)}
+    factory = part.GetCustomerFactory("InstanceFactory")
+    opened = None
+    try:
+        factory.BeginInstanceFactory(template_name, template_path)
+    except Exception:  # noqa: BLE001 - some releases need the template document open
+        try:
+            opened = s.app.Documents.Open(template_path)
+            doc.Activate()
+            factory.BeginInstanceFactory(template_name, template_path)
+        except Exception as exc:  # noqa: BLE001
+            raise ValidationError_(
+                f"Template {template_name!r} not found in {template_path}: {exc}",
+                hint="Check the path and the PowerCopy / UDF name (Insert > Knowledge Templates in CATIA).",
+            ) from exc
+    try:
+        factory.BeginInstantiate()
+        for role, token in inputs.items():
+            factory.PutInputData(role, _r(s, doc, part, token))
+        with FeatureBuilder(s, doc, part, label="Template", name=name, solid=False) as fb:
+            fb.track(factory.Instantiate())
+            factory.EndInstantiate()
+            out = fb.commit(geometrical_set=str(hb.Name), template=template_name)
+    finally:
+        try:
+            factory.EndInstanceFactory()
+        except Exception:  # noqa: BLE001
+            pass
+        if opened is not None:
+            try:
+                opened.Close()
+            except Exception:  # noqa: BLE001
+                pass
+    out["created"] = [str(x.Name) for x in _shapes(hb) if str(x.Name) not in before]
+    return out
+
+
+def _shapes(hb: Any) -> list[Any]:
+    return list(iter_collection(hb.HybridShapes))

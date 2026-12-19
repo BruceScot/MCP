@@ -1293,6 +1293,86 @@ public static partial class Kbe
         return Finish(part, geoSet, part.HybridShapeFactory.AddNewSweepExplicit(Ref(part, profile), Ref(part, guide)), name);
     }
 
+    /// <summary>直线扫掠（参考曲面）：沿导线 guide 扫一条与曲面 surface 成 angle 度的直线（90 = 垂直于曲面），
+    /// 导线两侧长度 length1 / length2 mm。依次试解 1~4，用第一个 CATIA 接受的；方向不对时用 SweepLineSolution 换解。</summary>
+    public static dynamic SweepLineNormal(dynamic part, dynamic geoSet, object guide, object surface, double angle, double length1, double length2, string name)
+    {
+        for (int sol = 1; sol <= 4; sol++)
+        {
+            dynamic shape = SweepLineSolution(part, geoSet, guide, surface, false, angle, length1, length2, sol, name);
+            if (shape != null) return shape;
+        }
+        throw new KbeException("直线扫掠（参考曲面）建不出来：检查导线是否在曲面上、长度是否过大");
+    }
+
+    /// <summary>直线扫掠（相切曲面）：从导线 guide 出发、与曲面 surface 相切的直纹面，长度 length1 / length2 mm。</summary>
+    public static dynamic SweepLineTangent(dynamic part, dynamic geoSet, object guide, object surface, double length1, double length2, string name)
+    {
+        for (int sol = 1; sol <= 4; sol++)
+        {
+            dynamic shape = SweepLineSolution(part, geoSet, guide, surface, true, 0, length1, length2, sol, name);
+            if (shape != null) return shape;
+        }
+        throw new KbeException("直线扫掠（相切曲面）建不出来：检查导线与曲面的位置，可能没有相切解");
+    }
+
+    /// <summary>指定解编号 solution（1~4）的直线扫掠；tangency=false 为参考曲面（angle 有效），true 为相切曲面。
+    /// CATIA 不接受时返回 null（已删除）。</summary>
+    public static dynamic SweepLineSolution(dynamic part, dynamic geoSet, object guide, object surface, bool tangency, double angle, double length1, double length2, int solution, string name)
+    {
+        // mode 5: which property takes the surface is not documented, FirstGuideSurf first, then SecondGuideSurf
+        for (int prop = 0; prop < (tangency ? 2 : 1); prop++)
+        {
+            int which = prop;
+            dynamic shape = BuildChecked(part, geoSet, (Func<dynamic>)(() =>
+            {
+                dynamic sw = part.HybridShapeFactory.AddNewSweepLine(Ref(part, guide));
+                sw.Mode = tangency ? 5 : 4;
+                if (which == 0) sw.FirstGuideSurf = Ref(part, surface);
+                else sw.SecondGuideSurf = Ref(part, surface);
+                if (!tangency) sw.SetAngle(1, angle);
+                sw.SetLength(1, length1);
+                sw.SetLength(2, length2);
+                sw.SolutionNo = solution;
+                return sw;
+            }), name);
+            if (shape != null) return shape;
+        }
+        return null;
+    }
+
+    /// <summary>实例化模板（PowerCopy / UDF）：Automation 没有的命令（如自适应扫掠 Adaptive Sweep）由设计师手工做一次
+    /// 并发布成 PowerCopy，程序用新的输入复用。roles[i] 是定义模板时的输入名，elements[i] 是对应元素。
+    /// 返回新建的元素（实例本身在第一个）；读回用 InspectShape / ListGeoSetElements。</summary>
+    public static System.Collections.Generic.List<dynamic> InstantiateTemplate(dynamic part, dynamic geoSet, string templatePath, string templateName, string[] roles, object[] elements, string name)
+    {
+        if (roles.Length != elements.Length) throw new KbeException("模板输入名和元素个数不一致");
+        var before = new System.Collections.Generic.HashSet<string>();
+        foreach (dynamic x in geoSet.HybridShapes) before.Add((string)x.Name);
+        part.InWorkObject = geoSet;
+        dynamic factory = part.GetCustomerFactory("InstanceFactory");
+        try { factory.BeginInstanceFactory(templateName, templatePath); }
+        catch (Exception ex) { throw new KbeException("找不到模板 " + templateName + "（" + templatePath + "）：" + ex.Message); }
+        dynamic inst;
+        try
+        {
+            factory.BeginInstantiate();
+            for (int i = 0; i < roles.Length; i++) factory.PutInputData(roles[i], Ref(part, elements[i]));
+            inst = factory.Instantiate();
+            factory.EndInstantiate();
+        }
+        finally
+        {
+            try { factory.EndInstanceFactory(); } catch (Exception) { }
+        }
+        if (!string.IsNullOrEmpty(name)) inst.Name = name;
+        part.Update();
+        var created = new System.Collections.Generic.List<dynamic> { inst };
+        foreach (dynamic x in geoSet.HybridShapes)
+            if (!before.Contains((string)x.Name) && (string)x.Name != (string)inst.Name) created.Add(x);
+        return created;
+    }
+
     /// <summary>拉伸曲面：轮廓沿方向 (dx, dy, dz) 向两侧拉伸 limit1 / limit2 mm。</summary>
     public static dynamic Extrude(dynamic part, dynamic geoSet, object profile, double dx, double dy, double dz, double limit1, double limit2, string name)
     {

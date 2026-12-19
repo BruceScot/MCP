@@ -105,6 +105,10 @@ class AgentIn(BaseModel):
     context: str = Field("", max_length=50000)
 
 
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+
+
 class ConfirmIn(BaseModel):
     approve: bool
     note: str = Field("", max_length=5000)  # with approve=false: what to do instead (empty: stop)
@@ -216,4 +220,18 @@ async def confirm(
             "请检查结果后继续；还需修改模型时同样先提出下一步，全部完成后给出结论。",
         }
     )
+    return await _continue(svc, g, s)
+
+
+@router.post("/agent/message")
+async def message(
+    body: MessageIn, g: Grant = Depends(_grant), s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)
+):
+    """The designer's next message in the program's conversation window (after a conclusion or an error)."""
+    if not g.messages:
+        return _reply("ERROR", "对话已结束，请重新运行这一步")
+    if g.pending is not None:  # a new instruction replaces the planned step
+        g.pending = None
+    _note(svc, g, "Kbe.Agent 设计师：" + body.text[:80])
+    g.messages.append({"role": "user", "content": f"【设计师】{body.text}"})
     return await _continue(svc, g, s)

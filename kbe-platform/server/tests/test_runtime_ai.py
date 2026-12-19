@@ -102,6 +102,12 @@ def test_ask_look_and_agent_with_confirmation(tmp_path):
             assert ("catia_move_component", {"instance": "Part1.1", "translation": [10, 0, 0]}) in conn.mcp.calls
             assert r.text.startswith("DONE\n"), r.text
             assert c.post("/api/runtime/agent/confirm", json={"approve": True}, headers=h).text.startswith("ERROR")
+            # the conversation window: after a conclusion the designer asks again, the AI keeps the history
+            r = c.post("/api/runtime/agent/message", json={"text": "再往 X 移 5 mm"}, headers=h)
+            assert r.text.split("\n", 1)[0] in {"PENDING", "DONE"}, r.text
+            if r.text.startswith("PENDING"):  # a new instruction instead of the planned step
+                r = c.post("/api/runtime/agent/message", json={"text": "算了，不用移"}, headers=h)
+                assert r.text.split("\n", 1)[0] in {"PENDING", "DONE"}, r.text
 
             # refused without an opinion: stops
             assert c.post("/api/runtime/agent", json={"goal": "再移动一次"}, headers=h).text.startswith("PENDING")
@@ -111,6 +117,7 @@ def test_ask_look_and_agent_with_confirmation(tmp_path):
                 and conn.mcp.calls.count(("catia_move_component", {"instance": "Part1.1", "translation": [10, 0, 0]})) == 1
             )
             assert any("Kbe.Agent" in n for n in conn.notes)
+            assert c.post("/api/runtime/agent/message", json={"text": "还在吗"}, headers=h).text.startswith("ERROR")
 
             trace = c.portal.call(_runtime_trace, svc)
             assert {"runtime_ask", "runtime_agent"} <= {e for e in trace}

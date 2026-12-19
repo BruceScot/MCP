@@ -218,3 +218,29 @@ def test_r30_fixes(tools, s, app, wire):
     # surface edge fillet comes from ShapeFactory and lands in the geometrical set
     call(tools, s, "catia_gsd_edge_fillet", edge="L1", radius=2, name="EF", geo_set="Inputs")
     assert _shapes(app)["EF"].args[1:] == (1, 2)
+
+
+def test_sweep_line_with_surfaces_and_template_instance(tools, s, app, wire):
+    """Support along a part edge: line sweep normal to A / tangent to B; adaptive sweep through a PowerCopy."""
+    part = app.ActiveDocument.Part
+    r = call(tools, s, "catia_gsd_sweep_line", guide="L1", surface="P1", angle=90, length1=15, name="Normal")
+    sw = _shapes(app)["Normal"]
+    assert sw.Mode == 4 and sw.angles == {1: 90} and sw.lengths == {1: 15, 2: 0} and r["solution"] == 1
+    assert sw.FirstGuideSurf is not None
+
+    # tangency: CATIA refuses solution 1 here, the next one is kept
+    part.fail_update_when = lambda p: any(getattr(x, "Mode", 0) == 5 and x.SolutionNo == 1 for x in _all_shapes(p))
+    r = call(tools, s, "catia_gsd_sweep_line", guide="L1", surface="P1", mode="tangency_surface", name="Tan")
+    assert r["solution"] == 2 and _shapes(app)["Tan"].Mode == 5
+    part.fail_update_when = None
+
+    r = call(
+        tools, s, "catia_instantiate_template", template_path="C:/tpl/support.CATPart",
+        template_name="SupportSweep", inputs={"Guide": "L1", "SurfaceA": "P1"}, geo_set="Support",
+    )  # fmt: skip
+    assert r["ok"] and r["template"] == "SupportSweep" and len(r["created"]) == 2
+    from .fake_catia import InstanceFactory
+
+    assert set(InstanceFactory.log[-1][1]) == {"Guide", "SurfaceA"}
+    with pytest.raises(Exception, match="not found"):
+        call(tools, s, "catia_instantiate_template", template_path="C:/x.CATPart", template_name="X", inputs={})

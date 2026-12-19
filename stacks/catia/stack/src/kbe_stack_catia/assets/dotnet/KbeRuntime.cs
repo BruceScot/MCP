@@ -1215,6 +1215,164 @@ internal static class NativeUi
         return result;
     }
 
+    // Kbe.Agent as a conversation: the designer talks with the AI, approves or refuses each model change, sends new
+    // instructions at any time and takes the conclusion. post(path, json) returns { status, text } (see Kbe.AiPost).
+    // Returns the conclusion, or null when the designer ends the conversation without taking one.
+    internal static string AgentChat(string goal, Func<string, string, string[]> post, Action<string> log)
+    {
+        string result = null;
+        Thread t = new Thread(delegate()
+        {
+            Style.Init();
+            using (Form f = new Form())
+            {
+                f.Text = "与 AI 对话（AI 通过 catia-mcp 操作当前 CATIA）";
+                f.Font = Style.Font;
+                f.FormBorderStyle = FormBorderStyle.Sizable;
+                f.MinimizeBox = true;
+                f.ShowIcon = false;
+                f.StartPosition = FormStartPosition.CenterScreen;
+                f.AutoScaleMode = AutoScaleMode.Dpi;
+                f.Padding = new Padding(10);
+                f.Size = new System.Drawing.Size(680, 560);
+                f.MinimumSize = new System.Drawing.Size(460, 360);
+                f.Shown += delegate { f.Activate(); };
+
+                TextBox history = new TextBox();
+                history.Multiline = true;
+                history.ReadOnly = true;
+                history.ScrollBars = ScrollBars.Vertical;
+                history.Dock = DockStyle.Fill;
+                history.BackColor = System.Drawing.SystemColors.Window;
+
+                Label state = Style.Note("", System.Drawing.SystemColors.GrayText);
+                state.Dock = DockStyle.Top;
+                state.AutoSize = false;
+                state.Height = 24;
+
+                TextBox input = new TextBox();
+                input.Multiline = true;
+                input.ScrollBars = ScrollBars.Vertical;
+                input.Dock = DockStyle.Fill;
+
+                Button send = Style.Button("发送", 88);
+                Button run = Style.Button("执行这一步", 110);
+                Button take = Style.Button("采用结论", 100);
+                Button end = Style.Button("结束", 80);
+                FlowLayoutPanel buttons = new FlowLayoutPanel();
+                buttons.FlowDirection = FlowDirection.RightToLeft;
+                buttons.Dock = DockStyle.Bottom;
+                buttons.AutoSize = true;
+                buttons.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                buttons.Controls.Add(end);
+                buttons.Controls.Add(take);
+                buttons.Controls.Add(run);
+                buttons.Controls.Add(send);
+
+                Panel bottom = new Panel();
+                bottom.Dock = DockStyle.Bottom;
+                bottom.Height = 120;
+                bottom.Padding = new Padding(0, 6, 0, 0);
+                bottom.Controls.Add(input);
+                bottom.Controls.Add(buttons);
+                f.Controls.Add(history);
+                f.Controls.Add(state);
+                f.Controls.Add(bottom);
+
+                string status = "";  // PENDING / DONE / "" while the AI is working
+                string answer = null;
+                bool busy = false;
+                Action refresh = delegate
+                {
+                    run.Enabled = !busy && status == "PENDING";
+                    take.Enabled = !busy && status == "DONE";
+                    send.Enabled = !busy;
+                    state.Text = busy ? "AI 处理中……（可以先看 CATIA，不要关闭本窗口）"
+                        : status == "PENDING" ? "AI 准备修改模型：点“执行这一步”，或在下面写意见后点“发送”让 AI 调整"
+                        : status == "DONE" ? "AI 已给出结论：点“采用结论”返回程序，或继续提问 / 提要求"
+                        : "出错了：可以发送新的要求重试，或点“结束”";
+                };
+                Action<string, string> say = delegate(string who, string text)
+                {
+                    string line = who + "：" + (text ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    history.AppendText((history.TextLength > 0 ? "\r\n\r\n" : "") + line);
+                };
+                Action<string, string> call = null;
+                call = delegate(string path, string json)
+                {
+                    busy = true;
+                    refresh();
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        string[] r;
+                        try { r = post(path, json); }
+                        catch (Exception ex) { r = new string[] { "ERROR", ex.Message }; }
+                        f.BeginInvoke((MethodInvoker)delegate
+                        {
+                            busy = false;
+                            status = r[0];
+                            log("AI " + r[0] + " " + r[1]);
+                            if (r[0] == "PENDING") say("AI（待确认的修改）", r[1]);
+                            else if (r[0] == "DONE") { answer = r[1]; say("AI", r[1]); }
+                            else if (r[0] == "CANCELLED") say("系统", r[1]);
+                            else say("系统（出错）", r[1]);
+                            refresh();
+                        });
+                    });
+                };
+                send.Click += delegate
+                {
+                    string text = input.Text.Trim();
+                    if (text.Length == 0) return;
+                    input.Text = "";
+                    say("我", text);
+                    log("AI USER " + text);
+                    if (status == "PENDING")  // a different instruction instead of the planned step
+                        call("agent/confirm", "{\"approve\":false,\"note\":" + Kbe.Json(text) + "}");
+                    else
+                        call("agent/message", "{\"text\":" + Kbe.Json(text) + "}");
+                };
+                run.Click += delegate
+                {
+                    say("我", "同意执行");
+                    log("AI STEP CONFIRMED");
+                    call("agent/confirm", "{\"approve\":true,\"note\":\"\"}");
+                };
+                take.Click += delegate
+                {
+                    result = answer;
+                    log("AI ACCEPTED");
+                    f.Close();
+                };
+                end.Click += delegate { f.Close(); };
+                f.FormClosing += delegate(object sender, FormClosingEventArgs e)
+                {
+                    if (busy && result == null)
+                    {
+                        if (System.Windows.Forms.MessageBox.Show(f, "AI 还在处理，确定结束对话？", "KBE", MessageBoxButtons.YesNo) != DialogResult.Yes)
+                        {
+                            e.Cancel = true;
+                            return;
+                        }
+                    }
+                    if (result == null && status == "PENDING")
+                    {
+                        try { post("agent/confirm", "{\"approve\":false,\"note\":\"\"}"); }
+                        catch (Exception) { }
+                    }
+                    if (result == null) log("AI CANCELLED by the designer");
+                };
+                say("程序", goal);
+                f.Load += delegate { call("agent", null); };
+                f.ShowDialog();
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        return result;
+    }
+
     // Microsoft.VisualBasic.Interaction.InputBox via reflection: no compile-time reference needed.
     internal static string InputBox(string prompt, string defaultValue)
     {
@@ -1268,11 +1426,17 @@ public static partial class Kbe
     }
 
     /// <summary>把一项程序做不到的工作交给 AI：AI 通过 catia-mcp 查询并操作同一个 CATIA。
-    /// 每一步修改模型前都弹出确认（设计师可以不同意并写意见，AI 会按意见调整）；最后的结论也要确认。
-    /// 返回结论文字（第一行是可直接使用的结果），设计师取消时返回 null。</summary>
+    /// 运行时打开对话窗口：设计师可以随时和 AI 对话、提要求；AI 每一步修改模型前都等设计师点“执行这一步”
+    /// （或写意见让 AI 调整）；AI 给出结论后设计师点“采用结论”返回。
+    /// 返回结论文字（第一行是可直接使用的结果），设计师结束对话时返回 null。</summary>
     public static string Agent(string goal, string context)
     {
-        string[] r = AiPost("agent", "{\"goal\":" + Json(goal) + ",\"context\":" + Json(context) + "}");
+        string start = "{\"goal\":" + Json(goal) + ",\"context\":" + Json(context) + "}";
+        Log("AI Q " + OneLine(goal));
+        if (_interactive)
+            return NativeUi.AgentChat(goal, delegate(string path, string json) { return AiPost(path, json ?? start); },
+                delegate(string line) { Log(OneLine(line)); });
+        string[] r = AiPost("agent", start);  // automatic test: every step approved, the conclusion taken as is
         while (true)
         {
             if (r[0] == "PENDING")

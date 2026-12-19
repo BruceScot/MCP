@@ -378,6 +378,12 @@ class HybridShapeFactory:
     def AddNewSweepExplicit(self, profile, guide):
         return HShape("Sweep", profile=profile, guide=guide)
 
+    def AddNewSweepLine(self, guide):
+        sw = HShape("Sweep", guide=guide, angles={}, lengths={}, Mode=0, SolutionNo=1)
+        sw.SetAngle = lambda i, v: sw.angles.__setitem__(i, v)
+        sw.SetLength = lambda i, v: sw.lengths.__setitem__(i, v)
+        return sw
+
     def AddNewLoft(self):
         loft = HShape("Loft", sections=[], guides=[])
         loft.AddSectionToLoft = lambda r, orient, closing: loft.sections.append(r)
@@ -645,6 +651,42 @@ class HybridBodies(Coll):
         return hb
 
 
+class InstanceFactory:
+    """PowerCopy / UDF instantiation: the instance and one output land in the in-work geometrical set."""
+
+    templates = {("SupportSweep", "C:/tpl/support.CATPart")}
+    log: list = []
+
+    def __init__(self, part):
+        self.part = part
+        self.inputs = {}
+
+    def BeginInstanceFactory(self, name, path):
+        if (name, path) not in self.templates:
+            raise ComErr(E_FAIL, "template not found")
+        self.name = name
+
+    def BeginInstantiate(self):
+        self.inputs = {}
+
+    def PutInputData(self, role, ref):
+        self.inputs[role] = ref
+
+    def Instantiate(self):
+        hb = self.part.InWorkObject
+        inst = HShape("UserFeature", inputs=dict(self.inputs))
+        hb.AppendHybridShape(inst)
+        hb.AppendHybridShape(HShape("Sweep"))
+        InstanceFactory.log.append((self.name, dict(self.inputs)))
+        return inst
+
+    def EndInstantiate(self):
+        pass
+
+    def EndInstanceFactory(self):
+        pass
+
+
 class Part:
     _type_name = "Part"
 
@@ -671,6 +713,10 @@ class Part:
             if isinstance(obj, Coll):
                 obj = obj.Parent
         return obj or self.MainBody
+
+    def GetCustomerFactory(self, name):
+        assert name == "InstanceFactory"
+        return InstanceFactory(self)
 
     def GetItem(self, name):
         assert name == "CATMatManagerVBExt"
