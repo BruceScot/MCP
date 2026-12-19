@@ -2109,6 +2109,128 @@ public static partial class Kbe
         foreach (object e in elements) sel.Add(e);
     }
 
+    // ---------- 检具：字母（实体）在后盖上的投影框 ----------
+
+    const double FrameFar = 5000.0;  // 测量平面离中心的距离（mm），在任何字母之外
+
+    static double Dot3(double[] a, double[] b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+    static double[] Unit3(double[] a)
+    {
+        double n = Math.Sqrt(Dot3(a, a));
+        if (n < 1e-12) throw new KbeException("方向为零（参考方向与后盖法向平行？请选沿字母排列方向的曲线或直线）");
+        return new double[] { a[0] / n, a[1] / n, a[2] / n };
+    }
+
+    /// <summary>字母实体在后盖上的范围（查询）：返回 {cx,cy,cz, nx,ny,nz, ux,uy,uz, vx,vy,vz, uMin,uMax,vMin,vMax}。
+    /// c 为各字母重心的平均值投影到后盖 panel 上的点，n 为该点处后盖法向；u 为参考曲线 reference（后盖上沿字母排列方向
+    /// 的曲线 / 直线，取离 c 最近处的切向）去掉法向分量，v = n × u；范围是字母整个实体沿 ±u、±v 离 c 最远的距离
+    /// （用远处平面到实体的最小距离求得，精确，不取样）。临时元素放在 geoSet 中并在返回前删除。
+    /// 字母必须和后盖在同一个零件里（装配中先复制过来）。</summary>
+    public static double[] LettersExtent(dynamic part, dynamic geoSet, object[] solids, object panel, object reference)
+    {
+        var temp = new System.Collections.Generic.List<object>();
+        try
+        {
+            double[] r = FrameAxes(part, geoSet, solids, panel, reference, temp);
+            double[] c = { r[0], r[1], r[2] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
+            double[] e = FrameExtent(part, geoSet, solids, c, u, v);
+            double[] all = new double[16];
+            Array.Copy(r, all, 12);
+            Array.Copy(e, 0, all, 12, 4);
+            return all;
+        }
+        finally
+        {
+            for (int i = temp.Count - 1; i >= 0; i--) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }
+        }
+    }
+
+    /// <summary>检具：包含所有字母实体的最小框，投影到后盖 panel 上，返回 4 条曲线 {U1, V2, U2, V1}
+    /// （U1 / U2 沿 u，在 -v / +v 侧；V1 / V2 沿 v，在 -u / +u 侧）。框在字母中心处后盖的切平面内，方向见 LettersExtent，
+    /// 四边各外扩 marginMm，再沿该处后盖法向投影到后盖上。曲线命名 name_U1 等；构造元素（中心点、法线 name_N、
+    /// 轴线 name_U / name_V，可作平移方向）放在 constructionSet。</summary>
+    public static dynamic[] ProjectedFrame(dynamic part, dynamic geoSet, dynamic constructionSet, object[] solids, object panel,
+        object reference, double marginMm, string name)
+    {
+        var keep = new System.Collections.Generic.List<object>();
+        double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep);
+        double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
+        double[] e = FrameExtent(part, constructionSet, solids, c, u, v);
+        double u0 = e[0] - marginMm, u1 = e[1] + marginMm, v0 = e[2] - marginMm, v1 = e[3] + marginMm;
+        Func<double, double, string, dynamic> pt = (a, b, label) => Built(part, AddPoint(part, constructionSet,
+            c[0] + a * u[0] + b * v[0], c[1] + a * u[1] + b * v[1], c[2] + a * u[2] + b * v[2], name + "_" + label));
+        dynamic p1 = pt(u0, v0, "P1"), p2 = pt(u1, v0, "P2"), p3 = pt(u1, v1, "P3"), p4 = pt(u0, v1, "P4");
+        dynamic o = pt(0, 0, "O");
+        Built(part, AddLine(part, constructionSet, o, pt(1, 0, "OU"), name + "_U"));
+        Built(part, AddLine(part, constructionSet, o, pt(0, 1, "OV"), name + "_V"));
+        dynamic[][] sides = { new dynamic[] { p1, p2 }, new dynamic[] { p2, p3 }, new dynamic[] { p4, p3 }, new dynamic[] { p1, p4 } };
+        string[] labels = { "U1", "V2", "U2", "V1" };
+        dynamic f = part.HybridShapeFactory;
+        var curves = new dynamic[4];
+        for (int i = 0; i < 4; i++)
+        {
+            dynamic line = Built(part, AddLine(part, constructionSet, sides[i][0], sides[i][1], name + "_" + labels[i] + "_Plane"));
+            dynamic pr = f.AddNewProject(Ref(part, line), Ref(part, panel));
+            pr.Normal = false;
+            pr.Direction = f.AddNewDirectionByCoord(n[0], n[1], n[2]);
+            curves[i] = Built(part, Finish(part, geoSet, pr, name + "_" + labels[i]));
+        }
+        return curves;
+    }
+
+    static double[] FrameAxes(dynamic part, dynamic geoSet, object[] solids, object panel, object reference,
+        System.Collections.Generic.List<object> made)
+    {
+        if (solids == null || solids.Length == 0) throw new KbeException("没有给字母实体");
+        double[] c0 = new double[3];
+        foreach (object x in solids)
+        {
+            double[] g = Cog(Measurable(part, x));
+            for (int k = 0; k < 3; k++) c0[k] += g[k] / solids.Length;
+        }
+        dynamic raw = Built(part, AddPoint(part, geoSet, c0[0], c0[1], c0[2], null));
+        made.Add(raw);
+        dynamic centre = Built(part, Project(part, geoSet, raw, panel, null));
+        made.Add(centre);
+        dynamic normal = Built(part, AddLineNormal(part, geoSet, panel, centre, 50.0, null));
+        made.Add(normal);
+        double[] n = GetLineDirection(part, normal), t;
+        double[] vec = reference as double[];
+        if (vec != null) t = vec;
+        else
+        {
+            dynamic near = Built(part, Project(part, geoSet, centre, reference, null));
+            made.Add(near);
+            dynamic tan = Built(part, AddLineTangent(part, geoSet, reference, near, 50.0, null));
+            made.Add(tan);
+            t = GetLineDirection(part, tan);
+        }
+        double k0 = Dot3(t, n);
+        double[] u = Unit3(new double[] { t[0] - k0 * n[0], t[1] - k0 * n[1], t[2] - k0 * n[2] });
+        double[] v = Unit3(Cross(n, u));
+        double[] c = GetPointCoords(part, centre);
+        return new double[] { c[0], c[1], c[2], n[0], n[1], n[2], u[0], u[1], u[2], v[0], v[1], v[2] };
+    }
+
+    static double[] FrameExtent(dynamic part, dynamic geoSet, object[] solids, double[] c, double[] u, double[] v)
+    {
+        Func<double[], double> reach = d =>
+        {
+            dynamic pl = Built(part, AddPlaneEquation(part, geoSet, d[0], d[1], d[2], Dot3(d, c) + FrameFar, null));
+            try
+            {
+                double best = double.MinValue;
+                foreach (object x in solids) best = Math.Max(best, FrameFar - MeasureInPart(part, pl, x));
+                return best;
+            }
+            finally { DeleteObject(part, pl); }
+        };
+        return new double[] {
+            -reach(new double[] { -u[0], -u[1], -u[2] }), reach(u),
+            -reach(new double[] { -v[0], -v[1], -v[2] }), reach(v) };
+    }
+
     static double[] Cog(dynamic m)
     {
         object[] p = new object[3];

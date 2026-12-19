@@ -1,0 +1,203 @@
+"""Checking fixture: the frame of lettering (solids) on a curved panel (tailgate).
+
+The frame lies in the tangent plane of the panel at the letters' centre and is projected back onto the panel along
+its normal there:
+
+- centre c: the letters' centres of gravity (mean), projected onto the panel; n: the panel normal at c;
+- frame direction u: the tangent of a reference curve of the panel (e.g. a character line running along Y) at the
+  point nearest c, made perpendicular to n; v = n x u;
+- extents: for each of +u, -u, +v, -v the furthest point of every letter, from the minimum distance between the
+  letter and a plane far away along that direction (exact for whole solids, whatever element is the extreme:
+  vertex, edge or face; nothing is sampled);
+- the rectangle in the tangent plane is projected along n onto the panel: four curves, named by side.
+
+The letters must be in the part being edited, with the panel (in an assembly: copy them in first with
+catia_copy_to_component).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Annotated, Any, Union
+
+from pydantic import Field
+
+from ..core import refs
+from ..core.errors import FeatureError
+from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get
+from ..registry import tool
+from ._types import Ref
+from .gsd import GeoSet, catia_gsd_line, catia_gsd_point, catia_gsd_project
+from .gsd_toolbars import catia_gsd_line_normal, catia_gsd_line_tangent, catia_gsd_plane_equation
+from .support import _cross, _delete, _dist, _line_dir, _unit, _xyz
+
+CONSTRUCTION = "FrameConstruction"
+_FAR = 5000.0  # mm beyond the centre: the measuring planes are outside any lettering
+
+Solids = Annotated[
+    list[Ref],
+    Field(min_length=1, max_length=100, description="The letter solids (bodies), e.g. ['Letter_A', 'Letter_B']."),
+]
+Panel = Annotated[Ref, Field(description="The panel surface the letters sit on (tailgate outer surface).")]
+Reference = Annotated[
+    Union[Annotated[list[float], Field(min_length=3, max_length=3)], str],
+    Field(
+        description="Frame direction: a curve of the panel running along the letters (its tangent near the "
+        "letters is used), a line, or a vector [dx,dy,dz]. Made perpendicular to the panel normal."
+    ),
+]
+
+
+def _cog(s: Session, name: str) -> list[float]:
+    doc, part = s.part_doc()
+    return list(s.vbs_array(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, name)), "GetCOG", 3))
+
+
+def _dot(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b, strict=True))
+
+
+@contextmanager
+def _scratch(s: Session) -> Iterator[str]:
+    """A geometrical set for temporary elements, removed afterwards (the in-work object is restored)."""
+    _, part = s.part_doc()
+    in_work = safe_get(part, "InWorkObject")
+    try:
+        yield TMP_SET_NAME
+    finally:
+        doc, part = s.part_doc()
+        for hb in iter_collection(part.HybridBodies):
+            if str(hb.Name) == TMP_SET_NAME:
+                try:
+                    s.delete(doc, hb)
+                except Exception:  # noqa: BLE001 - only scratch
+                    pass
+        if in_work is not None:
+            try:
+                part.InWorkObject = in_work
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _axes(s: Session, solids: list[str], panel: str, reference: Any, tag: str, geo_set: str) -> dict[str, Any]:
+    """Centre on the panel, normal n, frame directions u, v (unit vectors) and the construction names."""
+    cogs = [_cog(s, x) for x in solids]
+    c0 = [sum(p[i] for p in cogs) / len(cogs) for i in range(3)]
+    raw = catia_gsd_point(s, *c0, name=f"{tag}_Cog", geo_set=geo_set)["name"]
+    centre = catia_gsd_project(s, raw, panel, name=f"{tag}_Center", geo_set=geo_set)["name"]
+    normal = catia_gsd_line_normal(s, panel, centre, 50.0, name=f"{tag}_N", geo_set=geo_set)["name"]
+    n = _line_dir(s, normal)
+    if isinstance(reference, list):
+        t = [float(x) for x in reference]
+    else:
+        near = catia_gsd_project(s, centre, reference, name=f"{tag}_RefPt", geo_set=geo_set)["name"]
+        tangent = catia_gsd_line_tangent(s, reference, near, 50.0, name=f"{tag}_RefT", geo_set=geo_set)["name"]
+        t = _line_dir(s, tangent)
+    k = _dot(t, n)
+    try:
+        u = _unit([t[i] - k * n[i] for i in range(3)])
+    except FeatureError as exc:
+        raise FeatureError(
+            "The reference direction is along the panel normal: choose a curve or line running along the letters."
+        ) from exc
+    return {"centre": centre, "c": _xyz(s, centre), "n": n, "u": u, "v": _unit(_cross(n, u)), "normal_line": normal}
+
+
+def _reach(s: Session, solids: list[str], c: list[float], d: list[float], geo_set: str, tag: str) -> float:
+    """How far the letters reach from c along d (mm): far plane d.x = d.c + FAR, minus its distance to them."""
+    plane = catia_gsd_plane_equation(s, *d, _dot(d, c) + _FAR, name=f"{tag}", geo_set=geo_set)["name"]
+    try:
+        return max(_FAR - _dist(s, plane, x) for x in solids)
+    finally:
+        _delete(s, plane)
+
+
+def _extent(s: Session, solids: list[str], ax: dict[str, Any], tag: str) -> dict[str, float]:
+    c, u, v = ax["c"], ax["u"], ax["v"]
+    neg = [[-x for x in u], [-x for x in v]]
+    with _scratch(s) as tmp:
+        return {
+            "u_min": -_reach(s, solids, c, neg[0], tmp, f"{tag}_Pu0"),
+            "u_max": _reach(s, solids, c, u, tmp, f"{tag}_Pu1"),
+            "v_min": -_reach(s, solids, c, neg[1], tmp, f"{tag}_Pv0"),
+            "v_max": _reach(s, solids, c, v, tmp, f"{tag}_Pv1"),
+        }
+
+
+def _report(ax: dict[str, Any], ext: dict[str, float]) -> dict[str, Any]:
+    r = lambda v: [round(x, 6) for x in v]  # noqa: E731
+    return {
+        "centre": r(ax["c"]),
+        "normal": r(ax["n"]),
+        "u": r(ax["u"]),
+        "v": r(ax["v"]),
+        "extent_mm": {k: round(x, 4) for k, x in ext.items()},
+        "size_mm": [round(ext["u_max"] - ext["u_min"], 4), round(ext["v_max"] - ext["v_min"], 4)],
+    }
+
+
+@tool("measure", tier="read")
+def catia_letters_extent(s: Session, solids: Solids, panel: Panel, reference: Reference) -> dict:
+    """Extent of lettering solids on a panel, in the panel's tangent plane at the letters' centre (read only).
+
+    Returns the centre on the panel, the panel normal there, the frame directions u (along 'reference') and
+    v = normal x u, and how far the letters reach from the centre along -u/+u/-v/+v ('extent_mm', exact for the
+    whole solids) with the frame size. Temporary elements are removed. Build the frame with catia_projected_frame.
+    """
+    with _scratch(s) as tmp:
+        ax = _axes(s, solids, panel, reference, "LtrExt", tmp)
+        return _report(ax, _extent(s, solids, ax, "LtrExt"))
+
+
+@tool("gsd", tier="write")
+def catia_projected_frame(
+    s: Session,
+    solids: Solids,
+    panel: Panel,
+    reference: Reference,
+    margin: Annotated[float, Field(ge=0, description="Added on every side of the frame (mm).")] = 0.0,
+    name: Annotated[str, Field(min_length=1, max_length=40, description="Prefix of the frame curves.")] = "Frame",
+    geo_set: GeoSet = None,
+) -> dict:
+    """Smallest frame around lettering solids on a panel (tailgate), projected onto the panel: four curves.
+
+    The rectangle lies in the panel's tangent plane at the letters' centre, oriented along 'reference' (u) and
+    normal x u (v), and holds the whole solids (+ margin); each side is projected onto the panel along the normal.
+    Curves: <name>_U1 / <name>_U2 (along u, at the -v / +v side), <name>_V1 / <name>_V2 (along v, at the -u / +u
+    side). Kept in 'FrameConstruction': <name>_Center, the normal line <name>_N and the axis lines <name>_U /
+    <name>_V (use them as directions, e.g. catia_gsd_translate(element='Frame_V1', direction='Frame_U', distance=-5)).
+    """
+    g = CONSTRUCTION
+    ax = _axes(s, solids, panel, reference, name, g)
+    ext = _extent(s, solids, ax, name)
+    c, u, v, n = ax["c"], ax["u"], ax["v"], ax["n"]
+    lo_u, hi_u = ext["u_min"] - margin, ext["u_max"] + margin
+    lo_v, hi_v = ext["v_min"] - margin, ext["v_max"] + margin
+
+    def at(a: float, b: float) -> list[float]:
+        return [c[i] + a * u[i] + b * v[i] for i in range(3)]
+
+    def point(xyz: list[float], label: str) -> str:
+        return catia_gsd_point(s, *xyz, name=f"{name}_{label}", geo_set=g)["name"]
+
+    corners = {k: point(at(a, b), k) for k, (a, b) in
+               {"P1": (lo_u, lo_v), "P2": (hi_u, lo_v), "P3": (hi_u, hi_v), "P4": (lo_u, hi_v)}.items()}  # fmt: skip
+    axes = {
+        "U": catia_gsd_line(s, point(at(0, 0), "O"), point(at(1, 0), "OU"), name=f"{name}_U", geo_set=g)["name"],
+        "V": catia_gsd_line(s, f"{name}_O", point(at(0, 1), "OV"), name=f"{name}_V", geo_set=g)["name"],
+    }
+    sides = {"U1": ("P1", "P2"), "V2": ("P2", "P3"), "U2": ("P4", "P3"), "V1": ("P1", "P4")}
+    curves = {}
+    for side, (a, b) in sides.items():
+        line = catia_gsd_line(s, corners[a], corners[b], name=f"{name}_{side}_Plane", geo_set=g)["name"]
+        out = catia_gsd_project(s, line, panel, direction=n, name=f"{name}_{side}", geo_set=geo_set)
+        curves[side] = out["name"]
+    return {
+        "ok": True,
+        "curves": curves,
+        "geometrical_set": out.get("geometrical_set"),
+        "construction": {"centre": ax["centre"], "normal": ax["normal_line"], "axes": axes, "corners": corners},
+        "margin_mm": margin,
+        **_report(ax, ext),
+    }

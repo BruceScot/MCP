@@ -1,0 +1,76 @@
+"""Frame of lettering on a tailgate (geometry read-back replaced: the fake measures nothing)."""
+
+import pytest
+
+from catia_mcp.core.session import TMP_SET_NAME
+from catia_mcp.tools import frame
+
+from .conftest import call
+
+# two letters, x (= u) from -10 to 20 and y (= v) from -3 to 4; panel z = 0, centre at the origin
+LETTERS = {"LetterA": (-10, 0, -3, 4), "LetterB": (5, 20, -2, 1)}
+
+
+@pytest.fixture
+def scene(tools, s, monkeypatch):
+    call(tools, s, "catia_new_part")
+    for n in ("LetterA", "LetterB", "R0"):
+        call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name=n, geo_set="Inputs")
+    call(tools, s, "catia_gsd_point", x=1, y=0, z=0, name="R1", geo_set="Inputs")
+    call(tools, s, "catia_gsd_line", start="R0", end="R1", name="CharLine", geo_set="Inputs")
+    call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=0, name="Panel", geo_set="Inputs")
+
+    monkeypatch.setattr(frame, "_cog", lambda s, n: [5.0, 0.5, 3.0])
+    monkeypatch.setattr(frame, "_xyz", lambda s, n: [0.0, 0.0, 0.0])
+    # the panel normal is +Z; the character line's tangent leans out of the panel (its Z part is removed)
+    monkeypatch.setattr(frame, "_line_dir", lambda s, n: [0.0, 0.0, 1.0] if n.endswith("_N") else [0.98, 0.0, 0.2])
+
+    def dist(s, plane, solid):
+        x0, x1, y0, y1 = LETTERS[solid]
+        reach = {"Pu1": x1, "Pu0": -x0, "Pv1": y1, "Pv0": -y0}[plane.rsplit("_", 1)[1]]
+        return frame._FAR - reach
+
+    monkeypatch.setattr(frame, "_dist", dist)
+
+
+def _set_names(app):
+    return [h.Name for h in app.ActiveDocument.Part.HybridBodies._items]
+
+
+def _shapes(app, geo_set):
+    hb = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == geo_set)
+    return {x.Name: x for x in hb.HybridShapes._items}
+
+
+def test_letters_extent_reads_without_leaving_anything(tools, s, app, scene):
+    before = _set_names(app)
+    r = call(tools, s, "catia_letters_extent", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine")
+    assert r["extent_mm"] == {"u_min": -10, "u_max": 20, "v_min": -3, "v_max": 4} and r["size_mm"] == [30, 7]
+    assert r["u"] == [1.0, 0.0, 0.0] and r["v"] == [0.0, 1.0, 0.0] and r["normal"] == [0.0, 0.0, 1.0]
+    assert _set_names(app) == before and TMP_SET_NAME not in _set_names(app)  # scratch removed
+
+
+def test_projected_frame_builds_four_named_curves_on_the_panel(tools, s, app, scene):
+    r = call(
+        tools, s, "catia_projected_frame", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
+        margin=1, name="Logo", geo_set="Frame",
+    )  # fmt: skip
+    assert r["curves"] == {"U1": "Logo_U1", "V2": "Logo_V2", "U2": "Logo_U2", "V1": "Logo_V1"}
+    assert r["size_mm"] == [30, 7] and r["margin_mm"] == 1
+    frame_set = _shapes(app, "Frame")
+    assert set(frame_set) == {"Logo_U1", "Logo_U2", "Logo_V1", "Logo_V2"}
+    side = frame_set["Logo_U1"]
+    assert side.Normal is False and side.Direction is not None  # projected along the panel normal at the centre
+    built = _shapes(app, frame.CONSTRUCTION)
+    assert built["Logo_P1"].xyz == (-11, -4, 0) and built["Logo_P3"].xyz == (21, 5, 0)  # extents + margin
+    assert {"Logo_U", "Logo_V", "Logo_N", "Logo_Center"} <= set(built)  # axis lines to translate the curves along
+    assert TMP_SET_NAME not in _set_names(app)
+
+    # e.g. "move the left side 5 mm outwards": along the frame's own u axis
+    out = call(tools, s, "catia_gsd_translate", element="Logo_V1", direction="Logo_U", distance=-5, geo_set="Frame")
+    assert out["ok"]
+
+
+def test_reference_along_the_normal_is_refused(tools, s, app, scene):
+    with pytest.raises(Exception, match="along the panel normal"):
+        call(tools, s, "catia_letters_extent", solids=["LetterA"], panel="Panel", reference=[0, 0, 1])
