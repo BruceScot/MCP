@@ -120,6 +120,7 @@ async def read_sse(lines: AsyncIterator[str]) -> dict[str, Any]:
             role = delta.get("role") or role
             content.append(delta.get("content") or "")
             reasoning.append(delta.get("reasoning_content") or "")
+            progress.think(reasoning[-1])
             for tc in delta.get("tool_calls") or []:
                 call = calls.setdefault(tc.get("index", 0), {"type": "function", "function": {"name": "", "arguments": ""}})
                 call["id"] = tc.get("id") or call.get("id")
@@ -190,7 +191,10 @@ class LLMGateway:
                     elif "text/event-stream" in r.headers.get("content-type", ""):
                         return await read_sse(r.aiter_lines())
                     else:
-                        return json.loads(await r.aread())
+                        data = json.loads(await r.aread())
+                        for choice in data.get("choices") or []:
+                            progress.think((choice.get("message") or {}).get("reasoning_content") or "")
+                        return data
                 if status not in _RETRY_STATUS or attempt == len(_RETRY_DELAYS):
                     break
                 # site log: the company gateway answered 504 (its 60 s limit) twice, then the same call went through

@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .. import progress
 from .gateway import LLMGateway, Message, Tracer, extract_json
 
 Handler = Callable[[dict[str, Any]], Awaitable[Any]]
@@ -252,6 +253,7 @@ async def run_agent(
     async def record(name: str, args: dict[str, Any], ok: bool, result: Any) -> str:
         text = _result_text(result)
         steps.append({"tool": name, "args": args, "ok": ok, "result": text[:2000]})
+        progress.step(f"调用 {name}", ok)
         if tracer:
             await tracer({"kind": "tool", "name": name, "ok": ok, "input": args, "output": result})
         return text

@@ -4,14 +4,15 @@
 // code is under review. The conclusion
 // is edited by the designer and sent with "retry" (every later stage sees it); in code review it is the review
 // comment; in spec review it becomes a revised spec, shown as a diff in the spec editor until the spec is confirmed.
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { fmtTime, post, STAGES } from "../api";
+import { api, fmtTime, post, STAGES } from "../api";
 import { taskChatState } from "../taskChatState";
 import FoldText from "./FoldText.vue";
+import ThinkingBlock from "./ThinkingBlock.vue";
 
 type Action = { name: string; label: string; note?: string; done?: string };
-type Msg = { role: "user" | "assistant"; content: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[]; action?: Action };
+type Msg = { role: "user" | "assistant"; content: string; thinking?: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[]; action?: Action };
 type Entry = { at: string; stage: string; kind: "think" | "problem" | "action" | "result"; title: string; detail?: string };
 type Item = { type: "msg"; at?: string; stage?: string; msg: Msg; index: number } | { type: "entry"; at: string; stage: string; entry: Entry; key: string };
 
@@ -70,6 +71,17 @@ function editorSpec(): { spec?: any } | undefined {
   }
 }
 const hasStageMsgs = computed(() => msgs.value.some((m) => m.stage === props.stage));
+
+// while the model answers (discussion, conclusion, spec revision): its thinking so far, polled from the server
+const LIVE_LABEL: Record<string, string> = { chat: "思考中", conclude: "正在生成结论", send: "正在修订规格" };
+const liveLabel = computed(() => (busy.value === "send" && !onSpec.value ? "" : LIVE_LABEL[busy.value as string] ?? ""));
+const live = ref<{ thinking: string; steps: { text: string; ok: boolean | null }[]; since: string } | null>(null);
+let livePoll: number | undefined;
+watch(liveLabel, (l) => {
+  if (l && livePoll === undefined) livePoll = window.setInterval(async () => { try { live.value = await api(`/api/tasks/${props.taskId}/chat-live`); } catch { /* keep the last state */ } }, 1000);
+  if (!l && livePoll !== undefined) { window.clearInterval(livePoll); livePoll = undefined; live.value = null; }
+}, { immediate: true });
+onUnmounted(() => { if (livePoll !== undefined) window.clearInterval(livePoll); livePoll = undefined; });
 
 watch(() => props.history, (h) => { if (!busy.value && h.length >= msgs.value.length) msgs.value = [...h]; });
 watch(() => items.value.length, async () => { await nextTick(); list.value?.scrollTo({ top: list.value.scrollHeight }); }, { immediate: true });
@@ -210,6 +222,7 @@ const APPLY = computed(() =>
           <pre v-if="it.entry.detail && opened.has(it.key) && !inPlace(it.entry)" class="detail">{{ it.entry.detail }}</pre>
         </div>
         <div v-else :class="['msg', `r-${it.msg.role}`]">
+          <ThinkingBlock v-if="it.msg.role === 'assistant' && it.msg.thinking" :thinking="it.msg.thinking" />
           <div class="bubble"><FoldText :text="it.msg.content" /></div>
           <div v-if="it.msg.steps?.length" class="steps">
             <span v-for="(st, j) in it.msg.steps" :key="j" :class="['step', { bad: st.ok === false }]">{{ toolText(st) }}</span>
@@ -224,7 +237,9 @@ const APPLY = computed(() =>
           <div v-if="it.msg.at" class="time">{{ fmtTime(it.msg.at) }}</div>
         </div>
       </template>
-      <div v-if="busy === 'chat'" class="msg r-assistant"><div class="bubble muted">正在思考…</div></div>
+      <div v-if="liveLabel" class="msg r-assistant">
+        <ThinkingBlock live :label="liveLabel" :thinking="live?.thinking" :steps="live?.steps" :since="live?.since" />
+      </div>
     </div>
     <el-input v-model="input" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="向 AI 提问或要求操作（如“重试测试设计”“重新开始”），Enter 发送，Shift+Enter 换行" :disabled="busy === 'chat'" @keydown="onKey" />
     <div class="actions">

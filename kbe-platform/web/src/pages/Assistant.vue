@@ -5,6 +5,7 @@
 import { allows } from "../session";
 import PageHeader from "../components/PageHeader.vue";
 import FoldText from "../components/FoldText.vue";
+import ThinkingBlock from "../components/ThinkingBlock.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
@@ -23,7 +24,7 @@ type Pending = {
   steps?: PlanStep[]; // catia_batch: every step runs after one confirmation
   state: "waiting" | "done" | "failed" | "cancelled";
 };
-type Msg = { role: "user" | "assistant"; content: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null; request?: { request_id: number; title: string } | null };
+type Msg = { role: "user" | "assistant"; content: string; thinking?: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null; request?: { request_id: number; title: string } | null };
 type ToolInfo = { name: string; title: string; description: string; group: string; tier: string; confirm: boolean };
 type Group = { group: string; label: string; tools: ToolInfo[] };
 
@@ -240,6 +241,7 @@ async function ask(history: Msg[], confirmed?: { tool: string; args: any }) {
       {
         role: "assistant",
         content: r.answer,
+        thinking: r.thinking || undefined,
         steps: r.steps,
         images: r.images,
         pending: r.pending ? { ...r.pending, state: "waiting" } : null,
@@ -284,14 +286,28 @@ function onKey(e: KeyboardEvent) {
 const busyText = computed(() => {
   const q = node.value.queue;
   const mine = q?.waiting?.filter((w: any) => w.kind === "assistant").length;
-  return mine && q.holder ? `正在排队等 CATIA（CATIA 正在${q.holder.label}）…` : "正在处理…";
+  return mine && q.holder ? `正在排队等 CATIA（CATIA 正在${q.holder.label}）` : "思考中";
 });
+// while a turn runs: the model's thinking and tool steps so far (polled), and the stop button
+const live = ref<{ thinking: string; steps: { text: string; ok: boolean | null }[]; since: string } | null>(null);
+const stopping = ref(false);
+async function stop() {
+  stopping.value = true;
+  try { await post("/api/assistant/stop"); } catch (e: any) { ElMessage.error(e.message); } finally { stopping.value = false; }
+}
 let queuePoll: number | undefined;
+let livePoll: number | undefined;
 watch(busy, (b) => {
   if (b && queuePoll === undefined) queuePoll = window.setInterval(async () => { try { node.value = (await api("/api/assistant/tools")).node; } catch { /* keep the last state */ } }, 3000);
   if (!b && queuePoll !== undefined) { window.clearInterval(queuePoll); queuePoll = undefined; }
+  if (b && livePoll === undefined) livePoll = window.setInterval(async () => { try { live.value = await api("/api/assistant/live"); } catch { /* keep the last state */ } }, 1000);
+  if (!b && livePoll !== undefined) { window.clearInterval(livePoll); livePoll = undefined; live.value = null; }
 }, { immediate: true });
-onUnmounted(() => { if (queuePoll !== undefined) window.clearInterval(queuePoll); queuePoll = undefined; });
+onUnmounted(() => {
+  if (queuePoll !== undefined) window.clearInterval(queuePoll);
+  if (livePoll !== undefined) window.clearInterval(livePoll);
+  queuePoll = livePoll = undefined;
+});
 const nodeTag = computed(() => {
   if (!node.value.connected) return { type: "info" as const, text: "未连接执行节点" };
   if (!node.value.ready) return { type: "warning" as const, text: `${node.value.hostname}：CATIA 服务未就绪` };
@@ -342,6 +358,7 @@ const EXAMPLES = [
             <button v-for="e in EXAMPLES" :key="e" class="example" @click="input = e">{{ e }}</button>
           </div>
           <div v-for="(m, i) in msgs" :key="i" :class="['msg', `r-${m.role}`]">
+            <ThinkingBlock v-if="m.role === 'assistant' && m.thinking" :thinking="m.thinking" />
             <div v-if="m.content" class="bubble"><FoldText :text="m.content" :markdown="m.role === 'assistant'" /></div>
             <div v-if="m.steps?.length" class="steps">
               <el-popover v-for="(s, j) in m.steps" :key="j" placement="bottom-start" :width="420" trigger="click">
@@ -400,7 +417,9 @@ const EXAMPLES = [
               </div>
             </div>
           </div>
-          <div v-if="busy" class="msg r-assistant"><div class="bubble muted">{{ busyText }}</div></div>
+          <div v-if="busy" class="msg r-assistant">
+            <ThinkingBlock live :label="busyText" :thinking="live?.thinking" :steps="live?.steps" :since="live?.since" />
+          </div>
         </div>
         <div class="composer">
           <el-input
@@ -410,7 +429,8 @@ const EXAMPLES = [
             :placeholder="waiting ? '有待确认的操作；直接输入新的要求会取消它' : '输入要求，Enter 发送，Shift+Enter 换行'"
             @keydown="onKey"
           />
-          <el-button type="primary" :loading="busy" class="send" @click="send">发送</el-button>
+          <el-button v-if="busy" type="danger" plain :loading="stopping" class="send" title="停止这一轮回答；已经发给 CATIA 的操作仍会执行完" @click="stop">停止</el-button>
+          <el-button v-else type="primary" class="send" @click="send">发送</el-button>
         </div>
       </el-card>
 

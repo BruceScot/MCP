@@ -20,7 +20,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import prompts
+from .. import progress, prompts
 from ..codecheck.languages import get_language
 from ..llm.tools import run_agent
 from ..models import CodeVersion, Requirement, Task, TestRun
@@ -240,12 +240,14 @@ async def chat(
     # buttons: the answers carry no operations
     answer, action = (result.answer, None) if on_spec else take_action(result.answer, task, admin)
     reply = {"role": "assistant", "content": answer, "at": _now(), "stage": task.stage, "steps": steps}
+    if thought := progress.thinking():
+        reply["thinking"] = thought[-8000:]
     history += [
         {"role": "user", "content": message, "at": asked, "stage": task.stage},
         reply | ({"action": action} if action else {}),
     ]
     task.context = {k: v for k, v in ctx.items() if k != "spec_chat"} | {"task_chat": history}
-    return {"answer": answer, "steps": result.steps, "history": history}
+    return {"answer": answer, "steps": result.steps, "history": history, "thinking": thought}
 
 
 async def conclude(svc: Services, s: AsyncSession, task: Task, req: Requirement) -> str:

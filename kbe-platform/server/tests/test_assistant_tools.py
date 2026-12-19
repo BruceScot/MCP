@@ -202,3 +202,50 @@ async def test_an_empty_reply_is_asked_again_and_tool_search_is_capped():
         Llm(), [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}], [], purpose="assistant"
     )
     assert result.answer == "好的，已完成。" and "回复是空的" in seen[1]
+
+
+def test_assistant_thinking_is_live_and_the_turn_can_be_stopped(tmp_path, monkeypatch):
+    """While a turn runs the page reads the model's reasoning; the stop button ends the turn."""
+    import asyncio
+    import threading
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from kbe_platform import progress
+    from kbe_platform.config import Settings
+    from kbe_platform.llm.gateway import read_sse
+    from kbe_platform.main import create_app
+
+    settings = Settings(database_url=f"sqlite+aiosqlite:///{tmp_path}/kbe.db", data_dir=tmp_path / "d", llm_provider="fake")
+    with TestClient(create_app(settings, start_engine=False)) as c:
+
+        async def slow(*a, **kw):
+            async def lines():
+                yield 'data: {"choices": [{"delta": {"reasoning_content": "先查知识库"}}]}'
+                yield "data: [DONE]"
+
+            await read_sse(lines())  # the streamed reasoning goes to the live buffer
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(c.app.state.svc.llm, "chat", slow)
+        assert c.get("/api/assistant/live").json() is None
+        out: dict = {}
+        th = threading.Thread(
+            target=lambda: out.update(
+                c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "建个点"}]}).json()
+            )
+        )
+        th.start()
+        live = None
+        for _ in range(100):
+            live = c.get("/api/assistant/live").json()
+            if live and live["thinking"]:
+                break
+            time.sleep(0.05)
+        assert live and "先查知识库" in live["thinking"]
+        assert c.post("/api/assistant/stop").json() == {"stopped": True}
+        th.join(10)
+        assert out["stopped"] and "先查知识库" in out["thinking"] and "已停止" in out["answer"]
+        assert c.post("/api/assistant/stop").json() == {"stopped": False}
+        assert progress.live_of("assistant:1") is None

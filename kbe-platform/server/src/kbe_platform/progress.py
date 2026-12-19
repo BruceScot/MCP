@@ -77,3 +77,53 @@ def of(task_id: int) -> dict[str, Any] | None:
 
 def _entry(text: str) -> dict[str, Any]:
     return {"text": text, "since": datetime.now(UTC).isoformat()}
+
+
+# ------------------------------------------------------------------ live thinking of an AI discussion
+# The model's reasoning (streamed reasoning_content) and the tools it calls, while a discussion turn runs,
+# so the page can show the thinking as it happens. Keyed by the discussion ("assistant:<user>", "task:<id>").
+_live: ContextVar[dict[str, Any] | None] = ContextVar("kbe_progress_live", default=None)
+_lives: dict[str, dict[str, Any]] = {}
+THINKING_LIMIT = 20000  # characters kept (the tail)
+
+
+@contextmanager
+def live(key: str) -> Iterator[dict[str, Any]]:
+    """A discussion turn runs: what the model thinks and does goes into the yielded buffer."""
+    buf: dict[str, Any] = {"thinking": "", "steps": [], "since": datetime.now(UTC).isoformat()}
+    _lives[key] = buf
+    token = _live.set(buf)
+    try:
+        yield buf
+    finally:
+        _live.reset(token)
+        if _lives.get(key) is buf:
+            _lives.pop(key)
+
+
+def think(text: str) -> None:
+    """Reasoning text from the model (a streamed delta or a whole block)."""
+    buf = _live.get()
+    if buf is not None and text:
+        buf["thinking"] = (buf["thinking"] + text)[-THINKING_LIMIT:]
+
+
+def step(text: str, ok: bool | None = None) -> None:
+    """A step of the turn (a tool call), shown between the thinking."""
+    buf = _live.get()
+    if buf is not None:
+        buf["steps"].append({"text": text, "ok": ok, "at": datetime.now(UTC).isoformat()})
+        if buf["thinking"] and not buf["thinking"].endswith("\n\n"):
+            buf["thinking"] += "\n\n"
+
+
+def live_of(key: str) -> dict[str, Any] | None:
+    """{"thinking", "steps", "since"} while a turn of this discussion runs, else None."""
+    buf = _lives.get(key)
+    return dict(buf, steps=list(buf["steps"])) if buf else None
+
+
+def thinking() -> str:
+    """The reasoning gathered so far in the running discussion turn."""
+    buf = _live.get()
+    return buf["thinking"].strip() if buf else ""

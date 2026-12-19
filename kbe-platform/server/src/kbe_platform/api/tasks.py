@@ -190,9 +190,17 @@ async def _spec_call(s: AsyncSession, tid: int, fn, *args) -> Any:
     t = await _task(s, tid)
     req = await s.get(Requirement, t.requirement_id)
     try:
-        return t, await fn(s, t, req, *args)
+        with progress.live(f"task:{tid}"):  # the page shows the model's thinking meanwhile (chat-live)
+            return t, await fn(s, t, req, *args)
     except (actions.ActionError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/{tid}/chat-live")
+async def task_chat_live(tid: int, s: AsyncSession = Depends(get_session)):
+    """The thinking and tool steps of the discussion turn running for this task, or null."""
+    await _task(s, tid)
+    return progress.live_of(f"task:{tid}")
 
 
 @router.post("/{tid}/spec-revise")

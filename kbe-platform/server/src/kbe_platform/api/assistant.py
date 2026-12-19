@@ -8,6 +8,7 @@ result handed back to the model so it can check it and continue."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import capabilities, prompts
+from .. import capabilities, progress, prompts
 from ..llm.gateway import LLMError
 from ..llm.tools import ToolDef, run_agent, validate_args
 from ..models import TraceEvent, User
@@ -355,6 +356,25 @@ def _text(result: Any, limit: int = 8000) -> str:
     return text if len(text) <= limit else text[:limit] + "...(已截断)"
 
 
+_running: dict[int, asyncio.Future] = {}  # user id -> the assistant turn running for them
+
+
+@router.post("/stop")
+async def stop(user: User = Depends(current_user)):
+    """Stop the user's running assistant turn (a tool call already sent to CATIA still finishes there)."""
+    job = _running.get(user.id)
+    if job is None or job.done():
+        return {"stopped": False}
+    job.cancel()
+    return {"stopped": True}
+
+
+@router.get("/live")
+async def live_thinking(user: User = Depends(current_user)):
+    """The thinking and tool steps of the user's running assistant turn, or null."""
+    return progress.live_of(f"assistant:{user.id}")
+
+
 @router.post("/chat")
 async def chat(
     body: ChatIn, s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
@@ -424,7 +444,29 @@ async def chat(
             }
         )
 
-    result = await run_agent(svc.llm, messages, tools, purpose="assistant", tracer=tracer, hidden=hidden)
+    key = f"assistant:{user.id}"
+    with progress.live(key) as live:
+        job = asyncio.ensure_future(run_agent(svc.llm, messages, tools, purpose="assistant", tracer=tracer, hidden=hidden))
+        _running[user.id] = job
+        try:
+            result = await job
+        except asyncio.CancelledError:
+            if not job.cancelled():  # the request itself was cancelled
+                raise
+            await tracer({"kind": "tool", "name": "stop", "ok": True, "input": {}, "output": "用户停止"})
+            return {
+                "answer": "（已停止。已经发给 CATIA 的操作仍会执行完。）",
+                "steps": steps
+                + [{"tool": st["text"].removeprefix("调用 "), "args": {}, "ok": st["ok"], "result": ""} for st in live["steps"]],
+                "pending": None,
+                "images": images,
+                "thinking": live["thinking"],
+                "stopped": True,
+                "mode": "native" if profile.native_tools else "emulated",
+            }
+        finally:
+            if _running.get(user.id) is job:
+                _running.pop(user.id)
     steps += result.steps
     pending = None
     if result.pending:
@@ -438,6 +480,7 @@ async def chat(
         "steps": steps,
         "pending": pending,
         "images": images,
+        "thinking": live["thinking"],
         "capability_request": result.final if result.final and "request_id" in result.final else None,
         "mode": "native" if profile.native_tools else "emulated",
     }
