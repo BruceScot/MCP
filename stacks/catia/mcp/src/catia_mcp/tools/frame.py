@@ -256,45 +256,49 @@ def catia_frame_sketch(
     solids: Solids,
     panel: Panel,
     reference: Reference,
-    margin: Annotated[float, Field(ge=0, description="Added on every side of the frame (mm), e.g. 5 or 10.")] = 0.0,
-    name: Annotated[str, Field(min_length=1, max_length=40, description="Prefix: <name>_Sketch, <name>_Plane.")] = (
+    margin: Annotated[float, Field(ge=0, description="Added on every side of the frame in sketch 1 (mm).")] = 0.0,
+    offset: Annotated[
+        float, Field(ge=0, description="Sketch 2 is sketch 1 enlarged by this on every side (mm); 0: no sketch 2.")
+    ] = 15.0,
+    name: Annotated[str, Field(min_length=1, max_length=40, description="Prefix: <name>_Sketch1/2, <name>_Plane.")] = (
         "FrameSketch"
     ),
 ) -> dict:
-    """The lettering frame as a closed rectangle in a sketch (e.g. to Pad a frame plate, or one sketch per offset).
+    """The lettering frame as closed rectangles in sketches, in the plane (not projected onto the panel).
 
     Same frame as catia_projected_frame (panel tangent plane at the letters' centre, sides along 'reference' and
-    normal x reference, holding the whole solids) enlarged by 'margin' on every side, drawn as one closed polyline
-    in a new sketch <name>_Sketch (in the in-work body) on the plane <name>_Plane through the centre normal to the
-    panel (kept hidden in 'FrameConstruction'). For several offsets call it once per margin with another name.
-    Returns the sketch, the plane, the size and the four corners [x,y,z]; read back with catia_sketch_info.
+    normal x reference, holding the whole solids): sketch 1 <name>_Sketch1 is that frame (+ margin), sketch 2
+    <name>_Sketch2 the same rectangle enlarged by 'offset' (default 15) on every side. Both are in the in-work body,
+    on one plane <name>_Plane through the centre normal to the panel (kept hidden in 'FrameConstruction').
+    Returns the sketches, the plane, the size and the corners [x,y,z] of each; read back with catia_sketch_info.
     """
     g = CONSTRUCTION
     solids = _bodies(s, solids)
-    _not_built(s, name, ["Sketch", "Plane"])
+    _not_built(s, name, ["Sketch1", "Sketch2", "Plane"])
     with _scratch(s) as tmp:
         ax = _axes(s, solids, panel, reference, f"{name}_A", tmp)
         ext = _extent(s, solids, ax, name)
     c, u, v, n = ax["c"], ax["u"], ax["v"], ax["n"]
-    lo_u, hi_u = ext["u_min"] - margin, ext["u_max"] + margin
-    lo_v, hi_v = ext["v_min"] - margin, ext["v_max"] + margin
-    corners = [[c[i] + a * u[i] + b * v[i] for i in range(3)] for a, b in
-               ((lo_u, lo_v), (hi_u, lo_v), (hi_u, hi_v), (lo_u, hi_v))]  # fmt: skip
     plane = catia_gsd_plane_equation(s, *n, _dot(n, c), name=f"{name}_Plane", geo_set=g)["name"]
-    sk = catia_create_sketch(s, support=plane, name=f"{name}_Sketch")["name"]
     _, part = s.part_doc()
-    a = list(s.vbs_array(s.find(part, sk), "GetAbsoluteAxisData", 9))
-    pts = []
-    for p in corners:
-        rel = [p[i] - a[i] for i in range(3)]
-        pts.append([_dot(rel, a[3:6]), _dot(rel, a[6:9])])
-    catia_sketch_add(s, sk, elements=[PolylineEl(type="polyline", id="frame", points=pts, closed=True)])
+    sketches = []
+    for k, m in enumerate([margin, margin + offset] if offset > 0 else [margin], start=1):
+        lo_u, hi_u, lo_v, hi_v = ext["u_min"] - m, ext["u_max"] + m, ext["v_min"] - m, ext["v_max"] + m
+        pts3 = [[c[i] + a * u[i] + b * v[i] for i in range(3)] for a, b in
+                ((lo_u, lo_v), (hi_u, lo_v), (hi_u, hi_v), (lo_u, hi_v))]  # fmt: skip
+        sk = catia_create_sketch(s, support=plane, name=f"{name}_Sketch{k}")["name"]
+        a = list(s.vbs_array(s.find(part, sk), "GetAbsoluteAxisData", 9))
+        pts = [[_dot(rel, a[3:6]), _dot(rel, a[6:9])] for rel in ([p[i] - a[i] for i in range(3)] for p in pts3)]
+        catia_sketch_add(s, sk, elements=[PolylineEl(type="polyline", id="frame", points=pts, closed=True)])
+        sketches.append({"sketch": sk, "margin_mm": m, "corners": [[round(x, 4) for x in p] for p in pts3]})
     _hide(s, g)
     return {
         "ok": True,
-        "sketch": sk,
+        "sketch": sketches[0]["sketch"],
+        "sketches": sketches,
         "plane": plane,
         "margin_mm": margin,
-        "corners": [[round(x, 4) for x in p] for p in corners],
+        "offset_mm": offset,
+        "corners": sketches[0]["corners"],
         **_report(ax, ext),
     }

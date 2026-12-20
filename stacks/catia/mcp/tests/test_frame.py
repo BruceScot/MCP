@@ -85,16 +85,24 @@ def test_a_frame_is_not_built_twice_under_one_name(tools, s, app, scene):
         call(tools, s, "catia_projected_frame", **args)
 
 
-def test_frame_sketch_draws_the_enlarged_frame_as_one_closed_polyline(tools, s, app, scene):
+def test_frame_sketch_draws_the_frame_and_the_enlarged_frame_in_two_sketches(tools, s, app, scene):
     r = call(
         tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
-        margin=5, name="Logo5",
+        margin=5, name="Logo",
     )  # fmt: skip
-    assert r["sketch"] == "Logo5_Sketch" and r["corners"][0] == [-15, -8, 0] and r["corners"][2] == [25, 9, 0]
-    sketch = next(sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name == "Logo5_Sketch")
-    lines = [g for g in sketch.GeometricElements._items if getattr(g, "coords", None) and len(g.coords) == 4]
-    assert len(lines) == 4
+    assert r["sketch"] == "Logo_Sketch1" and r["corners"][0] == [-15, -8, 0] and r["corners"][2] == [25, 9, 0]
+    outer = r["sketches"][1]
+    assert outer["sketch"] == "Logo_Sketch2" and outer["margin_mm"] == 20 and outer["corners"][0] == [-30, -23, 0]
+    for name in ("Logo_Sketch1", "Logo_Sketch2"):
+        sketch = next(sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name == name)
+        lines = [g for g in sketch.GeometricElements._items if getattr(g, "coords", None) and len(g.coords) == 4]
+        assert len(lines) == 4
     assert TMP_SET_NAME not in _set_names(app)
+    one = call(
+        tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
+        offset=0, name="Only",
+    )  # fmt: skip
+    assert [x["sketch"] for x in one["sketches"]] == ["Only_Sketch1"]
 
 
 def test_a_feature_of_a_body_stands_for_the_body(tools, s, app):

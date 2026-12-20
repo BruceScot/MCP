@@ -2426,11 +2426,11 @@ public static partial class Kbe
         return curves;
     }
 
-    /// <summary>检具：同 ProjectedFrame 的字母框，四边各外扩 marginMm 后画成草图中的闭合矩形（四条首尾相接的线），
-    /// 草图 name_Sketch 建在 body 中，草图平面 name_Plane（过字母中心、垂直于后盖法向）放在 constructionSet（隐藏）。
-    /// 用于拉伸成框板；每个外扩距离调用一次（换一个 name）。返回草图。查询用 LettersExtent / 读草图几何。</summary>
-    public static dynamic FrameSketch(dynamic part, dynamic constructionSet, dynamic body, object[] solids, object panel,
-        object reference, double marginMm, string name)
+    /// <summary>检具：同 ProjectedFrame 的字母框，画在平面上（不投影到后盖）：草图 1 name_Sketch1 为框（四边各外扩 marginMm），
+    /// 草图 2 name_Sketch2 为草图 1 四边再外扩 offsetMm（默认 15；0 时只建草图 1）。两个草图都建在 body 中、在同一个草图平面
+    /// name_Plane 上（过字母中心、垂直于后盖法向，放在 constructionSet 并隐藏）。返回 [草图 1, 草图 2]。查询用 LettersExtent / 读草图几何。</summary>
+    public static dynamic[] FrameSketch(dynamic part, dynamic constructionSet, dynamic body, object[] solids, object panel,
+        object reference, double marginMm, double offsetMm, string name)
     {
         solids = SolidBodies(part, solids);
         string label = string.IsNullOrEmpty(name) ? "FrameSketch" : name;
@@ -2438,26 +2438,33 @@ public static partial class Kbe
         double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep);
         double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
         double[] e = FrameExtent(part, constructionSet, solids, c, u, v);
-        double[][] uv = { new[] { e[0] - marginMm, e[2] - marginMm }, new[] { e[1] + marginMm, e[2] - marginMm },
-            new[] { e[1] + marginMm, e[3] + marginMm }, new[] { e[0] - marginMm, e[3] + marginMm } };
         dynamic pl = Built(part, AddPlaneEquation(part, constructionSet, n[0], n[1], n[2], Dot3(n, c), label + "_Plane"));
-        dynamic sk = SketchBegin(part, body, pl);
-        sk.Name = label + "_Sketch";
-        object[] axis = new object[9];
-        sk.GetAbsoluteAxisData(axis);
-        double[] a = Doubles(axis);
-        var xy = new double[4][];
-        for (int i = 0; i < 4; i++)
+        double[] margins = offsetMm > 0 ? new[] { marginMm, marginMm + offsetMm } : new[] { marginMm };
+        var result = new dynamic[margins.Length];
+        for (int k = 0; k < margins.Length; k++)
         {
-            double[] p = { c[0] + uv[i][0] * u[0] + uv[i][1] * v[0], c[1] + uv[i][0] * u[1] + uv[i][1] * v[1],
-                c[2] + uv[i][0] * u[2] + uv[i][1] * v[2] };
-            double[] rel = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
-            xy[i] = new[] { Dot3(rel, new[] { a[3], a[4], a[5] }), Dot3(rel, new[] { a[6], a[7], a[8] }) };
+            double m = margins[k];
+            double[][] uv = { new[] { e[0] - m, e[2] - m }, new[] { e[1] + m, e[2] - m },
+                new[] { e[1] + m, e[3] + m }, new[] { e[0] - m, e[3] + m } };
+            dynamic sk = SketchBegin(part, body, pl);
+            sk.Name = label + "_Sketch" + (k + 1);
+            object[] axis = new object[9];
+            sk.GetAbsoluteAxisData(axis);
+            double[] a = Doubles(axis);
+            var xy = new double[4][];
+            for (int i = 0; i < 4; i++)
+            {
+                double[] p = { c[0] + uv[i][0] * u[0] + uv[i][1] * v[0], c[1] + uv[i][0] * u[1] + uv[i][1] * v[1],
+                    c[2] + uv[i][0] * u[2] + uv[i][1] * v[2] };
+                double[] rel = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
+                xy[i] = new[] { Dot3(rel, new[] { a[3], a[4], a[5] }), Dot3(rel, new[] { a[6], a[7], a[8] }) };
+            }
+            for (int i = 0; i < 4; i++) SketchLine(sk, xy[i][0], xy[i][1], xy[(i + 1) % 4][0], xy[(i + 1) % 4][1]);
+            SketchEnd(part, sk);
+            result[k] = sk;
         }
-        for (int i = 0; i < 4; i++) SketchLine(sk, xy[i][0], xy[i][1], xy[(i + 1) % 4][0], xy[(i + 1) % 4][1]);
-        SketchEnd(part, sk);
         HideQuietly(part, constructionSet);
-        return sk;
+        return result;
     }
 
     // A feature inside a body (e.g. "Solid.1" of Body.3, assistant log 12-20) stands for its body: projecting or measuring
