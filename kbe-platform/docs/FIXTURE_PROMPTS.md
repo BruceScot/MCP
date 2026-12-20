@@ -45,7 +45,7 @@
 
 输入（参数对话框）：
 - 引导线：PickField（外板与翻边的交线）；
-- 两侧曲面：MultiPickField（先在 CATIA 中选好引导线两侧的两个曲面，再点“选择…”）；
+- 两侧曲面：MultiPickField（在 CATIA 中 Ctrl 选中引导线两侧的两个曲面后点“选择…”，或光标停在该框时直接在 CATIA 中选）；
 - 延伸长度（mm，默认 20）、拉伸另一侧长度（mm，默认 15）、结果名称（默认 Flange_Support）。
 
 处理：
@@ -88,7 +88,7 @@
 输入（参数对话框）：
 - 后盖外板曲面：PickField；
 - 参考曲线（后盖上沿 Y 向的曲线）：PickField；
-- 字母实体：MultiPickField（先在 CATIA 中选好全部字母实体，再点“选择…”）；
+- 字母实体：MultiPickField（在 CATIA 中 Ctrl 选中全部字母实体后点“选择…”，或光标停在该框时直接在 CATIA 中选）；
 - 外扩余量（mm，默认 0）、四条边各自的平移量（mm，默认 0；正值向框外）、名称前缀（默认 Logo）。
 
 处理：
@@ -106,7 +106,7 @@
 | 功能 | catia-mcp（建模 / 查询） | KBE 函数（建模 / 查询） |
 | --- | --- | --- |
 | 曲面整体曲率（判断翻边） | `catia_surface_curvature`（只读） | `Kbe.SurfaceCurvature` / `Kbe.MostCurved` |
-| 先多选、再在对话框点选择 | `catia_get_selection`（按选择顺序） | `Kbe.MultiPickField` + `Kbe.ArgList` |
-| 按坐标轴截断，保留轴反方向部分 | `catia_cut_by_axis` / `catia_extent_along_axis` | `Kbe.CutByAxis` / `Kbe.ExtentAlongAxis` |
-| 曲面上布圆（圆心 → 切平面 → 草图） | `catia_circles_on_surface` / `catia_circle_centres` | `Kbe.CirclesOnSurface` / `Kbe.CircleCentres` |
+| 选中（单个或 Ctrl 多选）后点选择 / 光标在文本框时直接带入 | `catia_get_selection`（按选择顺序） | `Kbe.PickField`（单个）、`Kbe.MultiPickField` + `Kbe.ArgList`（多个） |
+| 按坐标轴截断，保留指定一侧（不指定按重心） | `catia_cut_by_axis` / `catia_extent_along_axis` | `Kbe.CutByAxis` / `Kbe.ExtentAlongAxis` |
+| 曲面上沿外轮廓布圆（圆心点 → 检查 → 一个草图） | `catia_circles_on_surface` / `catia_circle_centres` | `Kbe.CirclesOnSurface` / `Kbe.CircleCentres` |
 | 拉伸一侧“直到元素” | `catia_gsd_extrude(up_to1, up_to2)` | `Kbe.ExtrudeUpTo` |

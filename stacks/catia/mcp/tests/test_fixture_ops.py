@@ -62,19 +62,26 @@ def test_surface_curvature_tells_the_flange_from_the_panel(tools, s, app, part, 
 
 
 # ---------------------------------------------------------------- cut by an axis
-def test_cut_keeps_the_side_opposite_to_the_axis_and_flips_when_catia_kept_the_other(tools, s, app, part, monkeypatch):
+def test_cut_keeps_the_side_the_user_gives_and_flips_when_catia_kept_the_other(tools, s, app, part, monkeypatch):
     cogs = iter([[3.0, 0, 0], [-4.0, 0, 0]])  # CATIA first keeps the +X part: the split is redone flipped
     monkeypatch.setattr(fixture_ops, "_cog", lambda s, n: next(cogs))
-    r = call(tools, s, "catia_cut_by_axis", element="Surf", axis="X", name="SurfCut", geo_set="Out")
-    assert r["flipped"] is True and r["kept"] == "negative" and r["centre_along_axis_mm"] == -4
+    r = call(tools, s, "catia_cut_by_axis", element="Surf", axis="X", keep="negative", name="SurfCut", geo_set="Out")
+    assert r["flipped"] is True and r["kept"] == "negative" and r["kept_by"] == "user"
+    assert r["centre_along_axis_mm"] == -4
     out = _shapes(app, "Out")
     assert list(out) == ["SurfCut"] and out["SurfCut"].orientation == -1  # the first split was removed
     plane = _shapes(app, fixture_ops.CUT_CONSTRUCTION)[r["plane"]]
     assert plane.args == (1.0, 0.0, 0.0, 0.0)  # through the origin, normal to X
 
-    monkeypatch.setattr(fixture_ops, "_cog", lambda s, n: [0, 0, 2.0])
-    r = call(tools, s, "catia_cut_by_axis", element="Surf", axis="Z", keep="positive", name="Up", geo_set="Out")
-    assert r["flipped"] is False and r["centre_along_axis_mm"] == 2
+
+def test_cut_without_a_side_keeps_the_side_of_the_centre_of_gravity(tools, s, app, part, monkeypatch):
+    monkeypatch.setattr(fixture_ops, "_cog", lambda s, n: [0, 0, 2.0])  # the element (and the result) above Z = 0
+    r = call(tools, s, "catia_cut_by_axis", element="Surf", axis="Z", name="Up", geo_set="Out")
+    assert r["kept"] == "positive" and r["kept_by"] == "centre_of_gravity" and r["flipped"] is False
+
+    monkeypatch.setattr(fixture_ops, "_cog", lambda s, n: [0, 0, 0.0])
+    with pytest.raises(Exception, match="give 'keep'"):
+        call(tools, s, "catia_cut_by_axis", element="Surf", axis="Z", geo_set="Out")
 
 
 def test_extent_along_axis_reads_both_sides(tools, s, app, part, monkeypatch):
@@ -86,58 +93,72 @@ def test_extent_along_axis_reads_both_sides(tools, s, app, part, monkeypatch):
 
 
 # ---------------------------------------------------------------- circles on a surface
+HOLE = (30.0, 0.0, 4.0)  # a hole in the panel near the right edge: centre x, y and radius
+
+
+def _row_point(t):
+    """Point at arc length t on the row 13 mm inside the 100 x 60 panel (74 x 34), from (37, 0) anticlockwise."""
+    for (x0, y0), (x1, y1) in [((37, 0), (37, 17)), ((37, 17), (-37, 17)), ((-37, 17), (-37, -17)),
+                               ((-37, -17), (37, -17)), ((37, -17), (37, 0))]:  # fmt: skip
+        seg = math.hypot(x1 - x0, y1 - y0)
+        if t <= seg + 1e-9:
+            return [x0 + (x1 - x0) * t / seg, y0 + (y1 - y0) * t / seg, 0.0]
+        t -= seg
+    raise AssertionError(t)
+
+
 @pytest.fixture
 def panel(monkeypatch):
-    """Panel 100 x 60 mm in XY around the origin, normal +Z."""
+    """Panel 100 x 60 mm in XY around the origin, normal +Z, with a hole of radius 4 at (30, 0)."""
     monkeypatch.setattr(frame, "_cog", lambda s, n: [0.0, 0.0, 0.0])
     monkeypatch.setattr(frame, "_xyz", lambda s, n: [0.0, 0.0, 0.0])
     monkeypatch.setattr(frame, "_line_dir", lambda s, n: [0.0, 0.0, 1.0])
     explicit = {"_C1": [0.0, 0.0, 0.0], "_C2": [4.0, 0.0, 0.0]}
 
     def xyz(s, n):
-        m = re.search(r"_C(-?\d+)_(-?\d+)$", n)
+        m = re.search(r"_K(\d+)$", n)
         if m:
-            return [20.0 * int(m.group(1)), 20.0 * int(m.group(2)), 0.0]
+            return _row_point(21.6 * int(m.group(1)))  # 10 points on the 216 mm row
         return explicit[n[n.rindex("_") :]]
 
-    def dist(s, a, b):
-        reach = {"_Eu0": 50, "_Eu1": 50, "_Ev0": 30, "_Ev1": 30}
-        for k, v in reach.items():
-            if a.endswith(k):
-                return fixture_ops._FAR - v
-        x, y, _ = xyz(s, a)
-        return min(50 - abs(x), 30 - abs(y))  # to the boundary
+    def dist(s, point, boundary):
+        x, y, _ = xyz(s, point)
+        return min(50 - abs(x), 30 - abs(y), math.hypot(x - HOLE[0], y - HOLE[1]) - HOLE[2])
 
     monkeypatch.setattr(fixture_ops, "_xyz", xyz)
     monkeypatch.setattr(fixture_ops, "_dist", dist)
+    monkeypatch.setattr(fixture_ops, "_length", lambda s, n: 216.0)
 
 
-def test_circle_centres_grid_checked_against_edge_and_spacing(tools, s, app, part, panel):
+def test_circle_centres_along_the_outer_contour_checked_against_holes_and_spacing(tools, s, app, part, panel):
     r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8)
-    assert r["count"] == 15 and r["rejected"] == []  # 5 x 3 grid, pitch 20
-    status = [c["status"] for c in r["centres"]]
-    assert status[:3] == ["ok"] * 3 and set(status[3:]) == {"below_preferred_edge"}  # preferred ones first
-    assert r["centres"][0]["xyz"] == [0, 0, 0] and r["centres"][1]["nearest_gap_mm"] == 10
+    first = r["rejected"][0]
+    assert first["point"] == "Hc_K0" and first["status"] == "too_close_to_edge"  # next to the hole
+    assert r["count"] >= 6 and all(c["status"] == "ok" and c["edge_gap_mm"] == 8 for c in r["centres"])
+    assert all(c["nearest_gap_mm"] is None or c["nearest_gap_mm"] >= 10 for c in r["centres"])
+    assert {c["status"] for c in r["rejected"][1:]} <= {"too_close_to_circle"}  # across a corner
     assert TMP_SET_NAME not in _set_names(app)
-
-    r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=10, edge_min=6)
-    assert r["count"] == 3 and {c["status"] for c in r["rejected"]} == {"too_close_to_edge"}
 
     r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=1, centres=[[0, 0, 3], [4, 0, 3]])
     assert r["count"] == 1 and r["rejected"][0]["status"] == "too_close_to_circle"
 
 
-def test_circles_on_surface_builds_a_sketch_per_circle_on_the_tangent_plane(tools, s, app, part, panel):
+def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_direction(tools, s, app, part, panel):
     r = call(
-        tools, s, "catia_circles_on_surface", surface="Panel", diameter=10, gap=10, edge_min=6, name="Hole",
+        tools, s, "catia_circles_on_surface", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8,
+        name="Hole",
     )  # fmt: skip
-    assert r["sketches"] == ["Hole_S1", "Hole_S2", "Hole_S3"] and len(r["rejected"]) == 12
+    assert r["sketch"] == "Hole_Sketch" and r["direction"] == [0, 0, 1]  # default: the surface normal
     built = _shapes(app, fixture_ops.CIRCLE_CONSTRUCTION)
-    assert {"Hole_T1", "Hole_T2", "Hole_T3"} <= set(built)
-    assert not [n for n in built if re.search(r"_C-?2_|_C-?\d+_-?1$", n)]  # rejected centres removed
-    sketches = {sk.Name: sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items}
-    circles = [g.circle for g in sketches["Hole_S2"].GeometricElements._items if hasattr(g, "circle")]
-    assert circles == [(r["centres"][1]["xyz"][0], 0.0, 5.0)]  # sketch coordinates of the centre, radius 5
+    assert built[r["plane"]].args == (0.0, 0.0, 1.0, 0.0) and "Hole_K0" not in built  # rejected centre removed
+    sketch = next(sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name == "Hole_Sketch")
+    circles = [g.circle for g in sketch.GeometricElements._items if hasattr(g, "circle")]
+    assert circles == [(c["xyz"][0], c["xyz"][1], 5.0) for c in r["centres"]]
+
+    r = call(
+        tools, s, "catia_circles_on_surface", surface="Panel", diameter=10, gap=10, direction=[0, 0, -2], name="H2",
+    )  # fmt: skip
+    assert r["direction"] == [0, 0, -1]
 
 
 def test_extrude_up_to_an_element_on_one_side(tools, s, app, part):

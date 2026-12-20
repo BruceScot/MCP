@@ -3,11 +3,13 @@
 - curvature: points around the boundary (and inside) of each surface and the surface normal there; for every pair
   of points, the radius of the arc that turns one normal into the other over their distance
   (R = d / (2 sin(angle / 2))). A flange (hem roll) has a small radius, the outer panel a large one;
-- cut by an axis: split by the plane through the axis-system origin normal to one of its axes, keeping the side
-  opposite to the axis (default) - checked on the result's centre of gravity, flipped if CATIA kept the other side;
-- circles: centres on a grid in the surface's tangent plane at its centre, projected onto the surface along the
-  normal there, kept when far enough from the boundary and from each other; at each centre the plane tangent to the
-  surface and a sketch with the circle.
+- cut by an axis: split by the plane through the axis-system origin normal to one of its axes, keeping the side the
+  user gives (else the side of the element's centre of gravity) - checked on the result's centre of gravity, flipped
+  if CATIA kept the other side;
+- circles: centres along the outer contour of the surface (a curve parallel to it, inside the surface at the edge
+  distance + radius), spaced by diameter + gap; each centre is checked (distance to every boundary, holes included,
+  minus the radius; distance to the other circles), then all circles go in one sketch on a plane normal to the
+  direction the user gives (default: the surface normal at its centre).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
 
+from ..core import refs
 from ..core.errors import FeatureError, ValidationError_
 from ..core.session import Session, iter_collection
 from ..core.sketcher import CircleEl
@@ -24,9 +27,16 @@ from ..registry import tool
 from ._types import NewName, Ref
 from .frame import _FAR, _axes, _cog, _dot, _scratch
 from .gsd import GeoSet, catia_gsd_point, catia_gsd_point_on_curve, catia_gsd_project, catia_gsd_split
-from .gsd_toolbars import catia_gsd_boundary, catia_gsd_line_normal, catia_gsd_plane_equation, catia_gsd_plane_tangent
+from .gsd_toolbars import (
+    catia_gsd_boundary,
+    catia_gsd_extremum,
+    catia_gsd_line_normal,
+    catia_gsd_near,
+    catia_gsd_parallel_curve,
+    catia_gsd_plane_equation,
+)
 from .sketch import catia_create_sketch, catia_sketch_add
-from .support import _default_set, _delete, _dist, _line_dir, _xyz
+from .support import _default_set, _delete, _dist, _line_dir, _plane_normal, _xyz
 
 CUT_CONSTRUCTION = "CutConstruction"
 CIRCLE_CONSTRUCTION = "CircleConstruction"
@@ -193,20 +203,31 @@ def catia_cut_by_axis(
     axis: Axis,
     axis_system: AxisSystem = None,
     keep: Annotated[
-        Literal["negative", "positive"],
-        Field(description="negative (default): keep the part opposite to the axis direction; positive: along it."),
-    ] = "negative",
+        Optional[Literal["negative", "positive"]],
+        Field(
+            description="Side to keep: negative = opposite to the axis direction, positive = along it. Not given: "
+            "the side where the element's centre of gravity lies (its main part)."
+        ),
+    ] = None,
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
     """Cut a curve or surface by the plane through an axis system's origin normal to one of its axes, keeping the
-    part on the side opposite to the axis (keep='positive' for the other part).
+    side the user gives ('keep'), or without it the side where the element's centre of gravity lies.
 
     The plane stays in 'CutConstruction' (the split depends on it). The kept side is checked on the result's
     centre of gravity and the split is flipped if CATIA kept the other one ('flipped'). The element must cross
     the plane (catia_extent_along_axis tells where it lies).
     """
     o, d = _axis(s, axis_system, axis)
+    kept_by = "user"
+    if keep is None:
+        at = _along(s, element, o, d)
+        if abs(at) < 1e-6:
+            raise ValidationError_(
+                f"The centre of gravity of {element} lies on the {axis} plane: give 'keep' (negative / positive)."
+            )
+        keep, kept_by = ("negative" if at < 0 else "positive"), "centre_of_gravity"
     g = geo_set or _default_set(s)
     label = name or "Cut"
     plane = catia_gsd_plane_equation(s, *d, _dot(d, o), name=f"{label}_{axis}Plane", geo_set=CUT_CONSTRUCTION)["name"]
@@ -225,7 +246,8 @@ def catia_cut_by_axis(
             f"Cutting {element} by the {axis} plane failed: {exc.args[0] if exc.args else exc}",
             hint="The element probably does not cross the plane: catia_extent_along_axis shows on which side it is.",
         ) from exc
-    result = {**out, "plane": plane, "kept": keep, "centre_along_axis_mm": round(side, 4), "flipped": flipped}
+    result = {**out, "plane": plane, "kept": keep, "kept_by": kept_by, "centre_along_axis_mm": round(side, 4)}
+    result["flipped"] = flipped
     if side * sign < 0:
         result["warning"] = "The kept part's centre is still on the other side: check the result in CATIA."
     return result
@@ -236,10 +258,61 @@ Centres = Annotated[
     Optional[list[Union[str, Annotated[list[float], Field(min_length=3, max_length=3)]]]],
     Field(
         max_length=200,
-        description="Centres to use instead of the automatic grid: point names or [x,y,z] (projected onto the "
+        description="Centres to use instead of the contour row: point names or [x,y,z] (projected onto the "
         "surface), e.g. proposed after looking at the surface. Each is still checked.",
     ),
 ]
+Diameter = Annotated[float, Field(gt=0, description="Circle diameter (mm).")]
+Gap = Annotated[float, Field(ge=0, description="Smallest distance between two circles (edge to edge, mm).")]
+EdgeMin = Annotated[float, Field(description="Smallest distance from a circle to the surface boundary (mm).")]
+EdgePreferred = Annotated[
+    Optional[float],
+    Field(description="Preferred distance from the circles to the outer contour (mm, low priority): the row of "
+          "centres is laid at this distance + the radius. Default: edge_min."),
+]  # fmt: skip
+Surface = Annotated[Ref, Field(description="The surface to place circles on (it may have holes).")]
+Contour = Annotated[
+    Optional[Ref],
+    Field(description="Outer contour curve of the surface. Default: found from the boundary (the piece furthest out)."),
+]
+MaxCount = Annotated[int, Field(ge=1, le=200, description="At most this many circles.")]
+
+
+def _length(s: Session, name: str) -> float:
+    doc, part = s.part_doc()
+    return float(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, name)).Length)
+
+
+def _outer(s: Session, boundary: str, u: list[float], tag: str, g: str) -> str:
+    """The outer loop of a boundary with holes: the piece through the boundary's furthest point along u."""
+    try:
+        far = catia_gsd_extremum(s, boundary, u, name=f"{tag}_Far", geo_set=g)["name"]
+        return catia_gsd_near(s, boundary, far, name=f"{tag}_Outer", geo_set=g)["name"]
+    except FeatureError:  # one loop only (or Near refused it): the whole boundary
+        return boundary
+
+
+def _row(s: Session, contour: str, surface: str, offset: float, tag: str, g: str) -> str:
+    """The curve parallel to the contour inside the surface at 'offset' (the shorter of the two sides that work)."""
+    made = []
+    for k, reverse in enumerate((False, True)):
+        try:
+            out = catia_gsd_parallel_curve(
+                s, contour, surface, offset, reverse=reverse, name=f"{tag}_Row{k}", geo_set=g
+            )
+            made.append((_length(s, out["name"]), out["name"]))
+        except FeatureError:
+            pass
+    if not made:
+        raise FeatureError(
+            f"No curve parallel to the contour at {offset:g} mm inside {surface}.",
+            hint="The surface is narrower than edge distance + radius: lower edge_preferred / edge_min, or give "
+            "centres.",
+        )
+    made.sort()
+    for _, other in made[1:]:
+        _delete(s, other)
+    return made[0][1]
 
 
 def _place(
@@ -250,62 +323,46 @@ def _place(
     edge_min: float,
     edge_preferred: float | None,
     centres: list | None,
-    reference: Any,
+    contour: str | None,
     max_count: int,
     tag: str,
     g: str,
-) -> tuple[list[dict], list[dict]]:
-    """Candidate centres on the surface, checked: (accepted, rejected); each {'point','xyz','edge_gap_mm',...}."""
+) -> tuple[dict[str, Any], list[dict], list[dict]]:
+    """(axes at the surface centre, accepted, rejected); each centre {'point','xyz','edge_gap_mm',...}."""
     r = diameter / 2
     pref = edge_min if edge_preferred is None else max(edge_preferred, edge_min)
+    try:
+        ax = _axes(s, [surface], surface, [1.0, 0.0, 0.0], tag, g)
+    except FeatureError:  # X along the surface normal
+        ax = _axes(s, [surface], surface, [0.0, 1.0, 0.0], tag, g)
+    boundary = catia_gsd_boundary(s, surface, name=f"{tag}_Bnd", geo_set=g)["name"]
     cands: list[tuple[str, str | None]] = []  # (point on the surface, construction point to remove with it)
     if centres:
         for k, c in enumerate(centres, 1):
             raw = c if isinstance(c, str) else catia_gsd_point(s, *c, name=f"{tag}_R{k}", geo_set=g)["name"]
             try:
-                cands.append((catia_gsd_project(s, raw, surface, name=f"{tag}_C{k}", geo_set=g)["name"], None))
+                on = catia_gsd_project(s, raw, surface, name=f"{tag}_C{k}", geo_set=g)["name"]
             except FeatureError as exc:
                 raise FeatureError(f"Centre {c} does not project onto {surface}.") from exc
+            cands.append((on, None if isinstance(c, str) else raw))
     else:
-        try:
-            ax = _axes(s, [surface], surface, reference or [1.0, 0.0, 0.0], tag, g)
-        except FeatureError:
-            if reference is not None:
-                raise
-            ax = _axes(s, [surface], surface, [0.0, 1.0, 0.0], tag, g)
-        c, u, v, n = ax["c"], ax["u"], ax["v"], ax["n"]
-        reach = {
-            k: _reach_one(s, surface, c, vec, g, f"{tag}_E{k}")
-            for k, vec in {"u0": [-x for x in u], "u1": u, "v0": [-x for x in v], "v1": v}.items()
-        }
-        pitch = diameter + gap
-        iu = range(-math.floor(reach["u0"] / pitch), math.floor(reach["u1"] / pitch) + 1)
-        iv = range(-math.floor(reach["v0"] / pitch), math.floor(reach["v1"] / pitch) + 1)
-        if len(iu) * len(iv) > _MAX_GRID:
-            raise ValidationError_(
-                f"{len(iu) * len(iv)} grid positions (surface about {reach['u0'] + reach['u1']:.0f} x "
-                f"{reach['v0'] + reach['v1']:.0f} mm, pitch {pitch:g} mm): more than {_MAX_GRID}.",
-                hint="Give the centres ('centres'), or a larger gap.",
-            )
-        grid = sorted(((i, j) for i in iu for j in iv), key=lambda ij: (ij[0] ** 2 + ij[1] ** 2, ij))
-        for i, j in grid:
-            xyz = [c[k] + i * pitch * u[k] + j * pitch * v[k] for k in range(3)]
-            raw = catia_gsd_point(s, *xyz, name=f"{tag}_G{i}_{j}", geo_set=g)["name"]
-            try:
-                on = catia_gsd_project(s, raw, surface, direction=n, name=f"{tag}_C{i}_{j}", geo_set=g)["name"]
-                cands.append((on, raw))
-            except FeatureError:  # outside the surface
-                _delete(s, raw)
-    boundary = catia_gsd_boundary(s, surface, name=f"{tag}_Bnd", geo_set=g)["name"]
+        outer = contour or _outer(s, boundary, ax["u"], tag, g)
+        row = _row(s, outer, surface, pref + r, tag, g)
+        n = max(1, math.floor(_length(s, row) / (diameter + gap)))
+        start = catia_gsd_project(s, ax["centre"], row, name=f"{tag}_K0", geo_set=g)["name"]
+        cands.append((start, None))
+        for i in range(1, n):
+            p = catia_gsd_point_on_curve(s, row, i / n, reference_point=start, name=f"{tag}_K{i}", geo_set=g)
+            cands.append((p["name"], None))
     rows = []
     for point, raw in cands:
-        edge = _dist(s, point, boundary) - r
-        status = "too_close_to_edge" if edge < edge_min else "below_preferred_edge" if edge < pref else "ok"
+        edge = _dist(s, point, boundary) - r  # to every boundary (holes included) minus the radius
+        status = "too_close_to_edge" if edge < edge_min else "below_preferred_edge" if edge < pref - 1e-6 else "ok"
         row = {"point": point, "raw": raw, "xyz": _xyz(s, point), "edge_gap_mm": round(edge, 4), "status": status}
         rows.append(row)
     accepted: list[dict] = []
     rejected = [x for x in rows if x["status"] == "too_close_to_edge"]
-    for row in sorted((x for x in rows if x["status"] != "too_close_to_edge"), key=lambda x: x["status"] != "ok"):
+    for row in (x for x in rows if x["status"] != "too_close_to_edge"):
         near = min((_len(_sub(row["xyz"], a["xyz"])) - diameter for a in accepted), default=None)
         row["nearest_gap_mm"] = None if near is None else round(near, 4)
         if near is not None and near < gap:
@@ -316,26 +373,11 @@ def _place(
             rejected.append(row)
         else:
             accepted.append(row)
-    return accepted, rejected
+    return ax, accepted, rejected
 
 
 def _public(row: dict) -> dict:
     return {k: v for k, v in row.items() if k != "raw"}
-
-
-Diameter = Annotated[float, Field(gt=0, description="Circle diameter (mm).")]
-Gap = Annotated[float, Field(ge=0, description="Smallest distance between two circles (edge to edge, mm).")]
-EdgeMin = Annotated[float, Field(description="Smallest distance from a circle to the surface boundary (mm).")]
-EdgePreferred = Annotated[
-    Optional[float],
-    Field(description="Preferred distance to the boundary (mm, low priority): circles meeting it are placed first."),
-]
-Surface = Annotated[Ref, Field(description="The surface to place circles on.")]
-MaxCount = Annotated[int, Field(ge=1, le=200, description="At most this many circles.")]
-GridRef = Annotated[
-    Optional[Union[Annotated[list[float], Field(min_length=3, max_length=3)], str]],
-    Field(description="Grid direction: a curve / line on the surface or a vector. Default: the X axis (else Y)."),
-]
 
 
 @tool("measure", tier="read")
@@ -347,25 +389,40 @@ def catia_circle_centres(
     edge_min: EdgeMin = 0.0,
     edge_preferred: EdgePreferred = None,
     centres: Centres = None,
-    reference: GridRef = None,
+    contour: Contour = None,
     max_count: MaxCount = 50,
 ) -> dict:
     """Centres for circles on a surface, checked (read only; catia_circles_on_surface builds them).
 
-    Without 'centres': a square grid (pitch diameter + gap) in the surface's tangent plane at its centre, projected
-    onto the surface along the normal there. Each centre: 'edge_gap_mm' (circle to the boundary) and
-    'nearest_gap_mm' (to the nearest kept circle, straight distance minus the diameter); status ok /
-    below_preferred_edge (kept, below edge_preferred) / too_close_to_edge / too_close_to_circle / over_max_count.
-    When the grid does not suit the shape, look at the surface and pass your own 'centres'.
+    Without 'centres': one row along the outer contour - the curve parallel to it inside the surface at
+    edge_preferred (else edge_min) + radius, points spaced evenly by at least diameter + gap. Each point:
+    'edge_gap_mm' = distance to the surface boundary (holes included) minus the radius, 'nearest_gap_mm' to the
+    nearest kept circle (straight distance minus the diameter); status ok / below_preferred_edge (kept) /
+    too_close_to_edge / too_close_to_circle / over_max_count. For other layouts look at the surface and pass
+    your own 'centres'.
     """
     with _scratch(s) as tmp:
-        acc, rej = _place(s, surface, diameter, gap, edge_min, edge_preferred, centres, reference, max_count, "Hc", tmp)
+        _, acc, rej = _place(
+            s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, "Hc", tmp
+        )
     return {"count": len(acc), "centres": [_public(x) for x in acc], "rejected": [_public(x) for x in rej]}
 
 
 def _sketch_axis(s: Session, sketch: str) -> list[float]:
     _, part = s.part_doc()
     return list(s.vbs_array(s.find(part, sketch), "GetAbsoluteAxisData", 9))
+
+
+def _direction_of(s: Session, direction: Any) -> list[float]:
+    if isinstance(direction, list):
+        n = _len(direction)
+        if n < 1e-12:
+            raise ValidationError_("The direction is a zero vector.")
+        return [x / n for x in direction]
+    try:
+        return _line_dir(s, direction)
+    except Exception:  # noqa: BLE001 - not a line: a plane gives its normal
+        return _plane_normal(s, direction)
 
 
 @tool("gsd", tier="write")
@@ -376,19 +433,28 @@ def catia_circles_on_surface(
     gap: Gap,
     edge_min: EdgeMin = 0.0,
     edge_preferred: EdgePreferred = None,
+    direction: Annotated[
+        Optional[Union[Annotated[list[float], Field(min_length=3, max_length=3)], str]],
+        Field(
+            description="Direction of the circles: [dx,dy,dz], a line, or a plane (its normal). The sketch plane "
+            "is normal to it. Default: the surface normal at its centre."
+        ),
+    ] = None,
     centres: Centres = None,
-    reference: GridRef = None,
+    contour: Contour = None,
     max_count: MaxCount = 50,
     name: Annotated[str, Field(min_length=1, max_length=30, description="Prefix of the new elements.")] = "Circle",
 ) -> dict:
-    """Circles of a diameter on a surface: centre points on the surface (checked as in catia_circle_centres), at
-    each the plane tangent to the surface and a sketch on it with the circle. Returns all sketches.
+    """Circles of a diameter on a surface (which may have holes), in one sketch.
 
-    Kept in 'CircleConstruction': the centre points (<name>_C...) and tangent planes <name>_T<i>; sketches
-    <name>_S<i> go to the in-work body. Rejected centres are listed with the reason and removed.
+    Centre points first (as catia_circle_centres: a row along the outer contour, or the given centres), each
+    checked against the boundary (holes included: distance minus radius >= edge_min) and the other circles
+    (gap); then one sketch <name>_Sketch on a plane through the surface centre normal to 'direction' (default the
+    surface normal there), with a circle at each kept centre (seen along the direction). The centre points and
+    the plane stay in 'CircleConstruction'; rejected centres are listed with the reason and removed.
     """
     g = CIRCLE_CONSTRUCTION
-    acc, rej = _place(s, surface, diameter, gap, edge_min, edge_preferred, centres, reference, max_count, name, g)
+    ax, acc, rej = _place(s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, name, g)
     for row in rej:
         _delete(s, row["point"])
         if row["raw"]:
@@ -398,20 +464,21 @@ def catia_circles_on_surface(
             f"No circle fits: {len(rej)} centres rejected.",
             hint="Lower edge_min / gap, or give centres; catia_circle_centres lists the reasons.",
         )
-    sketches = []
+    d = ax["n"] if direction is None else _direction_of(s, direction)
+    plane = catia_gsd_plane_equation(s, *d, _dot(d, ax["c"]), name=f"{name}_Plane", geo_set=g)["name"]
+    sk = catia_create_sketch(s, support=plane, name=f"{name}_Sketch")["name"]
+    a = _sketch_axis(s, sk)
+    elements = []
     for i, row in enumerate(acc, 1):
-        plane = catia_gsd_plane_tangent(s, surface, row["point"], name=f"{name}_T{i}", geo_set=g)["name"]
-        sk = catia_create_sketch(s, support=plane, name=f"{name}_S{i}")["name"]
-        ax = _sketch_axis(s, sk)
-        rel = _sub(row["xyz"], ax[0:3])
-        cx, cy = _dot(rel, ax[3:6]), _dot(rel, ax[6:9])
-        catia_sketch_add(s, sk, elements=[CircleEl(type="circle", id="c", cx=cx, cy=cy, r=diameter / 2)])
-        row.update(plane=plane, sketch=sk)
-        sketches.append(sk)
+        rel = _sub(row["xyz"], a[0:3])
+        elements.append(CircleEl(type="circle", id=f"c{i}", cx=_dot(rel, a[3:6]), cy=_dot(rel, a[6:9]), r=diameter / 2))
+    catia_sketch_add(s, sk, elements=elements)
     return {
         "ok": True,
-        "sketches": sketches,
-        "count": len(sketches),
+        "sketch": sk,
+        "plane": plane,
+        "direction": [round(x, 6) for x in d],
+        "count": len(acc),
         "centres": [_public(x) for x in acc],
         "rejected": [{k: v for k, v in _public(x).items() if k != "point"} for x in rej],
         "construction": g,
