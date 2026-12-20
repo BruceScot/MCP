@@ -2098,25 +2098,193 @@ public static partial class Kbe
         return r;
     }
 
-    /// <summary>边线 / 曲线 edge 两侧的面（通常 2 个，Reference 列表）：只取经过 edge 中点的面，只在端点相碰的面不算
-    /// （AdjacentFaces 会包含）。临时中点建在 geoSet 后删除。body 为 null 时取主几何体。</summary>
-    public static System.Collections.Generic.List<object> EdgeFaces(dynamic part, dynamic body, dynamic geoSet, object edge)
+    const string AdjustGuide = "请调整引导线：它应在外板与翻边的交界上，每处两侧各一个面";
+
+    // At samples points along each guide piece, the faces of the body passing through the point (normally two).
+    static System.Collections.Generic.List<System.Collections.Generic.List<int>> FacesAlong(dynamic part, dynamic body, dynamic geoSet,
+        object[] guides, int samples, System.Collections.Generic.List<object> faces, System.Collections.Generic.List<object> points)
     {
+        if (samples < 1) samples = 1;
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
-        dynamic mid = Built(part, AddPointOnCurve(part, geoSet, edge, 0.5, null));
+        faces.AddRange(Topology(part, body, "Face"));
+        var rows = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
+        foreach (object g in guides)
+            for (int k = 1; k <= samples; k++)
+            {
+                dynamic p = Built(part, AddPointOnCurve(part, geoSet, g, (double)k / (samples + 1), null));
+                points.Add(p);
+                dynamic m = ComDispatch.For((object)spa.GetMeasurable(part.CreateReferenceFromObject(p)));
+                var hits = new System.Collections.Generic.List<int>();
+                for (int f = 0; f < faces.Count; f++)
+                {
+                    try { if (Convert.ToDouble(m.GetMinimumDistance(faces[f])) <= 0.001) hits.Add(f); }
+                    catch (Exception) { }
+                }
+                rows.Add(hits);
+            }
+        return rows;
+    }
+
+    static void DropAll(dynamic part, System.Collections.Generic.List<object> items)
+    {
+        foreach (object x in items)
+        {
+            try { DeleteObject(part, x); } catch (Exception) { HideQuietly(part, x); }
+        }
+    }
+
+    /// <summary>引导线两侧的面（Reference 列表）：edges 为一条或首尾相连的几条边线 / 曲线，每段上取 samples 个点，
+    /// 取经过这些点的面；每侧沿引导线可能有多个面。只在端点相碰的面不算（AdjacentFaces 会包含）。
+    /// 某处不是正好 2 个面时写日志提示调整引导线。临时点建在 geoSet 后删除。body 为 null 时取主几何体。</summary>
+    public static System.Collections.Generic.List<object> EdgeFaces(dynamic part, dynamic body, dynamic geoSet, object[] edges, int samples)
+    {
+        var faces = new System.Collections.Generic.List<object>();
+        var points = new System.Collections.Generic.List<object>();
         var r = new System.Collections.Generic.List<object>();
         try
         {
-            dynamic m = ComDispatch.For((object)spa.GetMeasurable(part.CreateReferenceFromObject(mid)));
-            foreach (object f in Topology(part, body, "Face"))
+            var rows = FacesAlong(part, body, geoSet, edges, samples, faces, points);
+            var seen = new System.Collections.Generic.HashSet<int>();
+            foreach (var row in rows)
             {
-                try { if (Convert.ToDouble(m.GetMinimumDistance(f)) <= 0.001) r.Add(f); }
-                catch (Exception) { }
+                if (row.Count != 2) Kbe.Log("EdgeFaces: 引导线上有一处找到 " + row.Count + " 个面。" + AdjustGuide);
+                foreach (int f in row) if (seen.Add(f)) r.Add(faces[f]);
             }
         }
-        finally { try { DeleteObject(part, mid); } catch (Exception) { HideQuietly(part, mid); } }
-        if (r.Count != 2) Kbe.Log("EdgeFaces: " + Describe(edge) + " 两侧找到 " + r.Count + " 个面（应为 2）");
+        finally { DropAll(part, points); }
         return r;
+    }
+
+    /// <summary>FlangeSides 的结果：引导线副本、外板、翻边（每侧多个面时已接合），各侧原来的面，外板沿引导线的边（外插延伸用）。</summary>
+    public sealed class FlangeSidesResult
+    {
+        public dynamic GuideCopy;
+        public dynamic Panel;
+        public dynamic Flange;
+        public System.Collections.Generic.List<object> PanelFaces = new System.Collections.Generic.List<object>();
+        public System.Collections.Generic.List<object> FlangeFaces = new System.Collections.Generic.List<object>();
+        public System.Collections.Generic.List<double> PanelRadii = new System.Collections.Generic.List<double>();
+        public System.Collections.Generic.List<double> FlangeRadii = new System.Collections.Generic.List<double>();
+        public System.Collections.Generic.List<object> PanelBoundary = new System.Collections.Generic.List<object>();
+    }
+
+    static dynamic Merged(dynamic part, dynamic geoSet, dynamic cons, System.Collections.Generic.List<object> pieces, string name, string failHint)
+    {
+        if (pieces.Count == 1) return Built(part, Extract(part, geoSet, pieces[0], 3, name));
+        var items = new System.Collections.Generic.List<object>();
+        for (int k = 0; k < pieces.Count; k++) items.Add(Built(part, Extract(part, cons, pieces[k], 3, name + (k + 1))));
+        try { return Built(part, Join(part, geoSet, items.ToArray(), name)); }
+        catch (Exception ex) { throw new KbeException(name + " 的几段接合失败（" + ex.Message + "）。" + failHint); }
+    }
+
+    /// <summary>翻边支撑的输入：由设计师选的引导线（一条，或首尾相连的几条）得到引导线副本 name_Guide、外板 name_Panel、
+    /// 翻边 name_Flange。沿引导线取点找两侧的面，每处两个面中最小半径小于 flangeRadius（默认 50 mm）的是翻边、另一个是外板；
+    /// 每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、两个面同属外板或同属翻边、同一个面一处在外板侧
+    /// 一处在翻边侧时报错并提示调整引导线。各段放在 nameConstruction（隐藏）。body 为 null 时取主几何体。</summary>
+    public static FlangeSidesResult FlangeSides(dynamic part, dynamic body, dynamic geoSet, object[] guides, double flangeRadius, string name)
+    {
+        if (guides == null || guides.Length == 0) throw new KbeException("没有引导线");
+        if (flangeRadius <= 0) flangeRadius = 50;
+        if (string.IsNullOrEmpty(name)) name = "Flange";
+        dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
+        var faces = new System.Collections.Generic.List<object>();
+        var points = new System.Collections.Generic.List<object>();
+        var res = new FlangeSidesResult();
+        try
+        {
+            var rows = FacesAlong(part, body, cons, guides, 3, faces, points);
+            foreach (var row in rows)
+                if (row.Count != 2) throw new KbeException("引导线上有一处找到 " + row.Count + " 个面。" + AdjustGuide);
+            var radius = new System.Collections.Generic.Dictionary<int, double>();
+            foreach (var row in rows)
+                foreach (int f in row)
+                    if (!radius.ContainsKey(f))
+                    {
+                        double r = SurfaceCurvature(part, cons, faces[f], 12)[0];
+                        radius[f] = r < 0 ? double.MaxValue : r;  // a plane: -1
+                    }
+            var side = new System.Collections.Generic.Dictionary<int, bool>();  // true: flange
+            foreach (var row in rows)
+            {
+                int a = row[0], b = row[1];
+                if ((radius[a] < flangeRadius) == (radius[b] < flangeRadius))
+                    throw new KbeException("引导线上有一处两侧的面都像" + (radius[a] < flangeRadius ? "翻边" : "外板") + "（最小半径 "
+                        + radius[a].ToString("0.#") + " / " + radius[b].ToString("0.#") + " mm，翻边阈值 " + flangeRadius + " mm）。" + AdjustGuide);
+                int fl = radius[a] < radius[b] ? a : b, pn = fl == a ? b : a;
+                bool was;
+                if ((side.TryGetValue(fl, out was) && !was) || (side.TryGetValue(pn, out was) && was))
+                    throw new KbeException("同一个面一处在外板侧、一处在翻边侧。" + AdjustGuide);
+                side[fl] = true;
+                side[pn] = false;
+            }
+            foreach (var kv in side)
+            {
+                if (kv.Value) { res.FlangeFaces.Add(faces[kv.Key]); res.FlangeRadii.Add(radius[kv.Key]); }
+                else { res.PanelFaces.Add(faces[kv.Key]); res.PanelRadii.Add(radius[kv.Key]); }
+            }
+            res.GuideCopy = Merged(part, geoSet, cons, new System.Collections.Generic.List<object>(guides), name + "_Guide", "所选的几段引导线应首尾相连");
+            res.Panel = Merged(part, geoSet, cons, res.PanelFaces, name + "_Panel", AdjustGuide);
+            res.Flange = Merged(part, geoSet, cons, res.FlangeFaces, name + "_Flange", AdjustGuide);
+            dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+            foreach (object e in Topology(part, res.Panel, "Edge"))
+            {
+                try
+                {
+                    dynamic m = ComDispatch.For((object)spa.GetMeasurable(e));
+                    foreach (object p in points)
+                        if (Convert.ToDouble(m.GetMinimumDistance(part.CreateReferenceFromObject(p))) <= 0.001) { res.PanelBoundary.Add(e); break; }
+                }
+                catch (Exception) { }
+            }
+            if (res.PanelBoundary.Count != 1) Kbe.Log("FlangeSides: 外板沿引导线有 " + res.PanelBoundary.Count + " 条边，外插延伸可试用引导线副本");
+        }
+        finally
+        {
+            DropAll(part, points);
+            HideQuietly(part, cons);
+        }
+        return res;
+    }
+
+    /// <summary>整车坐标系（当前装配顶层产品）中的方向换算到零件坐标系：零件在装配中编辑时按各级实例的位置换算；
+    /// 单独打开零件时零件坐标系就是整车坐标系，原样返回。如加厚、拉伸方向“整车 X+”：VehicleDirection(part, 1, 0, 0)。</summary>
+    public static double[] VehicleDirection(dynamic part, double dx, double dy, double dz)
+    {
+        double[] d = { dx, dy, dz };
+        dynamic doc = ActiveDocument();
+        if (!Convert.ToString(doc.Name).EndsWith(".CATProduct", StringComparison.OrdinalIgnoreCase)) return d;
+        string target = Convert.ToString(part.Parent.FullName);
+        var path = new System.Collections.Generic.List<object>();
+        if (!FindInstance(doc.Product, target, path, 0)) throw new KbeException("当前装配中找不到零件 " + target);
+        foreach (object c in path)
+        {
+            dynamic pos = ComDispatch.For((object)((dynamic)c).Position);
+            object[] m = new object[12];
+            pos.GetComponents(m);
+            double[] r = Doubles(m);
+            d = new double[] { r[0] * d[0] + r[1] * d[1] + r[2] * d[2], r[3] * d[0] + r[4] * d[1] + r[5] * d[2], r[6] * d[0] + r[7] * d[1] + r[8] * d[2] };
+        }
+        return d;
+    }
+
+    static bool FindInstance(dynamic product, string target, System.Collections.Generic.List<object> path, int depth)
+    {
+        int n;
+        dynamic items;
+        try { items = product.Products; n = (int)items.Count; }
+        catch (Exception) { return false; }
+        for (int i = 1; i <= n; i++)
+        {
+            dynamic c = items.Item(i);
+            path.Add(c);
+            string full = null;
+            try { full = Convert.ToString(c.ReferenceProduct.Parent.FullName); }
+            catch (Exception) { }
+            if (string.Equals(full, target, StringComparison.OrdinalIgnoreCase)) return true;
+            if (depth < 20 && FindInstance(c, target, path, depth + 1)) return true;
+            path.RemoveAt(path.Count - 1);
+        }
+        return false;
     }
 
     /// <summary>相接面中位于方向 (dx, dy, dz) 一侧的（中心连线与方向夹角 60° 以内），最对齐的排在前面。

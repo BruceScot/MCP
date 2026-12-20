@@ -15,10 +15,10 @@
 
 | 原写法 | 名称 | 含义 |
 | --- | --- | --- |
-| g | 引导线 guide | 设计师选的外板与翻边的交线 |
-| g1 | 引导线副本 GuideCopy | 提取出的曲线，后面都用它 |
-| k | 外板 Panel | 引导线一侧、曲率小的曲面（提取） |
-| s | 翻边 Flange | 引导线另一侧、曲率大的曲面（整段圆弧，提取） |
+| g | 引导线 guide | 设计师选的外板与翻边的交线：一条，或首尾相连的几条 |
+| g1 | 引导线副本 Flange_Guide | 提取出的曲线（几条时提取后接合），后面都用它 |
+| k | 外板 Flange_Panel | 引导线一侧、曲率小的面（沿引导线可能有多个，提取后接合） |
+| s | 翻边 Flange_Flange | 引导线另一侧、曲率大的面（整段圆弧；多个时提取后接合） |
 | P | 中点 MidPoint | GuideCopy 的中点 |
 | T | 法线 PanelNormal | 过 MidPoint 垂直于 Panel 的直线，后面的拉伸方向 |
 | tp | 截面 SectionPlane | 过 MidPoint 垂直于 GuideCopy 的平面 |
@@ -37,27 +37,29 @@
 所有新元素放在几何集 FlangeSupport 中，构造元素（中点、法线、截面、反射线、切点）做完后隐藏，不删除。
 任何一步结果里有 catia_dialogs（CATIA 弹出的报错框），把内容原样告诉我。
 
-1. 用 catia_get_selection 读我选的引导线 guide（外板与翻边的交线）。
-2. catia_gsd_extract(element=guide, propagation="none") 提取成曲线 GuideCopy。
-3. catia_edge_faces(edge=guide) 找引导线两侧的两个面（应为 2 个，不是 2 个就停下来问我），
-   各自 catia_gsd_extract(propagation="none") 提取成曲面。
-4. catia_surface_curvature(surfaces=[两个曲面])：最小半径小的（most_curved）是翻边 Flange，另一个是外板 Panel；
-   把两者的 min_radius_mm 报给我；无法区分时停下来问我。
-5. catia_gsd_point_on_curve(curve=GuideCopy, value=0.5) → MidPoint；
+1. 用 catia_get_selection 读我选的引导线 guide（外板与翻边的交线；可能是首尾相连的几条，按选择顺序全部读出）。
+2. catia_flange_sides(guides=[全部引导线]) 一次得到：引导线副本 Flange_Guide、外板 Flange_Panel、翻边 Flange_Flange
+   （每侧沿引导线有多个面时已提取并接合）。把 panel_faces / flange_faces 及最小半径、panel_boundary 报给我。
+   它报错要求调整引导线时（某处不是两个面、两侧都像外板或都像翻边、几段引导线不相连），把原因原样告诉我，停下来等我调整。
+   下面 GuideCopy = Flange_Guide，Panel = Flange_Panel，Flange = Flange_Flange。
+   只想看两侧有哪些面、不建任何元素时用 catia_edge_faces(edges=[全部引导线])。
+3. catia_gsd_point_on_curve(curve=GuideCopy, value=0.5) → MidPoint；
    catia_gsd_line_normal(surface=Panel, point=MidPoint, length=20, length_back=20) → PanelNormal；
    catia_gsd_plane_normal(curve=GuideCopy, point=MidPoint) → SectionPlane。
-6. catia_gsd_reflect_line(support=Flange, direction=PanelNormal, angle=90) → ReflectLine；
+4. catia_gsd_reflect_line(support=Flange, direction=PanelNormal, angle=90) → ReflectLine；
    catia_gsd_intersection(ReflectLine, SectionPlane) → TangentPoint。反射线失败时改用 catia_tangent_point（带极值备用）并告诉我。
-7. catia_gsd_parallel_curve(curve=GuideCopy, support=Flange, through_point=TangentPoint) → TangentCurve，
+5. catia_gsd_parallel_curve(curve=GuideCopy, support=Flange, through_point=TangentPoint) → TangentCurve，
    报告它到 TangentPoint 的偏差。
-8. catia_gsd_extrapolate(boundary=GuideCopy, element=Panel, length=20) → PanelExt（延伸 20 mm；GuideCopy 不被接受时改用 Panel 在引导线处的边，并告诉我）。
-9. catia_gsd_extrude(profile=TangentCurve, direction=PanelNormal, length1=0, up_to1=PanelExt, length2=15) → SupportFace
+6. catia_gsd_extrapolate(boundary=panel_boundary 中的边, element=Panel, length=20) → PanelExt（延伸 20 mm）。
+   panel_boundary 不止一条时先试 boundary=GuideCopy；不被接受就停下来告诉我。
+7. catia_gsd_extrude(profile=TangentCurve, direction=PanelNormal, length1=0, up_to1=PanelExt, length2=15) → SupportFace
    （靠 PanelExt 一侧直到 PanelExt，另一侧 15 mm；方向反了就交换 up_to1 / length2 两侧）。
-10. catia_gsd_split(element=PanelExt, cutting=SupportFace) 剪掉 PanelExt 越过 SupportFace 的部分，保留与 Panel 相连的一侧；
-    用 catia_measure_distance 检查 GuideCopy 到保留部分距离为 0，不为 0 说明留反了，用 keep_other_side=true 重做。
-11. catia_gsd_join(elements=[Panel, 剪过的 PanelExt, SupportFace]) → SupportSurface，catia_gsd_inspect 确认是一个连通曲面。
-12. catia_thick_surface(surface=SupportSurface, thickness=10, direction=[1,0,0], point=MidPoint) → SupportSolid（朝 X+ 加厚）。
-13. catia_set_visibility 隐藏构造元素；catia_screenshot 截图给我看。
+8. catia_gsd_split(element=PanelExt, cutting=SupportFace) 剪掉 PanelExt 越过 SupportFace 的部分，保留与 Panel 相连的一侧；
+   用 catia_measure_distance 检查 GuideCopy 到保留部分距离为 0，不为 0 说明留反了，用 keep_other_side=true 重做。
+9. catia_gsd_join(elements=[Panel, 剪过的 PanelExt, SupportFace]) → SupportSurface，catia_gsd_inspect 确认是一个连通曲面。
+10. catia_thick_surface(surface=SupportSurface, thickness=10, direction=[1,0,0], axes="vehicle", point=MidPoint) → SupportSolid
+   （朝整车坐标系 X+ 加厚；把结果里的 axes、reversed 报给我）。
+11. catia_set_visibility 隐藏构造元素；catia_screenshot 截图给我看。
 ```
 
 ### 1.2 KBE 需求（流水线）
@@ -66,22 +68,23 @@
 检具翻边曲面支撑工具（C#）。
 
 输入（参数对话框）：
-- 引导线：PickField（外板与翻边的交线，在 CATIA 中选中后点“选择…”）；
+- 引导线：MultiPickField（外板与翻边的交线，一条或首尾相连的几条；在 CATIA 中选中或 Ctrl 多选后点“选择…”）；
 - 外板延伸长度（mm，默认 20）、支撑面另一侧长度（mm，默认 15）、厚度（mm，默认 10）；
-- 加厚方向：ChoiceField（X+ / X- / Y+ / Y- / Z+ / Z-，默认 X+）；
+- 加厚方向：ChoiceField（整车坐标系 X+ / X- / Y+ / Y- / Z+ / Z-，默认 X+）；
 - 结果名称（默认 Flange_Support）。
 
 处理（按知识库配方“检具翻边曲面支撑”）：
-1. Kbe.Extract 把引导线提取为 GuideCopy；Kbe.EdgeFaces 找引导线两侧的两个面（不是 2 个时提示并停止），各自 Kbe.Extract 提取。
-2. Kbe.MostCurved 判断翻边 Flange（曲率大），另一个为外板 Panel；Kbe.SurfaceCurvature 的最小半径输出到结果项。
-3. 中点 MidPoint、外板法线 PanelNormal、截面 SectionPlane；Kbe.ReflectLine（方向取 PanelNormal，90°）与 SectionPlane 求交得切点 TangentPoint
+1. Kbe.FlangeSides 由引导线得到 GuideCopy、外板 Panel、翻边 Flange（每侧多个面已接合），两侧各面的最小半径输出到结果项；
+   它报错（要求调整引导线、引导线不相连）时把原因显示给设计师并停止，设计师调整后可重试。
+2. 中点 MidPoint、外板法线 PanelNormal、截面 SectionPlane；Kbe.ReflectLine（方向取 PanelNormal，90°）与 SectionPlane 求交得切点 TangentPoint
    （反射线失败时改用 Kbe.TangentPoint）。
-4. Kbe.ParallelCurveThrough 得切点线 TangentCurve；偏差 > 0.01 mm 时提示。
-5. Kbe.Extrapolate 把 Panel 沿 GuideCopy 延伸得 PanelExt。
-6. Kbe.ExtrudeUpTo 沿 PanelNormal 双向拉伸 TangentCurve：靠 PanelExt 一侧直到 PanelExt，另一侧按“支撑面另一侧长度”，得 SupportFace。
-7. Kbe.Split 用 SupportFace 剪 PanelExt，保留与 Panel 相连的一侧（Kbe.MeasureInPart 检查 GuideCopy 到保留部分距离为 0，不为 0 则反向重做）。
-8. Kbe.Join 接合 Panel、剪过的 PanelExt、SupportFace 得 SupportSurface；Kbe.ThickSurfaceToward 按“加厚方向”加厚（点用 MidPoint）。
-9. 构造元素用 Kbe.SetVisible 隐藏，不删除；新元素都放在几何集 FlangeSupport 中。
+3. Kbe.ParallelCurveThrough 得切点线 TangentCurve；偏差 > 0.01 mm 时提示。
+4. Kbe.Extrapolate 把 Panel 延伸得 PanelExt：边界用 FlangeSides 结果的 PanelBoundary（只有 1 条时）；多条时用 GuideCopy，失败则提示。
+5. Kbe.ExtrudeUpTo 沿 PanelNormal 双向拉伸 TangentCurve：靠 PanelExt 一侧直到 PanelExt，另一侧按“支撑面另一侧长度”，得 SupportFace。
+6. Kbe.Split 用 SupportFace 剪 PanelExt，保留与 Panel 相连的一侧（Kbe.MeasureInPart 检查 GuideCopy 到保留部分距离为 0，不为 0 则反向重做）。
+7. Kbe.Join 接合 Panel、剪过的 PanelExt、SupportFace 得 SupportSurface；Kbe.VehicleDirection 把“加厚方向”从整车坐标系换算到零件坐标系，
+   再 Kbe.ThickSurfaceToward 加厚（点用 MidPoint）。
+8. 构造元素用 Kbe.SetVisible 隐藏，不删除；新元素都放在几何集 FlangeSupport 中。
 
 输出：翻边 / 外板的最小半径、切点线偏差、结果曲面和实体名称。任何一步失败时提示是哪一步、原因，不修改已有元素。
 ```
@@ -93,38 +96,39 @@
 ```text
 配方：检具翻边曲面支撑（切点线 + 拉伸 + 加厚）
 标题：检具翻边曲面支撑
-适用：CATIA V5 零件；后盖外板与翻边（整段圆弧，圆角无法与翻边分开）相接，设计师选二者的交线作为引导线；做垂直于外板、与翻边相切的随形支撑
+适用：CATIA V5 零件；后盖外板与翻边（整段圆弧，圆角无法与翻边分开）相接，设计师选二者的交线作为引导线（一条或首尾相连的几条）；做垂直于外板、与翻边相切的随形支撑
 调用链：
-1. 读取引导线：catia_get_selection / Kbe.PickField → guide
-2. 提取引导线：catia_gsd_extract(propagation=none) / Kbe.Extract(guide, 3) → GuideCopy
-3. 两侧曲面：catia_edge_faces / Kbe.EdgeFaces(guide) → 两个面；各自 catia_gsd_extract / Kbe.Extract(面, 3) → 两个曲面
-4. 区分外板和翻边：catia_surface_curvature / Kbe.MostCurved → 翻边 Flange（最小半径小）、外板 Panel
-5. 中点和法线：catia_gsd_point_on_curve / Kbe.AddPointOnCurve(GuideCopy, 0.5) → MidPoint；catia_gsd_line_normal / Kbe.AddLineNormal(Panel, MidPoint) → PanelNormal
-6. 截面：catia_gsd_plane_normal / Kbe.AddPlaneNormal(GuideCopy, MidPoint) → SectionPlane
-7. 切点：catia_gsd_reflect_line / Kbe.ReflectLine(Flange, PanelNormal 方向, 90°) → ReflectLine；catia_gsd_intersection / Kbe.Intersect(ReflectLine, SectionPlane) → TangentPoint（失败时 catia_tangent_point / Kbe.TangentPoint，带极值备用）
-8. 切点线：catia_gsd_parallel_curve(through_point) / Kbe.ParallelCurveThrough(GuideCopy, Flange, TangentPoint) → TangentCurve
-9. 外板延伸：catia_gsd_extrapolate / Kbe.Extrapolate(GuideCopy, Panel, 长度) → PanelExt
-10. 支撑面：catia_gsd_extrude(direction=PanelNormal, up_to1=PanelExt, length2) / Kbe.ExtrudeUpTo(TangentCurve, PanelNormal 方向, PanelExt, 0, null, 另一侧长度) → SupportFace
-11. 剪外板延伸面：catia_gsd_split / Kbe.Split(PanelExt, SupportFace) → 保留与 Panel 相连的一侧
-12. 接合：catia_gsd_join / Kbe.Join(Panel, 剪过的 PanelExt, SupportFace) → SupportSurface
-13. 加厚：catia_thick_surface(direction, point=MidPoint) / Kbe.ThickSurfaceToward(SupportSurface, MidPoint, 方向, 厚度) → SupportSolid（方向由设计师指定，默认 X+）
+1. 读取引导线：catia_get_selection / Kbe.MultiPickField → guides（一条或首尾相连的几条）
+2. 引导线副本、外板、翻边：catia_flange_sides(guides) / Kbe.FlangeSides(guides, 50, "Flange") → GuideCopy（几条时接合）、外板 Panel、翻边 Flange（每侧沿引导线的多个面提取后接合；每处最小半径小的是翻边）、PanelBoundary（外板沿引导线的边）；只看不建：catia_edge_faces / Kbe.EdgeFaces
+3. 中点和法线：catia_gsd_point_on_curve / Kbe.AddPointOnCurve(GuideCopy, 0.5) → MidPoint；catia_gsd_line_normal / Kbe.AddLineNormal(Panel, MidPoint) → PanelNormal
+4. 截面：catia_gsd_plane_normal / Kbe.AddPlaneNormal(GuideCopy, MidPoint) → SectionPlane
+5. 切点：catia_gsd_reflect_line / Kbe.ReflectLine(Flange, PanelNormal 方向, 90°) → ReflectLine；catia_gsd_intersection / Kbe.Intersect(ReflectLine, SectionPlane) → TangentPoint（失败时 catia_tangent_point / Kbe.TangentPoint，带极值备用）
+6. 切点线：catia_gsd_parallel_curve(through_point) / Kbe.ParallelCurveThrough(GuideCopy, Flange, TangentPoint) → TangentCurve
+7. 外板延伸：catia_gsd_extrapolate / Kbe.Extrapolate(PanelBoundary 中的边, Panel, 长度) → PanelExt（PanelBoundary 多条时用 GuideCopy）
+8. 支撑面：catia_gsd_extrude(direction=PanelNormal, up_to1=PanelExt, length2) / Kbe.ExtrudeUpTo(TangentCurve, PanelNormal 方向, PanelExt, 0, null, 另一侧长度) → SupportFace
+9. 剪外板延伸面：catia_gsd_split / Kbe.Split(PanelExt, SupportFace) → 保留与 Panel 相连的一侧
+10. 接合：catia_gsd_join / Kbe.Join(Panel, 剪过的 PanelExt, SupportFace) → SupportSurface
+11. 加厚：catia_thick_surface(direction, axes=vehicle, point=MidPoint) / Kbe.VehicleDirection + Kbe.ThickSurfaceToward(SupportSurface, MidPoint, 方向, 厚度) → SupportSolid（方向按整车坐标系，由设计师指定，默认 X+）
 要点：
 - 实体上的面、边先提取再用：直接用 BRep 做延伸、分割会弹出 “Selected element(s) not allowed for this operation”。
 - 提取用 propagation=none：外板与翻边通常相切，按相切传播会把两个面提成一个。
-- 两侧曲面用 EdgeFaces（经过引导线中点的面），不用 AdjacentFaces（会带上只在端点相碰的面）。
+- 两侧的面沿引导线取点找（每段 3 个点，经过点的面），不用 AdjacentFaces（会带上只在端点相碰的面）；每侧可能有多个面，提取后接合成一个。
+- 每处两侧必须正好各一个面、一个像翻边一个像外板；否则（引导线不在交界上、外板与翻边分不开）提示设计师调整引导线，不猜。
+- 几段引导线必须首尾相连，接合失败时提示设计师。
 - 切点线用平行曲线（经过切点）：现场测试另一端到真实切点距离 0；反射线在当前截面无解时用 TangentPoint 的极值备用。
 - 支撑面一侧“直到元素”选 PanelExt，所以 SupportFace 刚好止于 PanelExt；随后剪的是 PanelExt 越过交线的部分，这样 Panel、PanelExt、SupportFace 能接成一个曲面。
 - 剪切后检查 GuideCopy 到保留部分距离为 0，不为 0 说明保留侧反了。
-- 加厚方向按 MidPoint 处的曲面法线判断，与曲面自身朝向无关；方向与曲面相切时报错。
+- 加厚方向是整车坐标系（装配顶层产品）的方向：零件在装配中编辑时按实例位置换算到零件坐标系；按 MidPoint 处的曲面法线判断加厚侧，与曲面自身朝向无关；方向与曲面相切时报错。
 - 过程数据（中点、法线、截面、反射线、切点）保留并隐藏，不删除。
 ```
 
 ### 1.4 与上一版的区别
 
-- 引导线先提取成 GuideCopy，两侧曲面用新的 `catia_edge_faces` / `Kbe.EdgeFaces` 自动找到再提取，不用设计师再选曲面；
+- 引导线可以是首尾相连的几条；新的 `catia_flange_sides` / `Kbe.FlangeSides` 一步得到引导线副本、外板、翻边（每侧多个面时提取后接合），引导线不合适时提示设计师调整；
 - 切点按设计师的手工做法逐步做（法线、截面、反射线、交点），法线 PanelNormal 同时作为拉伸方向；
 - 剪的是外板延伸面 PanelExt（越过支撑面的部分），不是支撑面；
-- 增加加厚：新的 `catia_thick_surface(direction, point)` / `Kbe.ThickSurfaceToward`，默认 X+。
+- 外板延伸的边界用外板在引导线处的边（`panel_boundary` / `PanelBoundary`）；
+- 增加加厚：`catia_thick_surface(direction, axes="vehicle", point)` / `Kbe.VehicleDirection` + `Kbe.ThickSurfaceToward`，默认整车 X+。
 
 ---
 
@@ -222,5 +226,6 @@
 | 拉伸一侧“直到元素” | `catia_gsd_extrude(up_to1, up_to2)` | `Kbe.ExtrudeUpTo` |
 | 字母外轮廓框：投影曲线 / 草图 | `catia_projected_frame` / `catia_frame_sketch`；查询 `catia_letters_extent` | `Kbe.ProjectedFrame` / `Kbe.FrameSketch`；查询 `Kbe.LettersExtent` |
 | 过程数据隐藏（不删除） | `catia_set_visibility` | `Kbe.SetVisible` |
-| 边线两侧的面（只取经过边线中点的面） | `catia_edge_faces`（只读） | `Kbe.EdgeFaces` |
-| 曲面加厚，按指定方向（默认 X+） | `catia_thick_surface(direction, point)`；查询 `catia_measure_body` | `Kbe.ThickSurfaceToward`；查询 `Kbe.GetMassProps` |
+| 引导线两侧的面（多段引导线，每侧多个面） | `catia_edge_faces`（只读） | `Kbe.EdgeFaces` |
+| 翻边支撑输入：引导线副本、外板、翻边（每侧接合）、外板沿引导线的边 | `catia_flange_sides`；查询 `catia_edge_faces` / `catia_surface_curvature` | `Kbe.FlangeSides`；查询 `Kbe.EdgeFaces` / `Kbe.SurfaceCurvature` |
+| 曲面加厚，按整车坐标系方向（默认 X+） | `catia_thick_surface(direction, axes, point)`；查询 `catia_measure_body` | `Kbe.VehicleDirection` + `Kbe.ThickSurfaceToward`；查询 `Kbe.GetMassProps` |

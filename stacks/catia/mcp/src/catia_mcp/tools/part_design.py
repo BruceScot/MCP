@@ -7,9 +7,10 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import Field
 
 from ..core import enums, refs
+from ..core.com import unwrap
 from ..core.errors import ValidationError_
 from ..core.features import FeatureBuilder
-from ..core.session import Session
+from ..core.session import Session, iter_collection, safe_get
 from ..registry import tool
 from ._types import NewName, PositiveLength, Ref, RefList
 from .gsd import Direction, _direction
@@ -578,6 +579,36 @@ def catia_split_solid(
         return fb.commit(keep=keep)
 
 
+def _vehicle_to_part(s: Session, d: list[float]) -> tuple[list[float], str]:
+    """A direction in the top product's axes, expressed in the axes of the part being worked on.
+
+    The part is found under the active product (first instance whose document is the part's); each instance's
+    position (axes in its parent) is undone from the top down. A part opened on its own keeps its axes."""
+    doc, _ = s.part_doc()
+    active = s.app.ActiveDocument
+    if unwrap(active) is unwrap(doc) or safe_get(active, "Part") is not None:
+        return d, "part axes (the part is opened on its own: taken as the vehicle axes)"
+    target = str(safe_get(doc, "FullName", ""))
+
+    def walk(product: Any, chain: list[Any], depth: int) -> list[Any] | None:
+        for c in iter_collection(safe_get(product, "Products")):
+            path = chain + [c]
+            ref_doc = safe_get(safe_get(c, "ReferenceProduct"), "Parent")
+            if ref_doc is not None and str(safe_get(ref_doc, "FullName", "")) == target:
+                return path
+            if depth < 20 and (found := walk(c, path, depth + 1)):
+                return found
+        return None
+
+    path = walk(active.Product, [], 0)
+    if path is None:
+        raise ValidationError_(f"The part {target} is not found under the active product.", hint="Use axes='part'.")
+    for c in path:
+        m = s.vbs_array(c.Position, "GetComponents", 12)
+        d = [sum(m[3 * k + i] * d[i] for i in range(3)) for k in range(3)]  # transpose of [x y z] columns
+    return d, "vehicle axes via " + " / ".join(str(c.Name) for c in path)
+
+
 @tool("part", tier="write")
 def catia_thick_surface(
     s: Session,
@@ -596,6 +627,13 @@ def catia_thick_surface(
     point: Annotated[
         Optional[Ref], Field(description="A point on the surface where its normal is compared with direction.")
     ] = None,
+    axes: Annotated[
+        Literal["part", "vehicle"],
+        Field(
+            description="Axes of direction: 'vehicle' = the top product's (whole-car) axes when the part is edited "
+            "in an assembly (the part's own axes when it is opened alone)."
+        ),
+    ] = "part",
     name: NewName = None,
 ) -> dict:
     """Thick surface: turn a surface into a solid of the given thickness (in the in-work body).
@@ -615,11 +653,13 @@ def catia_thick_surface(
             normal = _line_dir(
                 s, catia_gsd_line_normal(s, surface, point, 10.0, name="ThickNormal", geo_set=tmp)["name"]
             )
+        if axes == "vehicle":
+            direction, info["axes"] = _vehicle_to_part(s, list(direction))
         dot = sum(a * b for a, b in zip(normal, direction, strict=True))
         if abs(dot) < 1e-6:
             raise ValidationError_("direction lies in the surface at point: give a direction across the surface.")
         side = 0 if dot > 0 else 1
-        info = {"surface_normal": [round(x, 4) for x in normal], "reversed": side == 1}
+        info |= {"surface_normal": [round(x, 4) for x in normal], "reversed": side == 1}
     r = refs.resolve(s, doc, part, surface)
     with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add") as fb:
         fb.track(part.ShapeFactory.AddNewThickSurface(r, side, thickness, thickness2))

@@ -122,21 +122,3 @@ def test_assembly_selection_names_resolve_to_features_or_part_form(s, tools, mon
     assert refs.resolve(s, doc, part, edge) == "edge-ref"  # an edge of the extract: the stored part form
     assert seen[0][1] == "Extract.1" and seen[0][0].startswith("BorderREdge:(BEdge:")
     assert seen[0][0].endswith(";WithPermanentBody;WithoutBuildError;WithSelectingFeatureSupport;MFBRepVersion_CXR29)")
-
-
-def test_edge_faces_keeps_only_the_faces_through_the_edge_mid_point(s, tools, app, monkeypatch):
-    doc, part, body = _box(s, tools)
-    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P0", geo_set="Inputs")
-    call(tools, s, "catia_gsd_point", x=50, y=0, z=0, name="P1", geo_set="Inputs")
-    call(tools, s, "catia_gsd_line", start="P0", end="P1", name="Guide", geo_set="Inputs")
-    faces = body._topology["face"]
-    faces += [fake_catia.Reference(body, "face", (40, 0, 10)), fake_catia.Reference(body, "face", (-40, 0, 10))]
-    along = {id(faces[1]), id(faces[3])}  # the others would only touch an end of the edge
-
-    def dist(self, other):
-        return 0.0 if id(other) in along else 30.0
-
-    monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", dist)
-    r = call(tools, s, "catia_edge_faces", edge="Guide")
-    assert r["count"] == 2 and [f["index"] for f in r["faces"]] == ["face#2", "face#4"] and "warning" not in r
-    assert all(h.Name != "__mcp_tmp__" for h in app.ActiveDocument.Part.HybridBodies._items)

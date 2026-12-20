@@ -67,16 +67,16 @@ def _scratch(s: Session) -> Iterator[str]:
     in_work = safe_get(part, "InWorkObject")
 
     def clear() -> None:
-        for hb in iter_collection(part.HybridBodies):
-            if str(hb.Name) == TMP_SET_NAME:
+        # listed first: deleting while walking the collection shifts the indexes
+        for hb in [h for h in iter_collection(part.HybridBodies) if str(h.Name) == TMP_SET_NAME]:
+            try:
+                s.delete(doc, hb)
+            except Exception:  # noqa: BLE001 - only scratch: hide it and free the name
                 try:
-                    s.delete(doc, hb)
-                except Exception:  # noqa: BLE001 - only scratch: hide it and free the name
-                    try:
-                        s.hide(doc, hb)
-                        hb.Name = f"{TMP_SET_NAME}old{len(list(iter_collection(part.HybridBodies)))}"
-                    except Exception:  # noqa: BLE001
-                        pass
+                    s.hide(doc, hb)
+                    hb.Name = f"{TMP_SET_NAME}old{len(list(iter_collection(part.HybridBodies)))}"
+                except Exception:  # noqa: BLE001
+                    pass
 
     depth = getattr(s, "_scratch_depth", 0)  # nested (letters extent inside a frame): only the outermost clears
     if depth == 0:
