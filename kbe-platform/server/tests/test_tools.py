@@ -222,6 +222,20 @@ def test_arguments_wrapped_twice_are_unwrapped():
     got = unwrap_args(tools, "catia_delete", {"arguments": {"names": ["A"]}, "reason": "r"})
     assert got == {"names": ["A"], "reason": "r"}
     assert unwrap_args(tools, "catia_delete", {"names": ["A"]}) == {"names": ["A"]}
+    assert unwrap_args(tools, "catia_delete", {"names": '["A", "B"]'}) == {"names": ["A", "B"]}  # JSON as a string
     # a tool that really has a parameter called 'input' keeps it
     tools["t"] = ToolDef("t", "t", {"type": "object", "properties": {"input": {"type": "object"}}}, lambda a: a)
     assert unwrap_args(tools, "t", {"input": {"x": 1}}) == {"input": {"x": 1}}
+
+
+def test_dsml_call_with_an_attribute_and_json_body_is_a_call():
+    """Assistant log 12-20: this markup was shown to the user as the answer instead of being run."""
+    from kbe_platform.llm.tools import native_markup_call
+
+    head = '<｜DSML｜ calls> <｜DSML｜ invoke name="catia_sketch_info" string="true">'
+    text = head + '{"sketch": "S", "limit": 60}</｜DSML｜ parameter> </｜DSML｜ invoke> </｜DSML｜ calls>'
+    assert native_markup_call(text) == ("catia_sketch_info", {"sketch": "S", "limit": 60})
+    text = (
+        '<｜DSML｜ calls> <｜DSML｜ invoke name="catia_get_selection" string="true">true</｜DSML｜ parameter> </｜DSML｜ invoke>'
+    )
+    assert native_markup_call(text) == ("catia_get_selection", {})

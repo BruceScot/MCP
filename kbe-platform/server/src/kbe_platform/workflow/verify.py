@@ -23,6 +23,7 @@ class MacroLog:
     messages: list[str] = field(default_factory=list)
     ended_ok: bool = False
     started: bool = False
+    retries: int = 0
 
     @classmethod
     def parse(cls, text: str | None) -> MacroLog:
@@ -42,6 +43,12 @@ class MacroLog:
                 log.messages.append(line[8:])
             elif line == "END OK":
                 log.ended_ok = True
+            elif line == "RETRY":  # task 30: the designer retried after an error; the last attempt counts
+                log.retries += 1
+                log.steps.clear()
+                log.errors.clear()
+                log.results.clear()
+                log.messages.clear()
         return log
 
 

@@ -54,7 +54,12 @@ def clean_answer(text: str) -> str:
 # protocol, e.g. <｜DSML｜invoke name="kb_search"><｜DSML｜parameter name="query" string="true">…</｜DSML｜parameter>
 # or <｜tool▁call▁begin｜>function<｜tool▁sep｜>kb_search ```json {...}``` <｜tool▁call▁end｜>; read the first call.
 _BAR = r"[|｜]"
-_DSML_INVOKE = re.compile(rf"<{_BAR}DSML{_BAR}\s*invoke\s+name=\"([^\"]+)\"\s*>(.*?)(?:</{_BAR}DSML{_BAR}\s*invoke\s*>|$)", re.S)
+# assistant log 12-20: '<｜DSML｜ invoke name="catia_sketch_info" string="true">{"sketch": ...}</｜DSML｜ parameter>' (an
+# attribute after the name, the arguments as JSON in the body, no parameter tags) was shown to the user as the answer
+_DSML_INVOKE = re.compile(
+    rf"<{_BAR}DSML{_BAR}\s*invoke\s+name=\"([^\"]+)\"[^>]*>(.*?)(?:</{_BAR}DSML{_BAR}\s*invoke\s*>|$)", re.S
+)
+_DSML_TAG = re.compile(rf"</?{_BAR}DSML{_BAR}[^>]*>")
 _DSML_PARAM = re.compile(
     rf"<{_BAR}DSML{_BAR}\s*parameter\s+name=\"([^\"]+)\"([^>]*)>(.*?)</{_BAR}DSML{_BAR}\s*parameter\s*>", re.S
 )
@@ -93,6 +98,13 @@ def native_markup_call(text: str) -> tuple[str, dict[str, Any]] | None:
                 except json.JSONDecodeError:
                     pass
             args[name] = value
+        if not args:
+            body = _DSML_TAG.sub("", m.group(2)).strip()
+            try:
+                found = extract_json(body) if "{" in body else {}
+            except json.JSONDecodeError:
+                found = {}
+            args = found if isinstance(found, dict) else {}
         return m.group(1), args
     m = _DS_CALL.search(text or "")
     if m:
@@ -200,8 +212,19 @@ def unwrap_args(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> d
     props = (tool.parameters.get("properties") or {}) if tool else {}
     inner = [k for k in args if k in _WRAPPERS and k not in props and isinstance(args[k], dict)]
     if len(inner) == 1 and all(k in inner or k == "reason" for k in args):
-        return {**args[inner[0]], **({"reason": args["reason"]} if "reason" in args else {})}
-    return args
+        args = {**args[inner[0]], **({"reason": args["reason"]} if "reason" in args else {})}
+    # same log: solids='["Body.3"]', margin='0' (JSON written as a string) for an array / a number parameter
+    out = dict(args)
+    for k, v in args.items():
+        want = (props.get(k) or {}).get("type")
+        if isinstance(v, str) and want in ("array", "object", "number", "integer", "boolean"):
+            try:
+                parsed = json.loads(v)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, _TYPES[want]) and not (want != "boolean" and isinstance(parsed, bool)):
+                out[k] = parsed
+    return out
 
 
 def _check_call(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> str | None:

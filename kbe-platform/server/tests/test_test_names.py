@@ -170,3 +170,11 @@ async def test_picking_in_catia_is_left_to_the_reviewer(svc):
         manual = t.context["test_spec"]["manual_checks"]
         assert len(manual) == 1 and "选择…" in manual[0]["how"]
     assert stages._SELECTION.search(spec["acceptance"][0]) and not stages._SELECTION.search("选择合适的材料")
+
+
+def test_after_a_retry_the_last_attempt_counts():
+    """Task 30: the designer retries a ShowForm tool after an error; the earlier error is not the result."""
+    from kbe_platform.workflow.verify import MacroLog
+
+    log = MacroLog.parse("START\nFORM T\nSTEP a\nERROR step=[a] KbeException: x\nRETRY\nFORM T\nSTEP a\nRESULT n=1\nEND OK")
+    assert log.retries == 1 and log.errors == [] and log.results == {"n": "1"} and log.ended_ok

@@ -2150,6 +2150,7 @@ public static partial class Kbe
     /// 字母必须和后盖在同一个零件里（装配中先复制过来）。</summary>
     public static double[] LettersExtent(dynamic part, dynamic geoSet, object[] solids, object panel, object reference)
     {
+        solids = SolidBodies(part, solids);
         var temp = new System.Collections.Generic.List<object>();
         try
         {
@@ -2174,6 +2175,7 @@ public static partial class Kbe
     public static dynamic[] ProjectedFrame(dynamic part, dynamic geoSet, dynamic constructionSet, object[] solids, object panel,
         object reference, double marginMm, string name)
     {
+        solids = SolidBodies(part, solids);
         var keep = new System.Collections.Generic.List<object>();
         double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep);
         double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
@@ -2197,7 +2199,71 @@ public static partial class Kbe
             pr.Direction = f.AddNewDirectionByCoord(n[0], n[1], n[2]);
             curves[i] = Built(part, Finish(part, geoSet, pr, name + "_" + labels[i]));
         }
+        HideQuietly(part, constructionSet);  // process data (centre, normal, corners, axis lines) is kept, hidden
         return curves;
+    }
+
+    /// <summary>检具：同 ProjectedFrame 的字母框，四边各外扩 marginMm 后画成草图中的闭合矩形（四条首尾相接的线），
+    /// 草图 name_Sketch 建在 body 中，草图平面 name_Plane（过字母中心、垂直于后盖法向）放在 constructionSet（隐藏）。
+    /// 用于拉伸成框板；每个外扩距离调用一次（换一个 name）。返回草图。查询用 LettersExtent / 读草图几何。</summary>
+    public static dynamic FrameSketch(dynamic part, dynamic constructionSet, dynamic body, object[] solids, object panel,
+        object reference, double marginMm, string name)
+    {
+        solids = SolidBodies(part, solids);
+        string label = string.IsNullOrEmpty(name) ? "FrameSketch" : name;
+        var keep = new System.Collections.Generic.List<object>();
+        double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep);
+        double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
+        double[] e = FrameExtent(part, constructionSet, solids, c, u, v);
+        double[][] uv = { new[] { e[0] - marginMm, e[2] - marginMm }, new[] { e[1] + marginMm, e[2] - marginMm },
+            new[] { e[1] + marginMm, e[3] + marginMm }, new[] { e[0] - marginMm, e[3] + marginMm } };
+        dynamic pl = Built(part, AddPlaneEquation(part, constructionSet, n[0], n[1], n[2], Dot3(n, c), label + "_Plane"));
+        dynamic sk = SketchBegin(part, body, pl);
+        sk.Name = label + "_Sketch";
+        object[] axis = new object[9];
+        sk.GetAbsoluteAxisData(axis);
+        double[] a = Doubles(axis);
+        var xy = new double[4][];
+        for (int i = 0; i < 4; i++)
+        {
+            double[] p = { c[0] + uv[i][0] * u[0] + uv[i][1] * v[0], c[1] + uv[i][0] * u[1] + uv[i][1] * v[1],
+                c[2] + uv[i][0] * u[2] + uv[i][1] * v[2] };
+            double[] rel = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
+            xy[i] = new[] { Dot3(rel, new[] { a[3], a[4], a[5] }), Dot3(rel, new[] { a[6], a[7], a[8] }) };
+        }
+        for (int i = 0; i < 4; i++) SketchLine(sk, xy[i][0], xy[i][1], xy[(i + 1) % 4][0], xy[(i + 1) % 4][1]);
+        SketchEnd(part, sk);
+        HideQuietly(part, constructionSet);
+        return sk;
+    }
+
+    // A feature inside a body (e.g. "Solid.1" of Body.3, assistant log 12-20) stands for its body: projecting or measuring
+    // the feature alone fails. Body names become the body objects.
+    static object[] SolidBodies(dynamic part, object[] solids)
+    {
+        if (solids == null) return null;
+        var out1 = new System.Collections.Generic.List<object>();
+        var seen = new System.Collections.Generic.HashSet<string>();
+        foreach (object x in solids)
+        {
+            string name = x as string;
+            object y = x;
+            if (name != null)
+            {
+                dynamic bodies = part.Bodies;
+                for (int i = 1; i <= (int)bodies.Count && y == x; i++)
+                {
+                    dynamic b = bodies.Item(i);
+                    if (Convert.ToString(b.Name) == name.Trim()) { y = b; break; }
+                    dynamic shapes = b.Shapes;
+                    for (int k = 1; k <= (int)shapes.Count; k++)
+                        if (Convert.ToString(shapes.Item(k).Name) == name.Trim()) { y = b; break; }
+                }
+            }
+            string key = y is string ? (string)y : Describe(y);
+            if (seen.Add(key)) out1.Add(y);
+        }
+        return out1.ToArray();
     }
 
     static double[] FrameAxes(dynamic part, dynamic geoSet, object[] solids, object panel, object reference,

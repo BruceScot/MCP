@@ -389,7 +389,24 @@ public static partial class Kbe
             if (ok) CheckChoices();
         }
         Log(ok ? "FORM " + title : "CANCELLED");
+        if (ok) FormAccepted = true;
         return ok;
+    }
+
+    /// <summary>The designer has pressed OK in a ShowForm dialog of this run: a failure afterwards can be retried.</summary>
+    internal static bool FormAccepted;
+
+    // Task 30: a ShowForm tool stopped on an error and the designer could not try other inputs. Before running the
+    // tool again, the declared fields, outputs and actions are cleared (the tool declares them again); the inputs
+    // stay, so the dialog shows what was entered last time.
+    internal static void ResetForRetry()
+    {
+        _fields.Clear();
+        _outputs.Clear();
+        _shown.Clear();
+        _actions.Clear();
+        _chart = null;
+        FormAccepted = false;
     }
 
     // test inputs for a choice must be one of its options (an interactive user can only pick one); missing: the default
@@ -671,9 +688,28 @@ public static class KbeHost
         try
         {
             object connect = Kbe.Catia;  // 先连接并自检：连不上是环境问题，不进入工具代码
-            body();
-            Kbe.Log("END OK");
-            return 0;
+            while (true)
+            {
+                try
+                {
+                    body();
+                    Kbe.Log("END OK");
+                    return 0;
+                }
+                catch (Exception e)
+                {
+                    Exception inner = e;
+                    while (inner is TargetInvocationException && inner.InnerException != null) inner = inner.InnerException;
+                    string msg = "ERROR step=[" + Kbe.CurrentStep + "] " + inner.GetType().Name + ": " + inner.Message;
+                    Kbe.Log(msg);
+                    if (!interactive) return 1;
+                    if (!Kbe.FormAccepted) { NativeUi.MessageBox(msg, 0x10); return 1; }
+                    // MB_YESNO | MB_ICONERROR: IDYES = 6
+                    if (NativeUi.Ask(msg + "\n\n修改输入（或在 CATIA 中重新选择）后重试吗？", 0x14) != 6) return 1;
+                    Kbe.Log("RETRY");
+                    Kbe.ResetForRetry();
+                }
+            }
         }
         catch (Exception e)
         {
@@ -1026,6 +1062,12 @@ internal static class NativeUi
     internal static void MessageBox(string text, uint icon)
     {
         try { MessageBoxW(IntPtr.Zero, text, "KBE", icon); } catch (Exception) { Console.WriteLine(text); }
+    }
+
+    // a message box with buttons (e.g. MB_YESNO): the button pressed (IDYES = 6, IDNO = 7); 0 when no box can be shown
+    internal static int Ask(string text, uint type)
+    {
+        try { return MessageBoxW(IntPtr.Zero, text, "KBE", type); } catch (Exception) { Console.WriteLine(text); return 0; }
     }
 
     // One dialog with every declared input (label + text box, prefilled), OK / Cancel. null = cancelled.

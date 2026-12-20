@@ -24,13 +24,15 @@ from typing import Annotated, Any, Union
 from pydantic import Field
 
 from ..core import refs
-from ..core.errors import FeatureError
+from ..core.errors import FeatureError, ValidationError_
 from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get
+from ..core.sketcher import PolylineEl
 from ..registry import tool
 from ._types import Ref
 from .gsd import GeoSet, catia_gsd_line, catia_gsd_point, catia_gsd_project
 from .gsd_toolbars import catia_gsd_line_normal, catia_gsd_line_tangent, catia_gsd_plane_equation
-from .support import _cross, _delete, _dist, _line_dir, _unit, _xyz
+from .sketch import catia_create_sketch, catia_sketch_add
+from .support import _cross, _delete, _dist, _hide, _line_dir, _unit, _xyz
 
 CONSTRUCTION = "FrameConstruction"
 _FAR = 5000.0  # mm beyond the centre: the measuring planes are outside any lettering
@@ -76,16 +78,37 @@ def _scratch(s: Session) -> Iterator[str]:
                     except Exception:  # noqa: BLE001
                         pass
 
-    clear()  # left over by an earlier call that could not clean up: its names would clash ('Curv1_Bnd')
+    depth = getattr(s, "_scratch_depth", 0)  # nested (letters extent inside a frame): only the outermost clears
+    if depth == 0:
+        clear()  # left over by an earlier call that could not clean up: its names would clash ('Curv1_Bnd')
+    s._scratch_depth = depth + 1
     try:
         yield TMP_SET_NAME
     finally:
-        clear()
+        s._scratch_depth = depth
+        if depth == 0:
+            clear()
         if in_work is not None:
             try:
                 part.InWorkObject = in_work
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _bodies(s: Session, solids: list[str]) -> list[str]:
+    """A feature inside a body stands for its body (assistant log 12-20: projecting 'Solid.1' of Body.3 failed)."""
+    _, part = s.part_doc()
+    bodies = list(iter_collection(part.Bodies))
+    names = {str(b.Name) for b in bodies}
+    out = []
+    for x in solids:
+        owner = None
+        if x not in names:
+            owner = next((str(b.Name) for b in bodies for f in iter_collection(b.Shapes) if str(f.Name) == x), None)
+        y = owner or x
+        if y not in out:
+            out.append(y)
+    return out
 
 
 def _axes(s: Session, solids: list[str], panel: str, reference: Any, tag: str, geo_set: str) -> dict[str, Any]:
@@ -153,9 +176,10 @@ def catia_letters_extent(s: Session, solids: Solids, panel: Panel, reference: Re
     v = normal x u, and how far the letters reach from the centre along -u/+u/-v/+v ('extent_mm', exact for the
     whole solids) with the frame size. Temporary elements are removed. Build the frame with catia_projected_frame.
     """
+    solids = _bodies(s, solids)
     with _scratch(s) as tmp:
         ax = _axes(s, solids, panel, reference, "LtrExt", tmp)
-        return _report(ax, _extent(s, solids, ax, "LtrExt"))
+        return {**_report(ax, _extent(s, solids, ax, "LtrExt")), "solids": solids}
 
 
 @tool("gsd", tier="write")
@@ -177,6 +201,8 @@ def catia_projected_frame(
     <name>_V (use them as directions, e.g. catia_gsd_translate(element='Frame_V1', direction='Frame_U', distance=-5)).
     """
     g = CONSTRUCTION
+    solids = _bodies(s, solids)
+    _not_built(s, name, ["U1", "U2", "V1", "V2", "Cog"])
     ax = _axes(s, solids, panel, reference, name, g)
     ext = _extent(s, solids, ax, name)
     c, u, v, n = ax["c"], ax["u"], ax["v"], ax["n"]
@@ -201,11 +227,74 @@ def catia_projected_frame(
         line = catia_gsd_line(s, corners[a], corners[b], name=f"{name}_{side}_Plane", geo_set=g)["name"]
         out = catia_gsd_project(s, line, panel, direction=n, name=f"{name}_{side}", geo_set=geo_set)
         curves[side] = out["name"]
+    _hide(s, g)  # process data (centre, normal, corners, axis lines) stays, hidden
     return {
         "ok": True,
         "curves": curves,
         "geometrical_set": out.get("geometrical_set"),
         "construction": {"centre": ax["centre"], "normal": ax["normal_line"], "axes": axes, "corners": corners},
         "margin_mm": margin,
+        **_report(ax, ext),
+    }
+
+
+def _not_built(s: Session, name: str, labels: list[str]) -> None:
+    """Assistant log 12-20: the frame was built, the model called again and failed on 'Logo_Cog already exists'."""
+    _, part = s.part_doc()
+    have = {n for _, obj, _ in s.iter_part_objects(part) for n in [str(safe_get(obj, "Name", ""))]}
+    clash = [f"{name}_{x}" for x in labels if f"{name}_{x}" in have]
+    if clash:
+        raise ValidationError_(
+            f"A frame named '{name}' already exists ({', '.join(clash)}).",
+            hint="It was built already: use it, or pass another name (e.g. 'Logo2').",
+        )
+
+
+@tool("sketch", tier="write")
+def catia_frame_sketch(
+    s: Session,
+    solids: Solids,
+    panel: Panel,
+    reference: Reference,
+    margin: Annotated[float, Field(ge=0, description="Added on every side of the frame (mm), e.g. 5 or 10.")] = 0.0,
+    name: Annotated[str, Field(min_length=1, max_length=40, description="Prefix: <name>_Sketch, <name>_Plane.")] = (
+        "FrameSketch"
+    ),
+) -> dict:
+    """The lettering frame as a closed rectangle in a sketch (e.g. to Pad a frame plate, or one sketch per offset).
+
+    Same frame as catia_projected_frame (panel tangent plane at the letters' centre, sides along 'reference' and
+    normal x reference, holding the whole solids) enlarged by 'margin' on every side, drawn as one closed polyline
+    in a new sketch <name>_Sketch (in the in-work body) on the plane <name>_Plane through the centre normal to the
+    panel (kept hidden in 'FrameConstruction'). For several offsets call it once per margin with another name.
+    Returns the sketch, the plane, the size and the four corners [x,y,z]; read back with catia_sketch_info.
+    """
+    g = CONSTRUCTION
+    solids = _bodies(s, solids)
+    _not_built(s, name, ["Sketch", "Plane"])
+    with _scratch(s) as tmp:
+        ax = _axes(s, solids, panel, reference, f"{name}_A", tmp)
+        ext = _extent(s, solids, ax, name)
+    c, u, v, n = ax["c"], ax["u"], ax["v"], ax["n"]
+    lo_u, hi_u = ext["u_min"] - margin, ext["u_max"] + margin
+    lo_v, hi_v = ext["v_min"] - margin, ext["v_max"] + margin
+    corners = [[c[i] + a * u[i] + b * v[i] for i in range(3)] for a, b in
+               ((lo_u, lo_v), (hi_u, lo_v), (hi_u, hi_v), (lo_u, hi_v))]  # fmt: skip
+    plane = catia_gsd_plane_equation(s, *n, _dot(n, c), name=f"{name}_Plane", geo_set=g)["name"]
+    sk = catia_create_sketch(s, support=plane, name=f"{name}_Sketch")["name"]
+    _, part = s.part_doc()
+    a = list(s.vbs_array(s.find(part, sk), "GetAbsoluteAxisData", 9))
+    pts = []
+    for p in corners:
+        rel = [p[i] - a[i] for i in range(3)]
+        pts.append([_dot(rel, a[3:6]), _dot(rel, a[6:9])])
+    catia_sketch_add(s, sk, elements=[PolylineEl(type="polyline", id="frame", points=pts, closed=True)])
+    _hide(s, g)
+    return {
+        "ok": True,
+        "sketch": sk,
+        "plane": plane,
+        "margin_mm": margin,
+        "corners": [[round(x, 4) for x in p] for p in corners],
         **_report(ax, ext),
     }

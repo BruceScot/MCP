@@ -74,3 +74,32 @@ def test_projected_frame_builds_four_named_curves_on_the_panel(tools, s, app, sc
 def test_reference_along_the_normal_is_refused(tools, s, app, scene):
     with pytest.raises(Exception, match="along the panel normal"):
         call(tools, s, "catia_letters_extent", solids=["LetterA"], panel="Panel", reference=[0, 0, 1])
+
+
+def test_a_frame_is_not_built_twice_under_one_name(tools, s, app, scene):
+    """Assistant log 12-20: after the frame was built the model called again and failed on 'Logo_Cog'."""
+    args = {"solids": ["LetterA", "LetterB"], "panel": "Panel", "reference": "CharLine", "name": "Logo"}
+    call(tools, s, "catia_projected_frame", **args)
+    assert app.ActiveDocument.Part.HybridBodies.Item(frame.CONSTRUCTION)._hidden  # process data kept, hidden
+    with pytest.raises(Exception, match="already exists"):
+        call(tools, s, "catia_projected_frame", **args)
+
+
+def test_frame_sketch_draws_the_enlarged_frame_as_one_closed_polyline(tools, s, app, scene):
+    r = call(
+        tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
+        margin=5, name="Logo5",
+    )  # fmt: skip
+    assert r["sketch"] == "Logo5_Sketch" and r["corners"][0] == [-15, -8, 0] and r["corners"][2] == [25, 9, 0]
+    sketch = next(sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name == "Logo5_Sketch")
+    lines = [g for g in sketch.GeometricElements._items if getattr(g, "coords", None) and len(g.coords) == 4]
+    assert len(lines) == 4
+    assert TMP_SET_NAME not in _set_names(app)
+
+
+def test_a_feature_of_a_body_stands_for_the_body(tools, s, app):
+    call(tools, s, "catia_new_part")
+    rect = {"type": "rectangle", "id": "r", "x": 0, "y": 0, "width": 10, "height": 5}
+    call(tools, s, "catia_create_sketch", support="xy", elements=[rect], name="S")
+    call(tools, s, "catia_pad", sketch="S", length=2, name="Solid.1")
+    assert frame._bodies(s, ["Solid.1", "PartBody", "Other"]) == ["PartBody", "Other"]

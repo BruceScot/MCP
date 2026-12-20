@@ -68,19 +68,26 @@
 
 ## 2. 字母实体在曲面上的外轮廓框
 
+12-20 设计助手测试基本得到想要的效果，已按测试中的问题调整（见 2.4）。提示词里的参数直接写值，不要写成 `[0]`、`[Logo]`
+这样带方括号的形式：模型会照抄成数组，工具报“类型应为 number”。
+
 ### 2.1 设计助手
 
 ```text
-后盖上有一组字母实体，做一个包含全部字母的最小外轮廓框，投影到后盖上。
+后盖上有一组字母实体（在 Body.3 下），做一个包含全部字母的最小外轮廓框。
 
-1. 用 catia_get_selection 读我已选的对象：按选择顺序，第 1 个是后盖外板曲面，第 2 个是后盖上沿 Y 向的参考曲线，其余是字母实体。
+1. 用 catia_get_selection 读我已选的对象：按选择顺序，第 1 个是后盖外板曲面，第 2 个是后盖上沿 Y 向的参考曲线，
+   第 3 个起是字母实体（可以选 Body，也可以选 Body 里的特征，如 Solid.1，工具会取所在的 Body）。
    字母和后盖不在同一个零件里时，先告诉我，按我的确认用 catia_copy_to_component 复制过来。
 2. 先只读：catia_letters_extent(solids=字母, panel=后盖, reference=参考曲线)，把框的尺寸 size_mm 和各方向范围报给我，等我确认。
-3. 确认后：catia_projected_frame(solids=字母, panel=后盖, reference=参考曲线, margin=[0], name=[Logo], geo_set=[LogoFrame])，
-   得到 4 条曲线 Logo_U1 / Logo_U2 / Logo_V1 / Logo_V2。
-4. 按我的要求平移某条边，例如“左边向外 5 mm”：catia_gsd_translate(element=Logo_V1, direction=Logo_U, distance=-5)。
+3. 确认后：catia_projected_frame(solids=字母, panel=后盖, reference=参考曲线, margin=0, name="Logo", geo_set="LogoFrame")，
+   得到投影到后盖上的 4 条曲线 Logo_U1 / Logo_U2 / Logo_V1 / Logo_V2。这一步只调用一次；已经建好就不要再建。
+4. 需要草图时：catia_frame_sketch(solids=字母, panel=后盖, reference=参考曲线, margin=5, name="Logo5")，
+   得到草图 Logo5_Sketch（外扩 5 mm 的闭合矩形）；再外扩 10 mm 就再调用一次 margin=10, name="Logo10"。
+   要实体时用 catia_pad(sketch="Logo5_Sketch", length=5, symmetric=true)。
+5. 只平移某一条边时，例如“左边向外 5 mm”：catia_gsd_translate(element="Logo_V1", direction="Logo_U", distance=-5)。
    方向用框自己的轴线 Logo_U / Logo_V，不要用整车坐标轴。
-5. catia_screenshot 截图给我看。
+6. catia_screenshot 截图给我看。过程中的构造元素（中心点、法线、角点、草图平面）保留并隐藏，不要删除。
 ```
 
 ### 2.2 KBE 需求（流水线）
@@ -91,16 +98,54 @@
 输入（参数对话框）：
 - 后盖外板曲面：PickField；
 - 参考曲线（后盖上沿 Y 向的曲线）：PickField；
-- 字母实体：MultiPickField（在 CATIA 中 Ctrl 选中全部字母实体后点“选择…”，或光标停在该框时直接在 CATIA 中选）；
-- 外扩余量（mm，默认 0）、四条边各自的平移量（mm，默认 0；正值向框外）、名称前缀（默认 Logo）。
+- 字母实体：MultiPickField（在 CATIA 中 Ctrl 选中全部字母实体后点“选择…”，或光标停在该框时直接在 CATIA 中选；
+  选 Body 或 Body 里的特征都可以）；
+- 外扩余量（mm，默认 0）、草图外扩距离（mm，默认 5；0 表示不建草图）、是否拉伸成实体（是 / 否，默认否）、
+  拉伸厚度（mm，默认 5）、名称前缀（默认 Logo）。
 
 处理：
 1. Kbe.LettersExtent 读出框的中心、方向和范围，在结果项显示框的尺寸（u × v）。
 2. Kbe.ProjectedFrame 生成投影到后盖上的 4 条曲线（U1 / U2 沿参考曲线方向，V1 / V2 垂直于它），放在几何集 LogoFrame。
-3. 平移量不为 0 的边，用 Kbe.Translate 沿框自己的轴线（名称前缀_U / 名称前缀_V）平移到框外侧。
+3. 草图外扩距离不为 0 时，Kbe.FrameSketch 在主几何体中建草图“名称前缀_Sketch”（外扩后的闭合矩形）；
+   选择拉伸时，用 Kbe.Pad 按拉伸厚度拉伸成实体。
+4. 构造元素保留并隐藏，不删除。
 
-输出：框的尺寸、4 条曲线名称。字母和后盖不在同一零件时提示先复制过来，不修改模型。
+输出：框的尺寸、4 条曲线名称、草图名称（和实体名称）。字母和后盖不在同一零件时提示先复制过来，不修改模型。
 ```
+
+### 2.3 操作配方（存入知识库）
+
+在“知识库”中新建一条知识，类型选“操作配方”，内容如下。配方与语言无关，C# 程序和设计助手都会参考它。
+
+```text
+配方：检具字母外轮廓框（投影曲线 + 草图）
+标题：检具字母外轮廓框
+适用：CATIA V5 零件（后盖外板曲面、后盖上沿字母排列方向的参考曲线、字母实体在同一零件中）；检具设计中定位字母的检测框
+调用链：
+1. 读取输入：catia_get_selection / Kbe.PickField + Kbe.MultiPickField → 后盖曲面 panel、参考曲线 reference、字母实体 solids（Body 或 Body 中的特征）
+2. 只读测量：catia_letters_extent / Kbe.LettersExtent(solids, panel, reference) → 框中心（字母重心在后盖上的投影）、该处后盖法向 n、方向 u（参考曲线切向去掉 n 分量）、v = n × u、四个方向的范围和框尺寸
+3. 投影框线：catia_projected_frame / Kbe.ProjectedFrame(solids, panel, reference, margin, name) → 切平面内的矩形四边沿 n 投影到后盖上：name_U1 / name_U2 / name_V1 / name_V2；构造元素（中心、法线、角点、轴线 name_U / name_V）放在构造几何集并隐藏
+4. 框线草图：catia_frame_sketch / Kbe.FrameSketch(solids, panel, reference, margin, name) → 过框中心、垂直于 n 的平面上的闭合矩形草图 name_Sketch（每个外扩距离调用一次）
+5. 拉伸（可选）：catia_pad(sketch=name_Sketch, length, symmetric=true) / Kbe.Pad(name_Sketch, 厚度) → 框板实体
+6. 单边平移（可选）：catia_gsd_translate(element=name_V1, direction=name_U, distance) / Kbe.Translate(name_V1, 第 2 步的 u 或 v 分量, 距离) → 沿框自己的轴线平移
+要点：
+- 框方向取参考曲线在字母中心附近的切向，不按整车 Y 向摆正；参考曲线不能与后盖法向平行。
+- 框的范围用远处平面到实体的最小距离求得，包含整个实体（不是包围盒近似）。
+- 字母给 Body 里的特征（如 Solid.1）时取所在的 Body；字母和后盖不在同一零件时先 catia_copy_to_component 复制。
+- 同一个名称前缀只建一次；外扩不同距离时换名称（Logo5、Logo10）。
+- 投影曲线在曲面上，草图在切平面上：要拉伸实体用草图，要贴合后盖的线用投影曲线。
+- 过程数据（构造元素）保留并隐藏，不删除。
+```
+
+### 2.4 12-20 测试中的问题和调整
+
+| 问题 | 原因 | 调整 |
+| --- | --- | --- |
+| 助手回复里出现 `<｜DSML｜ calls>…` 原文，需要重发同一句话 | 模型用自己的工具调用格式写了调用（名称后有多余属性、参数是 JSON），平台没识别 | 平台识别这种写法并执行 |
+| `margin` 类型应为 number；`solids` 类型应为 array | 提示词写了 `margin=[0]`；模型把参数写成字符串 `"0"`、`'["Body.3"]'` | 提示词去掉方括号；平台把字符串形式的 JSON 按参数类型转换 |
+| `solids=["Solid.1"]` 时投影失败 | Body 里的特征不能单独测量 / 投影 | 自动改用所在的 Body（catia-mcp 和 KBE 函数） |
+| 第二次调用报 “Logo_Cog already exists” | 框已经建好，模型又调用了一次 | 先检查同名框，提示“已经建好，换一个名称”，不会建一半 |
+| 框线进草图要靠模型自己算矩形坐标 | 没有对应工具 | 新增 `catia_frame_sketch` / `Kbe.FrameSketch` |
 
 ---
 
@@ -113,3 +158,5 @@
 | 按坐标轴截断，保留指定一侧（不指定按重心） | `catia_cut_by_axis` / `catia_extent_along_axis` | `Kbe.CutByAxis` / `Kbe.ExtentAlongAxis` |
 | 曲面上沿外轮廓布圆（圆心点 → 检查 → 一个草图） | `catia_circles_on_surface` / `catia_circle_centres` | `Kbe.CirclesOnSurface` / `Kbe.CircleCentres` |
 | 拉伸一侧“直到元素” | `catia_gsd_extrude(up_to1, up_to2)` | `Kbe.ExtrudeUpTo` |
+| 字母外轮廓框：投影曲线 / 草图 | `catia_projected_frame` / `catia_frame_sketch`；查询 `catia_letters_extent` | `Kbe.ProjectedFrame` / `Kbe.FrameSketch`；查询 `Kbe.LettersExtent` |
+| 过程数据隐藏（不删除） | `catia_set_visibility` | `Kbe.SetVisible` |
