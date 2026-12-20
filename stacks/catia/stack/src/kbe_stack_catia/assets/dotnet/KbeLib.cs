@@ -1240,11 +1240,11 @@ public static partial class Kbe
     static readonly string[] ShapeValueProps = {
         "X", "Y", "Z", "Ratio", "Distance", "Offset", "Angle", "Radius", "FirstRadius", "SecondRadius",
         "Pitch", "Height", "StartingAngle", "BeginOffset", "EndOffset", "Length", "Tolerance",
-        "XRatio", "YRatio", "ZRatio", "PropagationType", "Orientation", "Type" };
+        "XRatio", "YRatio", "ZRatio", "PropagationType", "Orientation", "Type", "FirstLimitType", "SecondLimitType" };
     static readonly string[] ShapeInputProps = {
         "Point", "Point1", "Point2", "Curve", "Curve1", "Curve2", "Support", "Surface", "Plane", "Line", "Axis",
         "Center", "Direction", "Element", "Elem", "ElemToExtract", "FirstElem", "SecondElem", "FirstSupport",
-        "SecondSupport", "Boundary", "Origin", "Reference", "Spine" };
+        "SecondSupport", "Boundary", "Origin", "Reference", "Spine" , "FirstUptoElement", "SecondUptoElement" };
 
     /// <summary>读回线框 / 曲面元素的定义：数值参数（半径、螺距、偏移、角度、比例、坐标…，该类型有哪些读哪些）
     /// 和输入元素名称。element 是对象或名称。几何量用 GetPointCoords / GetLength / GetArea / GetPlaneNormal。</summary>
@@ -1607,6 +1607,76 @@ public static partial class Kbe
     public static dynamic Split(dynamic part, dynamic geoSet, object element, object cutter, bool keepOtherSide, string name)
     {
         return Finish(part, geoSet, part.HybridShapeFactory.AddNewHybridSplit(Ref(part, element), Ref(part, cutter), keepOtherSide ? 1 : -1), name);
+    }
+
+    /// <summary>分割并保留与 touching 相接的一侧（例如必须与引导线、外板连在一起的部分）：分割后测量，保留错了就翻转
+    /// （CATIA 保留哪一侧取决于元素方向，事先猜不准）；两侧都不相接时报错。读回用 InspectShape / MeasureInPart。</summary>
+    public static dynamic SplitKeeping(dynamic part, dynamic geoSet, object element, object cutter, object touching, string name)
+    {
+        dynamic split = Split(part, geoSet, element, cutter, false, name);
+        part.UpdateObject(split);
+        if (MeasureInPart(part, split, touching) <= 0.001) return split;
+        FlipSide(part, split);
+        if (MeasureInPart(part, split, touching) > 0.001)
+            throw new KbeException("分割的两侧都不与 " + Convert.ToString(touching is string ? touching : "所给元素")
+                + " 相接，请检查分割元素");
+        Log("分割 " + Convert.ToString(split.Name) + " 已翻转为与给定元素相接的一侧");
+        return split;
+    }
+
+    /// <summary>编辑已建元素：翻转分割保留的一侧、修剪第一个元素保留的一侧，或反转拉伸方向；后面依赖它的元素随更新改变，
+    /// 不需要删除重建。更新失败时撤销并报错。读回用 InspectShape。</summary>
+    public static void FlipSide(dynamic part, object element)
+    {
+        dynamic e = element is string ? FindElement(part, (string)element) : element;
+        // the kind is told by its members (no type name through late binding): an extrude has BeginOffset,
+        // a trim InvertFirstOrientation, a split InvertOrientation
+        bool isExtrude = false;
+        try { object probe = e.BeginOffset; isExtrude = probe != null; } catch (Exception) { }
+        Action undo;
+        if (isExtrude) { bool old = (bool)e.Orientation; e.Orientation = !old; undo = () => e.Orientation = old; }
+        else
+        {
+            try { e.InvertFirstOrientation(); undo = () => e.InvertFirstOrientation(); }
+            catch (Exception)
+            {
+                try { e.InvertOrientation(); undo = () => e.InvertOrientation(); }
+                catch (Exception) { throw new KbeException(Convert.ToString(e.Name) + " 不能翻转：只支持分割、修剪、拉伸"); }
+            }
+        }
+        UpdateOrUndo(part, e, undo, "翻转 " + Convert.ToString(e.Name));
+    }
+
+    /// <summary>编辑已建拉伸的两个限制：upToN 不为 null 时为“直到元素”，否则为长度 lengthN（mm）；更新失败时撤销并报错。
+    /// 读回用 InspectShape（FirstLimitType / SecondLimitType：1 长度、2 直到元素）。</summary>
+    public static void EditExtrudeLimits(dynamic part, object extrude, object upTo1, double length1, object upTo2, double length2)
+    {
+        dynamic e = extrude is string ? FindElement(part, (string)extrude) : extrude;
+        object t1 = e.FirstLimitType, t2 = e.SecondLimitType, u1 = null, u2 = null;
+        double l1 = Convert.ToDouble(e.BeginOffset.Value), l2 = Convert.ToDouble(e.EndOffset.Value);
+        try { u1 = e.FirstUptoElement; } catch (Exception) { }
+        try { u2 = e.SecondUptoElement; } catch (Exception) { }
+        if (upTo1 != null) { e.FirstLimitType = 2; e.FirstUptoElement = Ref(part, upTo1); }
+        else { e.FirstLimitType = 1; e.BeginOffset.Value = length1; }
+        if (upTo2 != null) { e.SecondLimitType = 2; e.SecondUptoElement = Ref(part, upTo2); }
+        else { e.SecondLimitType = 1; e.EndOffset.Value = length2; }
+        Action undo = () =>
+        {
+            e.FirstLimitType = t1; e.SecondLimitType = t2; e.BeginOffset.Value = l1; e.EndOffset.Value = l2;
+            if (u1 != null) e.FirstUptoElement = u1;
+            if (u2 != null) e.SecondUptoElement = u2;
+        };
+        UpdateOrUndo(part, e, undo, "修改拉伸 " + Convert.ToString(e.Name) + " 的限制");
+    }
+
+    static void UpdateOrUndo(dynamic part, dynamic element, Action undo, string what)
+    {
+        try { part.UpdateObject(element); part.Update(); }
+        catch (Exception ex)
+        {
+            try { undo(); part.Update(); } catch (Exception) { }
+            throw new KbeException(what + "失败，已撤销：" + ex.Message);
+        }
     }
 
     /// <summary>两个相交的曲线或曲面互相修剪成一个元素；reverse1 / reverse2 翻转各自保留的一侧。</summary>

@@ -792,12 +792,12 @@ def catia_gsd_near(
 _VALUE_PROPS = (
     "X", "Y", "Z", "Ratio", "Distance", "Offset", "Angle", "Radius", "FirstRadius", "SecondRadius",
     "Pitch", "Height", "StartingAngle", "BeginOffset", "EndOffset", "Length", "Tolerance",
-    "XRatio", "YRatio", "ZRatio", "PropagationType", "Orientation", "Type",
+    "XRatio", "YRatio", "ZRatio", "PropagationType", "Orientation", "Type", "FirstLimitType", "SecondLimitType",
 )  # fmt: skip
 _INPUT_PROPS = (
     "Point", "Point1", "Point2", "Curve", "Curve1", "Curve2", "Support", "Surface", "Plane", "Line", "Axis",
     "Center", "Direction", "Element", "Elem", "ElemToExtract", "FirstElem", "SecondElem", "FirstSupport",
-    "SecondSupport", "Boundary", "Origin", "Reference", "Spine",
+    "SecondSupport", "Boundary", "Origin", "Reference", "Spine", "FirstUptoElement", "SecondUptoElement",
 )  # fmt: skip
 
 

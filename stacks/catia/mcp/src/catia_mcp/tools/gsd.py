@@ -485,22 +485,148 @@ def catia_gsd_loft(
 
 
 # ---------------------------------------------------------------- operations
+def _touch_mm(s: Session, name: str, other: str) -> float:
+    """Smallest distance (mm) between a built element and another element."""
+    doc, part = s.part_doc()
+    m = s.spa(doc).GetMeasurable(s.ref(part, s.find(part, name)))
+    return float(m.GetMinimumDistance(refs.resolve(s, doc, part, other)))
+
+
 @tool("gsd", tier="write")
 def catia_gsd_split(
     s: Session,
     element: Annotated[Ref, Field(description="Curve or surface to split.")],
     cutting: Annotated[Ref, Field(description="Cutting element (point, curve, plane or surface).")],
     keep_other_side: bool = False,
+    keep_touching: Annotated[
+        Optional[Ref],
+        Field(
+            description="Keep the side that touches this element (e.g. the guide the kept part must stay joined to): "
+            "the side is checked after the split and flipped when CATIA kept the other one. Overrides keep_other_side."
+        ),
+    ] = None,
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Split a curve or surface by a cutting element, keeping one side (keep_other_side flips it)."""
+    """Split a curve or surface by a cutting element, keeping one side (keep_other_side flips it).
 
-    def make(d: Any, p: Any, f: Any) -> Any:
-        side = -1 if keep_other_side else 1
-        return f.AddNewHybridSplit(refs.resolve(s, d, p, element), refs.resolve(s, d, p, cutting), side)
+    Which side CATIA keeps depends on the orientation of the elements, so prefer 'keep_touching' when the kept
+    part must touch something (result: 'flipped', 'touching_mm'). A wrong side of an existing split is flipped in
+    place with catia_gsd_edit(target, flip=true) - no need to delete and rebuild.
+    """
 
-    return _build(s, "Split", name, geo_set, make)
+    def build(other: bool) -> dict:
+        def make(d: Any, p: Any, f: Any) -> Any:
+            return f.AddNewHybridSplit(
+                refs.resolve(s, d, p, element), refs.resolve(s, d, p, cutting), -1 if other else 1
+            )
+
+        return _build(s, "Split", name, geo_set, make)
+
+    if keep_touching is None:
+        return build(keep_other_side)
+    tol = s.cfg.topo_tolerance
+    out = build(False)
+    gap = _touch_mm(s, out["name"], keep_touching)
+    flipped = gap > tol
+    if flipped:
+        doc, part = s.part_doc()
+        s.delete(doc, s.find(part, out["name"]))
+        out = build(True)
+        gap = _touch_mm(s, out["name"], keep_touching)
+    out.update(flipped=flipped, touching_mm=round(gap, 6))
+    if gap > tol:
+        out["warning"] = f"Neither side of the split touches {keep_touching}: check the cutting element."
+    return out
+
+
+@tool("gsd", tier="write")
+def catia_gsd_edit(
+    s: Session,
+    target: Annotated[str, Field(description="Tree name of an existing element, e.g. 'PanelExt_Trimmed'.")],
+    flip: Annotated[
+        bool,
+        Field(
+            description="Split: keep the other side. Trim: keep the other side of the first element (flip_second "
+            "for the second). Extrude: reverse the direction."
+        ),  # fmt: skip
+    ] = False,
+    flip_second: Annotated[bool, Field(description="Trim only: keep the other side of the second element.")] = False,
+    length1: Annotated[Optional[float], Field(description="Extrude: limit 1 as a length (mm).")] = None,
+    length2: Annotated[Optional[float], Field(description="Extrude: limit 2 as a length (mm).")] = None,
+    up_to1: Annotated[Optional[Ref], Field(description="Extrude: limit 1 'Up-to element' (surface / plane).")] = None,
+    up_to2: Annotated[Optional[Ref], Field(description="Extrude: limit 2 'Up-to element' (surface / plane).")] = None,
+) -> dict:
+    """Change an element already built, in place: the side a split / trim keeps, an extrude's direction or limits.
+
+    Elements built on it (join, thick surface ...) follow after the update - no need to delete and rebuild them.
+    If the update fails the change is undone. Read the result back with catia_gsd_inspect.
+    """
+    doc, part = s.part_doc()
+    obj = s.find(part, target)
+    kind = type_name(obj)
+    kind = kind.removeprefix("HybridShape")  # Split / Trim / Extrude
+    extrude_args = any(v is not None for v in (length1, length2, up_to1, up_to2))
+    if extrude_args and kind != "Extrude":
+        raise ValidationError_(f"{target} is a {kind}: lengths and up-to limits apply to an extrude only.")
+    if flip_second and kind != "Trim":
+        raise ValidationError_(f"{target} is a {kind}: flip_second applies to a trim only.")
+    if flip and kind not in ("Split", "Trim", "Extrude"):
+        raise ValidationError_(f"{target} is a {kind}: flip applies to a split, a trim or an extrude.")
+    undo: list[Any] = []
+    changed: list[str] = []
+
+    def setp(o: Any, prop: str, value: Any) -> None:
+        old = getattr(o, prop)
+        setattr(o, prop, value)
+        undo.append(lambda: setattr(o, prop, old))
+
+    if flip and kind == "Split":
+        obj.InvertOrientation()
+        undo.append(obj.InvertOrientation)
+        changed.append("kept side")
+    if kind == "Trim":
+        for on, method in ((flip, "InvertFirstOrientation"), (flip_second, "InvertSecondOrientation")):
+            if on:
+                getattr(obj, method)()
+                undo.append(getattr(obj, method))
+                changed.append("kept side of the " + ("first" if method.startswith("InvertFirst") else "second"))
+    if flip and kind == "Extrude":
+        setp(obj, "Orientation", not bool(obj.Orientation))
+        changed.append("direction")
+    for n, length, up_to in ((1, length1, up_to1), (2, length2, up_to2)):
+        limit, offset = ("First", "BeginOffset") if n == 1 else ("Second", "EndOffset")
+        if up_to is not None:
+            setp(obj, f"{limit}LimitType", 2)
+            setp(obj, f"{limit}UptoElement", refs.resolve(s, doc, part, up_to))
+            changed.append(f"limit {n} up to {up_to}")
+        elif length is not None:
+            setp(obj, f"{limit}LimitType", 1)
+            off = getattr(obj, offset)
+            old = off.Value
+            off.Value = length
+            undo.append(lambda off=off, old=old: setattr(off, "Value", old))
+            changed.append(f"limit {n} = {length} mm")
+    if not changed:
+        raise ValidationError_("Nothing to change: give flip, flip_second, length1/2 or up_to1/2.")
+    try:
+        part.UpdateObject(obj)
+        part.Update()
+    except Exception as exc:
+        for u in reversed(undo):
+            try:
+                u()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            part.Update()
+        except Exception:  # noqa: BLE001
+            pass
+        raise FeatureError(
+            f"Editing {target} failed, the change was undone: {exc}",
+            hint="An up-to element must be crossed by the extrusion on that side; a split side may leave nothing.",
+        ) from exc
+    return {"ok": True, "target": target, "type": kind, "changed": changed}
 
 
 @tool("gsd", tier="write")

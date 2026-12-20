@@ -53,11 +53,13 @@
    报告它到 TangentPoint 的偏差。
 6. catia_gsd_extrapolate(boundary=panel_boundary 中的边, element=Panel, length=20) → PanelExt（延伸 20 mm）。
    panel_boundary 不止一条时先试 boundary=GuideCopy；不被接受就停下来告诉我。
-7. catia_gsd_extrude(profile=TangentCurve, direction=PanelNormal, length1=0, up_to1=PanelExt, length2=15) → SupportFace
-   （靠 PanelExt 一侧直到 PanelExt，另一侧 15 mm；方向反了就交换 up_to1 / length2 两侧）。
-8. catia_gsd_split(element=PanelExt, cutting=SupportFace) 剪掉 PanelExt 越过 SupportFace 的部分，保留与 Panel 相连的一侧；
-   用 catia_measure_distance 检查 GuideCopy 到保留部分距离为 0，不为 0 说明留反了，用 keep_other_side=true 重做。
-9. catia_gsd_join(elements=[Panel, 剪过的 PanelExt, SupportFace]) → SupportSurface，catia_gsd_inspect 确认是一个连通曲面。
+7. catia_gsd_extrude(profile=TangentCurve, direction=PanelNormal, length1=15, length2=15) → SupportFaceRaw；
+   catia_gsd_split(element=SupportFaceRaw, cutting=PanelExt, keep_touching=TangentCurve) → SupportFace
+   （去掉越过 PanelExt 的部分；把结果里的 flipped 报给我）。
+8. catia_gsd_split(element=PanelExt, cutting=SupportFace, keep_touching=Flange_Guide) → PanelExtTrimmed
+   （只留引导线与支撑面之间的部分；把 flipped、touching_mm 报给我）。
+   某一步方向或保留侧不对时，用 catia_gsd_edit(target=该元素, flip=true) 在原元素上翻转，不要删除重建。
+9. catia_gsd_join(elements=[Panel, PanelExtTrimmed, SupportFace]) → SupportSurface，catia_gsd_inspect 确认是一个连通曲面。
 10. catia_thick_surface(surface=SupportSurface, thickness=10, direction=[1,0,0], axes="vehicle", point=MidPoint) → SupportSolid
    （朝整车坐标系 X+ 加厚；把结果里的 axes、reversed 报给我）。
 11. catia_set_visibility 隐藏构造元素；catia_screenshot 截图给我看。
@@ -70,7 +72,7 @@
 
 输入（参数对话框）：
 - 引导线：MultiPickField（外板与翻边的交线，一条或首尾相连的几条；在 CATIA 中选中或 Ctrl 多选后点“选择…”）；
-- 外板延伸长度（mm，默认 20）、支撑面另一侧长度（mm，默认 15）、厚度（mm，默认 10）；
+- 外板延伸长度（mm，默认 20）、支撑面长度（mm，默认 15）、厚度（mm，默认 10）；
 - 加厚方向：ChoiceField（整车坐标系 X+ / X- / Y+ / Y- / Z+ / Z-，默认 X+）；
 - 结果名称（默认 Flange_Support）。
 
@@ -81,9 +83,10 @@
    （反射线失败时改用 Kbe.TangentPoint）。
 3. Kbe.ParallelCurveThrough 得切点线 TangentCurve；偏差 > 0.01 mm 时提示。
 4. Kbe.Extrapolate 把 Panel 延伸得 PanelExt：边界用 FlangeSides 结果的 PanelBoundary（只有 1 条时）；多条时用 GuideCopy，失败则提示。
-5. Kbe.ExtrudeUpTo 沿 PanelNormal 双向拉伸 TangentCurve：靠 PanelExt 一侧直到 PanelExt，另一侧按“支撑面另一侧长度”，得 SupportFace。
-6. Kbe.Split 用 SupportFace 剪 PanelExt，保留与 Panel 相连的一侧（Kbe.MeasureInPart 检查 GuideCopy 到保留部分距离为 0，不为 0 则反向重做）。
-7. Kbe.Join 接合 Panel、剪过的 PanelExt、SupportFace 得 SupportSurface；Kbe.VehicleDirection 把“加厚方向”从整车坐标系换算到零件坐标系，
+5. Kbe.Extrude 沿 PanelNormal 双向拉伸 TangentCurve（两侧都按“支撑面长度”）得 SupportFaceRaw；
+   Kbe.SplitKeeping(SupportFaceRaw, PanelExt, TangentCurve) 去掉越过 PanelExt 的部分，得 SupportFace。
+6. Kbe.SplitKeeping(PanelExt, SupportFace, GuideCopy) 只留引导线与支撑面之间的部分，得 PanelExtTrimmed（留反了自动翻转）。
+7. Kbe.Join 接合 Panel、PanelExtTrimmed、SupportFace 得 SupportSurface；Kbe.VehicleDirection 把“加厚方向”从整车坐标系换算到零件坐标系，
    再 Kbe.ThickSurfaceToward 加厚（点用 MidPoint）。
 8. 构造元素用 Kbe.SetVisible 隐藏，不删除；新元素都放在几何集 FlangeSupport 中。
 

@@ -250,3 +250,41 @@ def test_sweep_line_with_surfaces_and_template_instance(tools, s, app, wire, tmp
     assert set(InstanceFactory.log[-1][1]) == {"Guide", "SurfaceA"}
     with pytest.raises(Exception, match="not found"):
         call(tools, s, "catia_instantiate_template", template_path="support.CATPart", template_name="X", inputs={})
+
+
+def test_split_keeps_the_side_touching_an_element(tools, s, app, wire, monkeypatch):
+    """Assistant log 12-20: the split kept the side away from the panel; the kept side is now checked."""
+    from catia_mcp.tools import gsd
+
+    call(tools, s, "catia_gsd_plane_offset", reference="yz", offset=50, name="Mid", geo_set="Inputs")
+    call(tools, s, "catia_gsd_extrude", profile="L1", direction=[0, 0, 1], length1=10, name="Ext")
+    touching = {1: 3.0, -1: 0.0}  # CATIA keeps the far side first
+    monkeypatch.setattr(gsd, "_touch_mm", lambda s, n, o: touching[_shapes(app)[n].orientation])
+    r = call(tools, s, "catia_gsd_split", element="Ext", cutting="Mid", keep_touching="L1", name="Kept")
+    assert r["flipped"] is True and r["touching_mm"] == 0 and _shapes(app)["Kept"].orientation == -1
+    assert [n for n in _shapes(app) if n.startswith("Kept")] == ["Kept"]  # the wrong side was removed
+    touching = {1: 3.0, -1: 2.0}
+    r = call(tools, s, "catia_gsd_split", element="Ext", cutting="Mid", keep_touching="L1", name="Kept2")
+    assert "warning" in r
+
+
+def test_edit_flips_a_split_and_changes_extrude_limits(tools, s, app, wire):
+    call(tools, s, "catia_gsd_plane_offset", reference="yz", offset=50, name="Mid", geo_set="Inputs")
+    call(tools, s, "catia_gsd_extrude", profile="L1", direction=[0, 0, 1], length1=10, length2=5, name="Ext")
+    call(tools, s, "catia_gsd_split", element="Ext", cutting="Mid", name="Half")
+    sh = _shapes(app)
+    sh["Half"].inverted = 0
+    sh["Half"].InvertOrientation = lambda: setattr(sh["Half"], "inverted", sh["Half"].inverted + 1)
+    r = call(tools, s, "catia_gsd_edit", target="Half", flip=True)
+    assert r["changed"] == ["kept side"] and sh["Half"].inverted == 1
+    ext = sh["Ext"]
+    ext.Orientation, ext.FirstLimitType, ext.SecondLimitType, ext.FirstUptoElement = True, 1, 1, None
+    ext.BeginOffset, ext.EndOffset = type("L", (), {"Value": 10})(), type("L", (), {"Value": 5})()
+    r = call(tools, s, "catia_gsd_edit", target="Ext", flip=True, up_to1="Mid", length2=30)
+    assert r["changed"] == ["direction", "limit 1 up to Mid", "limit 2 = 30.0 mm"]
+    assert ext.Orientation is False and ext.FirstLimitType == 2 and ext.FirstUptoElement.target is sh["Mid"]
+    assert ext.EndOffset.Value == 30
+    with pytest.raises(ValidationError_, match="extrude only"):
+        call(tools, s, "catia_gsd_edit", target="Half", length1=5)
+    with pytest.raises(ValidationError_, match="Nothing to change"):
+        call(tools, s, "catia_gsd_edit", target="Ext")
