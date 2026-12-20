@@ -24,6 +24,7 @@ def scene(tools, s, monkeypatch):
     call(tools, s, "catia_gsd_line", start="P0", end="P1", name="G1", geo_set="Inputs")
     call(tools, s, "catia_gsd_line", start="P1", end="P2", name="G2", geo_set="Inputs")
     on = {"Along1": {2, 3}, "Along2": {3, 4}}  # face indexes (0-based) through the points of each piece
+    on |= {"G1": on["Along1"], "G2": on["Along2"]}  # the guide pieces touch the same faces
 
     def dist(self, other):
         name = str(getattr(self.ref.target, "Name", ""))
@@ -31,10 +32,11 @@ def scene(tools, s, monkeypatch):
         return 0.0 if any(other is faces[i] for i in hit) else 40.0
 
     monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", dist)
-    radius = {"Side1": 500.0, "Side2": 8.0, "Side3": 900.0}
-    monkeypatch.setattr(fixture_ops, "_samples", lambda s, srf, n, tag, g: tag)
-    monkeypatch.setattr(fixture_ops, "_curvature", lambda tag: {"min_radius_mm": radius[tag]})
-    return on, radius
+    width = {2: 300.0, 3: 6.0, 4: 450.0}  # panel, flange (hem strip), panel
+    monkeypatch.setattr(
+        fixture_ops, "_width", lambda s, ref: next(w for i, w in width.items() if unwrap(ref) is faces[i])
+    )
+    return on, width
 
 
 def _set(app, name):
@@ -61,13 +63,13 @@ def test_flange_sides_merges_the_faces_of_each_side(tools, s, app, scene):
 
 
 def test_flange_sides_asks_to_adjust_the_guide(tools, s, app, scene):
-    on, radius = scene
-    radius["Side2"] = 600.0  # the faces at piece 1 both look like the panel (tangent, no flange there)
-    with pytest.raises(FeatureError, match="look like the panel") as e:
+    on, width = scene
+    width[3] = 200.0  # the faces at piece 1 are of similar width (no hem strip there)
+    with pytest.raises(FeatureError, match="similar width") as e:
         call(tools, s, "catia_flange_sides", guides=["G1", "G2"])
     assert "调整引导线" in str(e.value.hint)
-    radius["Side2"] = 8.0
-    on["Along2"] = {4}  # piece 2 is not on a boundary between two faces
+    width[3] = 6.0
+    on["Along2"] = {4}  # piece 2 is not on a boundary between two faces at its points
     r = call(tools, s, "catia_edge_faces", edges=["G1", "G2"])
     assert "调整引导线" in r["warning"]
     with pytest.raises(FeatureError, match="not on the boundary"):
@@ -89,3 +91,17 @@ def test_thick_surface_direction_in_vehicle_axes(tools, s, app, monkeypatch):
     assert r["reversed"] is False and "P1.1" in r["axes"]
     with pytest.raises(Exception, match="lies in the surface"):
         call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[1, 0, 0], point="P")
+
+
+def test_faces_are_searched_in_the_body_the_picked_edge_belongs_to(tools, s, app):
+    """Site 12-20: the edge was on PartBody's ThickSurface.1 while Body.3 was in work; nothing was found there."""
+    from .test_modeling import RECT
+
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="S1")
+    call(tools, s, "catia_pad", sketch="S1", length=10, name="ThickSurface.1")
+    call(tools, s, "catia_new_body", name="Body.3")
+    doc, part = s.part_doc()
+    edge = "Selection_REdge:(Edge:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.1;%26)));None:();Cf14:()));Z0;G1)"
+    assert fixture_ops._owner_body(s, part, [edge]) == "PartBody"
+    assert fixture_ops._owner_body(s, part, ["Line.1"]) is None

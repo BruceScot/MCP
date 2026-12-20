@@ -15,18 +15,27 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
 
 from ..core import refs
 from ..core.errors import FeatureError, ValidationError_
-from ..core.session import Session, iter_collection
+from ..core.session import Session, iter_collection, safe_get
 from ..core.sketcher import CircleEl
 from ..registry import tool
 from ._types import NewName, Ref
 from .frame import _FAR, _axes, _cog, _dot, _scratch
-from .gsd import GeoSet, catia_gsd_join, catia_gsd_point, catia_gsd_point_on_curve, catia_gsd_project, catia_gsd_split
+from .gsd import (
+    GeoSet,
+    _build,
+    catia_gsd_join,
+    catia_gsd_point,
+    catia_gsd_point_on_curve,
+    catia_gsd_project,
+    catia_gsd_split,
+)
 from .gsd_toolbars import (
     catia_gsd_boundary,
     catia_gsd_extract,
@@ -187,16 +196,56 @@ Guides = Annotated[
     ),
 ]
 Samples = Annotated[int, Field(ge=1, le=20, description="Points checked on each guide piece.")]
-Scope = Annotated[Optional[str], Field(description="Body (or surface) owning the faces; default the in-work body.")]
+Scope = Annotated[
+    Optional[str],
+    Field(description="Body owning the faces; default the body the picked edge belongs to, else the in-work body."),
+]
+_BRP = re.compile(r"Brp:\(([^;()]+)")
+ADJUST_GUIDE = "请调整引导线：它应在外板与翻边的交界上，每处两侧各一个面。"
 
 
-def _faces_along(s: Session, guides: list[str], samples: int, scope: str | None, g: str) -> list[dict[str, Any]]:
-    """At points spread along each guide piece, the faces passing through the point (normally two)."""
+def _owner_body(s: Session, part: Any, guides: list[str]) -> str | None:
+    """The body holding the feature a picked edge comes from (site 12-20: the edge was on PartBody's ThickSurface.1
+    while Body.3 was in work, and the search found nothing there)."""
+    for g in guides:
+        m = _BRP.search(g)
+        if not m:
+            continue
+        for body in iter_collection(part.Bodies):
+            if any(str(sh.Name) == m.group(1) for sh in iter_collection(safe_get(body, "Shapes"))):
+                return str(body.Name)
+    return None
+
+
+def _width(s: Session, ref: Any) -> float:
+    """Typical width of a face, 2 x area / perimeter (mm), measured without building anything: a flange (hem strip)
+    is narrow, the panel wide."""
+    doc, _ = s.part_doc()
+    m = s.spa(doc).GetMeasurable(ref)
+    return 2 * float(m.Area) * s.cfg.area_scale / max(float(m.Perimeter), 1e-9)
+
+
+def _faces_along(
+    s: Session, guides: list[str], samples: int, scope: str | None, g: str
+) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+    """At points spread along each guide piece, the faces passing through the point (normally two).
+
+    Only the faces touching the guides are checked at the points (one distance per face of the body first, then a few
+    per point): site 12-20, a car panel body of a few hundred faces timed out when every point was checked against all.
+    Returns the rows, face token -> reference, and the scope used."""
     doc, part = s.part_doc()
     spa = s.spa(doc)
     tol = s.cfg.topo_tolerance
+    scope = scope or _owner_body(s, part, guides)
     suffix = f"@{scope}" if scope else ""
-    faces = list(enumerate(refs.topology(s, doc, part, "face", scope, unique=True), start=1))
+    curves = [spa.GetMeasurable(refs.resolve(s, doc, part, x)) for x in guides]
+    near: dict[str, Any] = {}
+    for i, r in enumerate(refs.topology(s, doc, part, "face", scope, unique=True), start=1):
+        try:
+            if any(float(c.GetMinimumDistance(r)) <= tol for c in curves):
+                near[f"face#{i}{suffix}"] = r
+        except Exception:  # noqa: BLE001 - unmeasurable sliver
+            continue
     rows = []
     for gi, guide in enumerate(guides, 1):
         for k in range(1, samples + 1):
@@ -204,21 +253,22 @@ def _faces_along(s: Session, guides: list[str], samples: int, scope: str | None,
             p = catia_gsd_point_on_curve(s, guide, ratio, name=f"Along{gi}_{k}", geo_set=g)["name"]
             m = spa.GetMeasurable(refs.resolve(s, doc, part, p))
             hits = []
-            for i, r in faces:
+            for token, r in near.items():
                 try:
                     if float(m.GetMinimumDistance(r)) <= tol:
-                        hits.append(f"face#{i}{suffix}")
-                except Exception:  # noqa: BLE001 - unmeasurable sliver
+                        hits.append(token)
+                except Exception:  # noqa: BLE001
                     continue
             rows.append({"guide": guide, "ratio": round(ratio, 3), "point": p, "faces": hits})
-    return rows
-
-
-ADJUST_GUIDE = "请调整引导线：它应在外板与翻边的交界上，每处两侧各一个面。"
+    return rows, near, scope
 
 
 def _not_two(rows: list[dict[str, Any]]) -> list[str]:
-    return [f"{r['guide']} at {r['ratio']}: {len(r['faces'])} faces" for r in rows if len(r["faces"]) != 2]
+    return [f"{r['guide'][:40]} at {r['ratio']}: {len(r['faces'])} faces" for r in rows if len(r["faces"]) != 2]
+
+
+def _rows_out(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in r.items() if k != "point"} for r in rows]
 
 
 @tool("measure", tier="read")
@@ -228,44 +278,45 @@ def catia_edge_faces(s: Session, edges: Guides, samples: Samples = 3, scope: Sco
     At 'samples' points along each piece, the faces passing through the point; each side may have several faces
     along the guide. Faces touching the guide only at an end are left out (catia_adjacent_faces on a face includes
     those). A point with other than two faces means the guide is not on the boundary between two faces: adjust it.
-    Use catia_flange_sides to extract and merge each side. Temporary elements are removed.
+    Use catia_flange_sides to extract and merge each side. Temporary points are removed.
     """
     with _scratch(s) as tmp:
-        rows = _faces_along(s, edges, samples, scope, tmp)
+        rows, _, scope = _faces_along(s, edges, samples, scope, tmp)
     faces = list(dict.fromkeys(f for r in rows for f in r["faces"]))
-    out: dict[str, Any] = {
-        "faces": faces,
-        "count": len(faces),
-        "samples": [{k: v for k, v in r.items() if k != "point"} for r in rows],
-    }
+    out: dict[str, Any] = {"scope": scope, "faces": faces, "count": len(faces), "samples": _rows_out(rows)}
     if bad := _not_two(rows):
         out["warning"] = f"Not on the boundary between two faces at {bad}. " + ADJUST_GUIDE
     return out
 
 
-def _merged(s: Session, items: list[str], label: str, name: str, geo_set: str, cons: str) -> str:
-    """Extract each item (no propagation); several are joined into one element."""
+def _extract_ref(s: Session, ref: Any, name: str, geo_set: str) -> str:
+    """Extract (no propagation) of a reference already resolved: a face token would search the body again."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        ex = f.AddNewExtract(ref)
+        ex.PropagationType = 3  # none: panel and flange are usually tangent
+        return ex
+
+    return _build(s, "Extract", name, geo_set, make)["name"]
+
+
+def _merged(s: Session, items: list[Any], label: str, name: str, geo_set: str, cons: str) -> str:
+    """Extract each item (a reference, no propagation); several are joined into one element."""
     if len(items) == 1:
-        return catia_gsd_extract(s, items[0], propagation="none", name=f"{name}_{label}", geo_set=geo_set)["name"]
-    pieces = [
-        catia_gsd_extract(s, x, propagation="none", name=f"{name}_{label}{k}", geo_set=cons)["name"]
-        for k, x in enumerate(items, 1)
-    ]
+        return _extract_ref(s, items[0], f"{name}_{label}", geo_set)
+    pieces = [_extract_ref(s, x, f"{name}_{label}{k}", cons) for k, x in enumerate(items, 1)]
     try:
         return catia_gsd_join(s, pieces, name=f"{name}_{label}", geo_set=geo_set)["name"]
     except Exception as exc:  # noqa: BLE001
         hint = "所选的几段引导线应首尾相连。" if label == "Guide" else ADJUST_GUIDE
         reason = str(exc).splitlines()[0]
-        raise FeatureError(f"The {label.lower()} pieces {items} do not join: {reason}", hint=hint) from exc
+        raise FeatureError(f"The {label.lower()} pieces do not join: {reason}", hint=hint) from exc
 
 
 @tool("gsd", tier="write")
 def catia_flange_sides(
     s: Session,
     guides: Guides,
-    flange_radius: Annotated[
-        float, Field(gt=0, description="A face bending tighter than this (mm) is on the flange side.")
-    ] = 50.0,
     samples: Samples = 3,
     scope: Scope = None,
     name: Annotated[str, Field(min_length=1, description="Prefix of the results.")] = "Flange",
@@ -274,14 +325,14 @@ def catia_flange_sides(
     """Guide copy, panel and flange surfaces from the guide the designer picked (hem support of a checking fixture).
 
     - the guide pieces are extracted and joined (several pieces must run on from each other) -> <name>_Guide;
-    - the faces on both sides along the guide (catia_edge_faces) are told apart by curvature: at every point the
-      face bending tighter than flange_radius is the flange, the other the panel; each side's faces are extracted
-      (no propagation: panel and flange are usually tangent) and joined -> <name>_Panel, <name>_Flange;
+    - the faces on both sides along the guide (as catia_edge_faces) are told apart by width (2 x area / perimeter,
+      measured, nothing built): at every point the narrower face is the flange (hem strip), the other the panel;
+      each side's faces are extracted (no propagation) and joined -> <name>_Panel, <name>_Flange;
     - 'panel_boundary' lists the edges of <name>_Panel along the guide (edge#N@<name>_Panel), for Extrapolate.
 
-    Stops with a request to adjust the guide when a point does not have exactly two faces, both faces there are on
-    the same side (both flange or both panel), or a face would be on both sides. Pieces of a merged side are kept
-    hidden in <name>Construction.
+    Builds only the three results (and hidden pieces of a merged side in <name>Construction); the points used to
+    find the faces are temporary. Stops with a request to adjust the guide when a point does not have exactly two
+    faces, the two faces there are of similar width (less than 3 times apart), or a face would be on both sides.
     """
     doc, part = s.part_doc()
     for suffix in ("_Guide", "_Panel", "_Flange"):
@@ -291,45 +342,42 @@ def catia_flange_sides(
             continue
         raise ValidationError_(f"'{name}{suffix}' already exists.", hint="Use another name prefix.")
     with _scratch(s) as tmp:
-        rows = _faces_along(s, guides, samples, scope, tmp)
+        rows, near, scope = _faces_along(s, guides, samples, scope, tmp)
         if bad := _not_two(rows):
             raise FeatureError(f"The guide is not on the boundary between two faces at {bad}.", hint=ADJUST_GUIDE)
         tokens = list(dict.fromkeys(f for r in rows for f in r["faces"]))
-        radius: dict[str, float] = {}
-        for k, t in enumerate(tokens, 1):
-            srf = _as_surface(s, t, f"Side{k}", tmp)
-            r = _curvature(_samples(s, srf, 12, f"Side{k}", tmp))["min_radius_mm"]
-            radius[t] = r if r is not None else math.inf
+        width = {t: _width(s, near[t]) for t in tokens}
         side: dict[str, str] = {}
         for row in rows:
             a, b = row["faces"]
-            if (radius[a] < flange_radius) == (radius[b] < flange_radius):
-                both = "flange" if radius[a] < flange_radius else "panel"
+            flange, panel = (a, b) if width[a] < width[b] else (b, a)
+            if width[panel] < 3 * width[flange]:
                 raise FeatureError(
-                    f"Both faces at {row['guide']} {row['ratio']} look like the {both} "
-                    f"(min radius {radius[a]:.1f} / {radius[b]:.1f} mm, flange below {flange_radius} mm).",
+                    f"The two faces at {row['guide'][:40]} {row['ratio']} are of similar width "
+                    f"({width[flange]:.1f} / {width[panel]:.1f} mm): which is the flange is not clear.",
                     hint=ADJUST_GUIDE,
                 )
-            flange, panel = (a, b) if radius[a] < radius[b] else (b, a)
             for t, v in ((flange, "flange"), (panel, "panel")):
                 if side.setdefault(t, v) != v:
-                    raise FeatureError(
-                        f"{t} is on the panel side at one point and the flange side at another.", hint=ADJUST_GUIDE
-                    )
+                    msg = f"{t} is on the panel side at one point and the flange side at another."
+                    raise FeatureError(msg, hint=ADJUST_GUIDE)
             row["flange"], row["panel"] = flange, panel
         cons = f"{name}Construction"
-        guide = _merged(s, guides, "Guide", name, geo_set, cons)
+        guide = _merged(s, [refs.resolve(s, doc, part, x) for x in guides], "Guide", name, geo_set, cons)
         panel_faces = [t for t in tokens if side[t] == "panel"]
         flange_faces = [t for t in tokens if side[t] == "flange"]
-        panel = _merged(s, panel_faces, "Panel", name, geo_set, cons)
-        flange = _merged(s, flange_faces, "Flange", name, geo_set, cons)
-        boundary = []
+        panel = _merged(s, [near[t] for t in panel_faces], "Panel", name, geo_set, cons)
+        flange = _merged(s, [near[t] for t in flange_faces], "Flange", name, geo_set, cons)
         spa = s.spa(doc)
         tol = s.cfg.topo_tolerance
+        guide_m = spa.GetMeasurable(refs.resolve(s, doc, part, guide))
+        mids = [spa.GetMeasurable(refs.resolve(s, doc, part, r["point"])) for r in rows]
+        boundary = []
         for i, e in enumerate(refs.topology(s, doc, part, "edge", panel, unique=True), start=1):
-            try:
-                m = spa.GetMeasurable(e)
-                if any(float(m.GetMinimumDistance(refs.resolve(s, doc, part, r["point"]))) <= tol for r in rows):
+            try:  # on the guide, and along it (not just touching it at a corner)
+                if float(guide_m.GetMinimumDistance(e)) <= tol and any(
+                    float(m.GetMinimumDistance(e)) <= tol for m in mids
+                ):
                     boundary.append(f"edge#{i}@{panel}")
             except Exception:  # noqa: BLE001
                 continue
@@ -338,9 +386,10 @@ def catia_flange_sides(
         "guide_copy": guide,
         "panel": panel,
         "flange": flange,
-        "panel_faces": [{"face": t, "min_radius_mm": round(radius[t], 2)} for t in panel_faces],
-        "flange_faces": [{"face": t, "min_radius_mm": round(radius[t], 2)} for t in flange_faces],
-        "samples": [{k: v for k, v in r.items() if k != "point"} for r in rows],
+        "scope": scope,
+        "panel_faces": [{"face": t, "width_mm": round(width[t], 1)} for t in panel_faces],
+        "flange_faces": [{"face": t, "width_mm": round(width[t], 1)} for t in flange_faces],
+        "samples": _rows_out(rows),
         "panel_boundary": boundary,
     }
     if len(boundary) != 1:

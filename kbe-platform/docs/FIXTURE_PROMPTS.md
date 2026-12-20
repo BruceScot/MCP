@@ -17,8 +17,8 @@
 | --- | --- | --- |
 | g | 引导线 guide | 设计师选的外板与翻边的交线：一条，或首尾相连的几条 |
 | g1 | 引导线副本 Flange_Guide | 提取出的曲线（几条时提取后接合），后面都用它 |
-| k | 外板 Flange_Panel | 引导线一侧、曲率小的面（沿引导线可能有多个，提取后接合） |
-| s | 翻边 Flange_Flange | 引导线另一侧、曲率大的面（整段圆弧；多个时提取后接合） |
+| k | 外板 Flange_Panel | 引导线一侧、宽的面（沿引导线可能有多个，提取后接合） |
+| s | 翻边 Flange_Flange | 引导线另一侧、窄的面（整段圆弧；多个时提取后接合） |
 | P | 中点 MidPoint | GuideCopy 的中点 |
 | T | 法线 PanelNormal | 过 MidPoint 垂直于 Panel 的直线，后面的拉伸方向 |
 | tp | 截面 SectionPlane | 过 MidPoint 垂直于 GuideCopy 的平面 |
@@ -39,7 +39,8 @@
 
 1. 用 catia_get_selection 读我选的引导线 guide（外板与翻边的交线；可能是首尾相连的几条，按选择顺序全部读出）。
 2. catia_flange_sides(guides=[全部引导线]) 一次得到：引导线副本 Flange_Guide、外板 Flange_Panel、翻边 Flange_Flange
-   （每侧沿引导线有多个面时已提取并接合）。把 panel_faces / flange_faces 及最小半径、panel_boundary 报给我。
+   （每侧沿引导线有多个面时已提取并接合；两侧按面宽度区分，窄的是翻边，只测量、不建点或法线）。
+   把 panel_faces / flange_faces 及宽度、panel_boundary 报给我。不要自己沿外板轮廓取点或建法线。
    它报错要求调整引导线时（某处不是两个面、两侧都像外板或都像翻边、几段引导线不相连），把原因原样告诉我，停下来等我调整。
    下面 GuideCopy = Flange_Guide，Panel = Flange_Panel，Flange = Flange_Flange。
    只想看两侧有哪些面、不建任何元素时用 catia_edge_faces(edges=[全部引导线])。
@@ -74,7 +75,7 @@
 - 结果名称（默认 Flange_Support）。
 
 处理（按知识库配方“检具翻边曲面支撑”）：
-1. Kbe.FlangeSides 由引导线得到 GuideCopy、外板 Panel、翻边 Flange（每侧多个面已接合），两侧各面的最小半径输出到结果项；
+1. Kbe.FlangeSides 由引导线得到 GuideCopy、外板 Panel、翻边 Flange（每侧多个面已接合），两侧各面的宽度输出到结果项；
    它报错（要求调整引导线、引导线不相连）时把原因显示给设计师并停止，设计师调整后可重试。
 2. 中点 MidPoint、外板法线 PanelNormal、截面 SectionPlane；Kbe.ReflectLine（方向取 PanelNormal，90°）与 SectionPlane 求交得切点 TangentPoint
    （反射线失败时改用 Kbe.TangentPoint）。
@@ -86,7 +87,7 @@
    再 Kbe.ThickSurfaceToward 加厚（点用 MidPoint）。
 8. 构造元素用 Kbe.SetVisible 隐藏，不删除；新元素都放在几何集 FlangeSupport 中。
 
-输出：翻边 / 外板的最小半径、切点线偏差、结果曲面和实体名称。任何一步失败时提示是哪一步、原因，不修改已有元素。
+输出：翻边 / 外板的宽度、切点线偏差、结果曲面和实体名称。任何一步失败时提示是哪一步、原因，不修改已有元素。
 ```
 
 ### 1.3 操作配方（存入知识库）
@@ -99,7 +100,7 @@
 适用：CATIA V5 零件；后盖外板与翻边（整段圆弧，圆角无法与翻边分开）相接，设计师选二者的交线作为引导线（一条或首尾相连的几条）；做垂直于外板、与翻边相切的随形支撑
 调用链：
 1. 读取引导线：catia_get_selection / Kbe.MultiPickField → guides（一条或首尾相连的几条）
-2. 引导线副本、外板、翻边：catia_flange_sides(guides) / Kbe.FlangeSides(guides, 50, "Flange") → GuideCopy（几条时接合）、外板 Panel、翻边 Flange（每侧沿引导线的多个面提取后接合；每处最小半径小的是翻边）、PanelBoundary（外板沿引导线的边）；只看不建：catia_edge_faces / Kbe.EdgeFaces
+2. 引导线副本、外板、翻边：catia_flange_sides(guides) / Kbe.FlangeSides(guides, "Flange") → GuideCopy（几条时接合）、外板 Panel、翻边 Flange（每侧沿引导线的多个面提取后接合；每处两个面中窄的是翻边，宽度 = 2 × 面积 / 周长，外板至少宽 3 倍；只测量，不建点或法线；整个配方只在引导线中点建一个点、一条法线）、PanelBoundary（外板沿引导线的边）；只看不建：catia_edge_faces / Kbe.EdgeFaces
 3. 中点和法线：catia_gsd_point_on_curve / Kbe.AddPointOnCurve(GuideCopy, 0.5) → MidPoint；catia_gsd_line_normal / Kbe.AddLineNormal(Panel, MidPoint) → PanelNormal
 4. 截面：catia_gsd_plane_normal / Kbe.AddPlaneNormal(GuideCopy, MidPoint) → SectionPlane
 5. 切点：catia_gsd_reflect_line / Kbe.ReflectLine(Flange, PanelNormal 方向, 90°) → ReflectLine；catia_gsd_intersection / Kbe.Intersect(ReflectLine, SectionPlane) → TangentPoint（失败时 catia_tangent_point / Kbe.TangentPoint，带极值备用）

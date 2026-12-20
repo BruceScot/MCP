@@ -2106,7 +2106,19 @@ public static partial class Kbe
     {
         if (samples < 1) samples = 1;
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
-        faces.AddRange(Topology(part, body, "Face"));
+        if (body == null) body = OwnerBody(part, guides);
+        // only the faces touching the guides are checked at the points (site 12-20: a car panel body of a few hundred
+        // faces timed out when every point was checked against every face)
+        var curves = new System.Collections.Generic.List<object>();
+        foreach (object g in guides) curves.Add(ComDispatch.For((object)spa.GetMeasurable(Ref(part, g))));
+        foreach (object f in Topology(part, body, "Face"))
+        {
+            foreach (object c in curves)
+            {
+                try { if (Convert.ToDouble(((dynamic)c).GetMinimumDistance(f)) <= 0.001) { faces.Add(f); break; } }
+                catch (Exception) { }
+            }
+        }
         var rows = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
         foreach (object g in guides)
             for (int k = 1; k <= samples; k++)
@@ -2123,6 +2135,32 @@ public static partial class Kbe
                 rows.Add(hits);
             }
         return rows;
+    }
+
+    // The body holding the feature a picked edge comes from ('...Brp:(ThickSurface.1;...'), else null (the main body).
+    static dynamic OwnerBody(dynamic part, object[] guides)
+    {
+        foreach (object g in guides)
+        {
+            var name = g as string;
+            if (name == null) continue;
+            var m = System.Text.RegularExpressions.Regex.Match(name, @"Brp:\(([^;()]+)");
+            if (!m.Success) continue;
+            foreach (dynamic b in part.Bodies)
+            {
+                foreach (dynamic sh in b.Shapes)
+                    if (Convert.ToString(sh.Name) == m.Groups[1].Value) return b;
+            }
+        }
+        return null;
+    }
+
+    // Typical width of a face, 2 x area / perimeter (mm), measured without building anything: a flange (hem strip)
+    // is narrow, the panel wide. Measurable.Area is in m2.
+    static double FaceWidth(dynamic part, object face)
+    {
+        dynamic m = ComDispatch.For((object)part.Parent.GetWorkbench("SPAWorkbench").GetMeasurable(face));
+        return 2 * Convert.ToDouble(m.Area) * 1e6 / Math.Max(Convert.ToDouble(m.Perimeter), 1e-9);
     }
 
     static void DropAll(dynamic part, System.Collections.Generic.List<object> items)
@@ -2163,8 +2201,8 @@ public static partial class Kbe
         public dynamic Flange;
         public System.Collections.Generic.List<object> PanelFaces = new System.Collections.Generic.List<object>();
         public System.Collections.Generic.List<object> FlangeFaces = new System.Collections.Generic.List<object>();
-        public System.Collections.Generic.List<double> PanelRadii = new System.Collections.Generic.List<double>();
-        public System.Collections.Generic.List<double> FlangeRadii = new System.Collections.Generic.List<double>();
+        public System.Collections.Generic.List<double> PanelWidths = new System.Collections.Generic.List<double>();
+        public System.Collections.Generic.List<double> FlangeWidths = new System.Collections.Generic.List<double>();
         public System.Collections.Generic.List<object> PanelBoundary = new System.Collections.Generic.List<object>();
     }
 
@@ -2178,13 +2216,13 @@ public static partial class Kbe
     }
 
     /// <summary>翻边支撑的输入：由设计师选的引导线（一条，或首尾相连的几条）得到引导线副本 name_Guide、外板 name_Panel、
-    /// 翻边 name_Flange。沿引导线取点找两侧的面，每处两个面中最小半径小于 flangeRadius（默认 50 mm）的是翻边、另一个是外板；
-    /// 每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、两个面同属外板或同属翻边、同一个面一处在外板侧
-    /// 一处在翻边侧时报错并提示调整引导线。各段放在 nameConstruction（隐藏）。body 为 null 时取主几何体。</summary>
-    public static FlangeSidesResult FlangeSides(dynamic part, dynamic body, dynamic geoSet, object[] guides, double flangeRadius, string name)
+    /// 翻边 name_Flange。沿引导线取点找两侧的面（只查与引导线相接的面），每处两个面中较窄的（宽度 = 2 × 面积 / 周长，
+    /// 只测量不建元素）是翻边、另一个是外板；每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、
+    /// 两个面宽度相差不到 3 倍、同一个面一处在外板侧一处在翻边侧时报错并提示调整引导线。只新建这三个结果（多段时各段放在
+    /// nameConstruction 并隐藏），取点用的临时点删除。body 为 null 时取引导线所在的几何体（再不行取主几何体）。</summary>
+    public static FlangeSidesResult FlangeSides(dynamic part, dynamic body, dynamic geoSet, object[] guides, string name)
     {
         if (guides == null || guides.Length == 0) throw new KbeException("没有引导线");
-        if (flangeRadius <= 0) flangeRadius = 50;
         if (string.IsNullOrEmpty(name)) name = "Flange";
         dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
         var faces = new System.Collections.Generic.List<object>();
@@ -2195,22 +2233,18 @@ public static partial class Kbe
             var rows = FacesAlong(part, body, cons, guides, 3, faces, points);
             foreach (var row in rows)
                 if (row.Count != 2) throw new KbeException("引导线上有一处找到 " + row.Count + " 个面。" + AdjustGuide);
-            var radius = new System.Collections.Generic.Dictionary<int, double>();
+            var width = new System.Collections.Generic.Dictionary<int, double>();
             foreach (var row in rows)
                 foreach (int f in row)
-                    if (!radius.ContainsKey(f))
-                    {
-                        double r = SurfaceCurvature(part, cons, faces[f], 12)[0];
-                        radius[f] = r < 0 ? double.MaxValue : r;  // a plane: -1
-                    }
+                    if (!width.ContainsKey(f)) width[f] = FaceWidth(part, faces[f]);
             var side = new System.Collections.Generic.Dictionary<int, bool>();  // true: flange
             foreach (var row in rows)
             {
                 int a = row[0], b = row[1];
-                if ((radius[a] < flangeRadius) == (radius[b] < flangeRadius))
-                    throw new KbeException("引导线上有一处两侧的面都像" + (radius[a] < flangeRadius ? "翻边" : "外板") + "（最小半径 "
-                        + radius[a].ToString("0.#") + " / " + radius[b].ToString("0.#") + " mm，翻边阈值 " + flangeRadius + " mm）。" + AdjustGuide);
-                int fl = radius[a] < radius[b] ? a : b, pn = fl == a ? b : a;
+                int fl = width[a] < width[b] ? a : b, pn = fl == a ? b : a;
+                if (width[pn] < 3 * width[fl])
+                    throw new KbeException("引导线上有一处两侧的面宽度相近（" + width[fl].ToString("0.#") + " / "
+                        + width[pn].ToString("0.#") + " mm），分不出哪个是翻边。" + AdjustGuide);
                 bool was;
                 if ((side.TryGetValue(fl, out was) && !was) || (side.TryGetValue(pn, out was) && was))
                     throw new KbeException("同一个面一处在外板侧、一处在翻边侧。" + AdjustGuide);
@@ -2219,8 +2253,8 @@ public static partial class Kbe
             }
             foreach (var kv in side)
             {
-                if (kv.Value) { res.FlangeFaces.Add(faces[kv.Key]); res.FlangeRadii.Add(radius[kv.Key]); }
-                else { res.PanelFaces.Add(faces[kv.Key]); res.PanelRadii.Add(radius[kv.Key]); }
+                if (kv.Value) { res.FlangeFaces.Add(faces[kv.Key]); res.FlangeWidths.Add(width[kv.Key]); }
+                else { res.PanelFaces.Add(faces[kv.Key]); res.PanelWidths.Add(width[kv.Key]); }
             }
             res.GuideCopy = Merged(part, geoSet, cons, new System.Collections.Generic.List<object>(guides), name + "_Guide", "所选的几段引导线应首尾相连");
             res.Panel = Merged(part, geoSet, cons, res.PanelFaces, name + "_Panel", AdjustGuide);
