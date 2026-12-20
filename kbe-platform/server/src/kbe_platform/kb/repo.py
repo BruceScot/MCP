@@ -1,0 +1,99 @@
+"""Knowledge kept in git with the stack packages: ``<stack assets>/knowledge/<type folder>/*.md``.
+
+The stack developers edit these files and commit them; after the server pulls the code they are synced into the
+knowledge base (at start-up and with every scan of the knowledge-base folder). The type follows from the folder name
+(``recipe/`` = 操作配方, same names as the knowledge-base folder), the stack is the package's. Such documents have
+origin "repo" and source ``repo:<stack>/<path>`` (independent of where the server is installed); on the page they can
+only be read and switched on / off. A file removed from git removes its knowledge.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+
+from ..models import KnowledgeDoc
+from ..stacks import STACKS
+from .ingest import read_file
+
+PREFIX = "repo:"
+ORIGIN = "repo"
+READ_ONLY = "这条知识来自代码库，请修改代码库中的文件并提交（服务器拉代码后自动生效）"
+_TITLE = re.compile(r"^\s*(?:#\s+|标题[：:]\s*)(.+?)\s*$", re.M)
+
+
+def folders() -> list[tuple[str, Path]]:
+    """(stack key, knowledge folder) of the installed stack packages that have one."""
+    out = []
+    for st in STACKS.values():
+        if st.assets and (st.assets / "knowledge").is_dir():
+            out.append((st.key, (st.assets / "knowledge").resolve()))
+    return out
+
+
+def title_of(text: str, fallback: str) -> str:
+    """The '标题：...' line (or the first '# ' heading), else the file name."""
+    m = _TITLE.search(text)
+    return m.group(1) if m else fallback
+
+
+def is_repo(d: KnowledgeDoc) -> bool:
+    return d.origin == ORIGIN
+
+
+async def sync(svc, s) -> dict[str, Any]:
+    """Bring the knowledge base in line with the files. Returns {files, added, updated, skipped, removed, errors}."""
+    from .library import classify, documents  # library imports this module
+
+    have = {
+        d.source: d for d in (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source.like(f"{PREFIX}%")))).scalars().all()
+    }
+    seen: set[str] = set()
+    files = added = updated = skipped = removed = 0
+    errors: list[str] = []
+    for key, folder in folders():
+        for f in documents(folder):
+            files += 1
+            source = f"{PREFIX}{key}/{f.relative_to(folder).as_posix()}"
+            seen.add(source)
+            raw = f.read_bytes()
+            sha = hashlib.sha256(raw).hexdigest()
+            old = have.get(source)
+            if old is not None and (old.meta or {}).get("sha256") == sha:
+                skipped += 1
+                continue
+            try:
+                text, is_code = read_file(f)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{source}: {exc}")
+                continue
+            kind = classify(f, folder)[0] or ("code" if is_code else "doc")
+            if old is not None:
+                await svc.kb.delete_document(s, old.id)
+            doc = await svc.kb.add_document(
+                s,
+                kind=kind,
+                title=title_of(text, f.stem),
+                content=text,
+                source=source,
+                origin=ORIGIN,
+                meta={"sha256": sha, "size": len(raw)},
+                is_code=is_code,
+                stack=key,
+            )
+            if old is not None and doc is not None and not old.enabled:  # the switch set on the page stays
+                doc.enabled = False
+                await s.flush()
+                await svc.kb.sync_docs(s, [doc.id])
+            updated += old is not None
+            added += old is None
+    for source, d in have.items():
+        if source not in seen:
+            await svc.kb.delete_document(s, d.id)
+            removed += 1
+    await s.commit()
+    return {"files": files, "added": added, "updated": updated, "skipped": skipped, "removed": removed, "errors": errors}

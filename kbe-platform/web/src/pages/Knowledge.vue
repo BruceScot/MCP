@@ -344,7 +344,7 @@ const files = ref<any[]>([]);
 const fileQuery = ref("");
 const fileStack = ref("");
 const selected = ref<any[]>([]);
-const FILE_TYPES: Record<string, string> = { upload: "文件", chm: "CATIA 自动化帮助", typelib: "API 类型库", builtin: "内置" };
+const FILE_TYPES: Record<string, string> = { upload: "文件", repo: "代码库", chm: "CATIA 自动化帮助", typelib: "API 类型库", builtin: "内置" };
 const fileName = computed(() => Object.fromEntries(files.value.map((f) => [f.key, f.name])));
 const shownFiles = computed(() => {
   const q = fileQuery.value.trim().toLowerCase();
@@ -455,7 +455,7 @@ async function viewFile(f: any) {
 }
 // Edit a generated / hand-added entry (recipe, case, ...); file imports are rewritten by the next folder scan
 const editor = reactive({ on: false, title: "", content: "", saving: false });
-const canEdit = (d: any) => d && d.kind !== "api" && d.origin !== "import";
+const canEdit = (d: any) => d && d.kind !== "api" && d.origin !== "import" && d.origin !== "repo";
 function startEdit() {
   // each chunk starts with the title line (added again on save): edit only the body
   const t = viewer.doc.title;
@@ -497,7 +497,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
     <PageHeader title="知识库" subtitle="CATIA API、函数库、规范、历史代码和自动沉淀的经验；平台生成代码时从这里检索资料" />
 
     <div class="grid-tiles overview">
-      <div class="tile"><div class="label">文件</div><div class="value">{{ files.length }}</div><div class="hint">上传 {{ uploads }} · 其余为 CHM / API 库 / 内置</div></div>
+      <div class="tile"><div class="label">文件</div><div class="value">{{ files.length }}</div><div class="hint">上传 {{ uploads }} · 其余为代码库 / CHM / API 库 / 内置</div></div>
       <div class="tile"><div class="label">条目</div><div class="value">{{ docCount }}</div>
         <div class="hint">{{ Object.entries(stats?.docs ?? {}).map(([k, v]) => `${kindLabel(k)} ${v}`).join(" · ") }}</div></div>
       <div class="tile"><div class="label">检索片段</div><div class="value">{{ stats?.chunks ?? "-" }}</div><div class="hint">文件切分后参与检索的片段</div></div>
@@ -550,7 +550,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           <el-table-column label="文件" min-width="230">
             <template #default="{ row }">
               <div class="file">
-                <span class="ext" :class="row.type">{{ row.type === "upload" ? ext(row.name) || "FILE" : row.type === "chm" ? "CHM" : row.type === "typelib" ? "API" : "内置" }}</span>
+                <span class="ext" :class="row.type">{{ row.type === "upload" ? ext(row.name) || "FILE" : row.type === "repo" ? "GIT" : row.type === "chm" ? "CHM" : row.type === "typelib" ? "API" : "内置" }}</span>
                 <div class="file-text">
                   <el-button link class="title-link" @click="viewFile(row)">{{ row.name }}</el-button>
                   <el-button v-if="row.path" link class="path-link sub" :class="{ missing: !row.exists }"
@@ -593,7 +593,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             <template #default="{ row }">
               <div class="ops">
                 <el-button link type="primary" @click="viewFile(row)">查看</el-button>
-                <el-upload v-if="row.type !== 'builtin'" :action="fileAction(row)" name="file" :headers="headers" :show-file-list="false" :accept="fileAccept(row)"
+                <el-upload v-if="row.type !== 'builtin' && row.type !== 'repo'" :action="fileAction(row)" name="file" :headers="headers" :show-file-list="false" :accept="fileAccept(row)"
                   :before-upload="() => confirmReplace(row)" :on-success="uploaded(row.type === 'chm' ? 'CHM 已放入知识库文件夹，正在后台导入' : '已替换')" :on-error="failed">
                   <el-button link type="primary">替换</el-button>
                 </el-upload>
@@ -934,6 +934,8 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             <div v-if="canEdit(viewer.doc)" style="text-align: right; margin-bottom: 6px">
               <el-button size="small" @click="startEdit">编辑</el-button>
             </div>
+            <el-alert v-else-if="viewer.doc.origin === 'repo'" type="info" :closable="false" show-icon style="margin-bottom: 6px"
+              :title="`来自代码库（${viewer.doc.source?.replace('repo:', '')}），只能查看和启用 / 停用；修改请改代码库中的文件并提交，服务器拉代码后自动生效。`" />
             <div v-for="(t, i) in viewer.doc.chunks_text" :key="i" class="chunk"><span class="chunk-no">#{{ i + 1 }}</span><pre>{{ t }}</pre></div>
           </template>
         </template>
@@ -1035,7 +1037,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
 .file .sub { font-size: 12px; margin-top: 1px; }
 .ext { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; font-size: 10.5px; font-weight: 600;
   letter-spacing: 0.02em; color: var(--kbe-accent); background: var(--kbe-accent-soft); overflow: hidden; }
-.ext.chm, .ext.typelib { color: var(--kbe-green); background: color-mix(in srgb, var(--kbe-green) 14%, transparent); }
+.ext.chm, .ext.typelib, .ext.repo { color: var(--kbe-green); background: color-mix(in srgb, var(--kbe-green) 14%, transparent); }
 .ext.builtin { color: var(--kbe-text-2); background: var(--kbe-fill); }
 .title-link { font-weight: 500; height: auto; padding: 0; white-space: normal; text-align: left; justify-content: flex-start; }
 .kind-tag { margin: 0 4px 2px 0; }

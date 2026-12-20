@@ -12,7 +12,7 @@ from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ..kb import candidates, library, recipes
+from ..kb import candidates, library, recipes, repo
 from ..kb import files as kb_files
 from ..kb import glossary as kb_glossary
 from ..kb.ingest import SUPPORTED, code_language, ingest_paths
@@ -239,6 +239,8 @@ async def delete_file(
     t = kb_files.file_type(key)
     if t in ("typelib", "builtin"):
         raise HTTPException(400, "API 类型库只能用新的导出文件替换；内置资料可以停用，不能删除")
+    if t == "repo":
+        raise HTTPException(400, repo.READ_ONLY)
     if t == "chm" and not is_admin(user, svc):
         raise HTTPException(403, "删除 CHM 帮助需要管理员")
     async with library.lock(svc):
@@ -366,6 +368,8 @@ async def patch_doc(did: int, body: DocPatch, s: AsyncSession = Depends(get_sess
             raise HTTPException(404)
         if body.kind is not None and d.kind == "api":
             raise HTTPException(400, "API docs keep their type")
+        if repo.is_repo(d) and any(v is not None for k, v in body.model_dump().items() if k != "enabled"):
+            raise HTTPException(400, repo.READ_ONLY)
         # A file of the knowledge-base folder follows its type / stack into the matching folder
         src = Path(d.source or "")
         move_to = None
@@ -409,6 +413,8 @@ async def delete_doc(did: int, s: AsyncSession = Depends(get_session), svc: Serv
         raise HTTPException(404)
     if d.kind == "api":
         raise HTTPException(400, "API docs are replaced with kbe-admin import-api")
+    if repo.is_repo(d):
+        raise HTTPException(400, repo.READ_ONLY)
     await svc.kb.delete_document(s, did)
     await s.commit()
     return {"ok": True}
@@ -589,7 +595,7 @@ async def delete_docs(
 ):
     """Delete many knowledge entries at once (API entries are replaced by importing the type library instead)."""
     docs = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.id.in_(body.ids)))).scalars().all()
-    deleted = [d.id for d in docs if d.kind != "api"]
+    deleted = [d.id for d in docs if d.kind != "api" and not repo.is_repo(d)]
     for did in deleted:
         await svc.kb.delete_document(s, did)
     await s.commit()
@@ -690,7 +696,9 @@ async def review_decide(
     if d is None:
         raise HTTPException(404)
     edit = body.decision == "approve" and bool(body.title or body.content)
-    if d.status not in ("pending", "rejected", "approved") and not (edit and d.kind != "api" and d.origin != "import"):
+    if d.status not in ("pending", "rejected", "approved") and not (
+        edit and d.kind != "api" and d.origin not in ("import", "repo")
+    ):
         raise HTTPException(409, "这份资料不需要审核")
     await svc.kb.review_doc(s, d, body.decision, admin.username, body.comment, body.title, body.content)
     await s.commit()

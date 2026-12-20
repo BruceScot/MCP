@@ -217,3 +217,44 @@ def test_changing_type_or_stack_on_the_page_moves_the_file(tmp_path):
         assert r.status_code == 409 and moved.is_file()
         # changing only the switch never moves anything
         assert c.patch(f"/api/kb/docs/{doc['id']}", json={"enabled": False}).status_code == 200 and moved.is_file()
+
+
+def test_knowledge_kept_in_git_is_synced_and_read_only(tmp_path, monkeypatch):
+    """Recipes committed with a stack package (assets/knowledge/recipe/*.md) are knowledge; edit them in git."""
+    from kbe_platform.kb import repo
+
+    folder = tmp_path / "pkg" / "knowledge"
+    (folder / "recipe").mkdir(parents=True)
+    f = folder / "recipe" / "frame.md"
+    f.write_text("配方：字母框\n标题：检具字母外轮廓框\n调用链：\n1. catia_frame_sketch", encoding="utf-8")
+    monkeypatch.setattr(repo, "folders", lambda: [("catia", folder.resolve())])
+    with TestClient(_app(tmp_path)) as c:
+        assert _sync(c)["repo"]["added"] == 1
+        row = next(x for x in c.get("/api/kb/files").json() if x["type"] == "repo")
+        assert row["key"] == "repo:catia/recipe/frame.md" and row["can_delete"] is False and row["kinds"] == ["recipe"]
+        doc = c.get("/api/kb/docs", params={"file": row["key"]}).json()[0]
+        assert doc["title"] == "检具字母外轮廓框" and doc["origin"] == "repo"
+        assert c.patch(f"/api/kb/docs/{doc['id']}", json={"title": "x"}).status_code == 400
+        assert c.delete(f"/api/kb/docs/{doc['id']}").status_code == 400
+        assert c.request("DELETE", "/api/kb/files", params={"key": row["key"]}).status_code == 400
+        assert c.patch(f"/api/kb/docs/{doc['id']}", json={"enabled": False}).status_code == 200
+        assert _sync(c)["repo"]["skipped"] == 1
+
+        # edited in git: new text, the switch set on the page stays; removed from git: gone
+        f.write_text("配方：字母框\n标题：检具字母外轮廓框\n调用链：\n1. catia_frame_sketch(offset=15)", encoding="utf-8")
+        assert _sync(c)["repo"]["updated"] == 1
+        doc = c.get("/api/kb/docs", params={"file": row["key"]}).json()[0]
+        assert doc["enabled"] is False
+        f.unlink()
+        assert _sync(c)["repo"]["removed"] == 1
+        assert not [x for x in c.get("/api/kb/files").json() if x["type"] == "repo"]
+
+
+def test_the_catia_stack_ships_its_recipes():
+    from kbe_platform.kb import repo
+
+    found = dict(repo.folders())
+    names = sorted(p.name for p in (found["catia"] / "recipe").glob("*.md"))
+    assert {"flange_support.md", "lettering_frame.md"} <= set(names)
+    text = (found["catia"] / "recipe" / "flange_support.md").read_text(encoding="utf-8")
+    assert repo.title_of(text, "") == "检具翻边曲面支撑"

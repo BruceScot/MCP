@@ -1,0 +1,15 @@
+配方：检具字母外轮廓框（平面框线草图 1 + 外扩草图 2）
+标题：检具字母外轮廓框
+适用：CATIA V5 零件（后盖外板曲面、后盖上沿字母排列方向的参考曲线、字母实体在同一零件中）；检具设计中定位字母的检测框
+调用链：
+1. 读取输入：catia_get_selection / Kbe.PickField + Kbe.MultiPickField → 后盖曲面 panel、参考曲线 reference、字母实体 solids（Body 或 Body 中的特征）
+2. 只读测量：catia_letters_extent / Kbe.LettersExtent(solids, panel, reference) → 框中心（字母重心在后盖上的投影）、该处后盖法向 n、方向 u（参考曲线切向去掉 n 分量）、v = n × u、四个方向的范围和框尺寸
+3. 框线草图：catia_frame_sketch(solids, panel, reference, margin=0, offset=15, name) / Kbe.FrameSketch(solids, panel, reference, 0, 15, name) → 过框中心、垂直于 n 的同一平面上两个闭合矩形草图：草图 1 name_Sketch1（框本身）、草图 2 name_Sketch2（四边各外扩 offset，默认 15 mm）；草图平面 name_Plane 放在构造几何集并隐藏
+4. 投影框线（只在明确要贴合后盖的线时）：catia_projected_frame / Kbe.ProjectedFrame(solids, panel, reference, margin, name) → 矩形四边沿 n 投影到后盖上：name_U1 / name_U2 / name_V1 / name_V2
+要点：
+- 框方向取参考曲线在字母中心附近的切向，不按整车 Y 向摆正；参考曲线不能与后盖法向平行。
+- 框的范围用远处平面到实体的最小距离求得，包含整个实体（不是包围盒近似）。
+- 字母给 Body 里的特征（如 Solid.1）时取所在的 Body；字母和后盖不在同一零件时先 catia_copy_to_component 复制。
+- 需要的结果是平面上的草图 1 和草图 2，默认不做投影曲线。
+- 同一个名称前缀只建一次；要另一组外扩距离时换名称。
+- 过程数据（构造元素）保留并隐藏，不删除。

@@ -29,6 +29,7 @@ from typing import Any
 from sqlalchemy import select
 
 from ..models import KnowledgeDoc
+from . import repo
 from .files import upload_dir
 from .ingest import SUPPORTED, ingest_paths
 
@@ -146,6 +147,9 @@ async def sync(svc) -> dict[str, Any]:
         st["running"] = True
         try:
             async with svc.sm() as s:
+                repo_result = await repo.sync(svc, s)
+                if repo_result["added"] or repo_result["updated"] or repo_result["removed"] or repo_result["errors"]:
+                    log.info("knowledge from the code repository synced: %s", repo_result)
                 result = await ingest_paths(svc, s, documents(folder), keep=True, classify=lambda f: classify(f, folder))
                 removed = 0
                 rows = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.origin == "import"))).scalars().all()
@@ -156,6 +160,7 @@ async def sync(svc) -> dict[str, Any]:
                         removed += 1
                 await s.commit()
             result["removed"] = removed
+            result["repo"] = repo_result
             st.update(at=datetime.now(UTC).isoformat(), result=result, error=None)
             if result["added"] or result["updated"] or removed or result["errors"]:
                 log.info("knowledge folder synced: %s", result)

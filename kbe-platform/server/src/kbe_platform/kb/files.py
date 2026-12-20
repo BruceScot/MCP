@@ -5,6 +5,7 @@ or delete a file as a whole.
 * chm     - the CATIA Automation help: every page of the last CHM import (key ``chm:``)
 * typelib - the CATIA API type library (key ``typelib``; replaced by importing a new export, never deleted)
 * builtin - knowledge the platform ships (key ``builtin:<doc id>``; can be disabled, not deleted)
+* repo    - a file kept in git with a stack package (key = its source ``repo:<stack>/<path>``; read-only, see repo.py)
 
 Text added by hand and knowledge learned from tasks belong to no file.
 """
@@ -33,7 +34,7 @@ def file_key(d: KnowledgeDoc) -> str | None:
         return TYPELIB
     if src in BUILTIN_SOURCES:
         return f"builtin:{d.id}"
-    if d.origin == "import" and src:
+    if d.origin in ("import", "repo") and src:
         return src
     return None
 
@@ -43,6 +44,8 @@ def file_type(key: str) -> str:
         return "chm"
     if key == TYPELIB:
         return "typelib"
+    if key.startswith("repo:"):
+        return "repo"
     return "builtin" if key.startswith("builtin:") else "upload"
 
 
@@ -54,6 +57,8 @@ def where_file(key: str) -> ColumnElement[bool]:
         return KnowledgeDoc.id == int(key.split(":", 1)[1])
     if t == "typelib":
         return KnowledgeDoc.source == TYPELIB
+    if t == "repo":
+        return KnowledgeDoc.source == key
     return (KnowledgeDoc.source == key) & (KnowledgeDoc.origin == "import")
 
 
@@ -100,6 +105,8 @@ async def list_files(s: AsyncSession, folder: Path | None = None) -> list[dict[s
             size = size if size is not None else (Path(key).stat().st_size if exists else None)
         elif t == "chm":
             name = next(((d.meta or {}).get("file") for d in docs if (d.meta or {}).get("file")), "") or "CATIA 帮助（CHM）"
+        elif t == "repo":
+            name = key.removeprefix("repo:")
         elif t == "typelib":
             name = "CATIA API 类型库" + (f"（{api['release']}）" if api.get("release") else "")
         else:
@@ -128,7 +135,7 @@ async def list_files(s: AsyncSession, folder: Path | None = None) -> list[dict[s
                 "can_delete": t in ("upload", "chm"),
             }
         )
-    order = {"upload": 0, "chm": 1, "typelib": 2, "builtin": 3}
+    order = {"upload": 0, "repo": 1, "chm": 2, "typelib": 3, "builtin": 4}
     return sorted(
         out, key=lambda f: (order[f["type"]], -(datetime.fromisoformat(f["created_at"]).timestamp() if f["created_at"] else 0))
     )
