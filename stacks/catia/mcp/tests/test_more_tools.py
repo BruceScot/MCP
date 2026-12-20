@@ -143,6 +143,23 @@ def test_surface_to_solid_and_blend(tools, s, app):
     assert call(tools, s, "catia_close_surface", surface="B")["verified"] is True
 
 
+def test_thick_surface_side_follows_the_given_direction(tools, s, app, monkeypatch):
+    from catia_mcp.tools import support
+
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_gsd_plane_offset", reference="yz", offset=0, name="S", geo_set="Inputs")
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P", geo_set="Inputs")
+    sides = []
+    fake = app.ActiveDocument.Part.ShapeFactory
+    real = type(fake).AddNewThickSurface
+    monkeypatch.setattr(type(fake), "AddNewThickSurface", lambda self, *a: sides.append(a[1]) or real(self, *a))
+    monkeypatch.setattr(support, "_line_dir", lambda s, n: [-1.0, 0.0, 0.0])  # surface normal points to -X
+    r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[1, 0, 0], point="P")
+    assert r["reversed"] is True and sides == [1]
+    r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[-1, 0, 0.2], point="P")
+    assert r["reversed"] is False and sides == [1, 0]
+
+
 def test_sketch_spline(tools, s, app):
     call(tools, s, "catia_new_part")
     r = call(

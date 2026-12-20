@@ -584,14 +584,46 @@ def catia_thick_surface(
     surface: Annotated[Ref, Field(description="Surface to thicken, e.g. 'Extrude.1'.")],
     thickness: Annotated[float, Field(gt=0, description="Thickness in the first direction (mm).")],
     thickness2: Annotated[float, Field(ge=0, description="Thickness in the opposite direction (mm).")] = 0.0,
+    direction: Annotated[
+        Optional[list[float]],
+        Field(
+            min_length=3,
+            max_length=3,
+            description="Side the first thickness grows to, e.g. [1, 0, 0] for +X (needs point). "
+            "Omitted: the surface's own orientation.",
+        ),
+    ] = None,
+    point: Annotated[
+        Optional[Ref], Field(description="A point on the surface where its normal is compared with direction.")
+    ] = None,
     name: NewName = None,
 ) -> dict:
-    """Thick surface: turn a surface into a solid of the given thickness (in the in-work body)."""
+    """Thick surface: turn a surface into a solid of the given thickness (in the in-work body).
+
+    With direction and point, the side is chosen from the surface normal at the point (no need to know which way
+    the surface is oriented); the result reports the normal and whether the side was reversed."""
     doc, part = s.part_doc()
+    side, info = 0, {}
+    if direction is not None:
+        if point is None:
+            raise ValidationError_("direction needs point: a point on the surface where its normal is read.")
+        from .frame import _scratch
+        from .gsd_toolbars import catia_gsd_line_normal
+        from .support import _line_dir
+
+        with _scratch(s) as tmp:
+            normal = _line_dir(
+                s, catia_gsd_line_normal(s, surface, point, 10.0, name="ThickNormal", geo_set=tmp)["name"]
+            )
+        dot = sum(a * b for a, b in zip(normal, direction, strict=True))
+        if abs(dot) < 1e-6:
+            raise ValidationError_("direction lies in the surface at point: give a direction across the surface.")
+        side = 0 if dot > 0 else 1
+        info = {"surface_normal": [round(x, 4) for x in normal], "reversed": side == 1}
     r = refs.resolve(s, doc, part, surface)
     with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add") as fb:
-        fb.track(part.ShapeFactory.AddNewThickSurface(r, 0, thickness, thickness2))
-        return fb.commit(surface=surface)
+        fb.track(part.ShapeFactory.AddNewThickSurface(r, side, thickness, thickness2))
+        return fb.commit(surface=surface, **info)
 
 
 @tool("part", tier="write")

@@ -231,6 +231,42 @@ def catia_list_faces(s: Session, scope: Scope = None, limit: Limit = 200) -> dic
 
 
 @tool("measure", tier="read")
+def catia_edge_faces(
+    s: Session,
+    edge: Annotated[str, Field(description="The edge or curve lying on the body, e.g. a selected edge name.")],
+    scope: Scope = None,
+) -> dict:
+    """The faces on both sides of an edge (normally two), with face#N tokens.
+
+    A face counts when it passes through the edge's mid point, so faces touching only at an end of the edge are left
+    out (catia_adjacent_faces on a face includes those). Use it for "the two surfaces along the guide I picked",
+    then catia_surface_curvature to tell the panel from the hem. Temporary elements are removed.
+    """
+    from .frame import _scratch
+    from .gsd import catia_gsd_point_on_curve
+
+    doc, part = s.part_doc()
+    spa = s.spa(doc)
+    tol = s.cfg.topo_tolerance
+    suffix = f"@{scope}" if scope else ""
+    out = []
+    with _scratch(s) as tmp:
+        mid = catia_gsd_point_on_curve(s, edge, 0.5, name="EdgeMid", geo_set=tmp)["name"]
+        mid_m = spa.GetMeasurable(refs.resolve(s, doc, part, mid))
+        for i, r in enumerate(refs.topology(s, doc, part, "face", scope, unique=True), start=1):
+            try:
+                if float(mid_m.GetMinimumDistance(r)) > tol:
+                    continue
+                out.append({"index": f"face#{i}{suffix}", **_measure_all(s, spa.GetMeasurable(r))})
+            except Exception:  # noqa: BLE001 - unmeasurable sliver
+                continue
+    result: dict[str, Any] = {"edge": edge, "count": len(out), "faces": out}
+    if len(out) != 2:
+        result["warning"] = "Expected 2 faces along the edge: is the edge on this body (scope)?"
+    return result
+
+
+@tool("measure", tier="read")
 def catia_adjacent_faces(
     s: Session,
     face: Annotated[str, Field(description="The face, e.g. a selected face name from catia_get_selection or face#N.")],

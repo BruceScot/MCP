@@ -1,4 +1,4 @@
-// ===================== KBE .NET 函数库 (由平台提供，编译进 Kbe.Runtime.dll) =====================
+﻿// ===================== KBE .NET 函数库 (由平台提供，编译进 Kbe.Runtime.dll) =====================
 // 后期绑定（dynamic）实现，引用 CATIA 互操作程序集时可直接赋值给强类型变量。
 using System;
 
@@ -2098,6 +2098,27 @@ public static partial class Kbe
         return r;
     }
 
+    /// <summary>边线 / 曲线 edge 两侧的面（通常 2 个，Reference 列表）：只取经过 edge 中点的面，只在端点相碰的面不算
+    /// （AdjacentFaces 会包含）。临时中点建在 geoSet 后删除。body 为 null 时取主几何体。</summary>
+    public static System.Collections.Generic.List<object> EdgeFaces(dynamic part, dynamic body, dynamic geoSet, object edge)
+    {
+        dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        dynamic mid = Built(part, AddPointOnCurve(part, geoSet, edge, 0.5, null));
+        var r = new System.Collections.Generic.List<object>();
+        try
+        {
+            dynamic m = ComDispatch.For((object)spa.GetMeasurable(part.CreateReferenceFromObject(mid)));
+            foreach (object f in Topology(part, body, "Face"))
+            {
+                try { if (Convert.ToDouble(m.GetMinimumDistance(f)) <= 0.001) r.Add(f); }
+                catch (Exception) { }
+            }
+        }
+        finally { try { DeleteObject(part, mid); } catch (Exception) { HideQuietly(part, mid); } }
+        if (r.Count != 2) Kbe.Log("EdgeFaces: " + Describe(edge) + " 两侧找到 " + r.Count + " 个面（应为 2）");
+        return r;
+    }
+
     /// <summary>相接面中位于方向 (dx, dy, dz) 一侧的（中心连线与方向夹角 60° 以内），最对齐的排在前面。
     /// 例：(0, 0, 1) 取选中面上方的相邻面。</summary>
     public static System.Collections.Generic.List<object> AdjacentFacesToward(dynamic part, dynamic body, object face, double dx, double dy, double dz)
@@ -2812,6 +2833,20 @@ public static partial class Kbe
     public static dynamic ThickSurface(dynamic part, object surface, double thickness1, double thickness2, string name)
     {
         return Solid(part, part.ShapeFactory.AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
+    }
+
+    /// <summary>曲面加厚成实体，第一厚度朝方向 (dx, dy, dz) 一侧（如 1, 0, 0 为 X+）：在曲面上的点 point 处取法线与方向比较，
+    /// 不用关心曲面自身朝向。临时法线建在 geoSet 后删除。方向与曲面相切时报错。</summary>
+    public static dynamic ThickSurfaceToward(dynamic part, dynamic geoSet, object surface, object point, double dx, double dy, double dz, double thickness1, double thickness2, string name)
+    {
+        dynamic n = Built(part, AddLineNormal(part, geoSet, surface, point, 10.0, null));
+        double[] d;
+        try { d = GetLineDirection(part, n); }
+        finally { try { DeleteObject(part, n); } catch (Exception) { HideQuietly(part, n); } }
+        double dot = d[0] * dx + d[1] * dy + d[2] * dz;
+        if (Math.Abs(dot) < 1e-6) throw new KbeException("加厚方向在点 " + Describe(point) + " 处与曲面相切，请给一个穿过曲面的方向");
+        Kbe.Log("ThickSurfaceToward: 曲面法线 (" + d[0].ToString("0.###") + ", " + d[1].ToString("0.###") + ", " + d[2].ToString("0.###") + ")" + (dot < 0 ? "，已反向" : ""));
+        return Solid(part, part.ShapeFactory.AddNewThickSurface(Ref(part, surface), dot > 0 ? 0 : 1, thickness1, thickness2), name);
     }
 
     /// <summary>缝合曲面：把搭在实体上的曲面 surface 缝到当前几何体，增 / 减材料到曲面；flip 换保留侧。</summary>
