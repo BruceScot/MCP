@@ -37,7 +37,18 @@ public static partial class Kbe
     {
         dynamic doc = ActiveDocument();
         try { return doc.Part; }
-        catch (Exception) { throw new KbeException("当前文档不是 CATPart：" + Convert.ToString(doc.Name)); }
+        catch (Exception) { }
+        // In an assembly the designer double-clicks a part to edit it in context: the active document stays the
+        // CATProduct and ActiveEditor.ActiveObject is that part (to be verified on V5R34, docs/M0_POC.md).
+        try
+        {
+            dynamic obj = Catia.ActiveEditor.ActiveObject;
+            object bodies = obj.HybridBodies;
+            if (bodies != null) return obj;
+        }
+        catch (Exception) { }
+        throw new KbeException("当前文档不是 CATPart：" + Convert.ToString(doc.Name)
+            + "（在装配中请先双击要修改的零件，进入零件设计后再运行）");
     }
 
     public static dynamic ActiveProduct()
@@ -628,6 +639,9 @@ public static partial class Kbe
     public static dynamic FindElement(dynamic part, string name)
     {
         string key = (name ?? "").Trim();
+        if (IsBRepName(key))
+            throw new KbeException("这是在 CATIA 中选中的面 / 边（" + key.Substring(0, Math.Min(40, key.Length))
+                + "…），不是特征，不能按名称查找：把这个名称直接传给 Kbe 建模 / 测量函数即可");
         int slash = key.LastIndexOf('/');
         if (slash >= 0) key = key.Substring(slash + 1);
         dynamic origin = part.OriginElements;

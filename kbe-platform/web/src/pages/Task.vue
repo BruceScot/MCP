@@ -396,6 +396,22 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <b>{{ task.status === "done" ? "已完成" : stageTitle(task.stage) }}</b>
           <span v-if="task.status === 'running'" class="activity"><span class="pulse" />{{ activity || "运行中" }}</span>
           <span v-else-if="stepNote" :class="['state', task.status]">{{ stepNote }}</span>
+          <span class="mode">
+            <span class="muted">选型方式</span>
+            <el-select v-if="approachSupported" :model-value="approachMode" size="small" style="width: 96px" :disabled="approachModeLocked"
+              title="自动：模型自己判断是否需要询问您；手动：模型列出核心模块和工具，由您选择后再继续（选型完成后不能再改）" @change="setApproachMode">
+              <el-option v-for="(label, key) in APPROACH_MODES" :key="key" :value="key" :label="label" />
+            </el-select>
+            <b v-else>—</b>
+          </span>
+          <span class="mode">
+            <span class="muted">测试方式</span>
+            <el-select v-if="modeSupported" :model-value="runMode" size="small" style="width: 96px" :disabled="['running', 'queued', 'done'].includes(task.status)"
+              title="半自动：平台建测试模型并启动程序，您在 CATIA 中操作，平台自动检查后由您给出结论；手动：只建模型和启动程序，由您判断" @change="setTestMode">
+              <el-option v-for="(label, key) in TEST_MODES" :key="key" :value="key" :label="label" />
+            </el-select>
+            <b v-else>自动</b>
+          </span>
         </div>
         <div class="actions">
           <template v-if="task.status === 'waiting_human' && (task.stage === 'spec_review' || (task.stage === 'review' && admin))">
@@ -557,22 +573,6 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <b v-if="lastRun && pendingVerdict">待设计师结论</b>
           <b v-else-if="lastRun" :class="lastRun.ok ? 'ok' : 'bad'">{{ lastRun.ok ? "通过" : "未通过" }}<small>{{ lastRun.node_name ? ` · ${lastRun.node_name}` : "" }}</small></b>
           <b v-else>未运行</b>
-        </div>
-        <div>
-          <span>选型方式</span>
-          <el-select v-if="approachSupported" :model-value="approachMode" size="small" style="max-width: 110px" :disabled="approachModeLocked"
-            title="自动：模型自己判断是否需要询问您；手动：模型列出核心模块和工具，由您选择后再继续（选型完成后不能再改）" @change="setApproachMode">
-            <el-option v-for="(label, key) in APPROACH_MODES" :key="key" :value="key" :label="label" />
-          </el-select>
-          <b v-else>—</b>
-        </div>
-        <div>
-          <span>测试方式</span>
-          <el-select v-if="modeSupported" :model-value="runMode" size="small" style="max-width: 110px" :disabled="['running', 'queued', 'done'].includes(task.status)"
-            title="半自动：平台建测试模型并启动程序，您在 CATIA 中操作，平台自动检查后由您给出结论；手动：只建模型和启动程序，由您判断" @change="setTestMode">
-            <el-option v-for="(label, key) in TEST_MODES" :key="key" :value="key" :label="label" />
-          </el-select>
-          <b v-else>自动</b>
         </div>
         <div><span>创建</span><b>{{ fmtTime(task.created_at) }}</b></div>
         <div><span>更新</span><b>{{ fmtTime(task.updated_at) }}</b></div>
@@ -840,6 +840,8 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
 .now .muted { font-size: 13px; }
 .now b { font-size: 17px; }
 .now { flex-wrap: wrap; }
+.now .mode { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; align-self: center; }
+.now .mode b { font-size: 13.5px; }
 .steps :deep(.el-step__head.is-process) { color: var(--kbe-orange); border-color: var(--kbe-orange); }
 .state { font-size: 13px; color: var(--kbe-orange); }
 .state.failed, .state.needs_human { color: var(--kbe-red); }

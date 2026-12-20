@@ -134,6 +134,8 @@ const busy = assistantBusy;
 const mode = assistantMode;
 const node = ref<any>({ connected: false, ready: false });
 const catia = ref<any>(null);
+// The tool list takes a column next to the chat: hidden by default so the chat gets the width.
+const showTools = ref(false);
 const groups = ref<Group[]>([]);
 const list = ref<HTMLDivElement>();
 
@@ -170,11 +172,16 @@ async function loadTools() {
     ElMessage.error(e.message);
   }
 }
-async function refreshStatus() {
+async function refreshStatus(notify = false) {
   const r = await post("/api/assistant/status");
   node.value = r.node;
   if (!r.busy) catia.value = r.catia;
   if (r.error) ElMessage.warning(r.error);
+  else if (!notify) {
+    /* opened the page: no message */
+  } else if (r.busy) ElMessage.info("CATIA 正在执行操作，稍后再刷新");
+  else if (r.catia) ElMessage.success(`连接 CATIA 成功：${r.catia.catia?.label ?? "CATIA"}`);
+  else if (!r.node?.ready) ElMessage.warning("执行节点未就绪：请确认设计师电脑上的 Bridge 已启动");
   if (r.node.ready) loadTools();
 }
 // The bridge may still be connecting, or CATIA not started yet, when the page opens: keep checking while the page
@@ -341,7 +348,10 @@ const EXAMPLES = [
     <PageHeader title="设计助手" subtitle="用对话操作本机 CATIA：查询、测量、干涉检查、移动 / 转动、属性设置。修改模型前需要你确认">
       <el-tag :type="nodeTag.type">{{ nodeTag.text }}</el-tag>
       <el-tag v-if="mode" type="info">工具调用：{{ mode === "native" ? "原生" : "平台模拟" }}</el-tag>
-      <el-button @click="refreshStatus">刷新状态</el-button>
+      <el-button @click="refreshStatus(true)">刷新状态</el-button>
+      <el-button :type="showTools ? 'primary' : 'default'" plain title="显示 / 隐藏助手可以使用的 CATIA 工具列表" @click="showTools = !showTools">
+        CATIA 工具{{ allTools.length ? `（${allTools.length}）` : "" }}
+      </el-button>
       <el-button :disabled="!msgs.length" title="同时清空导出日志中此前的模型和工具调用记录" @click="clearChat">清空对话</el-button>
       <el-button :loading="exporting" title="下载对话、每一步 CATIA 操作的参数和结果，以及平台记录的模型调用（最近 24 小时），用于排查问题" @click="exportLog">导出日志</el-button>
       <el-button title="分析 CATIA 中打开的设计数模（和选中的元素），整理成案例、设计规则和配方草稿" @click="modelOpen = true">数模 → 知识</el-button>
@@ -349,7 +359,7 @@ const EXAMPLES = [
       <el-button type="primary" :disabled="!msgs.some((m) => m.role === 'user') || busy" :loading="drafting" title="把这段对话中的操作整理成 KBE 工具需求，确认后提交给平台生成代码" @click="toRequirement">生成 KBE 工具</el-button>
     </PageHeader>
 
-    <div class="layout">
+    <div :class="['layout', { 'no-tools': !showTools }]">
       <el-card class="chat" shadow="never">
         <div v-if="catiaText" class="catia-line muted">{{ catiaText }}</div>
         <div ref="list" class="msgs">
@@ -434,10 +444,10 @@ const EXAMPLES = [
         </div>
       </el-card>
 
-      <el-card class="tools" shadow="never">
+      <el-card v-if="showTools" class="tools" shadow="never">
         <div class="tools-head">
           <b>可用的 CATIA 工具</b>
-          <span class="count">{{ allTools.length }} 个</span>
+          <span class="count">{{ allTools.length }} 个 <el-button link size="small" @click="showTools = false">隐藏</el-button></span>
         </div>
         <template v-if="groups.length">
           <p class="muted hint">
@@ -537,6 +547,7 @@ const EXAMPLES = [
 .macro-code { display: flex; flex-direction: column; gap: 8px; width: 100%; }
 .mono :deep(textarea) { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+.layout.no-tools { grid-template-columns: minmax(0, 1fr); }
 .chat :deep(.el-card__body) { display: flex; flex-direction: column; gap: 10px; }
 .catia-line { font-size: 12.5px; padding: 6px 10px; background: var(--kbe-fill-2); border-radius: 10px; }
 .msgs { min-height: 360px; max-height: calc(100vh - 330px); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 2px; }

@@ -413,6 +413,7 @@ async def test_code_that_leaves_the_chosen_route_is_a_check_error(svc):
         assert stages._approach_issue(ctx, code) is None
         issue = stages._approach_issue(ctx, code.replace("Kbe.SaveDistance", "Measure"))
         assert "Kbe.MinDistance 或 Kbe.SaveDistance" in issue.message
+        assert issue.severity == "warning"  # task 29: one side helper of four missing is not a swapped route
 
 
 async def test_review_that_finds_the_route_infeasible_goes_back_to_approach(svc):

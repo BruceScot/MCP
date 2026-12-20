@@ -188,6 +188,13 @@ class Session:
             product, part_doc = self.editing
             if product == str(doc.Name):
                 return part_doc
+        if kind == "part" and actual == "product" and not doc_name:
+            # The designer double-clicked a part in the assembly: ActiveEditor.ActiveObject is that part
+            # (to be verified on V5R34, see docs/M0_POC.md).
+            obj = safe_get(safe_get(self.app, "ActiveEditor"), "ActiveObject")
+            part_doc = safe_get(obj, "Parent")
+            if obj is not None and _has(obj, "HybridBodies") and part_doc is not None and _has(part_doc, "Part"):
+                return part_doc
         if actual != kind:
             raise DocumentError(
                 f"{'Document ' + repr(doc_name) if doc_name else 'The active document'} "

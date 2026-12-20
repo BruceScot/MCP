@@ -795,16 +795,15 @@ def approach_functions(ctx: StageContext) -> list[list[str]]:
 def _approach_issue(ctx: StageContext, code: str) -> Issue | None:
     """Task 13: the code review swapped the chosen DMU Kinematics route for moving the component, and nothing
     noticed. A version that leaves out the route's core functions is not the chosen route."""
-    missing = [
-        " 或 ".join(f"Kbe.{n}" for n in g)
-        for g in approach_functions(ctx)
-        if not any(re.search(rf"\bKbe\.{n}\b", code) for n in g)
-    ]
+    route = approach_functions(ctx)
+    missing = [" 或 ".join(f"Kbe.{n}" for n in g) for g in route if not any(re.search(rf"\bKbe\.{n}\b", code) for n in g)]
     if not missing:
         return None
     key = (ctx.get("approach_choice") or {}).get("key", "")
+    # Task 29: the approach named a side helper (SelectedComponents for an input check) and a version that did
+    # the check another way failed to compile. A swapped route leaves out most of it; one missing helper is a hint.
     return Issue(
-        "error",
+        "error" if len(missing) * 2 >= len(route) else "warning",
         "approach",
         1,
         f"没有按选型实现：方案 {key} 要用 " + "、".join(missing) + "，代码中没有调用",
