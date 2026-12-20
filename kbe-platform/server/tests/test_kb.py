@@ -54,3 +54,19 @@ def test_text_helpers():
     chunks = split_text("# T\n\n" + ("段落。" * 300) + "\n\n## U\n\nshort", max_chars=500)
     assert len(chunks) > 2 and chunks[-1].startswith("## U")
     assert len(split_code("Sub A()\nEnd Sub\nFunction B()\nEnd Function\n", max_chars=10)) == 2
+
+
+async def test_kb_search_tool_returns_a_long_recipe_whole(svc):
+    """A recipe longer than one chunk comes back whole (assistant site 12-20: the 要点 were cut off)."""
+    from kbe_platform.workflow.context import kb_tools
+
+    steps = "\n".join(f"{i}. 第 {i} 步：catia_gsd_extract 翻边支撑 提取 引导线 外板 翻边 " + "说明" * 40 for i in range(1, 15))
+    content = f"配方：检具翻边曲面支撑\n标题：检具翻边曲面支撑\n调用链：\n{steps}\n要点：\n- 最后一条要点 END_MARK"
+    async with svc.sm() as s:
+        await svc.kb.add_document(s, kind="recipe", title="检具翻边曲面支撑", content=content)
+        await s.commit()
+        search = next(t for t in kb_tools(svc.kb, s, 5) if t.name == "kb_search")
+        out = await search.handler({"query": "检具翻边曲面支撑 引导线 外板 翻边", "kinds": ["recipe"]})
+    recipes = [x for x in out if x["kind"] == "recipe"]
+    assert len(recipes) == 1 and len(content) > 1500
+    assert recipes[0]["text"].startswith("配方：检具翻边曲面支撑") and recipes[0]["text"].endswith("END_MARK")

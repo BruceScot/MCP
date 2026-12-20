@@ -230,7 +230,16 @@ def kb_tools(kb: KnowledgeService, s: AsyncSession, k: int) -> list[ToolDef]:
 
     async def kb_search(args: dict[str, Any]) -> Any:
         hits = await kb.search(s, args.get("query", ""), args.get("kinds"), k)
-        return [{"title": h.title, "text": h.text[:1500]} for h in hits]
+        out, seen = [], set()
+        for h in hits:
+            if h.kind == "recipe":  # a call chain is only of use whole: long recipes are stored as several chunks
+                if h.doc_id in seen:
+                    continue
+                seen.add(h.doc_id)
+                out.append({"title": h.title, "kind": h.kind, "text": await kb.document_text(s, h.doc_id)})
+            else:
+                out.append({"title": h.title, "kind": h.kind, "text": h.text[:1500]})
+        return out
 
     async def kb_api(args: dict[str, Any]) -> Any:
         name = str(args.get("name", "")).strip()
@@ -240,7 +249,7 @@ def kb_tools(kb: KnowledgeService, s: AsyncSession, k: int) -> list[ToolDef]:
     return [
         ToolDef(
             "kb_search",
-            "检索 KBE 知识库（API 文档、函数库、设计规范、案例、修复经验）",
+            "检索 KBE 知识库（API 文档、函数库、设计规范、操作配方、案例、修复经验）；操作配方返回全文",
             {
                 "type": "object",
                 "properties": {

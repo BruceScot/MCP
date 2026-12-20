@@ -953,6 +953,14 @@ class KnowledgeService:
                     out.append(m)
         return out
 
+    async def document_text(self, s: AsyncSession, doc_id: int) -> str:
+        """The whole document from its chunks (a long recipe is stored as several chunks, each headed by the title
+        unless it already starts with it: that added heading is dropped again)."""
+        title = await s.scalar(select(KnowledgeDoc.title).where(KnowledgeDoc.id == doc_id)) or ""
+        rows = await s.scalars(select(KnowledgeChunk.text).where(KnowledgeChunk.doc_id == doc_id).order_by(KnowledgeChunk.seq))
+        head = f"{title}\n"
+        return "\n".join(t[len(head) :] if title and t.startswith(head) else t for t in rows)
+
     async def interface_members(self, s: AsyncSession, iface: str) -> list[Member]:
         model = await self.api_model(s)
         return model.members_of(iface) if model.canonical(iface) else []
