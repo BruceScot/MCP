@@ -78,6 +78,15 @@ def _unit(v: list[float]) -> list[float]:
     return [x / n for x in v]
 
 
+def _hide(s: Session, name: str) -> None:
+    """Construction elements are kept, hidden (the designer: process data is hidden, not deleted)."""
+    try:
+        doc, part = s.part_doc()
+        s.hide(doc, s.find(part, name))  # an element or a whole geometrical set
+    except Exception:  # noqa: BLE001 - only a construction element
+        pass
+
+
 def _delete(s: Session, name: str) -> None:
     try:
         doc, part = s.part_doc()

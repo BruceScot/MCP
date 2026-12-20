@@ -190,6 +190,20 @@ def _result_text(result: Any, limit: int = 8000) -> str:
     return text if len(text) <= limit else text[:limit] + "...(已截断)"
 
 
+_WRAPPERS = ("arguments", "args", "parameters", "input")
+
+
+def unwrap_args(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Assistant log 12-20: the model sent {"arguments": {...}} inside the arguments; the tool then saw no
+    parameters (catia_delete: 'names' missing; catia_get_tree silently ran on the wrong document)."""
+    tool = tools.get(name)
+    props = (tool.parameters.get("properties") or {}) if tool else {}
+    inner = [k for k in args if k in _WRAPPERS and k not in props and isinstance(args[k], dict)]
+    if len(inner) == 1 and all(k in inner or k == "reason" for k in args):
+        return {**args[inner[0]], **({"reason": args["reason"]} if "reason" in args else {})}
+    return args
+
+
 def _check_call(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> str | None:
     tool = tools.get(name)
     if tool is None:
@@ -284,6 +298,7 @@ async def run_agent(
                     args = json.loads(fn.get("arguments") or "{}")
                 except json.JSONDecodeError:
                     args = {}
+                args = unwrap_args(by_name, fn.get("name", ""), args) if isinstance(args, dict) else {}
                 if _needs_confirm(by_name, fn.get("name", ""), args):
                     pending = {"tool": fn["name"], "args": args}
                     return AgentResult(clean_answer(msg.get("content") or ""), steps, pending=pending)
@@ -358,7 +373,7 @@ async def run_agent(
             return AgentResult(clean_answer(str(data.get("answer", ""))), steps)
         name = str(data.get("tool", ""))
         args = data.get("arguments") or {}
-        args = args if isinstance(args, dict) else {}
+        args = unwrap_args(by_name, name, args) if isinstance(args, dict) else {}
         if _needs_confirm(by_name, name, args):
             return AgentResult(clean_answer(str(data.get("reason", ""))), steps, pending={"tool": name, "args": args})
         ok, result = await _run_tool(by_name, name, args)

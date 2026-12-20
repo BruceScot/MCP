@@ -809,12 +809,14 @@ class Selection:
                 target.AppendHybridShape(copy)
 
     def Delete(self):
-        part = self.doc.Part
+        if getattr(self.doc, "fail_selection_delete", False):
+            raise RuntimeError("CATIASelection | The method Delete failed")
+        part = getattr(self.doc, "Part", None)
         for obj in self._items:
             parent = getattr(obj, "Parent", None)
             if isinstance(parent, Coll):
                 parent._remove(obj)
-            if part.InWorkObject is obj:
+            if part is not None and part.InWorkObject is obj:
                 part.InWorkObject = part.MainBody
         self._items = []
 

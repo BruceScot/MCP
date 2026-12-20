@@ -61,18 +61,26 @@ def _dot(a: list[float], b: list[float]) -> float:
 @contextmanager
 def _scratch(s: Session) -> Iterator[str]:
     """A geometrical set for temporary elements, removed afterwards (the in-work object is restored)."""
-    _, part = s.part_doc()
+    doc, part = s.part_doc()
     in_work = safe_get(part, "InWorkObject")
-    try:
-        yield TMP_SET_NAME
-    finally:
-        doc, part = s.part_doc()
+
+    def clear() -> None:
         for hb in iter_collection(part.HybridBodies):
             if str(hb.Name) == TMP_SET_NAME:
                 try:
                     s.delete(doc, hb)
-                except Exception:  # noqa: BLE001 - only scratch
-                    pass
+                except Exception:  # noqa: BLE001 - only scratch: hide it and free the name
+                    try:
+                        s.hide(doc, hb)
+                        hb.Name = f"{TMP_SET_NAME}old{len(list(iter_collection(part.HybridBodies)))}"
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    clear()  # left over by an earlier call that could not clean up: its names would clash ('Curv1_Bnd')
+    try:
+        yield TMP_SET_NAME
+    finally:
+        clear()
         if in_work is not None:
             try:
                 part.InWorkObject = in_work

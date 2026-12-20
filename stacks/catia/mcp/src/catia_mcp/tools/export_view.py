@@ -120,12 +120,7 @@ def catia_set_visibility(
     The user's selection in CATIA is cleared."""
     doc, part = s.part_doc()
     objs = [s.find(part, n) for n in elements]
-    sel = doc.Selection
-    sel.Clear()
-    for o in objs:
-        sel.Add(o)
-    sel.VisProperties.SetShow(0 if show else 1)  # catVisPropertyShowAttr / catVisPropertyNoShowAttr
-    sel.Clear()
+    s.hide(doc, objs, show=show)  # catVisPropertyShowAttr / catVisPropertyNoShowAttr
     return {"ok": True, "shown" if show else "hidden": [str(o.Name) for o in objs]}
 
 

@@ -341,3 +341,27 @@ def test_copy_elements_from_one_component_to_another(tools, s, app):
             elements=["Nope"],
             target_instance="Fixture.1",
         )
+
+
+def test_delete_in_a_part_edited_inside_an_assembly(tools, s, app, monkeypatch):
+    """12-20 field log: the part document's Selection.Delete fails while the part is edited in the assembly; the
+    temporary set of a failed call stayed behind and the next call clashed on its names ('Curv1_Bnd')."""
+    from catia_mcp.core.session import TMP_SET_NAME
+
+    call(tools, s, "catia_new_product", part_number="Asm")
+    call(tools, s, "catia_add_new_part", part_number="P1")
+    part_doc = s.find_document("P1.CATPart")
+    part_doc.fail_selection_delete = True
+    call(tools, s, "catia_gsd_point", x=1, y=2, z=3, name="Pt", geo_set="Work")
+    assert call(tools, s, "catia_delete", names=["Pt"])["deleted"] == ["Pt"]
+    assert part_doc.Part.HybridBodies.Item("Work").HybridShapes.Count == 0
+
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="Curv1_Bnd", geo_set=TMP_SET_NAME)  # left over
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="Q", geo_set="Work")
+    from catia_mcp.tools import fixture_ops
+
+    monkeypatch.setattr(fixture_ops, "_cog", lambda s, n: [0.0, 0, 0])
+    monkeypatch.setattr(fixture_ops, "_dist", lambda s, p, e: fixture_ops._FAR - 1)
+    call(tools, s, "catia_extent_along_axis", elements=["Q"], axis="X")
+    sets = part_doc.Part.HybridBodies
+    assert TMP_SET_NAME not in [str(sets.Item(i).Name) for i in range(1, sets.Count + 1)]

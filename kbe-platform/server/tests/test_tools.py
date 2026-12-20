@@ -211,3 +211,17 @@ async def test_a_reply_that_only_announces_the_next_step_is_reminded_once():
         purpose="assistant",
     )
     assert calls == [{"name": "Part"}] and r.answer == "Part 有 Update 方法"
+
+
+def test_arguments_wrapped_twice_are_unwrapped():
+    """Assistant log 12-20: {"arguments": {"names": [...]}} reached catia_delete as a call without 'names'."""
+    from kbe_platform.llm.tools import unwrap_args
+
+    schema = {"type": "object", "properties": {"names": {"type": "array"}}, "required": ["names"]}
+    tools = {"catia_delete": ToolDef("catia_delete", "删除", schema, lambda a: a)}
+    got = unwrap_args(tools, "catia_delete", {"arguments": {"names": ["A"]}, "reason": "r"})
+    assert got == {"names": ["A"], "reason": "r"}
+    assert unwrap_args(tools, "catia_delete", {"names": ["A"]}) == {"names": ["A"]}
+    # a tool that really has a parameter called 'input' keeps it
+    tools["t"] = ToolDef("t", "t", {"type": "object", "properties": {"input": {"type": "object"}}}, lambda a: a)
+    assert unwrap_args(tools, "t", {"input": {"x": 1}}) == {"input": {"x": 1}}

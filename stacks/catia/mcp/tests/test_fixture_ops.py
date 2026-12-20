@@ -150,7 +150,12 @@ def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_directi
     )  # fmt: skip
     assert r["sketch"] == "Hole_Sketch" and r["direction"] == [0, 0, 1]  # default: the surface normal
     built = _shapes(app, fixture_ops.CIRCLE_CONSTRUCTION)
-    assert built[r["plane"]].args == (0.0, 0.0, 1.0, 0.0) and "Hole_K0" not in built  # rejected centre removed
+    assert built[r["plane"]].args == (0.0, 0.0, 1.0, 0.0) and "Hole_K0" in built  # process data is kept...
+    sets = app.ActiveDocument.Part.HybridBodies
+    construction = next(
+        sets.Item(i) for i in range(1, sets.Count + 1) if sets.Item(i).Name == fixture_ops.CIRCLE_CONSTRUCTION
+    )
+    assert construction._hidden  # ...and hidden
     sketch = next(sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name == "Hole_Sketch")
     circles = [g.circle for g in sketch.GeometricElements._items if hasattr(g, "circle")]
     assert circles == [(c["xyz"][0], c["xyz"][1], 5.0) for c in r["centres"]]

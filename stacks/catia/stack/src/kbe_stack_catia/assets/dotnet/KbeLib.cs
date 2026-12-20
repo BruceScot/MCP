@@ -2003,12 +2003,52 @@ public static partial class Kbe
     /// <summary>删除零件中的对象（特征、草图、几何元素），依赖它的特征会报错，删除后请 Update 检查。</summary>
     public static void DeleteObject(dynamic part, dynamic obj)
     {
-        dynamic sel = Selection(part);
-        sel.Clear();
-        sel.Add(obj);
-        try { sel.Delete(); }
-        catch (Exception e) { throw new KbeException("删除失败：" + e.Message); }
-        finally { try { sel.Clear(); } catch (Exception) { } }
+        Action<dynamic> act = sel => sel.Delete();
+        OnSelection((object)part, (object)obj, act, "删除失败：");
+    }
+
+    /// <summary>隐藏（show = false）或重新显示零件中的元素、几何图形集（名称或对象）。过程数据（构造元素）用它隐藏，不删除。</summary>
+    public static void SetVisible(dynamic part, object element, bool show)
+    {
+        object obj = element;
+        string name = element as string;
+        if (name != null)
+        {
+            obj = null;
+            try { obj = part.HybridBodies.Item(name); } catch (Exception) { }
+            if (obj == null) obj = FindElement(part, name);
+        }
+        Action<dynamic> act = sel => sel.VisProperties.SetShow(show ? 0 : 1);
+        OnSelection((object)part, obj, act, "隐藏 / 显示失败：");
+    }
+
+    // A part edited inside an assembly (12-20 field log): the part document's Selection fails ("The method Delete
+    // failed"); the active (product) document's selection works.
+    static void OnSelection(object partObj, object obj, Action<dynamic> act, string what)
+    {
+        dynamic part = partObj;
+        var docs = new System.Collections.Generic.List<object> { (object)part.Parent };
+        try { object active = Catia.ActiveDocument; if (!ReferenceEquals(active, docs[0])) docs.Add(active); } catch (Exception) { }
+        Exception first = null;
+        foreach (dynamic d in docs)
+        {
+            dynamic sel = d.Selection;
+            try
+            {
+                sel.Clear();
+                sel.Add(obj);
+                act(sel);
+                return;
+            }
+            catch (Exception e) { if (first == null) first = e; }
+            finally { try { sel.Clear(); } catch (Exception) { } }
+        }
+        throw new KbeException(what + (first != null ? first.Message : ""));
+    }
+
+    static void HideQuietly(dynamic part, object obj)
+    {
+        try { SetVisible(part, obj, false); } catch (Exception) { }
     }
 
     static System.Collections.Generic.List<object> Topology(dynamic part, dynamic body, string kind)
@@ -2400,12 +2440,14 @@ public static partial class Kbe
                 res = Built(part, Split(part, geoSet, element, pl, true, name));
             }
         }
-        catch (KbeException) { throw; }
+        catch (KbeException) { HideQuietly(part, constructionSet); throw; }
         catch (Exception e)
         {
+            HideQuietly(part, constructionSet);
             throw new KbeException("用 " + axis + " 轴平面截断失败（元素可能不与平面相交，用 ExtentAlongAxis 查看在哪一侧）：" + e.Message);
         }
         if (side(res) * sign < 0) Message("截断后保留部分的重心仍在另一侧，请在 CATIA 中检查 " + Convert.ToString(res.Name));
+        HideQuietly(part, constructionSet);  // process data (plane, extracted face) is kept, hidden
         return res;
     }
 
@@ -2449,9 +2491,8 @@ public static partial class Kbe
         double[] ax;
         surface = AsSurface(part, constructionSet, surface, null);  // kept: the centre points depend on it
         var rows = PlaceCircles(part, constructionSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, temp, out ax);
-        foreach (object[] x in rows) { temp.Remove(x[0]); if (x[4] != null) temp.Remove(x[4]); }
-        for (int i = temp.Count - 1; i >= 0; i--) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }
-        if (rows.Count == 0) throw new KbeException("曲面上一个圆都放不下：减小边距 / 间距，或给出圆心（CircleCentres 可先查看）");
+        // process data (centres, rejected ones too, contour row, plane) is kept in constructionSet, hidden
+        if (rows.Count == 0) { HideQuietly(part, constructionSet); throw new KbeException("曲面上一个圆都放不下：减小边距 / 间距，或给出圆心（CircleCentres 可先查看）"); }
         double[] c = { ax[0], ax[1], ax[2] };
         double[] d = direction != null ? Unit3(direction) : new double[] { ax[3], ax[4], ax[5] };
         string label = string.IsNullOrEmpty(name) ? "Circle" : name;
@@ -2467,6 +2508,7 @@ public static partial class Kbe
             SketchCircle(sk, Dot3(rel, new double[] { a[3], a[4], a[5] }), Dot3(rel, new double[] { a[6], a[7], a[8] }), diameter / 2);
         }
         SketchEnd(part, sk);
+        HideQuietly(part, constructionSet);
         return sk;
     }
 

@@ -339,12 +339,7 @@ def catia_delete(
     """Delete objects of the active part by tree name (children are deleted with them)."""
     doc, part = s.part_doc()
     objs = [s.find(part, n) for n in names]  # resolve all first: all-or-nothing on bad names
-    sel = doc.Selection
-    sel.Clear()
-    for o in objs:
-        sel.Add(o)
-    sel.Delete()
-    sel.Clear()
+    s.delete(doc, objs)
     try:
         part.Update()
         updated = True

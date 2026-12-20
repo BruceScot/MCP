@@ -37,7 +37,7 @@ from .gsd_toolbars import (
     catia_gsd_plane_equation,
 )
 from .sketch import catia_create_sketch, catia_sketch_add
-from .support import _default_set, _delete, _dist, _line_dir, _plane_normal, _xyz
+from .support import _default_set, _delete, _dist, _hide, _line_dir, _plane_normal, _xyz
 
 CUT_CONSTRUCTION = "CutConstruction"
 CIRCLE_CONSTRUCTION = "CircleConstruction"
@@ -104,8 +104,16 @@ def _samples(s: Session, surface: str, count: int, tag: str, g: str) -> list[tup
             pass
     out_pts = []
     for n in names:
-        line = catia_gsd_line_normal(s, surface, n, 10.0, name=f"{n}_N", geo_set=g)["name"]
+        try:  # 12-20 field log: the normal line at a point on the surface edge can fail ('Line could not be built')
+            line = catia_gsd_line_normal(s, surface, n, 10.0, name=f"{n}_N", geo_set=g)["name"]
+        except FeatureError:
+            continue
         out_pts.append((xyz.get(n) or _xyz(s, n), _line_dir(s, line)))
+    if len(out_pts) < 3:
+        raise FeatureError(
+            f"Only {len(out_pts)} surface normals could be built on '{surface}'.",
+            hint="Extract the face first (catia_gsd_extract), or pass a surface feature.",
+        )
     return out_pts
 
 
@@ -232,7 +240,7 @@ def catia_cut_by_axis(
     """Cut a curve or surface by the plane through an axis system's origin normal to one of its axes, keeping the
     side the user gives ('keep'), or without it the side where the element's centre of gravity lies.
 
-    The plane stays in 'CutConstruction' (the split depends on it). The kept side is checked on the result's
+    The plane stays in 'CutConstruction', hidden (the split depends on it). The kept side is checked on the result's
     centre of gravity and the split is flipped if CATIA kept the other one ('flipped'). The element must cross
     the plane (catia_extent_along_axis tells where it lies).
     """
@@ -259,7 +267,7 @@ def catia_cut_by_axis(
             out = catia_gsd_split(s, element, plane, keep_other_side=True, name=name, geo_set=g)
             side = _along(s, out["name"], o, d)
     except FeatureError as exc:
-        _delete(s, plane)
+        _hide(s, CUT_CONSTRUCTION)
         raise FeatureError(
             f"Cutting {element} by the {axis} plane failed: {exc.args[0] if exc.args else exc}",
             hint="The element probably does not cross the plane: catia_extent_along_axis shows on which side it is.",
@@ -268,6 +276,7 @@ def catia_cut_by_axis(
     result["flipped"] = flipped
     if side * sign < 0:
         result["warning"] = "The kept part's centre is still on the other side: check the result in CATIA."
+    _hide(s, CUT_CONSTRUCTION)
     return result
 
 
@@ -329,7 +338,7 @@ def _row(s: Session, contour: str, surface: str, offset: float, tag: str, g: str
         )
     made.sort()
     for _, other in made[1:]:
-        _delete(s, other)
+        _hide(s, other)
     return made[0][1]
 
 
@@ -470,15 +479,12 @@ def catia_circles_on_surface(
     checked against the boundary (holes included: distance minus radius >= edge_min) and the other circles
     (gap); then one sketch <name>_Sketch on a plane through the surface centre normal to 'direction' (default the
     surface normal there), with a circle at each kept centre (seen along the direction). The centre points and
-    the plane stay in 'CircleConstruction'; rejected centres are listed with the reason and removed.
+    the plane stay in 'CircleConstruction', hidden; rejected centres are listed with the reason.
     """
     g = CIRCLE_CONSTRUCTION
     ax, acc, rej = _place(s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, name, g)
-    for row in rej:
-        _delete(s, row["point"])
-        if row["raw"]:
-            _delete(s, row["raw"])
     if not acc:
+        _hide(s, g)
         raise FeatureError(
             f"No circle fits: {len(rej)} centres rejected.",
             hint="Lower edge_min / gap, or give centres; catia_circle_centres lists the reasons.",
@@ -492,6 +498,7 @@ def catia_circles_on_surface(
         rel = _sub(row["xyz"], a[0:3])
         elements.append(CircleEl(type="circle", id=f"c{i}", cx=_dot(rel, a[3:6]), cy=_dot(rel, a[6:9]), r=diameter / 2))
     catia_sketch_add(s, sk, elements=elements)
+    _hide(s, g)  # process data (centres, rejected ones too, contour row, plane) stays, hidden
     return {
         "ok": True,
         "sketch": sk,

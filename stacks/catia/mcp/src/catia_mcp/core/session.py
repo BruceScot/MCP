@@ -265,11 +265,37 @@ class Session:
         return part.CreateReferenceFromObject(obj)
 
     def delete(self, doc: Any, obj: Any) -> None:
-        sel = doc.Selection
-        sel.Clear()
-        sel.Add(obj)
-        sel.Delete()
-        sel.Clear()
+        """Delete one object or a list. A part edited inside an assembly (12-20 field log): the part document's
+        Selection.Delete fails there ('The method Delete failed'), the active (product) document's works."""
+        self._on_selection(doc, obj, lambda sel: sel.Delete())
+
+    def hide(self, doc: Any, obj: Any, show: bool = False) -> None:
+        """Hide (or show) one object or a list: construction elements are kept hidden, not deleted."""
+        self._on_selection(doc, obj, lambda sel: sel.VisProperties.SetShow(0 if show else 1))
+
+    def _on_selection(self, doc: Any, obj: Any, act: Any) -> None:
+        objs = obj if isinstance(obj, list) else [obj]
+        docs = [doc]
+        active = safe_get(self.app, "ActiveDocument")
+        if active is not None and active is not doc:
+            docs.append(active)
+        error: Exception | None = None
+        for d in docs:
+            sel = d.Selection
+            try:
+                sel.Clear()
+                for o in objs:
+                    sel.Add(o)
+                act(sel)
+                return
+            except Exception as exc:  # noqa: BLE001 - try the next document's selection
+                error = error or exc
+            finally:
+                try:
+                    sel.Clear()
+                except Exception:  # noqa: BLE001
+                    pass
+        raise error  # type: ignore[misc]
 
     @staticmethod
     def _is_body(obj: Any) -> bool:
