@@ -402,7 +402,8 @@ async def chat(
             catia[t["name"]] = _mcp_tool(t, catia_call, confirm=infos[t["name"]]["confirm"])
         if BATCH in catia:
             catia[BATCH] = _batch_tool(catia[BATCH], set(catia))
-    tools: list[ToolDef] = kb_tools(svc.kb, s, profile.rag_doc_k)
+    kb_hits: list = []
+    tools: list[ToolDef] = kb_tools(svc.kb, s, profile.rag_doc_k, kb_hits)
     hidden: list[ToolDef] = []
     if catia:
         catalog = ToolCatalog([t for t in conn.mcp.tools if t["name"] in catia])
@@ -461,6 +462,7 @@ async def chat(
                 "pending": None,
                 "images": images,
                 "thinking": live["thinking"],
+                "knowledge": _knowledge(kb_hits),
                 "stopped": True,
                 "mode": "native" if profile.native_tools else "emulated",
             }
@@ -483,9 +485,21 @@ async def chat(
         "pending": pending,
         "images": images,
         "thinking": live["thinking"],
+        "knowledge": _knowledge(kb_hits),
         "capability_request": result.final if result.final and "request_id" in result.final else None,
         "mode": "native" if profile.native_tools else "emulated",
     }
+
+
+def _knowledge(hits: list) -> list[dict[str, Any]]:
+    """The knowledge documents this answer's searches hit, once each, in knowledge-base priority order (as on the
+    task page); company knowledge (no document here) is left out."""
+    order = {"rule": 0, "module": 1, "funclib": 2, "api": 3, "errorfix": 4, "recipe": 5, "case": 6, "code": 7, "doc": 8}
+    out: dict[int, dict[str, Any]] = {}
+    for h in hits:
+        if h.source == "kb" and h.doc_id not in out:
+            out[h.doc_id] = {"doc_id": h.doc_id, "kind": h.kind, "title": h.title}
+    return sorted(out.values(), key=lambda d: order.get(d["kind"], 9))
 
 
 # ------------------------------------------------------------------ design model -> knowledge drafts

@@ -167,7 +167,17 @@ async def doc_context(
     order = {"rule": 0, "module": 1, "funclib": 2, "api": 3, "errorfix": 4, "recipe": 5, "case": 6, "code": 7, "doc": 8}
     hits = sorted(hits, key=lambda h: order.get(h.kind, 9))  # stable: keeps the ranking inside a kind
     per = max(400, profile.prompt_char_budget // (4 * max(1, len(hits))))
-    return "\n\n".join(f"### 【{hit_label(h)}】{h.title}\n{clip(h.text, per)}" for h in hits)
+    parts, seen = [], set()
+    for h in hits:
+        if h.kind == "recipe" and h.source == "kb":  # a call chain is only of use whole (stored as several chunks)
+            if h.doc_id in seen:
+                continue
+            seen.add(h.doc_id)
+            body = await kb.document_text(s, h.doc_id)
+        else:
+            body = clip(h.text, per)
+        parts.append(f"### 【{hit_label(h)}】{h.title}\n{body}")
+    return "\n\n".join(parts)
 
 
 def repair_queries(failure: dict[str, Any], spec_q: str) -> dict[str, Any]:
@@ -225,14 +235,18 @@ def dumps(obj: Any) -> str:
 _KINDS = ["api", "doc", "funclib", "case", "errorfix", "rule", "code", "recipe", "module"]
 
 
-def kb_tools(kb: KnowledgeService, s: AsyncSession, k: int) -> list[ToolDef]:
-    """kb_search / kb_api for chats with (native or emulated) tool calling: the assistant, the spec discussion."""
+def kb_tools(kb: KnowledgeService, s: AsyncSession, k: int, hits_out: list[Hit] | None = None) -> list[ToolDef]:
+    """kb_search / kb_api for chats with (native or emulated) tool calling: the assistant, the spec discussion.
+    hits_out, when given, receives the hits of every search."""
 
     async def kb_search(args: dict[str, Any]) -> Any:
         hits = await kb.search(s, args.get("query", ""), args.get("kinds"), k)
+        if hits_out is not None:
+            hits_out.extend(hits)
         out, seen = [], set()
         for h in hits:
-            if h.kind == "recipe":  # a call chain is only of use whole: long recipes are stored as several chunks
+            # a call chain is only of use whole: long recipes are stored as several chunks
+            if h.kind == "recipe" and h.source == "kb":
                 if h.doc_id in seen:
                     continue
                 seen.add(h.doc_id)

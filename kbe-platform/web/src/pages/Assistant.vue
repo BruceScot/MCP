@@ -24,7 +24,13 @@ type Pending = {
   steps?: PlanStep[]; // catia_batch: every step runs after one confirmation
   state: "waiting" | "done" | "failed" | "cancelled";
 };
-type Msg = { role: "user" | "assistant"; content: string; thinking?: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null; request?: { request_id: number; title: string } | null };
+type Msg = { role: "user" | "assistant"; content: string; thinking?: string; steps?: Step[]; images?: { mimeType: string; data: string }[]; pending?: Pending | null; request?: { request_id: number; title: string } | null; knowledge?: KnowledgeHit[] };
+type KnowledgeHit = { doc_id: number; kind: string; title: string };
+// knowledge an answer's searches hit, grouped by kind in knowledge-base priority order (as on the task page)
+const knowledgeGroups = (hits: KnowledgeHit[]) =>
+  KINDS.map((k) => ({ ...k, items: hits.filter((d) => d.kind === k.value) }))
+    .filter((g) => g.items.length)
+    .sort((a, b) => kindRank(a.value) - kindRank(b.value));
 type ToolInfo = { name: string; title: string; description: string; group: string; tier: string; confirm: boolean };
 type Group = { group: string; label: string; tools: ToolInfo[] };
 
@@ -253,6 +259,7 @@ async function ask(history: Msg[], confirmed?: { tool: string; args: any }) {
         images: r.images,
         pending: r.pending ? { ...r.pending, state: "waiting" } : null,
         request: r.capability_request,
+        knowledge: r.knowledge?.length ? r.knowledge : undefined,
       },
     ];
     return r;
@@ -382,6 +389,23 @@ const EXAMPLES = [
                 </div>
               </el-popover>
             </div>
+            <el-collapse v-if="m.knowledge?.length && allows('admin')" class="knowledge-used">
+              <el-collapse-item>
+                <template #title>
+                  <span class="muted">命中的知识 {{ m.knowledge.length }} 条：</span>
+                  <span v-for="g in knowledgeGroups(m.knowledge)" :key="g.value" class="kgroup-sum">{{ g.label }} {{ g.items.length }}</span>
+                </template>
+                <div class="kgroup-hint muted">按知识库优先级排列</div>
+                <div v-for="g in knowledgeGroups(m.knowledge)" :key="g.value" class="kgroup">
+                  <span class="kgroup-label">{{ g.label }}</span>
+                  <span class="kgroup-items">
+                    <router-link v-for="d in g.items" :key="d.doc_id" :to="`/kb?doc=${d.doc_id}`">
+                      <el-tag size="small" :type="g.value === 'recipe' ? 'success' : 'info'">{{ d.title.replace(/^配方：/, "") }}</el-tag>
+                    </router-link>
+                  </span>
+                </div>
+              </el-collapse-item>
+            </el-collapse>
             <div v-if="m.images?.length" class="images">
               <el-image
                 v-for="(img, k) in m.images"
@@ -563,6 +587,15 @@ const EXAMPLES = [
 .r-user .bubble :deep(.fold) { color: #fff; }
 .r-assistant .bubble { background: var(--kbe-fill-2); border-bottom-left-radius: 5px; }
 .steps { display: flex; flex-wrap: wrap; gap: 5px; }
+.knowledge-used { margin-top: 6px; max-width: 100%; }
+.knowledge-used :deep(.el-collapse-item__header) { height: auto; min-height: 32px; line-height: 1.6; flex-wrap: wrap; }
+.knowledge-used .kgroup-sum { margin-left: 8px; font-size: 13px; }
+.knowledge-used .kgroup { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
+.knowledge-used .kgroup-label { flex: 0 0 72px; font-size: 13px; color: var(--el-text-color-secondary); line-height: 24px; }
+.knowledge-used .kgroup-items { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.knowledge-used .kgroup-hint { font-size: 12px; }
+.knowledge-used .kgroup-items a { max-width: 100%; }
+.knowledge-used .kgroup-items .el-tag { max-width: 100%; white-space: normal; word-break: break-all; height: auto; min-height: 24px; }
 .step { font-size: 12px; color: var(--kbe-text-2); background: var(--kbe-fill-2); border-radius: 980px; padding: 2px 9px; cursor: pointer; }
 .step.done { color: var(--kbe-green); }
 .step.bad { color: var(--kbe-red); }

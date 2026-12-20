@@ -58,15 +58,31 @@ def test_text_helpers():
 
 async def test_kb_search_tool_returns_a_long_recipe_whole(svc):
     """A recipe longer than one chunk comes back whole (assistant site 12-20: the 要点 were cut off)."""
-    from kbe_platform.workflow.context import kb_tools
+    from kbe_platform.api.assistant import _knowledge
+    from kbe_platform.workflow.context import doc_context, kb_tools
 
     steps = "\n".join(f"{i}. 第 {i} 步：catia_gsd_extract 翻边支撑 提取 引导线 外板 翻边 " + "说明" * 40 for i in range(1, 15))
     content = f"配方：检具翻边曲面支撑\n标题：检具翻边曲面支撑\n调用链：\n{steps}\n要点：\n- 最后一条要点 END_MARK"
     async with svc.sm() as s:
         await svc.kb.add_document(s, kind="recipe", title="检具翻边曲面支撑", content=content)
         await s.commit()
-        search = next(t for t in kb_tools(svc.kb, s, 5) if t.name == "kb_search")
+        hits: list = []
+        search = next(t for t in kb_tools(svc.kb, s, 5, hits) if t.name == "kb_search")
         out = await search.handler({"query": "检具翻边曲面支撑 引导线 外板 翻边", "kinds": ["recipe"]})
+        doc_text = await doc_context(svc.kb, s, svc.llm.profile, "检具翻边曲面支撑 引导线 外板 翻边", ["recipe"])
+    assert doc_text.count("配方：检具翻边曲面支撑") == 1 and doc_text.endswith("END_MARK")  # the pipeline too
+    assert [d["title"] for d in _knowledge(hits)] == ["检具翻边曲面支撑"]  # shown once under the answer
     recipes = [x for x in out if x["kind"] == "recipe"]
     assert len(recipes) == 1 and len(content) > 1500
     assert recipes[0]["text"].startswith("配方：检具翻边曲面支撑") and recipes[0]["text"].endswith("END_MARK")
+
+
+def test_assistant_knowledge_is_listed_once_in_priority_order():
+    from kbe_platform.api.assistant import _knowledge
+    from kbe_platform.kb.service import Hit
+
+    def hit(doc_id, kind, source="kb"):
+        return Hit(chunk_id=doc_id, doc_id=doc_id, kind=kind, title=f"{kind}{doc_id}", text="", score=1.0, source=source)
+
+    hits = [hit(1, "recipe"), hit(2, "api"), hit(1, "recipe"), hit(3, "rule"), hit(4, "doc", "mcp:company")]
+    assert [(d["doc_id"], d["kind"]) for d in _knowledge(hits)] == [(3, "rule"), (2, "api"), (1, "recipe")]
