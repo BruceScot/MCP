@@ -146,14 +146,31 @@ def catia_gsd_extrude(
         Field(description="[dx,dy,dz] vector, or a line/plane token (plane = its normal). Default +Z."),
     ] = None,
     length2: float = 0.0,
+    up_to1: Annotated[
+        Optional[Ref], Field(description="Limit 1 'Up-to element' (surface / plane) instead of length1.")
+    ] = None,
+    up_to2: Annotated[
+        Optional[Ref], Field(description="Limit 2 'Up-to element' (surface / plane) instead of length2.")
+    ] = None,
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Extruded surface from a profile along a direction (default: +Z)."""
+    """Extruded surface from a profile along a direction (default: +Z).
+
+    Limit 1 is along the direction, limit 2 on the other side (both sides: give both). A limit can be an
+    'Up-to element' (up_to1 / up_to2: the extrusion stops on that surface or plane, its length is then ignored).
+    """
 
     def make(d: Any, p: Any, f: Any) -> Any:
         dirn = _direction(s, d, p, f, direction if direction is not None else [0.0, 0.0, 1.0])
-        return f.AddNewExtrude(refs.resolve(s, d, p, profile), length1, length2, dirn)
+        ex = f.AddNewExtrude(refs.resolve(s, d, p, profile), length1, length2, dirn)
+        if up_to1:
+            ex.FirstLimitType = 2  # Up-to element
+            ex.FirstUptoElement = refs.resolve(s, d, p, up_to1)
+        if up_to2:
+            ex.SecondLimitType = 2
+            ex.SecondUptoElement = refs.resolve(s, d, p, up_to2)
+        return ex
 
     return _build(s, "Extrude", name, geo_set, make)
 

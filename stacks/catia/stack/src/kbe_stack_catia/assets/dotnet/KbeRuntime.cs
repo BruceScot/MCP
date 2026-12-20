@@ -332,6 +332,25 @@ public static partial class Kbe
         _fields.Add(new string[] { name, label ?? name, "", string.IsNullOrEmpty(filter) ? "AnyObject" : filter });
     }
 
+    /// <summary>声明参数对话框中一个“多选”输入项：用户先在 CATIA 中选好一个或多个对象（Ctrl 多选），再点输入项旁的“选择”按钮，
+    /// 已选对象的名称按选择顺序填入（用“ | ”分隔）。之后用 Kbe.ArgList(name) 读取名称数组。
+    /// 自动测试时取测试给的值（多个名称用 | 分隔）。</summary>
+    public static void MultiPickField(string name, string label)
+    {
+        _fields.Add(new string[] { name, label ?? name, "", MultiPick });
+    }
+
+    internal const string MultiPick = "*";  // filter of a MultiPickField: read the current selection
+
+    /// <summary>读取多个名称的输入项（MultiPickField，或用 | 分隔的文字）：按顺序返回名称数组，空则返回空数组。</summary>
+    public static string[] ArgList(string name)
+    {
+        var r = new List<string>();
+        foreach (string x in Arg(name, "").Split('|'))
+            if (x.Trim().Length > 0) r.Add(x.Trim());
+        return r.ToArray();
+    }
+
     /// <summary>声明参数对话框中的一个选项输入项：options 用竖线分隔（如 "顺时针|逆时针"），不超过 3 项显示为单选按钮，
     /// 更多时显示为下拉框；defaultValue 为默认选中的一项（空则选第一项）。之后用 Kbe.Arg 读取所选文字。
     /// 自动测试时取测试给的值，值不在选项中时报错。</summary>
@@ -394,6 +413,13 @@ public static partial class Kbe
     static string Pick(string field)
     {
         string[] fd = _fields.Find(delegate(string[] x) { return x[0] == field; });
+        if (fd[3] == MultiPick)
+        {
+            List<string> names = SelectedNames();
+            if (names.Count > 0) return string.Join(" | ", names.ToArray());
+            NativeUi.MessageBox("CATIA 中没有已选的对象：请先在 CATIA 中选择（Ctrl 多选），再点“选择…”。", 0x40);
+            return null;
+        }
         return PickInCatia(fd[3], fd[1]);
     }
 
@@ -1045,12 +1071,13 @@ internal static class NativeUi
                         Button choose = Style.Button("选择…", 72);
                         string fieldName = fd[0];
                         string fieldLabel = fd[1];
+                        bool multi = fd[3] == Kbe.MultiPick;
                         TextBox target = b;
                         choose.Click += delegate
                         {
                             picking = true;
                             foreach (Control c in lockable) c.Enabled = false;
-                            hint.Text = "请在 CATIA 中选择：" + fieldLabel + "（Esc 取消）";
+                            hint.Text = multi ? "正在读取 CATIA 中已选的对象：" + fieldLabel : "请在 CATIA 中选择：" + fieldLabel + "（Esc 取消）";
                             hint.Visible = true;
                             lock (requests) requests.Enqueue(new KeyValuePair<string, TextBox>(fieldName, target));
                             signal.Set();

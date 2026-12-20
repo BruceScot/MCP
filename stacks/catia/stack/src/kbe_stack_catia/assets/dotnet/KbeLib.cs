@@ -2198,6 +2198,322 @@ public static partial class Kbe
             -reach(new double[] { -v[0], -v[1], -v[2] }), reach(v) };
     }
 
+    // ---------- 检具：曲面整体曲率（翻边 / 外板）、按坐标轴截断、曲面上布圆 ----------
+
+    /// <summary>查询：曲面整体曲率，用于判断是否翻边区域。在曲面边界一圈取 samples 个点（再加中心和对边中点投影到曲面上的点），
+    /// 取各点处曲面法向；对每两个点按“法向转过的角度 / 两点距离”求圆弧半径 R = d / (2 sin(角/2))。
+    /// 返回 {最小半径 mm（平面为 -1）, 中位半径 mm（平面为 -1）, 法向最大夹角（度）, 取样点数}。
+    /// 翻边（包边圆角）半径小，外板半径大；可与阈值（如 50 mm）比较，或用 MostCurved 在几个曲面中找翻边。
+    /// 是取样估算（比取样间距窄的圆角可能漏掉）；临时元素在 geoSet 中建，返回前删除。</summary>
+    public static double[] SurfaceCurvature(dynamic part, dynamic geoSet, object surface, int samples)
+    {
+        if (samples < 6) samples = 6;
+        var temp = new System.Collections.Generic.List<object>();
+        try
+        {
+            var pts = new System.Collections.Generic.List<double[]>();
+            var nrm = new System.Collections.Generic.List<double[]>();
+            dynamic bnd = Built(part, Boundary(part, geoSet, surface, null));
+            temp.Add(bnd);
+            double[] g = Cog(Measurable(part, surface));
+            dynamic cog = Built(part, AddPoint(part, geoSet, g[0], g[1], g[2], null));
+            temp.Add(cog);
+            var names = new System.Collections.Generic.List<dynamic>();
+            dynamic start = Built(part, Project(part, geoSet, cog, bnd, null));
+            temp.Add(start);
+            names.Add(start);
+            for (int k = 1; k < samples; k++)
+            {
+                dynamic p = Built(part, AddPointOnCurveFrom(part, geoSet, bnd, start, (double)k / samples, null));
+                temp.Add(p);
+                names.Add(p);
+            }
+            var xyz = new System.Collections.Generic.List<double[]>();
+            foreach (dynamic p in names) xyz.Add(GetPointCoords(part, p));
+            var inner = new System.Collections.Generic.List<dynamic> { cog };
+            int half = samples / 2;
+            for (int k = 0; k < half; k++)
+            {
+                double[] a = xyz[k], b = xyz[k + half];
+                dynamic m = Built(part, AddPoint(part, geoSet, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, null));
+                temp.Add(m);
+                inner.Add(m);
+            }
+            foreach (dynamic raw in inner)
+            {
+                try
+                {
+                    dynamic on = Built(part, Project(part, geoSet, raw, surface, null));
+                    temp.Add(on);
+                    names.Add(on);
+                    xyz.Add(GetPointCoords(part, on));
+                }
+                catch (Exception) { }  // off the surface (a strongly curved strip): no inner point there
+            }
+            for (int i = 0; i < names.Count; i++)
+            {
+                dynamic ln = Built(part, AddLineNormal(part, geoSet, surface, names[i], 10.0, null));
+                temp.Add(ln);
+                pts.Add(xyz[i]);
+                nrm.Add(GetLineDirection(part, ln));
+            }
+            var radii = new System.Collections.Generic.List<double>();
+            double spread = 0;
+            for (int i = 0; i < pts.Count; i++)
+                for (int j = i + 1; j < pts.Count; j++)
+                {
+                    double d = Dist(pts[i], pts[j]);
+                    if (d < 1e-6) continue;
+                    double ang = Math.Acos(Math.Max(-1.0, Math.Min(1.0, Dot3(nrm[i], nrm[j]))));
+                    spread = Math.Max(spread, ang);
+                    if (ang > 1e-4) radii.Add(d / (2 * Math.Sin(ang / 2)));
+                }
+            radii.Sort();
+            double min = radii.Count > 0 ? radii[0] : -1, median = radii.Count > 0 ? radii[radii.Count / 2] : -1;
+            return new double[] { min, median, spread * 180 / Math.PI, pts.Count };
+        }
+        finally
+        {
+            for (int i = temp.Count - 1; i >= 0; i--) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }
+        }
+    }
+
+    /// <summary>查询：几个曲面中弯得最厉害（最小半径最小）的一个的下标（0 起），用于在引导线两侧的曲面中找出翻边。
+    /// 都是平面时返回 -1。</summary>
+    public static int MostCurved(dynamic part, dynamic geoSet, object[] surfaces, int samples)
+    {
+        int best = -1;
+        double r = double.MaxValue;
+        for (int i = 0; i < surfaces.Length; i++)
+        {
+            double m = SurfaceCurvature(part, geoSet, surfaces[i], samples)[0];
+            if (m > 0 && m < r) { r = m; best = i; }
+        }
+        return best;
+    }
+
+    // origin and unit direction of axis "X" / "Y" / "Z" of an axis system (null or "": the absolute axes)
+    static double[][] AxisOf(dynamic part, string axisSystem, string axis)
+    {
+        axis = (axis ?? "").Trim().ToUpperInvariant();
+        int k = "XYZ".IndexOf(axis, StringComparison.Ordinal);
+        if (axis.Length != 1 || k < 0) throw new KbeException("坐标轴只能是 X、Y 或 Z：" + axis);
+        if (string.IsNullOrEmpty(axisSystem))
+        {
+            double[] d0 = new double[3];
+            d0[k] = 1;
+            return new double[][] { new double[3], d0 };
+        }
+        dynamic ax;
+        try { ax = part.AxisSystems.Item(axisSystem); }
+        catch (Exception) { throw new KbeException("零件中没有轴系 " + axisSystem + "（不给轴系时用绝对坐标轴）"); }
+        object[] o = new object[3], d = new object[3];
+        ax.GetOrigin(o);
+        if (k == 0) ax.GetXAxis(d); else if (k == 1) ax.GetYAxis(d); else ax.GetZAxis(d);
+        return new double[][] { Doubles(o), Unit3(Doubles(d)) };
+    }
+
+    /// <summary>查询：元素沿轴系 axisSystem（null 为绝对坐标）的 axis 轴（"X" / "Y" / "Z"）的范围，
+    /// 返回 {最小坐标, 最大坐标}（mm，从轴系原点起算；用远处平面到元素的最小距离求得，精确）。
+    /// 最小 ≥ 0 在正侧，最大 ≤ 0 在负侧，否则被该轴的平面截断。临时元素在 geoSet 中建并删除。</summary>
+    public static double[] ExtentAlongAxis(dynamic part, dynamic geoSet, object element, string axisSystem, string axis)
+    {
+        double[][] od = AxisOf(part, axisSystem, axis);
+        double[] o = od[0], d = od[1], c = Cog(Measurable(part, element));
+        double baseAt = Dot3(new double[] { c[0] - o[0], c[1] - o[1], c[2] - o[2] }, d);
+        Func<double[], double> reach = dir =>
+        {
+            dynamic pl = Built(part, AddPlaneEquation(part, geoSet, dir[0], dir[1], dir[2], Dot3(dir, c) + FrameFar, null));
+            try { return FrameFar - MeasureInPart(part, pl, element); }
+            finally { DeleteObject(part, pl); }
+        };
+        return new double[] { baseAt - reach(new double[] { -d[0], -d[1], -d[2] }), baseAt + reach(d) };
+    }
+
+    /// <summary>用过轴系原点、垂直于 axis 轴（"X" / "Y" / "Z"）的平面截断曲线或曲面 element：默认保留与坐标轴方向相反的部分
+    /// （keepPositive 为 true 时保留坐标轴方向的部分）。axisSystem 为 null 时用绝对坐标轴。截断平面放在 constructionSet
+    /// （分割依赖它，不能删）；结果按重心检查保留的一侧，CATIA 留反了会自动翻转。元素不与平面相交时报错（先用 ExtentAlongAxis 查）。</summary>
+    public static dynamic CutByAxis(dynamic part, dynamic geoSet, dynamic constructionSet, object element, string axisSystem,
+        string axis, bool keepPositive, string name)
+    {
+        double[][] od = AxisOf(part, axisSystem, axis);
+        double[] o = od[0], d = od[1];
+        dynamic pl = Built(part, AddPlaneEquation(part, constructionSet, d[0], d[1], d[2], Dot3(d, o), (name ?? "Cut") + "_" + axis.Trim().ToUpperInvariant() + "Plane"));
+        double sign = keepPositive ? 1 : -1;
+        Func<dynamic, double> side = r =>
+        {
+            double[] c = Cog(Measurable(part, r));
+            return Dot3(new double[] { c[0] - o[0], c[1] - o[1], c[2] - o[2] }, d);
+        };
+        dynamic res;
+        try
+        {
+            res = Built(part, Split(part, geoSet, element, pl, false, name));
+            if (side(res) * sign < 0)
+            {
+                DeleteObject(part, res);
+                res = Built(part, Split(part, geoSet, element, pl, true, name));
+            }
+        }
+        catch (KbeException) { throw; }
+        catch (Exception e)
+        {
+            throw new KbeException("用 " + axis + " 轴平面截断失败（元素可能不与平面相交，用 ExtentAlongAxis 查看在哪一侧）：" + e.Message);
+        }
+        if (side(res) * sign < 0) Message("截断后保留部分的重心仍在另一侧，请在 CATIA 中检查 " + Convert.ToString(res.Name));
+        return res;
+    }
+
+    /// <summary>查询：曲面 surface 上放直径 diameter 的圆的圆心（检查后），返回 {x,y,z, 圆到边界距离, 状态} 每 5 个数一组，
+    /// 状态 0 = 满足建议边距，1 = 只满足最小边距。centres 为 null 时自动取点：在曲面中心处的切平面内按间距 diameter + gap 的方格取点，
+    /// 沿该处法向投影到曲面上；也可以给 centres（x,y,z 依次排列，如 AI 或设计师给出的点），会投影到曲面上并同样检查。
+    /// 检查：圆到曲面外轮廓的距离 ≥ edgeMin（≥ edgePreferred 的优先），两圆边到边距离（直线距离 − 直径）≥ gap，最多 maxCount 个。
+    /// reference 为方格方向（曲面上的曲线 / 直线，或 double[3] 向量；null 为 X 轴）。临时元素在 geoSet 中建并删除。</summary>
+    public static double[] CircleCentres(dynamic part, dynamic geoSet, object surface, double diameter, double gap,
+        double edgeMin, double edgePreferred, double[] centres, object reference, int maxCount)
+    {
+        var temp = new System.Collections.Generic.List<object>();
+        try
+        {
+            var rows = PlaceCircles(part, geoSet, surface, diameter, gap, edgeMin, edgePreferred, centres, reference, maxCount, temp);
+            var r = new System.Collections.Generic.List<double>();
+            foreach (object[] x in rows)
+            {
+                double[] p = (double[])x[1];
+                r.AddRange(new double[] { p[0], p[1], p[2], (double)x[2], (double)x[3] });
+            }
+            return r.ToArray();
+        }
+        finally
+        {
+            for (int i = temp.Count - 1; i >= 0; i--) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }
+        }
+    }
+
+    /// <summary>在曲面 surface 上画直径 diameter 的圆：圆心取法和检查同 CircleCentres；在每个圆心处建与曲面相切的平面，
+    /// 在切平面上建草图画圆（草图建在 body 中，null 为主几何体），返回所有草图（name_S1、name_S2……）。
+    /// 圆心点和切平面（name_T1……）保留在 constructionSet 中（草图依赖它们）；不满足要求的圆心删除。一个都放不下时报错。</summary>
+    public static dynamic[] CirclesOnSurface(dynamic part, dynamic constructionSet, dynamic body, object surface, double diameter,
+        double gap, double edgeMin, double edgePreferred, double[] centres, object reference, int maxCount, string name)
+    {
+        var temp = new System.Collections.Generic.List<object>();
+        var rows = PlaceCircles(part, constructionSet, surface, diameter, gap, edgeMin, edgePreferred, centres, reference, maxCount, temp);
+        foreach (object[] x in rows) temp.Remove(x[0]);
+        foreach (object[] x in rows) if (x[4] != null) temp.Remove(x[4]);
+        for (int i = temp.Count - 1; i >= 0; i--) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }
+        if (rows.Count == 0) throw new KbeException("曲面上一个圆都放不下：减小边距 / 间距，或给出圆心（CircleCentres 可先查看）");
+        var sketches = new dynamic[rows.Count];
+        for (int i = 0; i < rows.Count; i++)
+        {
+            double[] p = (double[])rows[i][1];
+            dynamic pl = Built(part, AddPlaneTangent(part, constructionSet, surface, rows[i][0], (name ?? "Circle") + "_T" + (i + 1)));
+            dynamic sk = SketchBegin(part, body, pl);
+            sk.Name = (name ?? "Circle") + "_S" + (i + 1);
+            object[] ax = new object[9];
+            sk.GetAbsoluteAxisData(ax);
+            double[] a = Doubles(ax), rel = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
+            SketchCircle(sk, Dot3(rel, new double[] { a[3], a[4], a[5] }), Dot3(rel, new double[] { a[6], a[7], a[8] }), diameter / 2);
+            SketchEnd(part, sk);
+            sketches[i] = sk;
+        }
+        return sketches;
+    }
+
+    // accepted centres, each {point on the surface, xyz, gap to the boundary, 0 ok / 1 below preferred, grid point or null};
+    // every element made goes into 'made'
+    static System.Collections.Generic.List<object[]> PlaceCircles(dynamic part, dynamic geoSet, object surface, double diameter,
+        double gap, double edgeMin, double edgePreferred, double[] centres, object reference, int maxCount,
+        System.Collections.Generic.List<object> made)
+    {
+        if (diameter <= 0) throw new KbeException("圆直径必须大于 0");
+        double r = diameter / 2, pref = Math.Max(edgePreferred, edgeMin);
+        var cands = new System.Collections.Generic.List<object[]>();  // {point on the surface, grid point or null}
+        dynamic f = part.HybridShapeFactory;
+        if (centres != null && centres.Length > 0)
+        {
+            if (centres.Length % 3 != 0) throw new KbeException("centres 要按 x,y,z 依次给出（长度是 3 的倍数）");
+            for (int k = 0; k < centres.Length; k += 3)
+            {
+                dynamic raw = Built(part, AddPoint(part, geoSet, centres[k], centres[k + 1], centres[k + 2], null));
+                made.Add(raw);
+                dynamic on = Built(part, Project(part, geoSet, raw, surface, null));
+                made.Add(on);
+                cands.Add(new object[] { on, raw });
+            }
+        }
+        else
+        {
+            object[] one = { surface };
+            double[] ax;
+            try { ax = FrameAxes(part, geoSet, one, surface, reference ?? new double[] { 1, 0, 0 }, made); }
+            catch (KbeException)
+            {
+                if (reference != null) throw;
+                ax = FrameAxes(part, geoSet, one, surface, new double[] { 0, 1, 0 }, made);
+            }
+            double[] c = { ax[0], ax[1], ax[2] }, n = { ax[3], ax[4], ax[5] }, u = { ax[6], ax[7], ax[8] }, v = { ax[9], ax[10], ax[11] };
+            double[] e = FrameExtent(part, geoSet, one, c, u, v);
+            double pitch = diameter + gap;
+            int i0 = (int)Math.Ceiling(e[0] / pitch), i1 = (int)Math.Floor(e[1] / pitch);
+            int j0 = (int)Math.Ceiling(e[2] / pitch), j1 = (int)Math.Floor(e[3] / pitch);
+            if ((i1 - i0 + 1) * (j1 - j0 + 1) > 400)
+                throw new KbeException("方格点太多（" + (i1 - i0 + 1) * (j1 - j0 + 1) + " 个 > 400）：给出圆心 centres，或加大间距");
+            var grid = new System.Collections.Generic.List<int[]>();
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) grid.Add(new int[] { i, j });
+            grid.Sort((a, b) => (a[0] * a[0] + a[1] * a[1]).CompareTo(b[0] * b[0] + b[1] * b[1]));
+            foreach (int[] ij in grid)
+            {
+                double a = ij[0] * pitch, b = ij[1] * pitch;
+                dynamic raw = Built(part, AddPoint(part, geoSet, c[0] + a * u[0] + b * v[0], c[1] + a * u[1] + b * v[1], c[2] + a * u[2] + b * v[2], null));
+                made.Add(raw);
+                try
+                {
+                    dynamic pr = f.AddNewProject(Ref(part, raw), Ref(part, surface));
+                    pr.Normal = false;
+                    pr.Direction = f.AddNewDirectionByCoord(n[0], n[1], n[2]);
+                    dynamic on = Built(part, Finish(part, geoSet, pr, null));
+                    made.Add(on);
+                    cands.Add(new object[] { on, raw });
+                }
+                catch (Exception) { }  // outside the surface
+            }
+        }
+        dynamic bnd = Built(part, Boundary(part, geoSet, surface, null));
+        made.Add(bnd);
+        var ok = new System.Collections.Generic.List<object[]>();
+        var low = new System.Collections.Generic.List<object[]>();
+        foreach (object[] cd in cands)
+        {
+            double edge = MeasureInPart(part, cd[0], bnd) - r;
+            if (edge < edgeMin) continue;
+            object[] row = { cd[0], GetPointCoords(part, cd[0]), edge, edge < pref ? 1.0 : 0.0, cd[1] };
+            (edge < pref ? low : ok).Add(row);
+        }
+        ok.AddRange(low);
+        var accepted = new System.Collections.Generic.List<object[]>();
+        foreach (object[] row in ok)
+        {
+            if (accepted.Count >= maxCount) break;
+            bool clear = true;
+            foreach (object[] a in accepted)
+                if (Dist((double[])row[1], (double[])a[1]) - diameter < gap) { clear = false; break; }
+            if (clear) accepted.Add(row);
+        }
+        return accepted;
+    }
+
+    /// <summary>拉伸曲面，限制可以是“直到元素”：轮廓沿方向 (dx, dy, dz) 拉伸，第一侧（沿方向）到 upTo1 为止（null 时按 length1 mm），
+    /// 第二侧（反方向）到 upTo2 为止（null 时按 length2 mm）。如翻边切线双向拉伸、一侧直到外延面。</summary>
+    public static dynamic ExtrudeUpTo(dynamic part, dynamic geoSet, object profile, double dx, double dy, double dz,
+        object upTo1, double length1, object upTo2, double length2, string name)
+    {
+        dynamic f = part.HybridShapeFactory;
+        dynamic ex = f.AddNewExtrude(Ref(part, profile), length1, length2, f.AddNewDirectionByCoord(dx, dy, dz));
+        if (upTo1 != null) { ex.FirstLimitType = 2; ex.FirstUptoElement = Ref(part, upTo1); }
+        if (upTo2 != null) { ex.SecondLimitType = 2; ex.SecondUptoElement = Ref(part, upTo2); }
+        return Finish(part, geoSet, ex, name);
+    }
+
     static double[] Cog(dynamic m)
     {
         object[] p = new object[3];

@@ -6,6 +6,7 @@ from . import (  # noqa: F401
     documents,
     drawing,
     export_view,
+    fixture_ops,
     frame,
     gsd,
     gsd_toolbars,
