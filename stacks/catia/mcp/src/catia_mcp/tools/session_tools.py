@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from ..core import enums
+from ..core import enums, popups
 from ..core.com import describe_exception
 from ..core.errors import DocumentError
 from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get, type_name
@@ -95,6 +95,25 @@ def catia_get_selection(
                 item["measure_error"] = describe_exception(exc)
         items.append(item)
     return {"document": str(doc.Name), "count": len(items), "items": items}
+
+
+@tool("session", tier="read", com=False)
+def catia_read_dialogs(
+    s: Session,
+    close: Annotated[bool, Field(description="Also close them (as the title-bar X) after reading.")] = False,
+) -> dict:
+    """Message boxes CATIA shows now (e.g. 'Error Copying Data: Selected element(s) not allowed for this
+    operation.'): title and text of each. Read from the CATIA windows, not through COM, so it works while a
+    modal box blocks CATIA. Tool results and errors already carry them ('catia_dialogs'); use this to check, or
+    with close=true to close them once the user has seen them. Windows only.
+    """
+    boxes = popups.read()
+    closed = popups.close([b["hwnd"] for b in boxes]) if close else 0
+    return {
+        "count": len(boxes),
+        "dialogs": [{k: v for k, v in b.items() if k != "hwnd"} for b in boxes],
+        "closed": closed,
+    }
 
 
 @tool("session", tier="read")

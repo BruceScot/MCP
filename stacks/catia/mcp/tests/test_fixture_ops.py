@@ -169,3 +169,18 @@ def test_extrude_up_to_an_element_on_one_side(tools, s, app, part):
     ex = _shapes(app, "Out")["Ex"]
     assert ex.FirstLimitType == 2 and ex.FirstUptoElement.target.Name == "Flat"
     assert not hasattr(ex, "SecondLimitType")  # side 2 keeps its length
+
+
+def test_a_face_of_a_solid_is_extracted_before_it_is_cut(tools, s, app, part, monkeypatch):
+    assert fixture_ops._is_face("face#159@PartBody") and fixture_ops._is_face("Selection_RSur:(Face:(Brp:(Pad.1;1)))")
+    assert not fixture_ops._is_face("GSMExtract.2") and not fixture_ops._is_face("Selection_BorderREdge:(BEdge:(...))")
+    extracted = []
+
+    def extract(s, ref, propagation, name, geo_set):
+        extracted.append((ref, propagation, geo_set))
+        return {"name": "Surf"}  # the extract (an existing surface in the fake)
+
+    monkeypatch.setattr(fixture_ops, "catia_gsd_extract", extract)
+    monkeypatch.setattr(fixture_ops, "_cog", lambda s, n: [0, 0, -1.0])
+    r = call(tools, s, "catia_cut_by_axis", element="face#159@PartBody", axis="Z", name="Low", geo_set="Out")
+    assert extracted == [("face#159@PartBody", "none", fixture_ops.CUT_CONSTRUCTION)] and r["kept"] == "negative"

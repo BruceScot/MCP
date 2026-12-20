@@ -29,6 +29,7 @@ from .frame import _FAR, _axes, _cog, _dot, _scratch
 from .gsd import GeoSet, catia_gsd_point, catia_gsd_point_on_curve, catia_gsd_project, catia_gsd_split
 from .gsd_toolbars import (
     catia_gsd_boundary,
+    catia_gsd_extract,
     catia_gsd_extremum,
     catia_gsd_line_normal,
     catia_gsd_near,
@@ -63,6 +64,20 @@ def _reach_one(s: Session, element: str, c: list[float], d: list[float], g: str,
         return _FAR - _dist(s, plane, element)
     finally:
         _delete(s, plane)
+
+
+def _is_face(ref: str) -> bool:
+    """A face of a solid (face#N, face@x,y,z, a selected face 'Selection_RSur:(Face:...'), not a surface feature."""
+    r = ref.strip().lower()
+    return r.startswith(("face#", "face@")) or ("rsur:" in r and "face:" in r)
+
+
+def _as_surface(s: Session, ref: str, tag: str, g: str) -> str:
+    """A surface feature for 'ref': a face of a solid is extracted first (Boundary, Split, Parallel Curve... refuse
+    a face of a solid: CATIA 'Selected element(s) not allowed for this operation')."""
+    if not _is_face(ref):
+        return ref
+    return catia_gsd_extract(s, ref, propagation="none", name=f"{tag}_Srf", geo_set=g)["name"]
 
 
 # ================================================================== curvature
@@ -133,13 +148,15 @@ def catia_surface_curvature(
     surface normal at each; for every pair the radius of the arc turning one normal into the other over their
     distance. Returns per surface the tightest ('min_radius_mm') and typical ('median_radius_mm') radius, the
     largest angle between normals ('normal_spread_deg') and 'class' flange / panel (min radius below
-    flange_radius); 'most_curved' is the surface with the smallest radius. An estimate from samples (a fillet
-    narrower than the sample spacing can be missed); temporary elements are removed.
+    flange_radius); 'most_curved' is the surface with the smallest radius. A face of a solid is extracted first.
+    An estimate from samples (a fillet narrower than the sample spacing can be missed); temporary elements are
+    removed.
     """
     rows = []
     with _scratch(s) as tmp:
         for k, surface in enumerate(surfaces, 1):
-            row = {"surface": surface, **_curvature(_samples(s, surface, samples, f"Curv{k}", tmp))}
+            srf = _as_surface(s, surface, f"Curv{k}", tmp)
+            row = {"surface": surface, **_curvature(_samples(s, srf, samples, f"Curv{k}", tmp))}
             r = row["min_radius_mm"]
             row["class"] = "flange" if r is not None and r < flange_radius else "panel"
             rows.append(row)
@@ -230,6 +247,7 @@ def catia_cut_by_axis(
         keep, kept_by = ("negative" if at < 0 else "positive"), "centre_of_gravity"
     g = geo_set or _default_set(s)
     label = name or "Cut"
+    element = _as_surface(s, element, label, CUT_CONSTRUCTION)
     plane = catia_gsd_plane_equation(s, *d, _dot(d, o), name=f"{label}_{axis}Plane", geo_set=CUT_CONSTRUCTION)["name"]
     sign = -1.0 if keep == "negative" else 1.0
     try:
@@ -331,6 +349,7 @@ def _place(
     """(axes at the surface centre, accepted, rejected); each centre {'point','xyz','edge_gap_mm',...}."""
     r = diameter / 2
     pref = edge_min if edge_preferred is None else max(edge_preferred, edge_min)
+    surface = _as_surface(s, surface, tag, g)
     try:
         ax = _axes(s, [surface], surface, [1.0, 0.0, 0.0], tag, g)
     except FeatureError:  # X along the surface normal

@@ -11,6 +11,7 @@ from typing import Any
 from . import __version__
 from .compat import SDK_MAJOR, Server, ToolAnnotations, ToolError
 from .config import Config
+from .core import popups
 from .core.com import Apartment, describe_exception
 from .core.errors import CatiaMcpError
 from .core.session import RetryPolicy, Session
@@ -32,9 +33,15 @@ CATIA V5 automation server (COM). Units: millimetres and degrees. Work method:
 5. For a known sequence use catia_batch: all steps are validated before CATIA is
    touched, then executed in one round trip.
 6. Sketch coordinates are the sketch's local H/V axes. On 'xy' they are X/Y.
-7. If calls fail with 'CATIA rejected calls', a dialog is open in CATIA: ask the
-   user to close it.
+7. If calls fail with 'CATIA rejected calls', a dialog is open in CATIA. Results and
+   errors carry the text of CATIA's message boxes ('catia_dialogs'); read them with
+   catia_read_dialogs, and close them with close=true once the user has seen them.
 """
+
+
+def _with_dialogs(message: str) -> str:
+    boxes = popups.read()
+    return f"{message}\n{popups.note(boxes)}" if boxes else message
 
 
 def _make_handler(spec: ToolSpec, apartment: Apartment, cfg: Config) -> Callable[..., Any]:
@@ -49,15 +56,16 @@ def _make_handler(spec: ToolSpec, apartment: Apartment, cfg: Config) -> Callable
             # a tool with its own time limit waits that long
             limit = kwargs.get("timeout_s")
             wait = float(limit) + 60 if isinstance(limit, (int, float)) and limit > 0 else None
-            return apartment.call(lambda s: fn(s, **kwargs), timeout=wait)
+            # a message box CATIA opened during the call is reported with the result (or the error)
+            return popups.attach(apartment.call(lambda s: fn(s, **kwargs), timeout=wait))
         except ToolError:
             raise
         except CatiaMcpError as exc:
             log.info("%s: %s", spec.name, exc)
-            raise ToolError(str(exc)) from exc
+            raise ToolError(_with_dialogs(str(exc))) from exc
         except Exception as exc:  # noqa: BLE001 - report COM details to the model
             log.exception("%s crashed", spec.name)
-            raise ToolError(f"{spec.name} failed: {describe_exception(exc)}") from exc
+            raise ToolError(_with_dialogs(f"{spec.name} failed: {describe_exception(exc)}")) from exc
 
     async def handler(**kwargs: Any) -> Any:
         # in a worker thread: a long tool (a running program) must not block other requests (mcp 1.x runs plain

@@ -93,11 +93,11 @@ claude mcp add catia -- C:\path\to\MCP\catia-mcp\.venv\Scripts\python.exe -m cat
 | `CATIA_MCP_PYTHON` | 无 | `catia_run_program` 运行 `.py` 脚本（KBE 平台生成的 Python Automation 程序）用的 python.exe（需装 pywin32）。不设时用运行 catia-mcp 的 Python；打包版（exe）必须设置 |
 | `CATIA_MCP_EXTRA_TOOLS` | 无 | 额外加载该目录下的 `gen_*.py` 工具模块（作为 `catia_mcp.tools.<文件名>`）。KBE 平台测试新生成的工具时由 Bridge 临时设置，平时不用 |
 
-## 工具一览（共 182 个；默认 `write` 模式暴露 179 个：只读 40 个 + 修改模型 139 个）
+## 工具一览（共 183 个；默认 `write` 模式暴露 180 个：只读 41 个 + 修改模型 139 个）
 
 | 组 | 工具 |
 |---|---|
-| session | `catia_status` `catia_get_selection`（设计师在 CATIA 中选中的对象，按选择顺序，组件给出实例名）`catia_pick_in_order`（提示设计师按顺序逐个点选）`catia_diagnose` `catia_get_tree` `catia_update` `catia_rename` `catia_delete` |
+| session | `catia_status` `catia_get_selection`（设计师在 CATIA 中选中的对象，按选择顺序，组件给出实例名）`catia_pick_in_order`（提示设计师按顺序逐个点选）`catia_read_dialogs`（读取 / 关闭 CATIA 弹出的报错框；每个工具的结果和报错也会自动带上当时打开的报错框文字）`catia_diagnose` `catia_get_tree` `catia_update` `catia_rename` `catia_delete` |
 | documents | `catia_new_part` `catia_new_product` `catia_open_document` `catia_list_documents` `catia_activate_document` `catia_save` `catia_save_as` `catia_save_to_folder`（另存到设计师选的文件夹，装配连同零件）`catia_close_document` |
 | sketch | `catia_create_sketch`（一次调用完成画图和约束；元素有直线、圆、圆弧、矩形、折线、长圆孔、点、样条）`catia_sketch_add` `catia_sketch_constrain` `catia_sketch_set_dimension` `catia_sketch_delete` `catia_sketch_info`（几何、约束、自由度）`catia_sketch_project`（投影 / 相交三维元素到草图）`catia_sketch_translate`（在草图平面内整体平移草图，基于它的凸台等特征随之移动，如只移动一个圆柱） |
 | part | `catia_pad` `catia_pocket` `catia_shaft` `catia_groove` `catia_hole` `catia_fillet` `catia_chamfer` `catia_shell` `catia_mirror` `catia_rect_pattern` `catia_circ_pattern` `catia_user_pattern`（按草图点阵列）`catia_draft`（拔模）`catia_thickness`（加厚 / 减薄面）`catia_split_solid`（用面分割实体）`catia_thick_surface` `catia_close_surface`（曲面加厚 / 封闭成实体）`catia_sew_surface`（缝合曲面到实体）`catia_face_fillet`（面面圆角）`catia_new_body` `catia_set_in_work` `catia_boolean`（加、减、交、装配、联合修剪）；实体变换：`catia_translate_body` `catia_rotate_body` |

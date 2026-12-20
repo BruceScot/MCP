@@ -2211,6 +2211,7 @@ public static partial class Kbe
         var temp = new System.Collections.Generic.List<object>();
         try
         {
+            surface = AsSurface(part, geoSet, surface, temp);
             var pts = new System.Collections.Generic.List<double[]>();
             var nrm = new System.Collections.Generic.List<double[]>();
             dynamic bnd = Built(part, Boundary(part, geoSet, surface, null));
@@ -2292,6 +2293,22 @@ public static partial class Kbe
         return best;
     }
 
+    // a face of a solid (selected face "Selection_RSur:(Face:...", or a face Reference) is extracted first: Boundary,
+    // Split, Parallel curve... refuse it ("Selected element(s) not allowed for this operation")
+    static object AsSurface(dynamic part, dynamic geoSet, object element, System.Collections.Generic.List<object> made)
+    {
+        string text = element as string;
+        if (text == null && element != null)
+        {
+            try { text = Convert.ToString(((dynamic)element).DisplayName); } catch (Exception) { text = null; }
+        }
+        if (text == null || text.IndexOf("RSur:", StringComparison.Ordinal) < 0 || text.IndexOf("Face:", StringComparison.Ordinal) < 0)
+            return element;
+        dynamic ex = Built(part, Extract(part, geoSet, element, 3, null));
+        if (made != null) made.Add(ex);
+        return ex;
+    }
+
     // origin and unit direction of axis "X" / "Y" / "Z" of an axis system (null or "": the absolute axes)
     static double[][] AxisOf(dynamic part, string axisSystem, string axis)
     {
@@ -2339,6 +2356,7 @@ public static partial class Kbe
     {
         double[][] od = AxisOf(part, axisSystem, axis);
         double[] o = od[0], d = od[1];
+        element = AsSurface(part, constructionSet, element, null);
         bool keepPositive;
         keep = (keep ?? "").Trim().ToLowerInvariant();
         if (keep == "positive") keepPositive = true;
@@ -2390,6 +2408,7 @@ public static partial class Kbe
         try
         {
             double[] ax;
+            surface = AsSurface(part, geoSet, surface, temp);
             var rows = PlaceCircles(part, geoSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, temp, out ax);
             var r = new System.Collections.Generic.List<double>();
             foreach (object[] x in rows)
@@ -2414,6 +2433,7 @@ public static partial class Kbe
     {
         var temp = new System.Collections.Generic.List<object>();
         double[] ax;
+        surface = AsSurface(part, constructionSet, surface, null);  // kept: the centre points depend on it
         var rows = PlaceCircles(part, constructionSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, temp, out ax);
         foreach (object[] x in rows) { temp.Remove(x[0]); if (x[4] != null) temp.Remove(x[4]); }
         for (int i = temp.Count - 1; i >= 0; i--) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }

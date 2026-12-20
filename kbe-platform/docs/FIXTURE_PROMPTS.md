@@ -20,6 +20,9 @@
 1. 用 catia_get_selection 读我已选的对象（我会先选引导线，即后盖外板与翻边的交线；如果我同时选了两个曲面，按选择顺序读）。
    如果只选了引导线：引导线是某个曲面的边时，用 catia_adjacent_faces / catia_gsd_extract 找出引导线两侧的两个曲面；
    找不到就请我再选两个曲面。
+   两个曲面如果是实体上的面（face#N、Selection_RSur:(Face:...)），先用 catia_gsd_extract(propagation="none") 各自提取成曲面，
+   后面所有步骤都用提取出的曲面（实体上的面不能直接做边界、延伸、分割，CATIA 会弹出 “Selected element(s) not allowed for this operation”）。
+   任何一步的结果里如果有 catia_dialogs（CATIA 弹出的报错框），把内容原样告诉我。
 
 步骤：
 2. 判断哪边是翻边：catia_surface_curvature(surfaces=[两个曲面])。最小半径小的（most_curved）是翻边曲面 B，另一个是外板曲面 A。
