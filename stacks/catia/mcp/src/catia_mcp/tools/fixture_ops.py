@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 import re
 from typing import Annotated, Any, Literal, Optional, Union
@@ -567,6 +568,87 @@ def _row(s: Session, contour: str, surface: str, offset: float, tag: str, g: str
     return made[0][1]
 
 
+def _row_samples(s: Session, row: str, start: str, m: int, tag: str, g: str) -> list[list[float]]:
+    """m + 1 points at ratio j/m along the row from 'start' (measured, then deleted); [] when CATIA refuses."""
+    pts = []
+    for j in range(m + 1):
+        name = f"{tag}_S{j}"
+        try:
+            catia_gsd_point_on_curve(s, row, j / m, reference_point=start, name=name, geo_set=g)
+            pts.append(_xyz(s, name))
+        except FeatureError:
+            return []
+        finally:
+            _delete(s, name)
+    return pts
+
+
+def _even_ratios(pts: list[list[float]], pitch: float) -> list[float] | None:
+    """Ratios of n points on a closed row (sampled as the polyline 'pts', first = last = the start) whose
+    straight distances to the next point - the last one back to the start included - are all equal and at least
+    'pitch', n as large as fits. Spacing by arc length leaves corners short (chord < arc) and their circles get
+    rejected; equal chords keep the gaps even. None for an open row or too few samples."""
+    if len(pts) < 4:
+        return None
+    cum = [0.0]
+    for a, b in zip(pts, pts[1:], strict=False):
+        cum.append(cum[-1] + _len(_sub(b, a)))
+    total = cum[-1]
+    if total <= 0 or _len(_sub(pts[-1], pts[0])) > max(0.01, 1e-4 * total):
+        return None
+
+    def at(t: float) -> list[float]:
+        k = min(len(pts) - 2, max(0, bisect.bisect_right(cum, t) - 1))
+        seg = cum[k + 1] - cum[k]
+        u = 0.0 if seg <= 0 else (t - cum[k]) / seg
+        return [a + (b - a) * u for a, b in zip(pts[k], pts[k + 1], strict=True)]
+
+    def step(t: float, d: float) -> float | None:
+        """The first parameter after t whose point is d away (straight) from the point at t."""
+        q, p0 = at(t), at(t)
+        for k in range(max(0, bisect.bisect_right(cum, t) - 1), len(pts) - 1):
+            t0 = max(t, cum[k])
+            a, w = _sub(p0, q), _sub(pts[k + 1], p0)
+            aa, ab, ww = _dot(a, a), _dot(a, w), _dot(w, w)
+            if ww > 0 and (disc := ab * ab - ww * (aa - d * d)) >= 0:
+                u = (-ab + math.sqrt(disc)) / ww  # leaving the sphere of radius d around q
+                if 0 <= u <= 1:
+                    return t0 + u * (cum[k + 1] - t0)
+            p0 = pts[k + 1]
+        return None
+
+    def walk(n: int, d: float) -> list[float] | None:
+        """n parameters spaced d apart, or None when they do not fit with the closing distance >= d."""
+        ts = [0.0]
+        for _ in range(n - 1):
+            t = step(ts[-1], d)
+            if t is None:
+                return None
+            ts.append(t)
+        return ts if n == 1 or _len(_sub(at(ts[-1]), pts[0])) >= d - 1e-9 else None
+
+    n = max(1, math.floor(total / pitch))
+    while n > 1 and walk(n, pitch) is None:
+        n -= 1
+    if n == 1:
+        return [0.0]
+    lo, hi = pitch, total / n + pitch
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if walk(n, mid) is not None else (lo, mid)
+    ts = walk(n, lo) or walk(n, pitch)
+    if not ts:
+        return None
+    m = len(pts) - 1  # sample j is at ratio j/m of the real curve: map back through the sample index
+
+    def ratio(t: float) -> float:
+        k = min(m - 1, max(0, bisect.bisect_right(cum, t) - 1))
+        seg = cum[k + 1] - cum[k]
+        return (k + (0.0 if seg <= 0 else (t - cum[k]) / seg)) / m
+
+    return [ratio(t) for t in ts]
+
+
 def _place(
     s: Session,
     surface: str,
@@ -602,11 +684,14 @@ def _place(
     else:
         outer = contour or _outer(s, boundary, ax["u"], tag, g)
         row = _row(s, outer, surface, pref + r, tag, g)
-        n = max(1, math.floor(_length(s, row) / (diameter + gap)))
+        length = _length(s, row)
+        n = max(1, math.floor(length / (diameter + gap)))
         start = catia_gsd_project(s, ax["centre"], row, name=f"{tag}_K0", geo_set=g)["name"]
         cands.append((start, None))
-        for i in range(1, n):
-            p = catia_gsd_point_on_curve(s, row, i / n, reference_point=start, name=f"{tag}_K{i}", geo_set=g)
+        m = min(160, max(48, math.ceil(3 * length / (diameter + gap))))
+        ratios = _even_ratios(_row_samples(s, row, start, m, tag, g), diameter + gap) or [i / n for i in range(n)]
+        for i, t in enumerate(ratios[1:], 1):
+            p = catia_gsd_point_on_curve(s, row, t, reference_point=start, name=f"{tag}_K{i}", geo_set=g)
             cands.append((p["name"], None))
     rows = []
     for point, raw in cands:
@@ -653,19 +738,27 @@ def catia_circle_centres(
     """Centres for circles on a surface, checked (read only; catia_circles_on_surface builds them).
 
     Without 'centres': one row along the outer contour - the curve parallel to it inside the surface at
-    edge_preferred (else edge_min) + radius, points spaced evenly by at least diameter + gap. Each point:
+    edge_preferred (else edge_min) + radius, points at equal straight distances, all at least diameter + gap (on a
+    closed row the last one back to the first too, so corners leave no holes). Each point:
     'edge_gap_mm' = distance to the surface boundary (holes included) minus the radius, 'nearest_gap_mm' to the
     nearest kept circle (straight distance minus the diameter); status ok / below_preferred_edge (kept) /
     too_close_to_edge / too_close_to_circle / over_max_count. 'spacing_tolerance' allows a small shortfall below
-    'gap' (still reports the actual 'nearest_gap_mm'). For other layouts look at the surface and pass your own
-    'centres'.
+    'gap' (still reports the actual 'nearest_gap_mm'). Only coordinates are returned (the points are temporary): to
+    adjust, pass the [x,y,z] of the centres you keep as 'centres'. For other layouts look at the surface and pass
+    your own 'centres'.
     """
     with _scratch(s) as tmp:
         _, acc, rej = _place(
             s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, "Hc", tmp,
             spacing_tolerance=spacing_tolerance,
         )  # fmt: skip
-    return {"count": len(acc), "centres": [_public(x) for x in acc], "rejected": [_public(x) for x in rej]}
+    # the points were in the scratch set (deleted): only coordinates are returned; pass them as 'centres'
+    drop = ("point", "raw")
+    return {
+        "count": len(acc),
+        "centres": [{k: v for k, v in x.items() if k not in drop} for x in acc],
+        "rejected": [{k: v for k, v in x.items() if k not in drop} for x in rej],
+    }
 
 
 def _sketch_axis(s: Session, sketch: str) -> list[float]:
@@ -786,8 +879,6 @@ def catia_circle_sketches(
     this name prefix. Read the circles back with catia_sketch_info.
     """
     label = name
-    if not label:
-        raise ValidationError_("Circle name prefix must not be empty.")
     doc, _ = s.part_doc()
     old_sketches, old_construction = _circle_group(s, label)
     if old_sketches or old_construction is not None:
@@ -823,12 +914,14 @@ def catia_circle_sketches(
             s, sk,
             elements=[CircleEl(type="circle", id="circle", cx=_dot(rel, a[3:6]), cy=_dot(rel, a[6:9]), r=radius)],
         )  # fmt: skip
-        made.append({
-            "sketch": sk,
-            "plane": plane,
-            "centre": [round(x, 4) for x in row["xyz"]],
-            "edge_gap_mm": row["edge_gap_mm"],
-        })
+        made.append(
+            {
+                "sketch": sk,
+                "plane": plane,
+                "centre": [round(x, 4) for x in row["xyz"]],
+                "edge_gap_mm": row["edge_gap_mm"],
+            }
+        )
     _hide(s, g)  # process data (centres, contour row, planes) stays, hidden
     return {
         "ok": True,

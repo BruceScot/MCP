@@ -248,6 +248,8 @@ End Sub
 - [ ] `catia_analyze_part` 的关系：R34 中各类元素的输入属性名（`HybridShapeLinePtPt.PtOrigin`、`HybridShapePlaneOffset.Plane`、`Pad.FirstLimit.LimitingElement`、`RectPattern.ItemToCopy` 等）能读出、`Reference.DisplayName` 的格式；公式的 `NbInParameters` / `GetInParameter` 是否可用（不可用时只有表达式文字）。草图的支持面：Automation 没有直接属性，改为用 `Sketch.GetAbsoluteAxisData`（树上的 AbsoluteAxis：原点 + H/V 方向）算出草图平面，再与原点平面和几何图形集里的平面元素（`SPAWorkbench.GetMeasurable(...).GetPlane`）比几何，重合的就是支持面；要验证：R34 中这两个调用都可用、坐标是零件坐标（mm）、平面元素的 `GetPlane` 原点是否在平面上。草图建在实体面上时匹配不到（`support` 为空，只给平面几何）。
 - [ ] `catia_set_visibility`：`Selection.VisProperties.SetShow(1)` 隐藏、`SetShow(0)` 显示；投影时 `hide_input=true` 隐藏投影前的点。
 
+- [ ] 曲面布圆的均分：闭合的一排上用“参考点 + 比例 j/m”取 m+1 个采样点（比例 1 应回到参考点），按直线距离均分后再按比例建点。确认 V5R34 上比例 1 确实回到参考点（否则判为不闭合，退回按弧长等分），以及 48 到 160 个采样点的耗时可接受。
+
 ## 5. 模型
 
 - [ ] 运行 `kbe-local check`（或使用相同配置），确认对话、JSON 结构化输出、平台模拟的工具调用三项都通过。MaaS 不支持 guided decoding 和 function calling，档案使用 `maas`。

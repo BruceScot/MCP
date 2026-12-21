@@ -4,7 +4,7 @@
 调用链：
 1. 读取输入：catia_get_selection / Kbe.MultiPickField → 曲面 s、方向线 dir；半径 r；相邻圆的建议间距 spacing（圆边到圆边）；圆到曲面内外轮廓的建议距离 edgePreferred；最小边距 edgeMin（默认 1 mm，用户可指定）；可选圆心 centres、外轮廓 contour、最大数量 maxCount、名称前缀 name（默认 Circle）
 2. 先看圆心（可选，推荐）：catia_circle_centres(surface=s, diameter=2r, gap=spacing, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=0.5, centres / contour / max_count) / Kbe.CircleCentres(s, 2r, spacing, edgeMin, edgePreferred, centres, contour, maxCount, 0.5) → 接受的圆心和拒绝原因；向设计师报告圆心位置、edge_gap_mm、nearest_gap_mm 和状态
-   - 没有给 centres 时，圆心沿曲面外轮廓内侧建议边距处的一排取，按 2r + spacing 等间距；给了 centres 时按给定点投影到曲面后检查
+   - 没有给 centres 时，圆心沿曲面外轮廓内侧建议边距处的一排取，相邻圆心直线距离相等且不小于 2r + spacing（闭合一排时最后一个到第一个也一样，拐角处不留空缺）；给了 centres 时按给定点投影到曲面后检查
    - 圆到边界的粗略距离 = 圆心到边界（含内外轮廓 / 孔）的最小距离 − r；圆间粗略距离 = 圆心距 − 2r
    - edgeMin 是硬下限；spacing 是建议值，允许少 spacing_tolerance（默认 0.5 mm）；优先保持圆间距，边距可低于 edgePreferred 但不得低于 edgeMin
 3. 生成草图：catia_circle_sketches(surface=s, radius=r, spacing=spacing, direction=dir, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=0.5, centres / contour / max_count, name=name, replace=false) / Kbe.CircleSketches(part, body, s, r, spacing, 0.5, edgeMin, edgePreferred, 方向向量, centres, contour, maxCount, false, name)（KBE 的方向向量可用 Kbe.GetLineDirection(dir) 取）

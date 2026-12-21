@@ -1,4 +1,4 @@
-// ===================== KBE .NET 函数库 (由平台提供，编译进 Kbe.Runtime.dll) =====================
+﻿// ===================== KBE .NET 函数库 (由平台提供，编译进 Kbe.Runtime.dll) =====================
 // 后期绑定（dynamic）实现，引用 CATIA 互操作程序集时可直接赋值给强类型变量。
 using System;
 
@@ -2838,7 +2838,7 @@ public static partial class Kbe
 
     /// <summary>查询：曲面 surface（可以有孔）上放直径 diameter 的圆的圆心（检查后），每 5 个数一组 {x,y,z, 圆到边界距离, 状态}，
     /// 状态 0 = 满足建议边距，1 = 只满足最小边距。centres 为 null 时沿曲面外轮廓布一排：在曲面内与外轮廓平行、距离为
-    /// edgePreferred（不大于 edgeMin 时用 edgeMin）+ 半径的曲线上，按不小于 diameter + gap 的等间距取点；也可以给 centres
+    /// edgePreferred（不大于 edgeMin 时用 edgeMin）+ 半径的曲线上，按相邻圆心直线距离相等且不小于 diameter + gap 取点（闭合一排时首尾也一样，拐角不留空缺）；也可以给 centres
     /// （x,y,z 依次排列，如 AI 或设计师给出的点），投影到曲面上。每个点检查：到曲面边界（含孔）的距离 − 半径 ≥ edgeMin，
     /// 两圆边到边（直线距离 − 直径）≥ gap − spacingTolerance（默认 0 为严格），最多 maxCount 个。contour 为外轮廓曲线
     /// （null 时从边界中自动找最外的一圈）。临时元素在 geoSet 中建并删除。</summary>
@@ -2972,6 +2972,102 @@ public static partial class Kbe
 
     // accepted centres, each {point on the surface, xyz, gap to the boundary, 0 ok / 1 below preferred, raw point or null};
     // every element made goes into 'made'; ax = the surface centre, normal, u, v (FrameAxes)
+    // m + 1 points at ratio j/m along the row from 'start' (measured, then deleted); null when CATIA refuses.
+    static System.Collections.Generic.List<double[]> RowSamples(dynamic part, dynamic geoSet, object row, object start, int m)
+    {
+        var pts = new System.Collections.Generic.List<double[]>();
+        for (int j = 0; j <= m; j++)
+        {
+            dynamic p = null;
+            try
+            {
+                p = Built(part, AddPointOnCurveFrom(part, geoSet, row, start, (double)j / m, null));
+                pts.Add(GetPointCoords(part, p));
+            }
+            catch (Exception) { return null; }
+            finally { if (p != null) try { DeleteObject(part, p); } catch (Exception) { } }
+        }
+        return pts;
+    }
+
+    // Ratios of n points on a closed row (sampled as the polyline pts, first = last = the start) whose straight
+    // distances to the next point, the last one back to the start included, are all equal and at least pitch, n as
+    // large as fits. Spacing by arc length leaves corners short (chord < arc) and their circles get rejected; equal
+    // chords keep the gaps even. Null for an open row or too few samples. Same as catia-mcp _even_ratios.
+    static double[] EvenRatios(System.Collections.Generic.List<double[]> pts, double pitch)
+    {
+        if (pts == null || pts.Count < 4) return null;
+        int m = pts.Count - 1;
+        double[] cum = new double[pts.Count];
+        for (int i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + Dist(pts[i - 1], pts[i]);
+        double total = cum[m];
+        if (total <= 0 || Dist(pts[m], pts[0]) > Math.Max(0.01, 1e-4 * total)) return null;
+        int n = Math.Max(1, (int)Math.Floor(total / pitch));
+        while (n > 1 && EvenWalk(pts, cum, n, pitch) == null) n--;
+        if (n == 1) return new double[] { 0.0 };
+        double lo = pitch, hi = total / n + pitch;
+        for (int it = 0; it < 50; it++)
+        {
+            double mid = (lo + hi) / 2;
+            if (EvenWalk(pts, cum, n, mid) != null) lo = mid; else hi = mid;
+        }
+        double[] ts = EvenWalk(pts, cum, n, lo) ?? EvenWalk(pts, cum, n, pitch);
+        if (ts == null) return null;
+        double[] r = new double[ts.Length];
+        for (int i = 0; i < ts.Length; i++)  // sample j is at ratio j/m of the real curve: map back by sample index
+        {
+            int k = SegmentAt(cum, ts[i]);
+            double seg = cum[k + 1] - cum[k];
+            r[i] = (k + (seg <= 0 ? 0.0 : (ts[i] - cum[k]) / seg)) / m;
+        }
+        return r;
+    }
+
+    static int SegmentAt(double[] cum, double t)
+    {
+        int k = Array.BinarySearch(cum, t);
+        if (k < 0) k = ~k - 1;
+        else while (k + 1 < cum.Length && cum[k + 1] <= t) k++;
+        return Math.Min(cum.Length - 2, Math.Max(0, k));
+    }
+
+    static double[] PolyAt(System.Collections.Generic.List<double[]> pts, double[] cum, double t)
+    {
+        int k = SegmentAt(cum, t);
+        double seg = cum[k + 1] - cum[k], u = seg <= 0 ? 0.0 : (t - cum[k]) / seg;
+        double[] a = pts[k], b = pts[k + 1];
+        return new[] { a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u };
+    }
+
+    // n parameters spaced d apart (straight distance), or null when they do not fit with the closing distance >= d.
+    static double[] EvenWalk(System.Collections.Generic.List<double[]> pts, double[] cum, int n, double d)
+    {
+        double[] ts = new double[n];
+        for (int i = 1; i < n; i++)
+        {
+            double t = ts[i - 1];
+            double[] q = PolyAt(pts, cum, t), p0 = q;
+            double next = -1;
+            for (int k = SegmentAt(cum, t); k < pts.Count - 1 && next < 0; k++)
+            {
+                double t0 = Math.Max(t, cum[k]);
+                double[] b = pts[k + 1];
+                double[] a = { p0[0] - q[0], p0[1] - q[1], p0[2] - q[2] }, w = { b[0] - p0[0], b[1] - p0[1], b[2] - p0[2] };
+                double aa = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], ab = a[0] * w[0] + a[1] * w[1] + a[2] * w[2];
+                double ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2], disc = ab * ab - ww * (aa - d * d);
+                if (ww > 0 && disc >= 0)
+                {
+                    double u = (-ab + Math.Sqrt(disc)) / ww;  // leaving the sphere of radius d around q
+                    if (u >= 0 && u <= 1) next = t0 + u * (cum[k + 1] - t0);
+                }
+                p0 = b;
+            }
+            if (next < 0) return null;
+            ts[i] = next;
+        }
+        return Dist(PolyAt(pts, cum, ts[n - 1]), pts[0]) >= d - 1e-9 ? ts : null;
+    }
+
     static System.Collections.Generic.List<object[]> PlaceCircles(dynamic part, dynamic geoSet, object surface, double diameter,
         double gap, double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount,
         double spacingTolerance, System.Collections.Generic.List<object> made, out double[] ax)
@@ -3033,9 +3129,17 @@ public static partial class Kbe
             dynamic start = Built(part, Project(part, geoSet, centre, row, null));
             made.Add(start);
             cands.Add(new object[] { start, null });
-            for (int i = 1; i < n; i++)
+            double pitch = diameter + gap;
+            int m = Math.Min(160, Math.Max(48, (int)Math.Ceiling(3 * rowLength / pitch)));
+            double[] ratios = EvenRatios(RowSamples(part, geoSet, row, start, m), pitch);
+            if (ratios == null)
             {
-                dynamic p = Built(part, AddPointOnCurveFrom(part, geoSet, row, start, (double)i / n, null));
+                ratios = new double[n];
+                for (int i = 0; i < n; i++) ratios[i] = (double)i / n;
+            }
+            for (int i = 1; i < ratios.Length; i++)
+            {
+                dynamic p = Built(part, AddPointOnCurveFrom(part, geoSet, row, start, ratios[i], null));
                 made.Add(p);
                 cands.Add(new object[] { p, null });
             }

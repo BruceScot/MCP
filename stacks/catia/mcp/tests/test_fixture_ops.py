@@ -115,11 +115,22 @@ def panel(monkeypatch):
     monkeypatch.setattr(frame, "_line_dir", lambda s, n: [0.0, 0.0, 1.0])
     explicit = {"_C1": [0.0, 0.0, 0.0], "_C2": [4.0, 0.0, 0.0]}
 
+    ratios = {}
+    point_on_curve = fixture_ops.catia_gsd_point_on_curve
+
+    def on_curve(s, curve, value, **kw):
+        ratios[kw["name"]] = value
+        return point_on_curve(s, curve, value, **kw)
+
     def xyz(s, n):
-        m = re.search(r"_K(\d+)$", n)
-        if m:
-            return _row_point(21.6 * int(m.group(1)))  # 10 points on the 216 mm row
+        if re.search(r"_K\d+$", n):
+            return _row_point(216.0 * ratios.get(n, 0.0))  # on the 216 mm row
         return explicit[n[n.rindex("_") :]]
+
+    monkeypatch.setattr(fixture_ops, "catia_gsd_point_on_curve", on_curve)
+    monkeypatch.setattr(fixture_ops, "_row_samples", lambda s, row, start, m, tag, g: [
+        _row_point(216.0 * j / m) for j in range(m + 1)
+    ])  # fmt: skip
 
     def dist(s, point, boundary):
         x, y, _ = xyz(s, point)
@@ -133,10 +144,13 @@ def panel(monkeypatch):
 def test_circle_centres_along_the_outer_contour_checked_against_holes_and_spacing(tools, s, app, part, panel):
     r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8)
     first = r["rejected"][0]
-    assert first["point"] == "Hc_K0" and first["status"] == "too_close_to_edge"  # next to the hole
+    assert first["xyz"] == [37.0, 0.0, 0.0] and first["status"] == "too_close_to_edge"  # next to the hole
+    assert "point" not in first  # temporary points are gone: coordinates only
     assert r["count"] >= 6 and all(c["status"] == "ok" and c["edge_gap_mm"] == 8 for c in r["centres"])
     assert all(c["nearest_gap_mm"] is None or c["nearest_gap_mm"] >= 10 for c in r["centres"])
     assert {c["status"] for c in r["rejected"][1:]} <= {"too_close_to_circle"}  # across a corner
+    gaps = [c["nearest_gap_mm"] for c in r["centres"][1:]]
+    assert max(gaps) - min(gaps) < 1.5  # equal straight distances: corners do not leave holes in the row
     assert TMP_SET_NAME not in _set_names(app)
 
     r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=1, centres=[[0, 0, 3], [4, 0, 3]])
