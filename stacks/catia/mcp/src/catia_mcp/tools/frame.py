@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Annotated, Any, Union
+from typing import Annotated, Any, Optional, Union
 
 from pydantic import Field
 
@@ -259,8 +259,12 @@ def catia_frame_sketch(
     margin: Annotated[float, Field(ge=0, description="Added on every side of the frame in sketch 1 (mm).")] = 0.0,
     offset: Annotated[
         float, Field(ge=0, description="Sketch 2 is sketch 1 enlarged by this on every side (mm); 0: no sketch 2.")
-    ] = 15.0,
-    name: Annotated[str, Field(min_length=1, max_length=40, description="Prefix: <name>_Sketch1/2, <name>_Plane.")] = (
+    ] = 5.0,
+    offset2: Annotated[
+        Optional[float],
+        Field(ge=0, description="Sketch 3 is sketch 2 enlarged by this on every side (mm); null or 0: no sketch 3."),
+    ] = None,
+    name: Annotated[str, Field(min_length=1, max_length=40, description="Prefix: <name>_Sketch1/2/3.")] = (
         "FrameSketch"
     ),
 ) -> dict:
@@ -268,13 +272,17 @@ def catia_frame_sketch(
 
     Same frame as catia_projected_frame (panel tangent plane at the letters' centre, sides along 'reference' and
     normal x reference, holding the whole solids): sketch 1 <name>_Sketch1 is that frame (+ margin), sketch 2
-    <name>_Sketch2 the same rectangle enlarged by 'offset' (default 15) on every side. Both are in the in-work body,
-    on one plane <name>_Plane through the centre normal to the panel (kept hidden in 'FrameConstruction').
-    Returns the sketches, the plane, the size and the corners [x,y,z] of each; read back with catia_sketch_info.
+    <name>_Sketch2 the same rectangle enlarged by 'offset' (default 5) on every side. If 'offset2' is given (> 0),
+    sketch 3 <name>_Sketch3 is sketch 2 enlarged by 'offset2' more on every side; without it there is no sketch 3.
+    All are in the in-work body, on one plane <name>_Plane through the centre normal to the panel (kept hidden in
+    'FrameConstruction'). Returns the sketches, the plane, the size and the corners [x,y,z] of each; read back with
+    catia_sketch_info.
     """
     g = CONSTRUCTION
     solids = _bodies(s, solids)
-    _not_built(s, name, ["Sketch1", "Sketch2", "Plane"])
+    _not_built(s, name, ["Sketch1", "Sketch2", "Sketch3", "Plane"])
+    if offset2 is not None and offset2 > 0 and offset <= 0:
+        raise ValidationError_("offset2 needs sketch 2: offset must be greater than 0 when offset2 is given.")
     with _scratch(s) as tmp:
         ax = _axes(s, solids, panel, reference, f"{name}_A", tmp)
         ext = _extent(s, solids, ax, name)
@@ -282,7 +290,12 @@ def catia_frame_sketch(
     plane = catia_gsd_plane_equation(s, *n, _dot(n, c), name=f"{name}_Plane", geo_set=g)["name"]
     _, part = s.part_doc()
     sketches = []
-    for k, m in enumerate([margin, margin + offset] if offset > 0 else [margin], start=1):
+    margins = [margin]
+    if offset > 0:
+        margins.append(margin + offset)
+        if offset2 is not None and offset2 > 0:
+            margins.append(margin + offset + offset2)
+    for k, m in enumerate(margins, start=1):
         lo_u, hi_u, lo_v, hi_v = ext["u_min"] - m, ext["u_max"] + m, ext["v_min"] - m, ext["v_max"] + m
         pts3 = [[c[i] + a * u[i] + b * v[i] for i in range(3)] for a, b in
                 ((lo_u, lo_v), (hi_u, lo_v), (hi_u, hi_v), (lo_u, hi_v))]  # fmt: skip
@@ -299,6 +312,7 @@ def catia_frame_sketch(
         "plane": plane,
         "margin_mm": margin,
         "offset_mm": offset,
+        "offset2_mm": offset2,
         "corners": sketches[0]["corners"],
         **_report(ax, ext),
     }

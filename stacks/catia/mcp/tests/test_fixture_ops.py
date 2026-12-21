@@ -142,6 +142,16 @@ def test_circle_centres_along_the_outer_contour_checked_against_holes_and_spacin
     r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=1, centres=[[0, 0, 3], [4, 0, 3]])
     assert r["count"] == 1 and r["rejected"][0]["status"] == "too_close_to_circle"
 
+    strict = call(
+        tools, s, "catia_circle_centres", surface="Panel", diameter=2, gap=3, centres=[[0, 0, 3], [4, 0, 3]]
+    )  # fmt: skip
+    assert strict["count"] == 1
+    relaxed = call(
+        tools, s, "catia_circle_centres", surface="Panel", diameter=2, gap=3, spacing_tolerance=1.5,
+        centres=[[0, 0, 3], [4, 0, 3]],
+    )  # fmt: skip
+    assert relaxed["count"] == 2 and relaxed["centres"][1]["nearest_gap_mm"] == 2.0
+
 
 def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_direction(tools, s, app, part, panel):
     r = call(
@@ -164,6 +174,38 @@ def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_directi
         tools, s, "catia_circles_on_surface", surface="Panel", diameter=10, gap=10, direction=[0, 0, -2], name="H2",
     )  # fmt: skip
     assert r["direction"] == [0, 0, -1]
+
+
+def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tools, s, app, part, panel):
+    args = {
+        "surface": "Panel", "radius": 1, "spacing": 0, "direction": [0, 0, 1], "edge_min": 2,
+        "centres": [[0, 0, 3], [4, 0, 3]], "name": "Dot",
+    }  # fmt: skip
+    r = call(tools, s, "catia_circle_sketches", **args)
+    assert [x["sketch"] for x in r["sketches"]] == ["Dot_Sketch1", "Dot_Sketch2"]
+    assert [x["plane"] for x in r["sketches"]] == ["Dot_Plane1", "Dot_Plane2"]
+    planes = _shapes(app, "Dot_Construction")
+    assert planes["Dot_Plane1"].args == (0.0, 0.0, 1.0, 0.0)
+    assert planes["Dot_Plane2"].args == (0.0, 0.0, 1.0, 0.0)
+    construction = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == "Dot_Construction")
+    assert construction._hidden
+    sketches = list(app.ActiveDocument.Part.MainBody.Sketches._items)
+    assert [sk.Name for sk in sketches if sk.Name.startswith("Dot_")] == ["Dot_Sketch1", "Dot_Sketch2"]
+    circles = [
+        g.circle
+        for sk in sketches
+        if sk.Name.startswith("Dot_")
+        for g in sk.GeometricElements._items
+        if hasattr(g, "circle")
+    ]
+    assert circles == [(0.0, 0.0, 1.0), (4.0, 0.0, 1.0)]
+
+    r = call(tools, s, "catia_circle_sketches", **dict(args, centres=[[0, 0, 3]], replace=True))
+    assert r["count"] == 1 and [x["sketch"] for x in r["sketches"]] == ["Dot_Sketch1"]
+    names = [sk.Name for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name.startswith("Dot_")]
+    assert names == ["Dot_Sketch1"]
+    with pytest.raises(Exception, match="already exist"):
+        call(tools, s, "catia_circle_sketches", **args)
 
 
 def test_extrude_up_to_an_element_on_one_side(tools, s, app, part):

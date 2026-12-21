@@ -1,4 +1,4 @@
-﻿// ===================== KBE .NET 函数库 (由平台提供，编译进 Kbe.Runtime.dll) =====================
+// ===================== KBE .NET 函数库 (由平台提供，编译进 Kbe.Runtime.dll) =====================
 // 后期绑定（dynamic）实现，引用 CATIA 互操作程序集时可直接赋值给强类型变量。
 using System;
 
@@ -2137,7 +2137,8 @@ public static partial class Kbe
         return r;
     }
 
-    /// <summary>几何体实体的所有边（Reference 列表，顺序同 CATIA 拓扑）；body 为 null 时取主几何体。倒圆角、倒角用。</summary>
+    /// <summary>几何体实体或曲面（如 Split 得到的面）的所有边（Reference 列表，顺序同 CATIA 拓扑）；body 为 null 时取主几何体。
+    /// 倒圆角、倒角、按曲线找外插边界边用。</summary>
     public static System.Collections.Generic.List<object> Edges(dynamic part, dynamic body)
     {
         return Topology(part, body, "Edge");
@@ -2496,11 +2497,20 @@ public static partial class Kbe
         return curves;
     }
 
-    /// <summary>检具：同 ProjectedFrame 的字母框，画在平面上（不投影到后盖）：草图 1 name_Sketch1 为框（四边各外扩 marginMm），
-    /// 草图 2 name_Sketch2 为草图 1 四边再外扩 offsetMm（默认 15；0 时只建草图 1）。两个草图都建在 body 中、在同一个草图平面
-    /// name_Plane 上（过字母中心、垂直于后盖法向，放在 constructionSet 并隐藏）。返回 [草图 1, 草图 2]。查询用 LettersExtent / 读草图几何。</summary>
+    /// <summary>旧签名（兼容还没有第二个外扩距离的生成程序）。</summary>
     public static dynamic[] FrameSketch(dynamic part, dynamic constructionSet, dynamic body, object[] solids, object panel,
         object reference, double marginMm, double offsetMm, string name)
+    {
+        return FrameSketch(part, constructionSet, body, solids, panel, reference, marginMm, offsetMm, 0.0, name);
+    }
+
+    /// <summary>检具：同 ProjectedFrame 的字母框，画在平面上（不投影到后盖）：草图 1 name_Sketch1 为框（四边各外扩 marginMm，通常 0），
+    /// 草图 2 name_Sketch2 为草图 1 四边再外扩 offsetMm（工具输入默认 5；0 时只建草图 1）；给了第二个外扩 offset2Mm 时，
+    /// 草图 3 name_Sketch3 为草图 2 四边再外扩 offset2Mm（0 时只建前两个；offset2Mm > 0 时 offsetMm 必须 > 0）。草图都建在 body 中、
+    /// 同一个草图平面 name_Plane 上（过字母中心、垂直于后盖法向，放在 constructionSet 并隐藏）。返回按配置的 [草图 1, 草图 2, 草图 3]。
+    /// 查询用 LettersExtent / 读草图几何。</summary>
+    public static dynamic[] FrameSketch(dynamic part, dynamic constructionSet, dynamic body, object[] solids, object panel,
+        object reference, double marginMm, double offsetMm, double offset2Mm, string name)
     {
         solids = SolidBodies(part, solids);
         string label = string.IsNullOrEmpty(name) ? "FrameSketch" : name;
@@ -2509,9 +2519,18 @@ public static partial class Kbe
         double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
         double[] e = FrameExtent(part, constructionSet, solids, c, u, v);
         dynamic pl = Built(part, AddPlaneEquation(part, constructionSet, n[0], n[1], n[2], Dot3(n, c), label + "_Plane"));
-        double[] margins = offsetMm > 0 ? new[] { marginMm, marginMm + offsetMm } : new[] { marginMm };
-        var result = new dynamic[margins.Length];
-        for (int k = 0; k < margins.Length; k++)
+        var margins = new System.Collections.Generic.List<double> { marginMm };
+        if (offsetMm > 0)
+        {
+            margins.Add(marginMm + offsetMm);
+            if (offset2Mm > 0) margins.Add(marginMm + offsetMm + offset2Mm);
+        }
+        else if (offset2Mm > 0)
+        {
+            throw new KbeException("外扩草图 3 需要先有草图 2：offsetMm 必须大于 0");
+        }
+        var result = new dynamic[margins.Count];
+        for (int k = 0; k < margins.Count; k++)
         {
             double m = margins[k];
             double[][] uv = { new[] { e[0] - m, e[2] - m }, new[] { e[1] + m, e[2] - m },
@@ -2821,17 +2840,17 @@ public static partial class Kbe
     /// 状态 0 = 满足建议边距，1 = 只满足最小边距。centres 为 null 时沿曲面外轮廓布一排：在曲面内与外轮廓平行、距离为
     /// edgePreferred（不大于 edgeMin 时用 edgeMin）+ 半径的曲线上，按不小于 diameter + gap 的等间距取点；也可以给 centres
     /// （x,y,z 依次排列，如 AI 或设计师给出的点），投影到曲面上。每个点检查：到曲面边界（含孔）的距离 − 半径 ≥ edgeMin，
-    /// 两圆边到边（直线距离 − 直径）≥ gap，最多 maxCount 个。contour 为外轮廓曲线（null 时从边界中自动找最外的一圈）。
-    /// 临时元素在 geoSet 中建并删除。</summary>
+    /// 两圆边到边（直线距离 − 直径）≥ gap − spacingTolerance（默认 0 为严格），最多 maxCount 个。contour 为外轮廓曲线
+    /// （null 时从边界中自动找最外的一圈）。临时元素在 geoSet 中建并删除。</summary>
     public static double[] CircleCentres(dynamic part, dynamic geoSet, object surface, double diameter, double gap,
-        double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount)
+        double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount, double spacingTolerance = 0.0)
     {
         var temp = new System.Collections.Generic.List<object>();
         try
         {
             double[] ax;
             surface = AsSurface(part, geoSet, surface, temp);
-            var rows = PlaceCircles(part, geoSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, temp, out ax);
+            var rows = PlaceCircles(part, geoSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, spacingTolerance, temp, out ax);
             var r = new System.Collections.Generic.List<double>();
             foreach (object[] x in rows)
             {
@@ -2856,7 +2875,7 @@ public static partial class Kbe
         var temp = new System.Collections.Generic.List<object>();
         double[] ax;
         surface = AsSurface(part, constructionSet, surface, null);  // kept: the centre points depend on it
-        var rows = PlaceCircles(part, constructionSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, temp, out ax);
+        var rows = PlaceCircles(part, constructionSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, 0.0, temp, out ax);
         // process data (centres, rejected ones too, contour row, plane) is kept in constructionSet, hidden
         if (rows.Count == 0) { HideQuietly(part, constructionSet); throw new KbeException("曲面上一个圆都放不下：减小边距 / 间距，或给出圆心（CircleCentres 可先查看）"); }
         double[] c = { ax[0], ax[1], ax[2] };
@@ -2878,11 +2897,84 @@ public static partial class Kbe
         return sk;
     }
 
+    /// <summary>在曲面 surface 上按 CircleCentres 的规则取圆心，每个圆心单独一个草图：每个草图平面过圆心、垂直于 direction，
+    /// 草图内以该圆心在草图平面上的投影为圆心画半径 radius 的圆。spacing 是圆边到边的建议间距，允许少 spacingTolerance（mm）；
+    /// edgeMin 是严格最小边距。返回草图数组，名字 name_Sketch1..N；平面为 name_Plane1..N，过程数据都在 name_Construction
+    /// 并隐藏。replace=true 时先删掉同名前缀的旧草图和 name_Construction。草图建在 body（null 为主几何体）中。
+    /// 圆心和间距按圆心距离近似检查（不精确到两圆的真实最近点）。查询用 CircleCentres。</summary>
+    public static dynamic[] CircleSketches(dynamic part, dynamic body, object surface, double radius, double spacing,
+        double spacingTolerance, double edgeMin, double edgePreferred, double[] direction, double[] centres,
+        object contour, int maxCount, bool replace, string name)
+    {
+        if (radius <= 0) throw new KbeException("圆半径必须大于 0");
+        if (spacing < 0 || spacingTolerance < 0) throw new KbeException("间距和间距容差不能为负");
+        if (direction == null || direction.Length != 3) throw new KbeException("需要一个方向向量（3 个数）");
+        double dn = Math.Sqrt(Dot3(direction, direction));
+        if (dn < 1e-12) throw new KbeException("方向向量为零");
+        if (maxCount < 1) throw new KbeException("maxCount 必须大于 0");
+        string label = string.IsNullOrEmpty(name) ? "Circle" : name;
+        if (body == null) body = part.MainBody;
+        string setName = label + "_Construction";
+        dynamic cons = FindGeoSet(part, setName);
+        var old = new System.Collections.Generic.List<dynamic>();
+        dynamic sketches = body.Sketches;
+        for (int i = 1; i <= (int)sketches.Count; i++)
+        {
+            dynamic sk = sketches.Item(i);
+            if (IsNumbered(Convert.ToString(sk.Name), label + "_Sketch")) old.Add(sk);
+        }
+        if ((old.Count > 0 || cons != null) && !replace)
+            throw new KbeException("已存在同名前缀的圆草图或构造集 " + label + "；请换名称，或 replace=true 重建");
+        if (replace)
+        {
+            foreach (dynamic sk in old) DeleteObject(part, sk);
+            if (cons != null) DeleteObject(part, cons);
+        }
+        dynamic geoSet = GetOrCreateGeoSet(part, setName);
+        var temp = new System.Collections.Generic.List<object>();
+        double[] ax;
+        surface = AsSurface(part, geoSet, surface, null);
+        var rows = PlaceCircles(part, geoSet, surface, radius * 2, spacing, edgeMin, edgePreferred, centres, contour,
+            maxCount, spacingTolerance, temp, out ax);
+        if (rows.Count == 0)
+        {
+            HideQuietly(part, geoSet);
+            throw new KbeException("曲面上一个圆都放不下：减小边距 / 间距，加大间距容差，或给出圆心（CircleCentres 可先查看）");
+        }
+        double[] d = { direction[0] / dn, direction[1] / dn, direction[2] / dn };
+        var result = new dynamic[rows.Count];
+        for (int k = 0; k < rows.Count; k++)
+        {
+            double[] p = (double[])rows[k][1];
+            dynamic pl = Built(part, AddPlaneEquation(part, geoSet, d[0], d[1], d[2], Dot3(d, p), label + "_Plane" + (k + 1)));
+            dynamic sk = SketchBegin(part, body, pl);
+            sk.Name = label + "_Sketch" + (k + 1);
+            object[] axis = new object[9];
+            sk.GetAbsoluteAxisData(axis);
+            double[] a = Doubles(axis);
+            double[] rel = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
+            SketchCircle(sk, Dot3(rel, new double[] { a[3], a[4], a[5] }), Dot3(rel, new double[] { a[6], a[7], a[8] }), radius);
+            SketchEnd(part, sk);
+            result[k] = sk;
+        }
+        HideQuietly(part, geoSet);
+        return result;
+    }
+
+    static bool IsNumbered(string text, string prefix)
+    {
+        if (text == null || !text.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        string tail = text.Substring(prefix.Length);
+        if (tail.Length == 0) return false;
+        int n;
+        return int.TryParse(tail, out n);
+    }
+
     // accepted centres, each {point on the surface, xyz, gap to the boundary, 0 ok / 1 below preferred, raw point or null};
     // every element made goes into 'made'; ax = the surface centre, normal, u, v (FrameAxes)
     static System.Collections.Generic.List<object[]> PlaceCircles(dynamic part, dynamic geoSet, object surface, double diameter,
         double gap, double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount,
-        System.Collections.Generic.List<object> made, out double[] ax)
+        double spacingTolerance, System.Collections.Generic.List<object> made, out double[] ax)
     {
         if (diameter <= 0) throw new KbeException("圆直径必须大于 0");
         double r = diameter / 2, pref = Math.Max(edgePreferred, edgeMin);
@@ -2956,7 +3048,7 @@ public static partial class Kbe
             double[] p = GetPointCoords(part, cd[0]);
             bool clear = true;
             foreach (object[] a in accepted)
-                if (Dist(p, (double[])a[1]) - diameter < gap) { clear = false; break; }
+                if (Dist(p, (double[])a[1]) - diameter < gap - spacingTolerance) { clear = false; break; }
             if (clear) accepted.Add(new object[] { cd[0], p, edge, edge < pref - 1e-6 ? 1.0 : 0.0, cd[1] });
         }
         return accepted;

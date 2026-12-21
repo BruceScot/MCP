@@ -1,0 +1,24 @@
+配方：曲面制作圆（每个圆心一个草图）
+标题：曲面制作圆
+适用：CATIA V5 零件；在曲面 s 上沿外轮廓布多个圆，每个圆单独一个草图；每个草图平面经过对应圆心、垂直于用户指定的方向线 dir
+调用链：
+1. 读取输入：catia_get_selection / Kbe.MultiPickField → 曲面 s、方向线 dir；半径 r；相邻圆的建议间距 spacing（圆边到圆边）；圆到曲面内外轮廓的建议距离 edgePreferred；最小边距 edgeMin（默认 1 mm，用户可指定）；可选圆心 centres、外轮廓 contour、最大数量 maxCount、名称前缀 name（默认 Circle）
+2. 先看圆心（可选，推荐）：catia_circle_centres(surface=s, diameter=2r, gap=spacing, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=0.5, centres / contour / max_count) / Kbe.CircleCentres(s, 2r, spacing, edgeMin, edgePreferred, centres, contour, maxCount, 0.5) → 接受的圆心和拒绝原因；向设计师报告圆心位置、edge_gap_mm、nearest_gap_mm 和状态
+   - 没有给 centres 时，圆心沿曲面外轮廓内侧建议边距处的一排取，按 2r + spacing 等间距；给了 centres 时按给定点投影到曲面后检查
+   - 圆到边界的粗略距离 = 圆心到边界（含内外轮廓 / 孔）的最小距离 − r；圆间粗略距离 = 圆心距 − 2r
+   - edgeMin 是硬下限；spacing 是建议值，允许少 spacing_tolerance（默认 0.5 mm）；优先保持圆间距，边距可低于 edgePreferred 但不得低于 edgeMin
+3. 生成草图：catia_circle_sketches(surface=s, radius=r, spacing=spacing, direction=dir, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=0.5, centres / contour / max_count, name=name, replace=false) / Kbe.CircleSketches(part, body, s, r, spacing, 0.5, edgeMin, edgePreferred, 方向向量, centres, contour, maxCount, false, name)（KBE 的方向向量可用 Kbe.GetLineDirection(dir) 取）
+   - 对每个接受的圆心 Pi：在 Pi 处做垂直于 dir 的平面 name_PlaneN；在平面内建草图 name_SketchN；以 Pi 在该平面上的投影坐标为圆心画半径 r 的圆
+   - Pi 本来就在 PLi 上，投影坐标就是 Pi 的坐标；不额外建投影点、不加约束
+   - 所有圆心、平面和过程数据放在 name_Construction，隐藏不删除；草图在目标 body 中
+4. 读回：catia_sketch_info / Kbe.ListSketchGeometry 检查每个 name_SketchN 中只有一个半径 r 的圆；输出草图名称列表和圆心
+5. 生成后的调整：设计师或 AI 改圆心（整体改或只改 centres 中某一个点）后，用同一 name、传新的 centres 和 replace=true 再调一次 catia_circle_sketches / Kbe.CircleSketches
+   - replace=true 会先删掉同名前缀的 name_SketchN 和 name_Construction，再按新圆心重建；不是只改一个草图
+   - 如果不想删旧结果，换一个 name 建新的一组
+要点：
+- 一个圆心一个草图，不是把所有圆放进同一个草图；圆的平面经过圆心且法向为 dir，圆不在曲面 s 上。
+- 曲面上的点由中心查询 / 布圆算法产生；edgeMin（默认 1 mm）是严格下限，其他间距用圆心近似计算。
+- 建议间距允许少量不足（spacingTolerance，默认 0.5 mm）；不要因为边距建议而牺牲间距，但任何圆都不得小于 edgeMin。
+- 方向线只取方向；草图平面过圆心。圆心在曲面上的位置由 (x, y, z) 决定。
+- 调整后重建会删除旧的同名前缀草图；有下游特征时先确认，不要悄悄覆盖其他名称。
+- 查询用 catia_circle_centres / Kbe.CircleCentres；生成用 catia_circle_sketches / Kbe.CircleSketches；过程数据保留并隐藏。

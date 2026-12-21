@@ -255,6 +255,6 @@ def test_the_catia_stack_ships_its_recipes():
 
     found = dict(repo.folders())
     names = sorted(p.name for p in (found["catia"] / "recipe").glob("*.md"))
-    assert {"flange_support.md", "lettering_frame.md"} <= set(names)
+    assert {"flange_support.md", "lettering_frame.md", "surface_circles.md"} <= set(names)
     text = (found["catia"] / "recipe" / "flange_support.md").read_text(encoding="utf-8")
     assert repo.title_of(text, "") == "检具翻边曲面支撑"

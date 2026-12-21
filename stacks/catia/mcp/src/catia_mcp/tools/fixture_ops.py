@@ -8,8 +8,9 @@
   if CATIA kept the other side;
 - circles: centres along the outer contour of the surface (a curve parallel to it, inside the surface at the edge
   distance + radius), spaced by diameter + gap; each centre is checked (distance to every boundary, holes included,
-  minus the radius; distance to the other circles), then all circles go in one sketch on a plane normal to the
-  direction the user gives (default: the surface normal at its centre).
+  minus the radius; distance to the other circles). All circles can go in one sketch on a plane normal to the
+  direction the user gives, or (catia_circle_sketches) each circle gets its own sketch on a plane through its
+  centre normal to that direction.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from ..registry import tool
 from ._types import NewName, Ref
 from .frame import _FAR, _axes, _cog, _dot, _scratch
 from .gsd import (
+    Direction,
     GeoSet,
     _build,
     catia_gsd_join,
@@ -577,6 +579,7 @@ def _place(
     max_count: int,
     tag: str,
     g: str,
+    spacing_tolerance: float = 0.0,
 ) -> tuple[dict[str, Any], list[dict], list[dict]]:
     """(axes at the surface centre, accepted, rejected); each centre {'point','xyz','edge_gap_mm',...}."""
     r = diameter / 2
@@ -616,7 +619,7 @@ def _place(
     for row in (x for x in rows if x["status"] != "too_close_to_edge"):
         near = min((_len(_sub(row["xyz"], a["xyz"])) - diameter for a in accepted), default=None)
         row["nearest_gap_mm"] = None if near is None else round(near, 4)
-        if near is not None and near < gap:
+        if near is not None and near < gap - spacing_tolerance:
             row["status"] = "too_close_to_circle"
             rejected.append(row)
         elif len(accepted) >= max_count:
@@ -642,6 +645,10 @@ def catia_circle_centres(
     centres: Centres = None,
     contour: Contour = None,
     max_count: MaxCount = 50,
+    spacing_tolerance: Annotated[
+        float,
+        Field(ge=0, description="Allow circles to be up to this much closer than 'gap' (mm); 0 = strict."),
+    ] = 0.0,
 ) -> dict:
     """Centres for circles on a surface, checked (read only; catia_circles_on_surface builds them).
 
@@ -649,13 +656,15 @@ def catia_circle_centres(
     edge_preferred (else edge_min) + radius, points spaced evenly by at least diameter + gap. Each point:
     'edge_gap_mm' = distance to the surface boundary (holes included) minus the radius, 'nearest_gap_mm' to the
     nearest kept circle (straight distance minus the diameter); status ok / below_preferred_edge (kept) /
-    too_close_to_edge / too_close_to_circle / over_max_count. For other layouts look at the surface and pass
-    your own 'centres'.
+    too_close_to_edge / too_close_to_circle / over_max_count. 'spacing_tolerance' allows a small shortfall below
+    'gap' (still reports the actual 'nearest_gap_mm'). For other layouts look at the surface and pass your own
+    'centres'.
     """
     with _scratch(s) as tmp:
         _, acc, rej = _place(
-            s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, "Hc", tmp
-        )
+            s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, "Hc", tmp,
+            spacing_tolerance=spacing_tolerance,
+        )  # fmt: skip
     return {"count": len(acc), "centres": [_public(x) for x in acc], "rejected": [_public(x) for x in rej]}
 
 
@@ -728,6 +737,108 @@ def catia_circles_on_surface(
         "plane": plane,
         "direction": [round(x, 6) for x in d],
         "count": len(acc),
+        "centres": [_public(x) for x in acc],
+        "rejected": [{k: v for k, v in _public(x).items() if k != "point"} for x in rej],
+        "construction": g,
+    }
+
+
+def _circle_group(s: Session, label: str) -> tuple[list[Any], Any | None]:
+    """The sketches and construction set of an earlier circle-sketches call with this name prefix."""
+    _, part = s.part_doc()
+    body = s.work_body(part)
+    pattern = re.compile(rf"^{re.escape(label)}_Sketch\d+$")
+    sketches = [sk for sk in iter_collection(body.Sketches) if pattern.match(str(sk.Name))]
+    construction = next(
+        (hb for hb in iter_collection(part.HybridBodies) if str(hb.Name) == f"{label}_Construction"), None
+    )
+    return sketches, construction
+
+
+@tool("gsd", tier="write")
+def catia_circle_sketches(
+    s: Session,
+    surface: Surface,
+    radius: Annotated[float, Field(gt=0, description="Circle radius (mm).")],
+    spacing: Annotated[float, Field(ge=0, description="Suggested clear spacing between circles (edge to edge, mm).")],
+    direction: Direction,
+    edge_min: EdgeMin = 1.0,
+    edge_preferred: EdgePreferred = None,
+    spacing_tolerance: Annotated[
+        float,
+        Field(ge=0, description="Allow circles to be up to this much closer than 'spacing' (mm); 0 = strict."),
+    ] = 0.5,
+    centres: Centres = None,
+    contour: Contour = None,
+    max_count: MaxCount = 50,
+    name: Annotated[str, Field(min_length=1, max_length=30, description="Name prefix.")] = "Circle",
+    replace: Annotated[
+        bool, Field(description="Delete the sketches and construction of an earlier call with this name first.")
+    ] = False,
+) -> dict:
+    """Circles on a surface, each in its own sketch on a plane through its centre normal to 'direction'.
+
+    Centres come from the same check as catia_circle_centres (row along the outer contour, or 'centres' you
+    give). 'spacing' is a suggested edge-to-edge distance; a shortfall up to 'spacing_tolerance' is accepted.
+    Each accepted centre Pi gets plane <name>_PlaneN through Pi normal to 'direction' and sketch <name>_SketchN
+    with a circle of 'radius' at the projection of Pi (no projected construction point is needed because Pi lies
+    on the plane). All process data stays hidden in '<name>_Construction'; 'replace' rebuilds the whole set for
+    this name prefix. Read the circles back with catia_sketch_info.
+    """
+    label = name
+    if not label:
+        raise ValidationError_("Circle name prefix must not be empty.")
+    doc, _ = s.part_doc()
+    old_sketches, old_construction = _circle_group(s, label)
+    if old_sketches or old_construction is not None:
+        if not replace:
+            raise ValidationError_(
+                f"Circle sketches named '{label}' already exist.",
+                hint="Use another name prefix, or pass replace=true to rebuild this set.",
+            )
+        if old_sketches:
+            s.delete(doc, old_sketches)
+        if old_construction is not None:
+            s.delete(doc, old_construction)
+    g = f"{label}_Construction"
+    _, acc, rej = _place(
+        s, surface, 2 * radius, spacing, edge_min, edge_preferred, centres, contour, max_count, label, g,
+        spacing_tolerance=spacing_tolerance,
+    )  # fmt: skip
+    if not acc:
+        _hide(s, g)
+        raise FeatureError(
+            f"No circle fits: {len(rej)} centres rejected.",
+            hint="Lower edge_min / spacing, increase spacing_tolerance, or give centres; catia_circle_centres lists "
+            "the reasons.",
+        )
+    d = _direction_of(s, direction)
+    made = []
+    for i, row in enumerate(acc, 1):
+        plane = catia_gsd_plane_equation(s, *d, _dot(d, row["xyz"]), name=f"{label}_Plane{i}", geo_set=g)["name"]
+        sk = catia_create_sketch(s, support=plane, name=f"{label}_Sketch{i}")["name"]
+        a = _sketch_axis(s, sk)
+        rel = _sub(row["xyz"], a[0:3])
+        catia_sketch_add(
+            s, sk,
+            elements=[CircleEl(type="circle", id="circle", cx=_dot(rel, a[3:6]), cy=_dot(rel, a[6:9]), r=radius)],
+        )  # fmt: skip
+        made.append({
+            "sketch": sk,
+            "plane": plane,
+            "centre": [round(x, 4) for x in row["xyz"]],
+            "edge_gap_mm": row["edge_gap_mm"],
+        })
+    _hide(s, g)  # process data (centres, contour row, planes) stays, hidden
+    return {
+        "ok": True,
+        "count": len(made),
+        "sketches": made,
+        "sketch": made[0]["sketch"],
+        "direction": [round(x, 6) for x in d],
+        "radius_mm": radius,
+        "spacing_mm": spacing,
+        "spacing_tolerance_mm": spacing_tolerance,
         "centres": [_public(x) for x in acc],
         "rejected": [{k: v for k, v in _public(x).items() if k != "point"} for x in rej],
         "construction": g,

@@ -13,56 +13,54 @@
 
 名称约定（代替单个字母，程序和对话里都用这些名称）：
 
-| 原写法 | 名称 | 含义 |
+| 代号 | 名称 | 含义 |
 | --- | --- | --- |
-| g | 引导线 guide | 设计师选的外板与翻边的交线：一条，或首尾相连的几条 |
-| g1 | 引导线副本 Flange_Guide | 提取出的曲线（几条时提取后接合），后面都用它 |
-| k | 外板 Flange_Panel | 引导线一侧、宽的面（沿引导线可能有多个，提取后接合） |
-| s | 翻边 Flange_Flange | 引导线另一侧、窄的面（整段圆弧；多个时提取后接合） |
-| P | 中点 MidPoint | GuideCopy 的中点 |
-| T | 法线 PanelNormal | 过 MidPoint 垂直于 Panel 的直线，后面的拉伸方向 |
-| tp | 截面 SectionPlane | 过 MidPoint 垂直于 GuideCopy 的平面 |
-| r | 反射线 ReflectLine | Flange 上相对 PanelNormal 方向 90° 的反射线 |
-| tt | 切点 TangentPoint | ReflectLine 与 SectionPlane 的交点 |
-| ps | 切点线 TangentCurve | Flange 上经过 TangentPoint、与 GuideCopy 平行的曲线 |
-| ex1 | 外板延伸面 PanelExt | Panel 沿 GuideCopy 外插延伸 |
-| et1 | 支撑面 SupportFace | TangentCurve 沿 PanelNormal 双向拉伸，靠 PanelExt 一侧直到 PanelExt |
-| comb | 合并面 SupportSurface | Panel + 剪过的 PanelExt + SupportFace 接合 |
-| — | 支撑实体 SupportSolid | SupportSurface 加厚 |
+| G | 引导线 Flange_Guide | 设计师选的外板与翻边的交线，一条或首尾相连的几条；FlangeSides 提取、接合后的副本 |
+| A | 外板 Flange_Panel | 引导线一侧、宽的面（沿引导线可能有多个，提取后接合） |
+| B | 翻边 Flange_Flange | 引导线另一侧、窄的面（整段圆弧；多个时提取后接合） |
+| P | 中点 MidPoint | G 的中点 |
+| L | 法线 PanelNormal | 过 MidPoint 垂直于 A 的直线 |
+| PL | 截面 SectionPlane | 过 MidPoint 垂直于 G 的平面 |
+| R | 反射线 ReflectLine | B 上沿 L 的方向、90° 的反射线 |
+| X | 交点 TangentPoint | R 与 PL 的交点 |
+| Pra | 平行曲线 name_Pra | G 在 B 上经过 X 的平行曲线 |
+| C | 切出的曲面 name_C | 用 Pra 切 B，只保留与 A 相连的一侧 |
+| — | 边界边 boundaryEdge | C 在 Pra 处的边界边，用 Pra 的中点选出 |
+| D | 外插曲面 name_D | 用 Extrapolate 沿 boundaryEdge 把 C 延长用户指定的距离 |
+| — | 结果曲面 name_Result | 把 D、C 接合后的曲面（A 不参与接合） |
+
+其中 `name` 是结果名称前缀，默认 `Flange_Support`；A、B、G 的名称由 FlangeSides 的 `name="Flange"` 得到。
 
 ### 1.1 设计助手
 
 ```text
-做翻边的曲面支撑，按下面步骤一步一步做，每步做完告诉我结果再继续；任何一步失败先停下来说明原因，不要自己换做法。
-所有新元素放在几何集 FlangeSupport 中，构造元素（中点、法线、截面、反射线、切点）做完后隐藏，不删除。
+做翻边支撑曲面，按下面步骤一步一步做，每步做完告诉我结果再继续；任何一步失败先停下来说明原因，不要自己换做法。
+所有新元素放在几何集 FlangeSupport 中，构造元素（引导线副本、A/B、中点、法线、截面、反射线、交点、切出的面和边界边）做完后隐藏，不删除。
 任何一步结果里有 catia_dialogs（CATIA 弹出的报错框），把内容原样告诉我。
 
-1. 用 catia_get_selection 读我选的引导线 guide（外板与翻边的交线；可能是首尾相连的几条，按选择顺序全部读出）。
-2. catia_flange_sides(guides=[全部引导线]) 一次得到：引导线副本 Flange_Guide、外板 Flange_Panel、翻边 Flange_Flange
-   （每侧沿引导线有多个面时已提取并接合；两侧按面宽度区分，窄的是翻边，只测量、不建点或法线）。
-   把 panel_faces / flange_faces 及宽度、panel_boundary 报给我。不要自己沿外板轮廓取点或建法线。
-   它报错要求调整引导线时（某处不是两个面、两侧都像外板或都像翻边、几段引导线不相连），把原因原样告诉我，停下来等我调整。
-   下面 GuideCopy = Flange_Guide，Panel = Flange_Panel，Flange = Flange_Flange。
-   只想看两侧有哪些面、不建任何元素时用 catia_edge_faces(edges=[全部引导线])。
-3. catia_gsd_point_on_curve(curve=GuideCopy, value=0.5) → MidPoint；
-   catia_gsd_line_normal(surface=Panel, point=MidPoint, length=20, length_back=20) → PanelNormal；
-   catia_gsd_plane_normal(curve=GuideCopy, point=MidPoint) → SectionPlane。
-4. catia_gsd_reflect_line(support=Flange, direction=PanelNormal, angle=90) → ReflectLine；
-   catia_gsd_intersection(ReflectLine, SectionPlane) → TangentPoint。反射线失败时改用 catia_tangent_point（带极值备用）并告诉我。
-5. catia_gsd_parallel_curve(curve=GuideCopy, support=Flange, through_point=TangentPoint) → TangentCurve，
-   报告它到 TangentPoint 的偏差。
-6. catia_gsd_extrapolate(boundary=panel_boundary 中的边, element=Panel, length=20) → PanelExt（延伸 20 mm）。
-   panel_boundary 不止一条时先试 boundary=GuideCopy；不被接受就停下来告诉我。
-7. catia_gsd_extrude(profile=TangentCurve, direction=PanelNormal, length1=15, length2=15) → SupportFaceRaw；
-   catia_gsd_split(element=SupportFaceRaw, cutting=PanelExt, keep_touching=TangentCurve) → SupportFace
-   （去掉越过 PanelExt 的部分；把结果里的 flipped 报给我）。
-8. catia_gsd_split(element=PanelExt, cutting=SupportFace, keep_touching=Flange_Guide) → PanelExtTrimmed
-   （只留引导线与支撑面之间的部分；把 flipped、touching_mm 报给我）。
-   某一步方向或保留侧不对时，用 catia_gsd_edit(target=该元素, flip=true) 在原元素上翻转，不要删除重建。
-9. catia_gsd_join(elements=[Panel, PanelExtTrimmed, SupportFace]) → SupportSurface，catia_gsd_inspect 确认是一个连通曲面。
-10. catia_thick_surface(surface=SupportSurface, thickness=10, direction=[1,0,0], axes="vehicle", point=MidPoint) → SupportSolid
-   （朝整车坐标系 X+ 加厚；把结果里的 axes、reversed 报给我）。
-11. catia_set_visibility 隐藏构造元素；catia_screenshot 截图给我看。
+1. 用 catia_get_selection 读我选的引导线 G（A 与 B 的交线；可能是首尾相连的几条，按选择顺序全部读出）。
+2. catia_flange_sides(guides=[全部引导线]) 一次得到：Flange_Guide（G 副本）、外板 Flange_Panel（A）、翻边 Flange_Flange（B）。
+   两侧按面宽度区分，窄的是翻边，只测量、不建点或法线。报错要求调整引导线时，把原因告诉我并停下。
+   后面用 G=Flange_Guide、A=Flange_Panel、B=Flange_Flange。
+3. catia_gsd_point_on_curve(curve=G, value=0.5) → MidPoint（P）；
+   catia_gsd_line_normal(surface=A, point=MidPoint, length=20, length_back=20) → PanelNormal（L）；
+   catia_gsd_plane_normal(curve=G, point=MidPoint) → SectionPlane（PL）。
+4. catia_gsd_reflect_line(support=B, direction=PanelNormal, angle=90) → ReflectLine（R）；
+   catia_gsd_intersection(ReflectLine, SectionPlane) → TangentPoint（X）。
+   反射线失败时改用 catia_tangent_point（带极值备用）并告诉我。
+5. catia_gsd_parallel_curve(curve=G, support=B, through_point=TangentPoint) → Flange_Support_Pra，
+   报告它到 X 的偏差。
+6. catia_gsd_split(element=B, cutting=Flange_Support_Pra, keep_touching=A) → Flange_Support_C，
+   只保留与 A 相连的一侧；把 flipped、touching_mm 报给我。
+7. 找 C 在 Pra 上的边界边：catia_gsd_point_on_curve(curve=Flange_Support_Pra, value=0.5) → Flange_Support_PraMid；
+   catia_list_edges(scope=Flange_Support_C)，取经过 Flange_Support_PraMid 的那条边（用 catia_measure_distance 检查距离约为 0），
+   把它的 edge token 作为 boundaryEdge。CATIA 的 Extrapolate 需要 C 的边界边，不能直接把 Pra 曲线传进去。
+8. catia_gsd_extrapolate(boundary=<boundaryEdge 的 edge token>, element=Flange_Support_C, length=外插长度) → Flange_Support_D。
+   外插长度用我指定的值；如果没给，先问我。
+9. catia_gsd_join(elements=[Flange_Support_D, Flange_Support_C]) → Flange_Support_Result，
+   用 catia_gsd_inspect 确认是一个连通曲面。A（Flange_Panel）不参与接合。
+10. 隐藏构造元素（包括 Flange_Guide、Flange_Panel、Flange_Flange、MidPoint、SectionPlane、PanelNormal、ReflectLine、TangentPoint、Flange_Support_Pra、Flange_Support_PraMid、Flange_Support_C、Flange_Support_D），
+    保留 Flange_Support_Result 可见；catia_screenshot 截图给我看。
 ```
 
 ### 1.2 KBE 需求（流水线）
@@ -71,26 +69,27 @@
 检具翻边曲面支撑工具（C#）。
 
 输入（参数对话框）：
-- 引导线：MultiPickField（外板与翻边的交线，一条或首尾相连的几条；在 CATIA 中选中或 Ctrl 多选后点“选择…”）；
-- 外板延伸长度（mm，默认 20）、支撑面长度（mm，默认 15）、厚度（mm，默认 10）；
-- 加厚方向：ChoiceField（整车坐标系 X+ / X- / Y+ / Y- / Z+ / Z-，默认 X+）；
-- 结果名称（默认 Flange_Support）。
+- 引导线：MultiPickField（外板与翻边的交线，一条或首尾相连的几条）；
+- 外插延伸长度（mm，必填，> 0）；
+- 结果名称前缀（默认 Flange_Support；下文用 name 表示此前缀）。
 
 处理（按知识库配方“检具翻边曲面支撑”）：
-1. Kbe.FlangeSides 由引导线得到 GuideCopy、外板 Panel、翻边 Flange（每侧多个面已接合），两侧各面的宽度输出到结果项；
-   它报错（要求调整引导线、引导线不相连）时把原因显示给设计师并停止，设计师调整后可重试。
-2. 中点 MidPoint、外板法线 PanelNormal、截面 SectionPlane；Kbe.ReflectLine（方向取 PanelNormal，90°）与 SectionPlane 求交得切点 TangentPoint
-   （反射线失败时改用 Kbe.TangentPoint）。
-3. Kbe.ParallelCurveThrough 得切点线 TangentCurve；偏差 > 0.01 mm 时提示。
-4. Kbe.Extrapolate 把 Panel 延伸得 PanelExt：边界用 FlangeSides 结果的 PanelBoundary（只有 1 条时）；多条时用 GuideCopy，失败则提示。
-5. Kbe.Extrude 沿 PanelNormal 双向拉伸 TangentCurve（两侧都按“支撑面长度”）得 SupportFaceRaw；
-   Kbe.SplitKeeping(SupportFaceRaw, PanelExt, TangentCurve) 去掉越过 PanelExt 的部分，得 SupportFace。
-6. Kbe.SplitKeeping(PanelExt, SupportFace, GuideCopy) 只留引导线与支撑面之间的部分，得 PanelExtTrimmed（留反了自动翻转）。
-7. Kbe.Join 接合 Panel、PanelExtTrimmed、SupportFace 得 SupportSurface；Kbe.VehicleDirection 把“加厚方向”从整车坐标系换算到零件坐标系，
-   再 Kbe.ThickSurfaceToward 加厚（点用 MidPoint）。
-8. 构造元素用 Kbe.SetVisible 隐藏，不删除；新元素都放在几何集 FlangeSupport 中。
+1. Kbe.FlangeSides 由引导线得到 Flange_Guide、外板 Flange_Panel（A）、翻边 Flange_Flange（B）；
+   它报错（要求调整引导线、引导线不相连）时把原因显示给设计师并停止。
+2. 中点 MidPoint、外板法线 PanelNormal（L）、截面 SectionPlane（PL）；
+   Kbe.ReflectLine（B 上沿 L 方向、90°）与 SectionPlane 求交得 TangentPoint（X）；
+   Kbe.ParallelCurveThrough 得引导线在 B 上经过 X 的平行曲线 name_Pra；偏差 > 0.01 mm 时提示。
+3. Kbe.SplitKeeping(B, Pra, A) 得 name_C（用 Pra 切 B，只保留与 A 相连的一侧）；
+   记下 flipped / touching_mm，两侧都不与 A 相接时报错。
+4. 建 Pra 的中点 name_PraMid；用 Kbe.Edges(part, C 对象)（传 Kbe.SplitKeeping 返回的曲面对象，不要只传名称）取 C 的边，
+   配合 Kbe.MeasureInPart(edge, name_PraMid) 找到经过中点的边界边 boundaryEdge；找不到或不止一条时报错，
+   不要直接把 Pra 当边界传给外插。
+5. Kbe.Extrapolate(part, geoSet, boundaryEdge, name_C, 外插延伸长度) 得 name_D。
+6. Kbe.Join 接合 [name_D, name_C] 得 name_Result；确认是一个连通曲面。A 不参与接合。
+7. Kbe.SetVisible 隐藏构造元素（P、PL、L、R、X、Pra、PraMid、C、D、A/B/G 副本等），不删除；
+   保留 name_Result。新元素放在几何集 FlangeSupport 中。
 
-输出：翻边 / 外板的宽度、切点线偏差、结果曲面和实体名称。任何一步失败时提示是哪一步、原因，不修改已有元素。
+输出：结果曲面 name_Result、切出的 C 和外插的 D 名称与检查结果。任何一步失败时提示是哪一步、原因，不修改已有元素。
 ```
 
 ### 1.3 操作配方（代码库）
@@ -100,11 +99,11 @@
 
 ### 1.4 与上一版的区别
 
-- 引导线可以是首尾相连的几条；新的 `catia_flange_sides` / `Kbe.FlangeSides` 一步得到引导线副本、外板、翻边（每侧多个面时提取后接合），引导线不合适时提示设计师调整；
-- 切点按设计师的手工做法逐步做（法线、截面、反射线、交点），法线 PanelNormal 同时作为拉伸方向；
-- 剪的是外板延伸面 PanelExt（越过支撑面的部分），不是支撑面；
-- 外板延伸的边界用外板在引导线处的边（`panel_boundary` / `PanelBoundary`）；
-- 增加加厚：`catia_thick_surface(direction, axes="vehicle", point)` / `Kbe.VehicleDirection` + `Kbe.ThickSurfaceToward`，默认整车 X+。
+- 去掉旧的支撑面拉伸、加厚；结果改为“Pra 切 B 得 C → 沿 Pra 边界外插得 D → D、C 接合”的曲面，A 不参与接合；
+- P、PL、L、R、X、Pra 的构造沿用上一版；P 仍是引导线中点；
+- C 用 `SplitKeeping` 保留与 A 相连的一侧；D 用 C 在 Pra 处的边界边做 Extrapolate，外插长度由用户输入；
+- Extrapolate 的边界边从 C 的边中按 Pra 中点选出；MCP 用 `catia_list_edges`，KBE 用 `Kbe.Edges` + `Kbe.MeasureInPart`，不新增函数；
+- 过程数据保留并隐藏；结果曲面由 D、C 接合，A 仍用于判定 C 的保留侧但不接合。
 
 ---
 
@@ -122,9 +121,11 @@
    第 3 个起是字母实体（可以选 Body，也可以选 Body 里的特征，如 Solid.1，工具会取所在的 Body）。
    字母和后盖不在同一个零件里时，先告诉我，按我的确认用 catia_copy_to_component 复制过来。
 2. 先只读：catia_letters_extent(solids=字母, panel=后盖, reference=参考曲线)，把框的尺寸 size_mm 和各方向范围报给我，等我确认。
-3. 确认后：catia_frame_sketch(solids=字母, panel=后盖, reference=参考曲线, margin=0, offset=15, name="Logo")，
-   一次得到同一平面（过字母中心、垂直于后盖法向）上的两个草图：草图 1 Logo_Sketch1 是框本身，
-   草图 2 Logo_Sketch2 是框四边各向外扩 15 mm。我要别的外扩距离时改 offset。这一步只调用一次；已经建好就不要再建。
+3. 确认后：catia_frame_sketch(solids=字母, panel=后盖, reference=参考曲线, margin=0, offset=5, name="Logo")，
+   一次得到同一平面（过字母中心、垂直于后盖法向）上的草图：草图 1 Logo_Sketch1 是框本身，
+   草图 2 Logo_Sketch2 是框四边各向外扩 5 mm。我要别的外扩距离时改 offset。
+   如果我给了第二个外扩距离 D，同时传 offset2=D，软件在草图 2 的基础上再外扩 D 生成 Logo_Sketch3；
+   没给 D 就不要传 offset2，也不要建草图 3。这一步只调用一次；已经建好就不要再建。
 4. 不要调用 catia_projected_frame（那是投影到后盖上的曲线），除非我明确要投影线。
 5. catia_screenshot 截图给我看。过程中的构造元素（中心点、法线、草图平面）保留并隐藏，不要删除。
 ```
@@ -139,15 +140,18 @@
 - 参考曲线（后盖上沿 Y 向的曲线）：PickField；
 - 字母实体：MultiPickField（在 CATIA 中 Ctrl 选中全部字母实体后点“选择…”，或光标停在该框时直接在 CATIA 中选；
   选 Body 或 Body 里的特征都可以）；
-- 草图 2 外扩距离（mm，默认 15；0 表示只建草图 1）、名称前缀（默认 Logo）。
+- 草图 2 外扩距离（mm，默认 5；0 表示只建草图 1）；
+- 第二个外扩距离 D（mm，可选；不填或 0 时不建草图 3；填写时在草图 2 基础上再外扩 D）；
+- 名称前缀（默认 Logo）。
 
 处理：
 1. Kbe.LettersExtent 读出框的中心、方向和范围，在结果项显示框的尺寸（u × v）。
-2. Kbe.FrameSketch（marginMm = 0）在主几何体中、同一草图平面上建草图 1“名称前缀_Sketch1”（框本身的闭合矩形）和
-   草图 2“名称前缀_Sketch2”（草图 1 四边各外扩指定距离）。框线在平面上，不投影到后盖。
+2. Kbe.FrameSketch（marginMm = 0，offsetMm = 5，offset2Mm = D 或 0）在主几何体中、同一草图平面上建
+   草图 1“名称前缀_Sketch1”（框本身的闭合矩形）、草图 2“名称前缀_Sketch2”（草图 1 四边各外扩指定距离）；
+   如果给了第二个外扩距离 D（D > 0），再建草图 3“名称前缀_Sketch3”（草图 2 四边各再外扩 D）。框线在平面上，不投影到后盖。
 3. 构造元素保留并隐藏，不删除。
 
-输出：框的尺寸、草图 1 和草图 2 的名称。字母和后盖不在同一零件时提示先复制过来，不修改模型。
+输出：框的尺寸、草图 1、草图 2（以及给了 D 时的草图 3）的名称。字母和后盖不在同一零件时提示先复制过来，不修改模型。
 ```
 
 ### 2.3 操作配方（代码库）
@@ -164,7 +168,8 @@
 | `solids=["Solid.1"]` 时投影失败 | Body 里的特征不能单独测量 / 投影 | 自动改用所在的 Body（catia-mcp 和 KBE 函数） |
 | 第二次调用报 “Logo_Cog already exists” | 框已经建好，模型又调用了一次 | 先检查同名框，提示“已经建好，换一个名称”，不会建一半 |
 | 框线进草图要靠模型自己算矩形坐标 | 没有对应工具 | 新增 `catia_frame_sketch` / `Kbe.FrameSketch` |
-| 结果是投影到后盖上的框线，设计师要的是平面上的框线（草图 1）和外扩 15 mm 的草图 2 | 配方以投影曲线为主 | `catia_frame_sketch` / `Kbe.FrameSketch` 一次建草图 1、草图 2（offset 默认 15，同一草图平面）；配方和提示词改为默认只建草图 |
+| 结果是投影到后盖上的框线，设计师要的是平面上的框线（草图 1）和外扩草图 2 | 配方以投影曲线为主 | `catia_frame_sketch` / `Kbe.FrameSketch` 一次建草图 1、草图 2（offset 默认 5，同一草图平面）；配方和提示词改为默认只建草图 |
+| 需要第二个外扩距离 D 生成草图 3 | 原来只有草图 1、草图 2 | `catia_frame_sketch(..., offset2=D)` / `Kbe.FrameSketch(..., D, name)` 建草图 3（草图 2 四边再外扩 D）；不指定 D（传 0）时不建 |
 
 ---
 
@@ -176,9 +181,11 @@
 | 选中（单个或 Ctrl 多选）后点选择 / 光标在文本框时直接带入 | `catia_get_selection`（按选择顺序） | `Kbe.PickField`（单个）、`Kbe.MultiPickField` + `Kbe.ArgList`（多个） |
 | 按坐标轴截断，保留指定一侧（不指定按重心） | `catia_cut_by_axis` / `catia_extent_along_axis` | `Kbe.CutByAxis` / `Kbe.ExtentAlongAxis` |
 | 曲面上沿外轮廓布圆（圆心点 → 检查 → 一个草图） | `catia_circles_on_surface` / `catia_circle_centres` | `Kbe.CirclesOnSurface` / `Kbe.CircleCentres` |
+| 曲面布圆，每个圆心一个草图（平面过圆心、垂直于方向；支持 replace 重建） | `catia_circle_sketches` / `catia_circle_centres` | `Kbe.CircleSketches` / `Kbe.CircleCentres` |
 | 拉伸一侧“直到元素” | `catia_gsd_extrude(up_to1, up_to2)` | `Kbe.ExtrudeUpTo` |
-| 字母外轮廓框：草图 1 + 外扩草图 2 / 投影曲线 | `catia_projected_frame` / `catia_frame_sketch`；查询 `catia_letters_extent` | `Kbe.ProjectedFrame` / `Kbe.FrameSketch`；查询 `Kbe.LettersExtent` |
+| 字母外轮廓框：草图 1 + 外扩草图 2 / 可选草图 3 / 投影曲线 | `catia_projected_frame` / `catia_frame_sketch`；查询 `catia_letters_extent` | `Kbe.ProjectedFrame` / `Kbe.FrameSketch`；查询 `Kbe.LettersExtent` |
 | 过程数据隐藏（不删除） | `catia_set_visibility` | `Kbe.SetVisible` |
+| 按 Pra 中点从 C 的边中找出外插边界边 | `catia_list_edges` + `catia_measure_distance` | `Kbe.Edges` + `Kbe.MeasureInPart` |
 | 引导线两侧的面（多段引导线，每侧多个面） | `catia_edge_faces`（只读） | `Kbe.EdgeFaces` |
 | 翻边支撑输入：引导线副本、外板、翻边（每侧接合）、外板沿引导线的边 | `catia_flange_sides`；查询 `catia_edge_faces` / `catia_surface_curvature` | `Kbe.FlangeSides`；查询 `Kbe.EdgeFaces` / `Kbe.SurfaceCurvature` |
 | 曲面加厚，按整车坐标系方向（默认 X+） | `catia_thick_surface(direction, axes, point)`；查询 `catia_measure_body` | `Kbe.VehicleDirection` + `Kbe.ThickSurfaceToward`；查询 `Kbe.GetMassProps` |

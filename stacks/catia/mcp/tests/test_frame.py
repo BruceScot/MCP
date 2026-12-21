@@ -85,24 +85,40 @@ def test_a_frame_is_not_built_twice_under_one_name(tools, s, app, scene):
         call(tools, s, "catia_projected_frame", **args)
 
 
-def test_frame_sketch_draws_the_frame_and_the_enlarged_frame_in_two_sketches(tools, s, app, scene):
+def test_frame_sketch_defaults_to_5mm_and_adds_a_third_sketch_only_when_offset2_is_given(tools, s, app, scene):
     r = call(
         tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
         margin=5, name="Logo",
     )  # fmt: skip
     assert r["sketch"] == "Logo_Sketch1" and r["corners"][0] == [-15, -8, 0] and r["corners"][2] == [25, 9, 0]
     outer = r["sketches"][1]
-    assert outer["sketch"] == "Logo_Sketch2" and outer["margin_mm"] == 20 and outer["corners"][0] == [-30, -23, 0]
+    assert outer["sketch"] == "Logo_Sketch2" and outer["margin_mm"] == 10 and outer["corners"][0] == [-20, -13, 0]
+    assert len(r["sketches"]) == 2 and r["offset2_mm"] is None
     for name in ("Logo_Sketch1", "Logo_Sketch2"):
         sketch = next(sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name == name)
         lines = [g for g in sketch.GeometricElements._items if getattr(g, "coords", None) and len(g.coords) == 4]
         assert len(lines) == 4
     assert TMP_SET_NAME not in _set_names(app)
+
+    three = call(
+        tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
+        margin=0, offset=5, offset2=7, name="Three",
+    )  # fmt: skip
+    assert [x["sketch"] for x in three["sketches"]] == ["Three_Sketch1", "Three_Sketch2", "Three_Sketch3"]
+    s3 = three["sketches"][2]
+    assert s3["margin_mm"] == 12 and s3["corners"][0] == [-22, -15, 0] and three["offset2_mm"] == 7
+    assert TMP_SET_NAME not in _set_names(app)
+
     one = call(
         tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
         offset=0, name="Only",
     )  # fmt: skip
     assert [x["sketch"] for x in one["sketches"]] == ["Only_Sketch1"]
+    with pytest.raises(Exception, match="offset2 needs sketch 2"):
+        call(
+            tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
+            offset=0, offset2=5, name="Bad",
+        )  # fmt: skip
 
 
 def test_a_feature_of_a_body_stands_for_the_body(tools, s, app):
