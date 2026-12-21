@@ -282,6 +282,9 @@ def catia_tangent_curve(
 ) -> dict:
     """Curve on the hem B where a surface normal to A touches B, along the guide (A/B edge).
 
+    For the hem support from the curves the designer picked use catia_flange_support: it joins several picked
+    pieces into one guide first and takes one section on it. This tool works on one guide only.
+
     Then build the support face with catia_gsd_sweep_line(guide=<this curve>, surface=A, angle=90). The result
     gives 'check': at each check ratio the true tangent point is built and its distance to the curve measured
     (0 = exact there), like the manual check at the other end of the guide.

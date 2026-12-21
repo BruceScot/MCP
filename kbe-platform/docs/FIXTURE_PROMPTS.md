@@ -188,4 +188,5 @@
 | 按 Pra 中点从 C 的边中找出外插边界边 | `catia_list_edges` + `catia_measure_distance` | `Kbe.Edges` + `Kbe.MeasureInPart` |
 | 引导线两侧的面（多段引导线，每侧多个面） | `catia_edge_faces`（只读） | `Kbe.EdgeFaces` |
 | 翻边支撑输入：引导线副本、外板、翻边（每侧接合）、外板沿引导线的边 | `catia_flange_sides`；查询 `catia_edge_faces` / `catia_surface_curvature` | `Kbe.FlangeSides`；查询 `Kbe.EdgeFaces` / `Kbe.SurfaceCurvature` |
+| 翻边曲面支撑一次完成（几段引导线先接合，只做一组截面） | `catia_flange_support`；查询 `catia_gsd_inspect` / `catia_measure_distance` | `Kbe.FlangeSupport`；查询 `Kbe.InspectShape` / `Kbe.MeasureInPart` |
 | 曲面加厚，按整车坐标系方向（默认 X+） | `catia_thick_surface(direction, axes, point)`；查询 `catia_measure_body` | `Kbe.VehicleDirection` + `Kbe.ThickSurfaceToward`；查询 `Kbe.GetMassProps` |

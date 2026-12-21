@@ -105,3 +105,46 @@ def test_faces_are_searched_in_the_body_the_picked_edge_belongs_to(tools, s, app
     edge = "Selection_REdge:(Edge:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.1;%26)));None:();Cf14:()));Z0;G1)"
     assert fixture_ops._owner_body(s, part, [edge]) == "PartBody"
     assert fixture_ops._owner_body(s, part, ["Line.1"]) is None
+
+
+def test_flange_support_works_on_the_joined_guide_with_one_section(tools, s, app, scene, monkeypatch):
+    """Site 12-21: two picked curves got points all along each one, and only the first got a support. The chain
+    must join them and take a single section on the joined curve."""
+    calls = {"tangent": [], "parallel": [], "extrapolate": [], "join": []}
+
+    def tangent(s, guide, a, b, ratio, tag):
+        calls["tangent"].append((guide, a, b, ratio))
+        return {"point": f"X{ratio}", "construction": "reflect_line"}
+
+    def parallel(s, guide, b, point, name, geo_set=None):
+        calls["parallel"].append((guide, b, point))
+        return {"name": name, "deviation_mm": 0.0}
+
+    join = fixture_ops.catia_gsd_join
+
+    def joining(s, elements, name=None, geo_set=None):
+        if name and name.endswith("_Result"):
+            calls["join"].append(list(elements))
+            return {"name": name}
+        return join(s, elements, name=name, geo_set=geo_set)
+
+    monkeypatch.setattr(fixture_ops, "_tangent_point", tangent)
+    monkeypatch.setattr(fixture_ops, "_parallel_through", parallel)
+    monkeypatch.setattr(fixture_ops, "_dist", lambda s, a, b: 0.0)
+    monkeypatch.setattr(fixture_ops, "catia_gsd_split", lambda s, e, c, keep_touching, name, geo_set: {"name": name})
+    monkeypatch.setattr(fixture_ops, "_edges_along", lambda s, surf, curve, away: [f"edge#2@{surf}", f"edge#5@{surf}"])
+    monkeypatch.setattr(
+        fixture_ops,
+        "catia_gsd_extrapolate",
+        lambda s, b, e, length, name, geo_set: calls["extrapolate"].append((b, e, length)) or {"name": name},
+    )
+    monkeypatch.setattr(fixture_ops, "catia_gsd_join", joining)
+
+    r = call(tools, s, "catia_flange_support", guides=["G1", "G2"], length=15)
+    assert r["guide_copy"] == "Flange_Guide" and r["guide_pieces"] == 2
+    assert calls["tangent"][0] == ("Flange_Guide", "Flange_Panel", "Flange_Flange", 0.5)  # one section, joined guide
+    assert [c[3] for c in calls["tangent"][1:]] == [0.0, 1.0]  # only the end checks besides it
+    assert calls["parallel"] == [("Flange_Guide", "Flange_Flange", "X0.5")]
+    assert calls["extrapolate"] == [("edge#2@Flange_C", "Flange_C", 15), ("edge#5@Flange_C", "Flange_C", 15)]
+    assert calls["join"] == [["Flange_D1", "Flange_D2", "Flange_C"]] and r["result"] == "Flange_Result"
+    assert [c["distance_mm"] for c in r["check"]] == [0.0, 0.0] and "warnings" not in r

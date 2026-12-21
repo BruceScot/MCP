@@ -42,6 +42,7 @@ from .gsd import (
 from .gsd_toolbars import (
     catia_gsd_boundary,
     catia_gsd_extract,
+    catia_gsd_extrapolate,
     catia_gsd_extremum,
     catia_gsd_line_normal,
     catia_gsd_near,
@@ -49,7 +50,19 @@ from .gsd_toolbars import (
     catia_gsd_plane_equation,
 )
 from .sketch import catia_create_sketch, catia_sketch_add
-from .support import _default_set, _delete, _dist, _hide, _line_dir, _plane_normal, _xyz
+from .support import CONSTRUCTION as TANGENT_CONSTRUCTION
+from .support import (
+    _default_set,
+    _delete,
+    _dist,
+    _hide,
+    _line_dir,
+    _parallel_through,
+    _plane_normal,
+    _tag,
+    _tangent_point,
+    _xyz,
+)
 
 CUT_CONSTRUCTION = "CutConstruction"
 CIRCLE_CONSTRUCTION = "CircleConstruction"
@@ -400,6 +413,106 @@ def catia_flange_sides(
             f"{len(boundary)} panel edges along the guide: for catia_gsd_extrapolate use one of them per piece, "
             f"or try boundary={guide}."
         )
+    return out
+
+
+def _edges_along(s: Session, surface: str, curve: str, away_from: str) -> list[str]:
+    """Edge tokens of 'surface' lying on 'curve' and not touching 'away_from' (the short edges at the ends do)."""
+    doc, part = s.part_doc()
+    tol = s.cfg.topo_tolerance
+    spa = s.spa(doc)
+    on, off = (refs.resolve(s, doc, part, x) for x in (curve, away_from))
+    out = []
+    for i, e in enumerate(refs.topology(s, doc, part, "edge", surface, unique=True), start=1):
+        try:
+            m = spa.GetMeasurable(e)
+            if float(m.GetMinimumDistance(on)) <= tol and float(m.GetMinimumDistance(off)) > tol:
+                out.append(f"edge#{i}@{surface}")
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+@tool("gsd", tier="write")
+def catia_flange_support(
+    s: Session,
+    guides: Guides,
+    length: Annotated[float, Field(gt=0, description="Extrapolation length beyond the tangent curve (mm).")],
+    ratio: Annotated[float, Field(ge=0, le=1, description="Where on the joined guide the section is taken.")] = 0.5,
+    samples: Samples = 3,
+    scope: Scope = None,
+    name: Annotated[str, Field(min_length=1, max_length=30, description="Prefix of the results.")] = "Flange",
+    geo_set: Annotated[str, Field(min_length=1, description="Geometrical set for the results.")] = "FlangeSupport",
+) -> dict:
+    """Hem support surface of a checking fixture in one call (recipe 检具翻边曲面支撑), from the guide the designer
+    picked - one curve or several that run on from each other.
+
+    1. catia_flange_sides: the guide pieces are joined into ONE curve <name>_Guide; panel A and flange B beside it;
+    2. ONE section on the joined guide at 'ratio': point, plane normal to the guide, line normal to A, reflect line
+       of B along it (90 deg), its intersection with the plane = the tangent point X;
+    3. <name>_Pra: the parallel curve of the joined guide on B through X ('deviation_mm' to X);
+    4. <name>_C: B split by Pra, keeping the side that touches A;
+    5. C's edges on Pra (one per flange face) are extrapolated by 'length' -> <name>_D1..;
+    6. <name>_Result = join of D.. and C (A is not joined). Process data is kept, hidden.
+    'check' gives, at both ends of the guide, the distance from the true tangent point to Pra (0 = exact there).
+    Read back with catia_gsd_inspect / catia_measure_distance.
+    """
+    doc, part = s.part_doc()
+    try:
+        s.find(part, f"{name}_Result")
+    except Exception:  # noqa: BLE001 - not there: fine
+        pass
+    else:
+        raise ValidationError_(f"'{name}_Result' already exists.", hint="Use another name prefix.")
+    sides = catia_flange_sides(s, guides, samples=samples, scope=scope, name=name, geo_set=geo_set)
+    guide, panel, flange = sides["guide_copy"], sides["panel"], sides["flange"]
+    cons = f"{name}Construction"
+    tag = _tag(s)
+    tp = _tangent_point(s, guide, panel, flange, ratio, tag)
+    pra = _parallel_through(s, guide, flange, tp["point"], f"{name}_Pra", cons)
+    c = catia_gsd_split(s, flange, pra["name"], keep_touching=panel, name=f"{name}_C", geo_set=cons)
+    edges = _edges_along(s, c["name"], pra["name"], panel)
+    if not edges:
+        raise FeatureError(
+            f"No edge of {c['name']} lies along {pra['name']}.",
+            hint="Check the split (catia_gsd_inspect); the tangent point may be at the end of the flange arc.",
+        )
+    ext = [
+        catia_gsd_extrapolate(s, e, c["name"], length, name=f"{name}_D{k}", geo_set=cons)["name"]
+        for k, e in enumerate(edges, 1)
+    ]
+    result = catia_gsd_join(s, [*ext, c["name"]], name=f"{name}_Result", geo_set=geo_set)["name"]
+    check = []
+    for k, r in enumerate((0.0, 1.0), 1):
+        try:
+            t = _tangent_point(s, guide, panel, flange, r, f"{tag}E{k}")
+            check.append({"ratio": r, "distance_mm": round(_dist(s, pra["name"], t["point"]), 4)})
+        except Exception as exc:  # noqa: BLE001 - an end at a corner: no section there
+            check.append({"ratio": r, "error": str(exc).splitlines()[0]})
+    for hidden in (guide, panel, flange, cons, TANGENT_CONSTRUCTION):
+        _hide(s, hidden)
+    out: dict[str, Any] = {
+        "ok": True,
+        "result": result,
+        "guide_copy": guide,
+        "guide_pieces": len(guides),
+        "panel": panel,
+        "flange": flange,
+        "tangent_point": tp["point"],
+        "tangent_construction": tp.get("construction"),
+        "parallel": pra["name"],
+        "deviation_mm": pra["deviation_mm"],
+        "trimmed": c["name"],
+        "flipped": c.get("flipped"),
+        "edges": edges,
+        "extrapolations": ext,
+        "check": check,
+    }
+    warnings = [w for w in (tp.get("warning"), c.get("warning")) if w]
+    if pra["deviation_mm"] > 0.01:
+        warnings.append(f"{pra['name']} misses the tangent point by {pra['deviation_mm']} mm.")
+    if warnings:
+        out["warnings"] = warnings
     return out
 
 

@@ -2351,6 +2351,70 @@ public static partial class Kbe
         return res;
     }
 
+    public sealed class FlangeSupportResult
+    {
+        public FlangeSidesResult Sides;
+        public dynamic TangentPoint;
+        public dynamic Parallel;
+        public double DeviationMm;
+        public dynamic Trimmed;
+        public System.Collections.Generic.List<object> Edges = new System.Collections.Generic.List<object>();
+        public System.Collections.Generic.List<object> Extensions = new System.Collections.Generic.List<object>();
+        public dynamic Result;
+        public System.Collections.Generic.List<double> CheckMm = new System.Collections.Generic.List<double>();
+    }
+
+    /// <summary>检具翻边曲面支撑一次完成（配方“检具翻边曲面支撑”，与 catia-mcp catia_flange_support 相同）：
+    /// guides 为设计师选的引导线（一条或首尾相连的几条）。先用 FlangeSides 把几段接合成一条 name_Guide 并找出外板 A、翻边 B；
+    /// 只在接合后的引导线比例 ratio（通常 0.5）处做一组截面：点、法平面、A 的法线、B 的反射线、交点 = 切点 X；
+    /// name_Pra = 接合引导线在 B 上经过 X 的平行曲线；name_C = B 被 Pra 分割后与 A 相接的一侧；
+    /// C 在 Pra 上的每条边各外插 lengthMm → name_D1..；name_Result = D.. 与 C 接合（A 不参与）。
+    /// CheckMm：引导线两端处真实切点到 Pra 的距离（做不出时为 NaN）。过程数据保留并隐藏。读回用 InspectShape / MeasureInPart。</summary>
+    public static FlangeSupportResult FlangeSupport(dynamic part, dynamic body, dynamic geoSet, object[] guides, double lengthMm,
+        double ratio, string name)
+    {
+        if (lengthMm <= 0) throw new KbeException("外插延伸长度必须大于 0");
+        if (string.IsNullOrEmpty(name)) name = "Flange";
+        var r = new FlangeSupportResult();
+        r.Sides = FlangeSides(part, body, geoSet, guides, name);
+        dynamic guide = r.Sides.GuideCopy, panel = r.Sides.Panel, flange = r.Sides.Flange;
+        dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
+        r.TangentPoint = TangentPoint(part, cons, guide, panel, flange, ratio, name + "_X");
+        r.Parallel = ParallelCurveThrough(part, cons, guide, flange, r.TangentPoint, name + "_Pra");
+        r.DeviationMm = MeasureInPart(part, r.Parallel, r.TangentPoint);
+        r.Trimmed = SplitKeeping(part, cons, flange, r.Parallel, panel, name + "_C");
+        dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        object praRef = part.CreateReferenceFromObject(r.Parallel), panelRef = part.CreateReferenceFromObject(panel);
+        foreach (object e in Topology(part, r.Trimmed, "Edge"))
+        {
+            try  // along Pra, not one of the short edges from the guide (those touch A)
+            {
+                dynamic m = ComDispatch.For((object)spa.GetMeasurable(e));
+                if (Convert.ToDouble(m.GetMinimumDistance(praRef)) <= 0.001 && Convert.ToDouble(m.GetMinimumDistance(panelRef)) > 0.001)
+                    r.Edges.Add(e);
+            }
+            catch (Exception) { }
+        }
+        if (r.Edges.Count == 0) throw new KbeException("切出的翻边在平行曲线上没有边：检查分割结果，切点可能在翻边圆弧的端部");
+        for (int i = 0; i < r.Edges.Count; i++)
+            r.Extensions.Add(Built(part, Extrapolate(part, cons, r.Edges[i], r.Trimmed, lengthMm, name + "_D" + (i + 1))));
+        var all = new System.Collections.Generic.List<object>(r.Extensions);
+        all.Add(r.Trimmed);
+        r.Result = Join(part, geoSet, all.ToArray(), name + "_Result");
+        foreach (double end in new[] { 0.0, 1.0 })
+        {
+            try
+            {
+                dynamic t = TangentPoint(part, cons, guide, panel, flange, end, null);
+                r.CheckMm.Add(MeasureInPart(part, r.Parallel, t));
+            }
+            catch (Exception) { r.CheckMm.Add(double.NaN); }
+        }
+        if (r.DeviationMm > 0.01) Log("FlangeSupport: 平行曲线距切点 " + r.DeviationMm.ToString("0.####") + " mm");
+        foreach (object h in new object[] { guide, panel, flange, cons }) HideQuietly(part, h);
+        return r;
+    }
+
     /// <summary>整车坐标系（当前装配顶层产品）中的方向换算到零件坐标系：零件在装配中编辑时按各级实例的位置换算；
     /// 单独打开零件时零件坐标系就是整车坐标系，原样返回。如加厚、拉伸方向“整车 X+”：VehicleDirection(part, 1, 0, 0)。</summary>
     public static double[] VehicleDirection(dynamic part, double dx, double dy, double dz)
