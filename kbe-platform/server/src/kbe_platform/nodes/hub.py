@@ -107,7 +107,14 @@ class NodeConnection:
 
     async def consent(self, title: str, summary: str, timeout: float = 120.0) -> bool:
         res = await self.request("consent", {"title": title, "summary": summary, "timeout": timeout}, timeout=timeout + 10)
+        self.consent_timed_out = bool(res and res.get("timed_out"))
         return bool(res and res.get("approved"))
+
+    def refused(self) -> str:
+        """Why the last consent was not given: the designer said no, or nobody answered the dialog in time."""
+        if getattr(self, "consent_timed_out", False):
+            return "执行节点上的测试确认窗口无人响应，已取消本次运行；请回到 CATIA 电脑旁，在任务页面点击重试"
+        return "用户拒绝了本次测试运行；可在任务页面点击重试"
 
     async def wait_mcp(self, timeout: float = 60.0) -> McpClient:
         try:

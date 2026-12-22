@@ -49,7 +49,7 @@ def _names(app, geo_set):
 def test_tangent_point_is_the_reflect_line_cut_by_the_section_plane(tools, s, app, geo):
     """The designer's manual construction (site 12-19, 0 mm): reflect line of B along the normal to A, 90°."""
     r = call(tools, s, "catia_tangent_point", guide="Edge", surface_a="A", surface_b="B", ratio=0.5)
-    assert r["construction"] == "reflect_line" and r["point"].startswith("TgPoint")
+    assert r["construction"] == "reflect_line" and r["point"].startswith("TgNear")
     part = app.ActiveDocument.Part
     reflect = support._find(part, r["reflect_line"])
     assert reflect.args[2] == 90.0  # angle between the normal to A and B's normal

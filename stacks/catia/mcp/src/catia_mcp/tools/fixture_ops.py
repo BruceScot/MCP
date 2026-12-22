@@ -498,7 +498,14 @@ def catia_flange_support(
     ratio: Annotated[float, Field(ge=0, le=1, description="Where on the joined guide the section is taken.")] = 0.5,
     samples: Samples = 3,
     scope: Scope = None,
-    name: Annotated[str, Field(min_length=1, max_length=30, description="Prefix of the results.")] = "Flange",
+    name: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=30,
+            description="Name of the support surface; process data is named <name>_X, <name>_Pra...",
+        ),
+    ] = "Flange",
     geo_set: Annotated[str, Field(min_length=1, description="Geometrical set for the results.")] = "FlangeSupport",
 ) -> dict:
     """Hem support surface of a checking fixture in one call (recipe 翻边支撑), from the guide the designer
@@ -510,17 +517,17 @@ def catia_flange_support(
     3. <name>_Pra: the parallel curve of the joined guide on B through X ('deviation_mm' to X);
     4. <name>_C: B split by Pra, keeping the side that touches A;
     5. C's edges on Pra (one per flange face) are extrapolated by 'length' -> <name>_D1..;
-    6. <name>_Result = join of D.. and C (A is not joined). Process data is kept, hidden.
+    6. <name> = join of D.. and C (A is not joined; the result takes the given name). Process data is kept, hidden.
     'check' gives, at both ends of the guide, the distance from the true tangent point to Pra (0 = exact there).
     Read back with catia_gsd_inspect / catia_measure_distance.
     """
     doc, part = s.part_doc()
     try:
-        s.find(part, f"{name}_Result")
+        s.find(part, name)
     except Exception:  # noqa: BLE001 - not there: fine
         pass
     else:
-        raise ValidationError_(f"'{name}_Result' already exists.", hint="Use another name prefix.")
+        raise ValidationError_(f"'{name}' already exists.", hint="Use another name.")
     sides = catia_flange_sides(s, guides, samples=samples, scope=scope, name=name, geo_set=geo_set)
     guide, panel, flange = sides["guide_copy"], sides["panel"], sides["flange"]
     cons = f"{name}Construction"
@@ -535,7 +542,7 @@ def catia_flange_support(
             hint="Check the split (catia_gsd_inspect); the tangent point may be at the end of the flange arc.",
         )
     ext, extrapolated_by = _extrapolate_along(s, pra["name"], edges, c["name"], length, f"{name}_D", cons)
-    result = catia_gsd_join(s, [*ext, c["name"]], name=f"{name}_Result", geo_set=geo_set)["name"]
+    result = catia_gsd_join(s, [*ext, c["name"]], name=name, geo_set=geo_set)["name"]
     check = []
     for k, r in enumerate((0.0, 1.0), 1):
         try:

@@ -178,3 +178,12 @@ def test_doctor_reports_catia_and_process(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["packages_dir"] == str((tmp_path / "mcp_packages").resolve())
     assert out["process"]["pid"] and out["catia"]["ok"] is False  # no CATIA (nor pywin32) here
+
+
+def test_consent_answers_say_whether_the_dialog_timed_out():
+    import asyncio
+
+    from kbe_bridge.consent import ask
+
+    assert asyncio.run(ask("auto", "t", "s", 1)) == {"approved": True, "timed_out": False}
+    assert asyncio.run(ask("deny", "t", "s", 1)) == {"approved": False, "timed_out": False}

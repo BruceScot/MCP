@@ -94,8 +94,9 @@ async def run(ctx, conn) -> Any:
                     "- 平台以交互方式启动程序，由您操作对话框\n"
                     "- 程序结束后请回到任务页给出测试结论；平台不关闭任何文档\n是否允许？"
                 )
-            if not await conn.consent(f"KBE {MODES[mode]}测试", summary):
-                return Transition("execute", "needs_human", "用户拒绝了本次测试运行；可在任务页面点击重试")
+            # the designer may be away from the CATIA computer: 10 minutes to answer (2 minutes timed out, tasks 43/44)
+            if not await conn.consent(f"KBE {MODES[mode]}测试", summary, timeout=600):
+                return Transition("execute", "needs_human", conn.refused())
             run = TestRun(task_id=ctx.task.id, code_version_id=cv.id, node_id=conn.node_id, run_dir=run_dir)
             ctx.s.add(run)
             build = await _build(ctx, conn, cv.code, run_dir)

@@ -35,7 +35,7 @@ from .gsd import (
     catia_gsd_project,
     catia_gsd_spline,
 )
-from .gsd_toolbars import catia_gsd_extremum, catia_gsd_line_normal, catia_gsd_reflect_line
+from .gsd_toolbars import catia_gsd_extremum, catia_gsd_line_normal, catia_gsd_near, catia_gsd_reflect_line
 
 log = logging.getLogger(__name__)
 CONSTRUCTION = "TangentConstruction"
@@ -110,6 +110,10 @@ def _tangent_point(s: Session, guide: str, surface_a: str, surface_b: str, ratio
     try:
         reflect = catia_gsd_reflect_line(s, surface_b, normal, 90.0, name=f"TgReflect{tag}", geo_set=g)["name"]
         point = catia_gsd_intersection(s, plane, reflect, name=f"TgPoint{tag}", geo_set=g)["name"]
+        try:  # task 44: several crossings on a long guide failed the part update; keep the one nearest p
+            point = catia_gsd_near(s, point, p, name=f"TgNear{tag}", geo_set=g)["name"]
+        except Exception:  # noqa: BLE001 - a single point: the intersection itself
+            pass
         return out | {"point": point, "reflect_line": reflect, "construction": "reflect_line"}
     except Exception as exc:  # noqa: BLE001 - e.g. B has no silhouette along the normal there
         reason = str(exc).splitlines()[0]

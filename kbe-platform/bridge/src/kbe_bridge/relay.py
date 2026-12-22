@@ -153,11 +153,9 @@ class Bridge:
             elif op == "file_get":
                 result = file_get(self.cfg.workdir, args)
             elif op == "consent":
-                result = {
-                    "approved": await ask(
-                        self.cfg.consent, args.get("title", "KBE"), args.get("summary", ""), float(args.get("timeout", 120))
-                    )
-                }
+                result = await ask(
+                    self.cfg.consent, args.get("title", "KBE"), args.get("summary", ""), float(args.get("timeout", 120))
+                )
             elif op == "build" and args.get("language") == "tcjava":
                 result = await build_java(self.cfg.workdir, self.java, args, float(args.get("timeout", 180)))
             elif op == "loader":

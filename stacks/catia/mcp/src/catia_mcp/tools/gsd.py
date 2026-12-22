@@ -210,6 +210,28 @@ def catia_gsd_offset(
     return _build(s, "Offset", name, geo_set, make)
 
 
+def _topological(x: str) -> bool:
+    return x.startswith(("Selection_", "face#", "edge#")) or "Brp:(" in x
+
+
+def _extracted(s: Session, elements: list[str], name: str | None) -> list[str]:
+    if not any(_topological(x) for x in elements):
+        return elements
+    from .gsd_toolbars import catia_gsd_extract  # gsd_toolbars imports this module
+
+    pieces = f"{name or 'Join'}_Pieces"
+    out = [
+        catia_gsd_extract(s, x, name=f"{pieces}_{k}", geo_set=pieces)["name"] if _topological(x) else x
+        for k, x in enumerate(elements, 1)
+    ]
+    try:  # process data: kept, hidden
+        doc, part = s.part_doc()
+        s.hide(doc, s.find(part, pieces))
+    except Exception:  # noqa: BLE001 - hiding is cosmetic
+        pass
+    return out
+
+
 @tool("gsd", tier="write")
 def catia_gsd_join(
     s: Session,
@@ -217,7 +239,10 @@ def catia_gsd_join(
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Join curves or surfaces into one element."""
+    """Join curves or surfaces into one element. Faces / edges of a solid (Selection_RSur:..., face#3...) are extracted
+    one by one first (no propagation, in a hidden set <name>_Pieces): joined directly, the join kept only part of
+    the picked faces (tasks 40/43/44)."""
+    elements = _extracted(s, elements, name)
 
     def make(d: Any, p: Any, f: Any) -> Any:
         r = refs.resolve_many(s, d, p, elements)

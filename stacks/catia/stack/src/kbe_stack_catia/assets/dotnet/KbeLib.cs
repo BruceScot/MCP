@@ -1492,6 +1492,10 @@ public static partial class Kbe
             dynamic f = part.HybridShapeFactory;
             dynamic rl = Built(part, Finish(part, geoSet, f.AddNewReflectLine(Ref(part, surfaceB), f.AddNewDirection(Ref(part, n)), 90.0, 1, 1), null));
             dynamic tp = Built(part, Intersect(part, geoSet, pl, rl, null));
+            // task 44: on a long joined guide the reflect line can cross the section plane more than once; the
+            // part update then failed at this intersection. Keep the solution nearest the guide point.
+            try { tp = Built(part, Near(part, geoSet, tp, p, null)); }
+            catch (Exception) { }
             if (!string.IsNullOrEmpty(name)) tp.Name = name;
             return tp;
         }
@@ -1636,13 +1640,34 @@ public static partial class Kbe
         return Finish(part, geoSet, part.HybridShapeFactory.AddNewOffset(Ref(part, surface), offsetMm, false, 0.0), name);
     }
 
-    /// <summary>接合两个以上的曲线或曲面。</summary>
+    /// <summary>接合两个以上的曲线或曲面。实体上选的面 / 边（选择名或 Faces、Edges 返回的引用）先逐个提取（不传播，放在隐藏的 name_Pieces）再接合。</summary>
     public static dynamic Join(dynamic part, dynamic geoSet, object[] elements, string name)
     {
         if (elements == null || elements.Length < 2) throw new KbeException("接合至少要 2 个元素");
+        elements = Extracted(part, elements, name);
         dynamic j = part.HybridShapeFactory.AddNewJoin(Ref(part, elements[0]), Ref(part, elements[1]));
         for (int i = 2; i < elements.Length; i++) j.AddElement(Ref(part, elements[i]));
         return Finish(part, geoSet, j, name);
+    }
+
+    // Faces / edges picked on a solid (Selection_RSur:..., Selection_REdge:...) or found by Faces / Edges are extracted
+    // one by one first (no propagation), in a hidden set name_Pieces: tasks 40/43/44 joined the picked faces of the
+    // rear panel directly and the join kept only part of them (77560 of 399909 mm2); the designer extracts them first.
+    static object[] Extracted(dynamic part, object[] elements, string name)
+    {
+        var out1 = new object[elements.Length];
+        dynamic pieces = null;
+        for (int i = 0; i < elements.Length; i++)
+        {
+            object e = elements[i];
+            var s = e as string;
+            bool topo = s != null ? IsBRepName(s) : IsReference(e);
+            if (!topo) { out1[i] = e; continue; }
+            if (pieces == null) pieces = GetOrCreateGeoSet(part, (string.IsNullOrEmpty(name) ? "Join" : name) + "_Pieces");
+            out1[i] = Built(part, Extract(part, pieces, e, 3, null), "提取第 " + (i + 1) + " 个所选元素（" + Describe(e) + "）");
+        }
+        if (pieces != null) HideQuietly(part, pieces);
+        return out1;
     }
 
     /// <summary>用 cutter 分割 element，保留一侧；keepOtherSide 为 true 时保留另一侧。</summary>
@@ -2443,13 +2468,46 @@ public static partial class Kbe
     /// guides 为设计师选的引导线（一条或首尾相连的几条）。先用 FlangeSides 把几段接合成一条 name_Guide 并找出外板 A、翻边 B；
     /// 只在接合后的引导线比例 ratio（通常 0.5）处做一组截面：点、法平面、A 的法线、B 的反射线、交点 = 切点 X；
     /// name_Pra = 接合引导线在 B 上经过 X 的平行曲线；name_C = B 被 Pra 分割后与 A 相接的一侧；
-    /// C 沿 Pra 的整条边一次外插 lengthMm → name_D（边界用 Pra；不行时用这些边接合的曲线，再不行才逐段外插后接合）；name_Result = D 与 C 接合（A 不参与）。
+    /// C 沿 Pra 的整条边一次外插 lengthMm → name_D（边界用 Pra；不行时用这些边接合的曲线，再不行才逐段外插后接合）；结果 = D 与 C 接合，名称就是 name（A 不参与）。
     /// CheckMm：引导线两端处真实切点到 Pra 的距离（做不出时为 NaN）。过程数据保留并隐藏。读回用 InspectShape / MeasureInPart。</summary>
     public static FlangeSupportResult FlangeSupport(dynamic part, dynamic body, dynamic geoSet, object[] guides, double lengthMm,
         double ratio, string name)
     {
         if (lengthMm <= 0) throw new KbeException("外插延伸长度必须大于 0");
         if (string.IsNullOrEmpty(name)) name = "Flange";
+        // Task 44: a failed run left elements that could not update; every later whole-part update (the next step's)
+        // then failed on them. On failure the elements this call made are deleted (they are broken, not process data).
+        dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
+        int consBefore = ShapeCount(cons), setBefore = ShapeCount(geoSet);
+        try { return FlangeSupportCore(part, body, geoSet, guides, lengthMm, ratio, name); }
+        catch (Exception)
+        {
+            DeleteNewShapes(part, cons, consBefore);
+            DeleteNewShapes(part, geoSet, setBefore);
+            Log("FlangeSupport 失败：已删除本次生成的元素，零件中不留下无法更新的元素");
+            throw;
+        }
+    }
+
+    static int ShapeCount(dynamic set)
+    {
+        try { return set == null ? 0 : (int)set.HybridShapes.Count; }
+        catch (Exception) { return 0; }
+    }
+
+    static void DeleteNewShapes(dynamic part, dynamic set, int before)
+    {
+        if (set == null) return;
+        for (int i = ShapeCount(set); i > before; i--)
+        {
+            try { DeleteObject(part, set.HybridShapes.Item(i)); }
+            catch (Exception) { }
+        }
+    }
+
+    static FlangeSupportResult FlangeSupportCore(dynamic part, dynamic body, dynamic geoSet, object[] guides, double lengthMm,
+        double ratio, string name)
+    {
         var r = new FlangeSupportResult();
         r.Sides = FlangeSides(part, body, geoSet, guides, name);
         dynamic guide = r.Sides.GuideCopy, panel = r.Sides.Panel, flange = r.Sides.Flange;
@@ -2474,7 +2532,7 @@ public static partial class Kbe
         r.Extensions.Add(ExtrapolateAlong(part, cons, r.Parallel, r.Edges, r.Trimmed, lengthMm, name + "_D"));
         var all = new System.Collections.Generic.List<object>(r.Extensions);
         all.Add(r.Trimmed);
-        r.Result = Join(part, geoSet, all.ToArray(), name + "_Result");
+        r.Result = Join(part, geoSet, all.ToArray(), name);
         foreach (double end in new[] { 0.0, 1.0 })
         {
             try

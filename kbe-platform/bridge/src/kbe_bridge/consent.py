@@ -9,10 +9,10 @@ import sys
 log = logging.getLogger("kbe.bridge")
 
 MB_YESNO, MB_ICONQUESTION, MB_TOPMOST, MB_SETFOREGROUND = 0x4, 0x20, 0x40000, 0x10000
-IDYES = 6
+IDYES, IDTIMEOUT = 6, 32000
 
 
-def _message_box(title: str, text: str, timeout_s: float) -> bool:  # pragma: no cover - Windows only
+def _message_box(title: str, text: str, timeout_s: float) -> int:  # pragma: no cover - Windows only
     import ctypes
 
     user32 = ctypes.windll.user32
@@ -22,16 +22,20 @@ def _message_box(title: str, text: str, timeout_s: float) -> bool:  # pragma: no
         res = fn(None, text, title, flags, 0, int(timeout_s * 1000))
     except AttributeError:
         res = user32.MessageBoxW(None, text, title, flags)
-    return res == IDYES
+    return res
 
 
-async def ask(mode: str, title: str, summary: str, timeout_s: float) -> bool:
+async def ask(mode: str, title: str, summary: str, timeout_s: float) -> dict:
+    """{"approved": bool, "timed_out": bool}: nobody answering the dialog is not a refusal (tasks 43/44)."""
     if mode == "auto":
         log.info("consent auto-approved: %s", summary.splitlines()[0] if summary else title)
-        return True
+        return {"approved": True, "timed_out": False}
     if mode == "deny":
-        return False
+        return {"approved": False, "timed_out": False}
     if sys.platform != "win32":
         log.warning("consent=ask is only interactive on Windows; approving: %s", title)
-        return True
-    return await asyncio.to_thread(_message_box, title, summary, timeout_s)
+        return {"approved": True, "timed_out": False}
+    res = await asyncio.to_thread(_message_box, title, summary, timeout_s)
+    if res == IDTIMEOUT:
+        log.warning("consent dialog not answered in %.0f s: %s", timeout_s, title)
+    return {"approved": res == IDYES, "timed_out": res == IDTIMEOUT}

@@ -1701,7 +1701,7 @@ async def stage_execute(ctx: StageContext) -> Transition:
                     "不会修改您已打开的文档。是否允许？"
                 )
             if not await conn.consent("KBE 自动测试", summary):
-                return Transition("execute", "needs_human", "用户拒绝了本次测试运行；可在任务页面点击重试")
+                return Transition("execute", "needs_human", conn.refused())
             run = TestRun(task_id=ctx.task.id, code_version_id=cv.id, node_id=conn.node_id, run_dir=run_dir)
             ctx.s.add(run)
             program: dict[str, Any] = {}

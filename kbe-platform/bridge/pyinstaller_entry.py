@@ -11,9 +11,11 @@ from kbe_bridge.__main__ import main
 def _bundled_for_catia_mcp():  # pragma: no cover - read by PyInstaller, never run
     import argparse  # noqa: F401
     import base64  # noqa: F401
+    import bisect  # noqa: F401
     import collections.abc  # noqa: F401
     import concurrent.futures  # noqa: F401
     import contextlib  # noqa: F401
+    import ctypes  # noqa: F401
     import dataclasses  # noqa: F401
     import functools  # noqa: F401
     import importlib.util  # noqa: F401

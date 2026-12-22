@@ -123,7 +123,7 @@ def test_flange_support_works_on_the_joined_guide_with_one_section(tools, s, app
     join = fixture_ops.catia_gsd_join
 
     def joining(s, elements, name=None, geo_set=None):
-        if name and name.endswith("_Result"):
+        if name == "Flange":
             calls["join"].append(list(elements))
             return {"name": name}
         return join(s, elements, name=name, geo_set=geo_set)
@@ -147,7 +147,7 @@ def test_flange_support_works_on_the_joined_guide_with_one_section(tools, s, app
     assert calls["parallel"] == [("Flange_Guide", "Flange_Flange", "X0.5")]
     # task 36: one extrapolation along the whole cut (the parallel curve), not one per edge
     assert calls["extrapolate"] == [("Flange_Pra", "Flange_C", 15)] and r["extrapolated_by"] == "parallel"
-    assert calls["join"] == [["Flange_D", "Flange_C"]] and r["result"] == "Flange_Result"
+    assert calls["join"] == [["Flange_D", "Flange_C"]] and r["result"] == "Flange"
     assert [c["distance_mm"] for c in r["check"]] == [0.0, 0.0] and "warnings" not in r
 
 
