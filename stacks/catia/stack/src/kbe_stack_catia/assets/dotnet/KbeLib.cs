@@ -789,7 +789,16 @@ public static partial class Kbe
             catch (Exception e) { throw new KbeException("选中的元素不在这个零件里（装配中先取对应零件）：" + e.Message); }
         }
         if (name != null) obj = FindElement(part, name);
+        else if (IsReference(obj)) return obj;  // a face / edge from Faces, Edges, FlangeSides...: CATIA refuses to wrap it again
         return part.CreateReferenceFromObject(obj);
+    }
+
+    // A CATIA Reference (it has DisplayName; features and other objects do not). Task 34 (12-22): FlangeSides passed the
+    // faces it found (References) to Extract, and CreateReferenceFromObject on them failed.
+    static bool IsReference(object obj)
+    {
+        try { return ((dynamic)obj).DisplayName != null; }
+        catch (Exception) { return false; }
     }
 
     static dynamic BRepRef(dynamic part, string name)

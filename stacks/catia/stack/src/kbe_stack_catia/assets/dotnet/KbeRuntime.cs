@@ -1,4 +1,4 @@
-// ===================== KBE .NET Runtime (由平台提供，请勿修改) =====================
+﻿// ===================== KBE .NET Runtime (由平台提供，请勿修改) =====================
 // 编译为 Kbe.Runtime.dll。C# 5 语法，可用 Windows 自带的 .NET Framework 4.x csc 编译。
 // 生成的工具只需实现 KbeTool.Run()，通过静态类 Kbe 使用日志、参数、结果和 CATIA 连接。
 // 入口：KbeTool.exe                       交互运行（连接用户已打开的 CATIA）
@@ -347,7 +347,9 @@ public static partial class Kbe
     public static string[] ArgList(string name)
     {
         var r = new List<string>();
-        foreach (string x in Arg(name, "").Split('|'))
+        string v = Arg(name, "") ?? "";
+        // the dialog joins picks with " | "; task 34: a test design wrote "Guide_1,Guide_2" (picked names have no comma)
+        foreach (string x in v.Split(v.IndexOf('|') >= 0 ? new[] { '|' } : new[] { '|', ',' }))
             if (x.Trim().Length > 0) r.Add(x.Trim());
         return r.ToArray();
     }
@@ -799,21 +801,40 @@ internal static class Style
         }
     }
 
-    /// <summary>The dialog as large as its content, but never larger than the screen's working area nor taller than
-    /// twice its width (the content scrolls then); placed where it was last time when that is still on screen, else centred.</summary>
-    internal static void FitToScreen(Form f, Control page, Control buttons, System.Drawing.Point? last)
+    /// <summary>l: the base width of a dialog at 96 dpi. A dialog is l wide (wider only when its inputs need it) and at most
+    /// l tall (the content scrolls); a chart takes a second column of l on the right, and the AI windows open beside it.</summary>
+    internal const int Unit = 520;
+
+    internal static int UnitPx(Control c)
+    {
+        using (System.Drawing.Graphics g = c.CreateGraphics()) return (int)Math.Round(Unit * g.DpiX / 96f);
+    }
+
+    /// <summary>Size the dialog: the left column (page above the buttons, the buttons wrapping within it) is l wide, the
+    /// right column (right: a chart, or null) another l; never taller than l nor larger than the screen's working area.
+    /// Placed where it was last time when that is still on screen, else centred.</summary>
+    internal static void FitToScreen(Form f, Control page, Control buttons, Control left, Control right, System.Drawing.Point? last)
     {
         System.Drawing.Rectangle wa = Screen.FromPoint(last ?? Cursor.Position).WorkingArea;
         System.Drawing.Size chrome = f.Size - f.ClientSize;
+        int unit = UnitPx(f), bar = SystemInformation.VerticalScrollBarWidth;
+        int columns = right != null ? 2 : 1;
         System.Drawing.Size content = page.GetPreferredSize(System.Drawing.Size.Empty);
-        System.Drawing.Size bar = buttons.GetPreferredSize(System.Drawing.Size.Empty);
-        int w = Math.Max(content.Width, bar.Width) + f.Padding.Horizontal;
-        int h = content.Height + bar.Height + buttons.Margin.Vertical + f.Padding.Vertical;
-        w = Math.Min(w, wa.Width - chrome.Width);
-        int maxH = Math.Min(wa.Height - chrome.Height, 2 * w);  // never taller than twice its width
-        if (h > maxH) w = Math.Min(w + SystemInformation.VerticalScrollBarWidth, wa.Width - chrome.Width);
-        f.ClientSize = new System.Drawing.Size(w, Math.Min(h, maxH));
-        f.MinimumSize = new System.Drawing.Size(Math.Min(f.Width, 320), Math.Min(f.Height, bar.Height + chrome.Height + f.Padding.Vertical + 80));
+        int l = Math.Min(Math.Max(unit, content.Width + bar), (wa.Width - chrome.Width - f.Padding.Horizontal) / columns);
+        foreach (Control c in buttons.Controls)  // rows of buttons wrap within the column
+            if (c is FlowLayoutPanel) c.MaximumSize = new System.Drawing.Size(l - buttons.Padding.Horizontal, 0);
+        int bh = buttons.GetPreferredSize(new System.Drawing.Size(l, 0)).Height;
+        buttons.Height = bh;
+        int h = content.Height + bh + buttons.Margin.Vertical;
+        if (right != null)
+        {
+            left.Width = l;
+            h = Math.Max(h, right.GetPreferredSize(System.Drawing.Size.Empty).Height);
+        }
+        int w = Math.Min(columns * l + f.Padding.Horizontal, wa.Width - chrome.Width);
+        h = Math.Min(h + f.Padding.Vertical, Math.Min(unit + f.Padding.Vertical, wa.Height - chrome.Height));  // at most l tall
+        f.ClientSize = new System.Drawing.Size(w, h);
+        f.MinimumSize = new System.Drawing.Size(Math.Min(f.Width, 320), Math.Min(f.Height, bh + chrome.Height + f.Padding.Vertical + 80));
         System.Drawing.Point at = last ?? new System.Drawing.Point(wa.Left + (wa.Width - f.Width) / 2, wa.Top + (wa.Height - f.Height) / 2);
         at.X = Math.Max(wa.Left, Math.Min(at.X, wa.Right - f.Width));
         at.Y = Math.Max(wa.Top, Math.Min(at.Y, wa.Bottom - f.Height));
@@ -1077,6 +1098,23 @@ internal static class NativeUi
     // Runs on its own STA thread: Windows Forms needs one, whatever the entry point is; CATIA calls stay on the caller.
     // Output fields (read-only, values from shown) and a status line make it a tool dialog; it reopens where it was.
     static System.Drawing.Point? _lastLocation;
+    static System.Drawing.Rectangle? _lastBounds;  // the tool dialog: the AI windows open beside it (its right column)
+
+    // l wide, at most l tall, to the right of the tool dialog (left of it when there is no room), else centred
+    static void PlaceBeside(Form f)
+    {
+        System.Drawing.Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+        System.Drawing.Point at = new System.Drawing.Point(wa.Left + (wa.Width - f.Width) / 2, wa.Top + (wa.Height - f.Height) / 2);
+        if (_lastBounds.HasValue)
+        {
+            System.Drawing.Rectangle b = _lastBounds.Value;
+            wa = Screen.FromRectangle(b).WorkingArea;
+            at = new System.Drawing.Point(b.Right + 8 + f.Width <= wa.Right ? b.Right + 8 : b.Left - 8 - f.Width, b.Top);
+        }
+        at.X = Math.Max(wa.Left, Math.Min(at.X, wa.Right - f.Width));
+        at.Y = Math.Max(wa.Top, Math.Min(at.Y, wa.Bottom - f.Height));
+        f.Location = at;
+    }
 
     internal static Dictionary<string, string> ParameterForm(
         string title, List<string[]> fields, Dictionary<string, string> current, Func<string, string> pick,
@@ -1172,10 +1210,12 @@ internal static class NativeUi
                     }
                     page.Controls.Add(Style.Group("计算结果", results, null));
                 }
+                Control right = null;  // the chart, in a second column of l
                 if (outputs != null && chart != null)
                 {
                     ChartView view = new ChartView(chart);
-                    page.Controls.Add(Style.Group(chart.Title.Length > 0 ? chart.Title : "图表", view, null));
+                    view.Size = new System.Drawing.Size(Style.Unit - 40, 300);
+                    right = Style.Group(chart.Title.Length > 0 ? chart.Title : "图表", view, null);
                 }
                 if (outputs != null && !string.IsNullOrEmpty(status))
                 {
@@ -1185,20 +1225,36 @@ internal static class NativeUi
                 hint = Style.Note("", Style.Accent);
                 hint.Visible = false;
                 page.Controls.Add(hint);
-                FlowLayoutPanel buttons = new FlowLayoutPanel();
-                buttons.FlowDirection = FlowDirection.RightToLeft;
-                buttons.AutoSize = true;
+                // buttons: the tool's own buttons in their declared order, wrapping within the left column; below them
+                // OK / cancel on the right
+                TableLayoutPanel buttons = new TableLayoutPanel();
+                buttons.ColumnCount = 1;
+                buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 buttons.Dock = DockStyle.Bottom;
                 buttons.Margin = new Padding(0, 12, 0, 0);
+                buttons.Padding = new Padding(0, 8, 0, 0);
+                FlowLayoutPanel steps = new FlowLayoutPanel();
+                steps.WrapContents = true;
+                steps.AutoSize = true;
+                steps.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                steps.Margin = new Padding(0);
+                FlowLayoutPanel main = new FlowLayoutPanel();
+                main.FlowDirection = FlowDirection.RightToLeft;
+                main.AutoSize = true;
+                main.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                main.Anchor = AnchorStyles.Right;
+                main.Margin = new Padding(0);
                 Button cancel = Style.Button(cancelText, 88);
                 cancel.DialogResult = DialogResult.Cancel;
                 Button ok = Style.Button(okText, 88);
                 ok.DialogResult = DialogResult.OK;
-                buttons.Controls.Add(cancel);
-                buttons.Controls.Add(ok);
+                main.Controls.Add(cancel);
+                main.Controls.Add(ok);
+                if (actions != null && actions.Count > 0) buttons.Controls.Add(steps);
+                buttons.Controls.Add(main);
                 if (actions != null)
                 {
-                    for (int i = actions.Count - 1; i >= 0; i--)  // right to left: keep the declared order on screen
+                    for (int i = 0; i < actions.Count; i++)
                     {
                         Button extra = Style.Button(actions[i], Math.Max(88, TextRenderer.MeasureText(actions[i], Style.Font).Width + 24));
                         int index = i;
@@ -1207,7 +1263,7 @@ internal static class NativeUi
                             pressed = index;
                             form.DialogResult = DialogResult.OK;
                         };
-                        buttons.Controls.Add(extra);
+                        steps.Controls.Add(extra);
                     }
                 }
                 lockable.Add(buttons);
@@ -1215,11 +1271,25 @@ internal static class NativeUi
                 scroll.AutoScroll = true;
                 scroll.Dock = DockStyle.Fill;
                 scroll.Controls.Add(page);
-                f.Controls.Add(scroll);  // docked after the buttons: it fills what they leave
-                f.Controls.Add(buttons);
+                Panel left = new Panel();  // inputs, results, status and the buttons
+                left.Dock = right != null ? DockStyle.Left : DockStyle.Fill;
+                left.Controls.Add(scroll);  // docked after the buttons: it fills what they leave
+                left.Controls.Add(buttons);
+                if (right != null)
+                {
+                    Panel side = new Panel();
+                    side.AutoScroll = true;
+                    side.Dock = DockStyle.Fill;
+                    side.Padding = new Padding(12, 0, 0, 0);
+                    right.Dock = DockStyle.None;
+                    right.Location = new System.Drawing.Point(12, 0);
+                    side.Controls.Add(right);
+                    f.Controls.Add(side);  // fills what the left column leaves
+                }
+                f.Controls.Add(left);
                 f.AcceptButton = ok;
                 f.CancelButton = cancel;
-                f.Load += delegate { Style.FitToScreen(f, page, buttons, outputs != null ? _lastLocation : null); };
+                f.Load += delegate { Style.FitToScreen(f, page, buttons, left, right, outputs != null ? _lastLocation : null); };
                 form = f;
                 f.FormClosing += delegate(object sender, FormClosingEventArgs e) { if (picking) e.Cancel = true; };
                 System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
@@ -1234,7 +1304,7 @@ internal static class NativeUi
                 f.Shown += delegate { watch.Start(); };
                 f.FormClosed += delegate { watch.Stop(); };
                 DialogResult answer = f.ShowDialog();
-                if (outputs != null) _lastLocation = f.Location;
+                if (outputs != null) { _lastLocation = f.Location; _lastBounds = f.Bounds; }
                 if (answer == DialogResult.OK)
                 {
                     result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1325,7 +1395,7 @@ internal static class NativeUi
                 page.AutoSize = true;
                 page.AutoSizeMode = AutoSizeMode.GrowAndShrink;
                 Label q = Style.Note(intro, System.Drawing.SystemColors.ControlText);
-                q.MaximumSize = new System.Drawing.Size(520, 0);
+                q.MaximumSize = new System.Drawing.Size(Style.Unit - 40, 0);
                 page.Controls.Add(q);
                 if (image != null)
                 {
@@ -1334,7 +1404,7 @@ internal static class NativeUi
                         PictureBox pic = new PictureBox();
                         pic.Image = System.Drawing.Image.FromStream(new MemoryStream(image));
                         pic.SizeMode = PictureBoxSizeMode.Zoom;
-                        pic.Size = new System.Drawing.Size(520, 300);
+                        pic.Size = new System.Drawing.Size(Style.Unit - 40, 260);
                         pic.Margin = new Padding(0, 6, 0, 0);
                         page.Controls.Add(pic);
                     }
@@ -1349,7 +1419,7 @@ internal static class NativeUi
                     box = new TextBox();
                     box.Multiline = true;
                     box.ScrollBars = ScrollBars.Vertical;
-                    box.Size = new System.Drawing.Size(520, withNote ? 60 : 140);
+                    box.Size = new System.Drawing.Size(Style.Unit - 40, withNote ? 60 : 140);
                     box.Margin = new Padding(0, 4, 0, 0);
                     box.Text = (answer ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
                     page.Controls.Add(box);
@@ -1374,7 +1444,7 @@ internal static class NativeUi
                 f.Controls.Add(buttons);
                 f.AcceptButton = withNote ? ok : null;  // a multi-line answer box needs Enter
                 f.CancelButton = cancel;
-                f.Load += delegate { Style.FitToScreen(f, page, buttons, null); };
+                f.Load += delegate { Style.FitToScreen(f, page, buttons, null, null, null); PlaceBeside(f); };
                 DialogResult r = f.ShowDialog();
                 if (withNote)
                 {
@@ -1406,10 +1476,10 @@ internal static class NativeUi
                 f.FormBorderStyle = FormBorderStyle.Sizable;
                 f.MinimizeBox = true;
                 f.ShowIcon = false;
-                f.StartPosition = FormStartPosition.CenterScreen;
+                f.StartPosition = FormStartPosition.Manual;
                 f.AutoScaleMode = AutoScaleMode.Dpi;
                 f.Padding = new Padding(10);
-                f.Size = new System.Drawing.Size(680, 560);
+                f.ClientSize = new System.Drawing.Size(Style.Unit, Style.Unit);
                 f.MinimumSize = new System.Drawing.Size(460, 360);
                 f.Shown += delegate { f.Activate(); };
 
@@ -1443,6 +1513,12 @@ internal static class NativeUi
                 buttons.Controls.Add(take);
                 buttons.Controls.Add(run);
                 buttons.Controls.Add(send);
+                f.Load += delegate
+                {
+                    int l = Style.UnitPx(f);
+                    f.ClientSize = new System.Drawing.Size(l, l);  // l x l: the right column beside the tool dialog
+                    PlaceBeside(f);
+                };
 
                 Panel bottom = new Panel();
                 bottom.Dock = DockStyle.Bottom;

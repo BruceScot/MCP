@@ -541,6 +541,44 @@ def test_library_second_batch_calls_the_expected_catia_methods(tmp_path):
     assert r.returncode == 0, r.stdout[-6000:]
 
 
+REFERENCE_PASS_TEST = """
+using System;
+public class FaceRef { public string DisplayName = "RSur:(Face:(Brp:(Pad.1;1)))"; }
+public class Feature { public string Name = "Line.1"; }
+public class Ex { public object Input; public int PropagationType; public string Name; }
+public class Factory { public Ex AddNewExtract(object r) { Ex e = new Ex(); e.Input = r; return e; } }
+public class Set { public void AppendHybridShape(object s) { } }
+public class Part { public Factory HybridShapeFactory = new Factory();
+  public object CreateReferenceFromObject(object o) {  // like CATIA: a Reference cannot be wrapped again
+    if (o is FaceRef) throw new ArgumentException("The method CreateReferenceFromObject failed");
+    return "ref:" + o.GetType().Name; } }
+public static class T { public static int Main() {
+  dynamic part = new Part(); FaceRef face = new FaceRef();
+  if ((object)Kbe.Extract(part, new Set(), face, 3, "F").Input != (object)face) return 1;  // passed on as it is
+  if ((string)Kbe.Extract(part, new Set(), new Feature(), 3, "L").Input != "ref:Feature") return 2;
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_a_face_reference_is_used_as_it_is(tmp_path):
+    """Task 34: FlangeSides gave the faces it found (References) to Extract; CATIA refuses CreateReferenceFromObject on
+    a Reference, so the library passes a Reference on unchanged."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(REFERENCE_PASS_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
 TOOL_DIALOG_TEST = """
 using System; using System.IO;
 public static class T { public static int Main() {

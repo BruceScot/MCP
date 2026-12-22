@@ -250,6 +250,9 @@ End Sub
 
 - [ ] 曲面布圆的均分：闭合的一排上用“参考点 + 比例 j/m”取 m+1 个采样点（比例 1 应回到参考点），按直线距离均分后再按比例建点。确认 V5R34 上比例 1 确实回到参考点（否则判为不闭合，退回按弧长等分），以及 48 到 160 个采样点的耗时可接受。
 
+- [ ] KBE 函数库收到 CATIA 的 Reference（`Kbe.Faces` / `Kbe.Edges` / `FlangeSides` 找出的面和边）时原样使用，不再 `CreateReferenceFromObject`（任务 34：`FlangeSides` 合并外板、翻边的面时报 “The method CreateReferenceFromObject failed”）；按 `DisplayName` 属性判断是不是 Reference：R34 中特征对象读 `DisplayName` 会报错、Reference 能读到。现场用设计师选的几段引导线再跑一次 `Kbe.FlangeSides` / `Kbe.FlangeSupport` 确认。
+- [ ] 工具对话框的新布局（左侧输入、结果和按钮宽 l，按钮多时换行；图表在右侧再宽 l；高度不超过 l；AI 对话窗口 l × l 开在工具对话框右边）在 Windows 和设计师的屏幕缩放（125% / 150%）下的效果；只在 Linux 的 Mono 上截图看过。
+
 ## 5. 模型
 
 - [ ] 运行 `kbe-local check`（或使用相同配置），确认对话、JSON 结构化输出、平台模拟的工具调用三项都通过。MaaS 不支持 guided decoding 和 function calling，档案使用 `maas`。
