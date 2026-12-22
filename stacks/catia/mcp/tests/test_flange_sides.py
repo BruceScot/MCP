@@ -170,3 +170,12 @@ def test_flange_support_falls_back_to_the_joined_edges_then_edge_by_edge(monkeyp
     made.clear()
     out = fixture_ops._extrapolate_along(None, "Pra", ["e1", "e2"], "C", 5, "F_D", "Cons")
     assert out == (["F_D1", "F_D2"], "edges") and "F_D_Edge" in deleted
+
+
+def test_a_point_on_a_joint_of_the_guide_is_skipped_not_an_error():
+    """Task 40: several picked guides (or one joined curve): a point on the joint touches three faces."""
+    rows = [{"guide": "G", "ratio": 0.25, "faces": ["a", "b"]}, {"guide": "G", "ratio": 0.5, "faces": ["a", "b", "c"]}]
+    assert fixture_ops._not_two(rows) == [] and fixture_ops._two_sided(rows) == rows[:1]
+    assert fixture_ops._not_two([{"guide": "G", "ratio": 0.5, "faces": ["a"]}])
+    assert fixture_ops._picked_edge("Selection_REdge:(Edge:(Face:(Brp:(X;1))))")
+    assert not fixture_ops._picked_edge("KBE_G0")

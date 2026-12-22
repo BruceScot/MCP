@@ -3,7 +3,7 @@
 // with the model, in time order. The discussion is open while the task is stopped, the spec awaits confirmation or the
 // code is under review. The conclusion
 // is edited by the designer and sent with "retry" (every later stage sees it); in code review it is the review
-// comment; in spec review it becomes a revised spec, shown as a diff in the spec editor until the spec is confirmed.
+// comment; in spec review it becomes a new spec version at once (compare with older ones from the version list).
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { api, fmtTime, post, STAGES } from "../api";

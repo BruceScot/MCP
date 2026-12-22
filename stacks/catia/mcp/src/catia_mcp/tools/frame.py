@@ -30,7 +30,12 @@ from ..core.sketcher import PolylineEl
 from ..registry import tool
 from ._types import Ref
 from .gsd import GeoSet, catia_gsd_line, catia_gsd_point, catia_gsd_project
-from .gsd_toolbars import catia_gsd_line_normal, catia_gsd_line_tangent, catia_gsd_plane_equation
+from .gsd_toolbars import (
+    catia_gsd_extract,
+    catia_gsd_line_normal,
+    catia_gsd_line_tangent,
+    catia_gsd_plane_equation,
+)
 from .sketch import catia_create_sketch, catia_sketch_add
 from .support import _cross, _delete, _dist, _hide, _line_dir, _unit, _xyz
 
@@ -122,9 +127,7 @@ def _axes(s: Session, solids: list[str], panel: str, reference: Any, tag: str, g
     if isinstance(reference, list):
         t = [float(x) for x in reference]
     else:
-        near = catia_gsd_project(s, centre, reference, name=f"{tag}_RefPt", geo_set=geo_set)["name"]
-        tangent = catia_gsd_line_tangent(s, reference, near, 50.0, name=f"{tag}_RefT", geo_set=geo_set)["name"]
-        t = _line_dir(s, tangent)
+        t = _run_direction(s, centre, reference, tag, geo_set)
     k = _dot(t, n)
     try:
         u = _unit([t[i] - k * n[i] for i in range(3)])
@@ -133,6 +136,34 @@ def _axes(s: Session, solids: list[str], panel: str, reference: Any, tag: str, g
             "The reference direction is along the panel normal: choose a curve or line running along the letters."
         ) from exc
     return {"centre": centre, "c": _xyz(s, centre), "n": n, "u": u, "v": _unit(_cross(n, u)), "normal_line": normal}
+
+
+def _run_direction(s: Session, centre: str, reference: str, tag: str, geo_set: str) -> list[float]:
+    """Direction of the run at the point of 'reference' nearest the centre. Task 40: an edge of the solid as the run
+    did not take the projected point; then a curve extracted from it, then its start-to-end direction."""
+    tried = []
+    for how in ("edge", "extract"):
+        curve = reference
+        try:
+            if how == "extract":
+                curve = catia_gsd_extract(s, reference, name=f"{tag}_RefC", geo_set=geo_set)["name"]
+            near = catia_gsd_project(s, centre, curve, name=f"{tag}_RefPt", geo_set=geo_set)["name"]
+            tangent = catia_gsd_line_tangent(s, curve, near, 50.0, name=f"{tag}_RefT", geo_set=geo_set)["name"]
+            return _line_dir(s, tangent)
+        except Exception as exc:  # noqa: BLE001 - CATIA refuses this way: the next
+            tried.append(f"{how}: {str(exc).splitlines()[0]}")
+            for n in (f"{tag}_RefT", f"{tag}_RefPt"):
+                try:
+                    _delete(s, n)
+                except Exception:  # noqa: BLE001 - not built
+                    pass
+    try:
+        return _line_dir(s, reference)
+    except Exception as exc:  # noqa: BLE001
+        raise FeatureError(
+            f"No direction from the run reference {reference[:60]} ({'; '.join(tried)}; {exc}).",
+            hint="Pick a curve or line along the letters, or give a vector [dx,dy,dz].",
+        ) from exc
 
 
 def _reach(s: Session, solids: list[str], c: list[float], d: list[float], geo_set: str, tag: str) -> float:

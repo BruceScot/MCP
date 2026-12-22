@@ -47,8 +47,8 @@ MANUAL_SPEC = {"description": "手动测试：测试环境由设计师在 CATIA 
 
 
 def default_mode(spec_text: str, lang, stack: str) -> str:
-    """Manual where the designer can take part (C# / VB.NET on CATIA, designer's choice 12-22), else automatic."""
-    return "manual" if supported(lang, stack) else "auto"
+    """Semi-automatic where the designer can take part (C# / VB.NET on CATIA; designer's choice 12-22), else automatic."""
+    return "semi" if supported(lang, stack) else "auto"
 
 
 async def run(ctx, conn) -> Any:

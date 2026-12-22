@@ -255,6 +255,12 @@ End Sub
 - [ ] 经过点的平行曲线（`ParallelCurveThrough` / `catia_gsd_parallel_curve` 的 through_point / `catia_tangent_curve`）：先用 `HybridShapeCurvePar.PassingPoint`（对话框里的“点”方式，定义为引导线 + 曲面 + 切点）。确认 R34 接受这个属性、更新后曲线经过切点（偏差 ≤ 0.01 mm）；不接受时日志写 “passing point refused”，退回为求解距离。
 - [ ] 工具运行中的窗口（C# / VB.NET 运行时 `Busy`）：点“运行”或步骤按钮后，对话框原位置显示变灰的画面（`Graphics.CopyFromScreen` 截取），不置顶（打开时在前面一次，调试时可以切到别的窗口），只能点“强制关闭”（结束程序进程）。在 Windows 上确认：截图位置正确（125% / 150% 缩放）；CATIA 弹出选择提示、AI 对话框、消息框时它会让开；强制关闭后 CATIA 不受影响，未完成的操作可以撤销。
 
+## 4.4 任务 40 修复的待验证项（只用模拟器验证过）
+
+- [ ] FlangeSides 传入接合 / 截断后的引导线时，`Search("Topology.Edge,sel")` 能把它拆回各段边。拆不开时会沿全长每 20 mm 取点，需确认取点在 Ctrl 多选 2～3 段时都能找到两侧面。
+- [ ] 取点落在两段引导线接点（多于两个面）时跳过后，外板 / 翻边各段能接合（任务 40 曾报 KBE_Panel 接合 UpdateObject 失败）。
+- [ ] 文字走向参考选的是实体边（Selection_REdge）时：点投影到边失败 → 提取成曲线后再投影能否成功；不行时用起点到终点方向是否够准。
+
 ## 5. 模型
 
 - [ ] 运行 `kbe-local check`（或使用相同配置），确认对话、JSON 结构化输出、平台模拟的工具调用三项都通过。MaaS 不支持 guided decoding 和 function calling，档案使用 `maas`。

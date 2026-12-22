@@ -2233,10 +2233,12 @@ public static partial class Kbe
             }
         }
         var rows = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
-        foreach (object g in guides)
-            for (int k = 1; k <= samples; k++)
+        foreach (object[] piece in GuidePieces(part, guides, samples))
+            for (int k = 1; k <= (int)piece[1]; k++)
             {
-                dynamic p = Built(part, AddPointOnCurve(part, geoSet, g, (double)k / (samples + 1), null));
+                object g = piece[0];
+                int n = (int)piece[1];
+                dynamic p = Built(part, AddPointOnCurve(part, geoSet, g, (double)k / (n + 1), null));
                 points.Add(p);
                 dynamic m = ComDispatch.For((object)spa.GetMeasurable(part.CreateReferenceFromObject(p)));
                 var hits = new System.Collections.Generic.List<int>();
@@ -2248,6 +2250,34 @@ public static partial class Kbe
                 rows.Add(hits);
             }
         return rows;
+    }
+
+    // Each guide with how many points to take on it. Task 40: the generated code joined the picked edges into one curve
+    // (and may cut it) before calling FlangeSides; three points on the whole curve missed some pieces (support only
+    // along part of it) or fell on a joint. A curve made of several edges is split back into its edges; one that cannot
+    // be split gets a point every ~20 mm.
+    static System.Collections.Generic.List<object[]> GuidePieces(dynamic part, object[] guides, int samples)
+    {
+        var out1 = new System.Collections.Generic.List<object[]>();
+        foreach (object g in guides)
+        {
+            if (!(g is string))
+            {
+                System.Collections.Generic.List<object> edges = null;
+                try { edges = Topology(part, g, "Edge"); } catch (Exception) { }
+                if (edges != null && edges.Count > 1)
+                {
+                    foreach (object e in edges) out1.Add(new object[] { e, samples });
+                    continue;
+                }
+                double len = 0;
+                try { len = GetLength(part, g); } catch (Exception) { }
+                out1.Add(new object[] { g, Math.Max(samples, Math.Min(40, (int)(len / 20))) });
+                continue;
+            }
+            out1.Add(new object[] { g, samples });
+        }
+        return out1;
     }
 
     // The body holding the feature a picked edge comes from ('...Brp:(ThickSurface.1;...'), else null (the main body).
@@ -2343,9 +2373,12 @@ public static partial class Kbe
         var res = new FlangeSidesResult();
         try
         {
-            var rows = FacesAlong(part, body, cons, guides, 3, faces, points);
+            System.Collections.Generic.List<System.Collections.Generic.List<int>> rows = FacesAlong(part, body, cons, guides, 3, faces, points);
             foreach (var row in rows)
-                if (row.Count != 2) throw new KbeException("引导线上有一处找到 " + row.Count + " 个面。" + AdjustGuide);
+                if (row.Count < 2) throw new KbeException("引导线上有一处找到 " + row.Count + " 个面。" + AdjustGuide);
+            // more than two: the point is on a joint of the guide (a vertex shared by more faces): no side to read there
+            rows = rows.FindAll(row => row.Count == 2);
+            if (rows.Count == 0) throw new KbeException("引导线上找不到两侧各一个面的位置。" + AdjustGuide);
             var width = new System.Collections.Generic.Dictionary<int, double>();
             foreach (var row in rows)
                 foreach (int f in row)
@@ -2748,18 +2781,58 @@ public static partial class Kbe
         if (vec != null) t = vec;
         else
         {
-            dynamic near = Built(part, Project(part, geoSet, centre, reference, null),
-                "字母中心投影到走向参考（" + Describe(reference) + "）的点（参考要是一条曲线或直线）");
-            made.Add(near);
-            dynamic tan = Built(part, AddLineTangent(part, geoSet, reference, near, 50.0, null), "走向参考的切线");
-            made.Add(tan);
-            t = GetLineDirection(part, tan);
+            t = ReferenceDirection(part, geoSet, centre, reference, made);
         }
         double k0 = Dot3(t, n);
         double[] u = Unit3(new double[] { t[0] - k0 * n[0], t[1] - k0 * n[1], t[2] - k0 * n[2] });
         double[] v = Unit3(Cross(n, u));
         double[] c = GetPointCoords(part, centre);
         return new double[] { c[0], c[1], c[2], n[0], n[1], n[2], u[0], u[1], u[2], v[0], v[1], v[2] };
+    }
+
+    // Direction of the letters' run at the point of 'reference' nearest the centre. Task 40: the run was picked as an edge
+    // of the solid (Selection_REdge ... ThickSurface.1 ...): projecting a point onto that edge does not update. So: the
+    // edge itself, then a curve extracted from it, then the direction from its start to its end (a straight or gently
+    // curved run).
+    static double[] ReferenceDirection(dynamic part, dynamic geoSet, dynamic centre, object reference,
+        System.Collections.Generic.List<object> made)
+    {
+        string why = "";
+        foreach (int how in new[] { 0, 1 })
+        {
+            dynamic curve = reference, copy = null, near = null, tan = null;
+            try
+            {
+                if (how == 1)
+                {
+                    copy = Built(part, Extract(part, geoSet, reference, 3, null));
+                    made.Add(copy);
+                    curve = copy;
+                }
+                near = Built(part, Project(part, geoSet, centre, curve, null));
+                made.Add(near);
+                tan = Built(part, AddLineTangent(part, geoSet, curve, near, 50.0, null));
+                made.Add(tan);
+                return GetLineDirection(part, tan);
+            }
+            catch (Exception e)
+            {
+                why += (how == 0 ? "直接投影：" : "提取后投影：") + e.Message + "；";
+                foreach (object x in new object[] { tan, near })
+                    if (x != null) { made.Remove(x); try { DeleteObject(part, x); } catch (Exception) { } }
+            }
+        }
+        try
+        {
+            double[] e = GetCurveEnds(part, reference);
+            Log("文字走向：投影到走向参考失败（" + why + "），改用它起点到终点的方向");
+            return Unit3(new double[] { e[6] - e[0], e[7] - e[1], e[8] - e[2] });
+        }
+        catch (Exception e)
+        {
+            throw new KbeException("文字走向参考（" + Describe(reference) + "）取不出方向（" + why + e.Message
+                + "）：请选一条曲线或直线，或给出方向向量");
+        }
     }
 
     static double[] FrameExtent(dynamic part, dynamic geoSet, object[] solids, double[] c, double[] u, double[] v)

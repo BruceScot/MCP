@@ -52,12 +52,12 @@ def test_an_estimated_interference_depth_must_not_be_predicted():
     assert problems(_spec(assertions=[compared, counted]), SCHEMAS, catia=True, mcp_tool=False) == []
 
 
-def test_programs_with_the_interactive_runtime_default_to_a_manual_test():
-    """Designer's choice 12-22: manual by default (they prepare CATIA and judge); auto where they cannot take part."""
+def test_programs_with_the_interactive_runtime_default_to_a_semi_automatic_test():
+    """Semi-automatic by default (designer's choice 12-22); auto where the designer cannot take part."""
     from kbe_platform.codecheck.languages import get_language
     from kbe_platform.workflow.designer_test import default_mode
 
     asks = "弹出对话框D，用户分别在catia中选择两个零件"
-    assert default_mode(asks, get_language("csharp"), "catia") == "manual"
-    assert default_mode("沿X方向创建N个点", get_language("csharp"), "catia") == "manual"
+    assert default_mode(asks, get_language("csharp"), "catia") == "semi"
+    assert default_mode("沿X方向创建N个点", get_language("csharp"), "catia") == "semi"
     assert default_mode(asks, get_language("catscript"), "catia") == "auto"  # no interactive runtime

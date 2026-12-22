@@ -23,7 +23,6 @@ const admin = computed(() => allows("admin")); // only admins see code and the k
 const manualOpen = ref(false); // manual acceptance checks: collapsed (often long)
 const editCode = ref<string | null>(null);
 const specText = ref<string | null>(null);
-const specBefore = ref<string | null>(null); // set while a revision from the discussion is shown as a diff
 const rejecting = ref(false);
 const comment = ref("");
 // where a rejected code review goes back to (server: actions.reject)
@@ -191,7 +190,6 @@ async function act(path: string, body: any = {}) {
     respecing.value = false;
     comment.value = "";
     specText.value = null;
-    specBefore.value = null;
     specVersion.value = null;
     load();
   } catch (e: any) {
@@ -246,21 +244,17 @@ const unappliedReplies = computed(() => {
 });
 // The spec in the editor (with unsaved edits) for the discussion; throws on invalid JSON.
 const editorSpec = () => (specText.value !== null ? JSON.parse(specText.value) : ctx.value.spec);
-// The revision is already the current spec (a new version); show what it changed against the spec before it.
-async function onRevised(spec: any) {
+// The revision is already saved as the current spec version: show it; older versions are compared from the version list.
+async function onRevised() {
   specVersion.value = null;
-  specBefore.value = specText.value ?? json(ctx.value.spec);
-  specText.value = json(spec);
+  specText.value = null;
   tab.value = "spec";
-  specMode.value = "json";
+  specMode.value = "read";
   await load();
+  ElMessage.success(`已生成规格 v${specVersions.value.length}，可在版本列表中选旧版本对比变化`);
 }
 // spec discussions of older tasks were kept apart (spec_chat)
 const chatHistory = computed(() => [...(ctx.value.spec_chat ?? []).map((m: any) => ({ ...m, stage: "spec_review" })), ...(ctx.value.task_chat ?? [])]);
-function discardRevision() {
-  specText.value = specBefore.value === json(ctx.value.spec) ? null : specBefore.value;
-  specBefore.value = null;
-}
 async function submitCode() {
   try {
     await post(`/api/tasks/${id}/code`, { code: editCode.value, note: "人工修改", language: lang.value });
@@ -602,7 +596,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 <h4>结构化规格 <el-tag v-if="canEditSpec" type="warning" size="small">可编辑 JSON 后确认</el-tag></h4>
                 <div class="spec-tools">
                   <el-select v-if="specVersions.length" :model-value="specVersion ?? specVersions[specVersions.length - 1].version" size="small" class="spec-version"
-                    :disabled="specBefore !== null" @change="(v: number) => (specVersion = v)">
+                    @change="(v: number) => (specVersion = v)">
                     <el-option v-for="v in [...specVersions].reverse()" :key="v.version" :value="v.version"
                       :label="specVersionLabel(v) + (v.version === specVersions[specVersions.length - 1].version ? '（当前）' : '')" />
                   </el-select>
@@ -616,23 +610,15 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 :title="`正在查看规格 v${oldSpec.version}（不是当前规格）${specMode === 'json' ? '：左为该版本，右为当前规格' : ''}`">
                 <el-button size="small" style="margin-top: 6px" @click="specVersion = null">回到当前规格</el-button>
               </el-alert>
-              <el-alert v-if="specBefore !== null" type="success" :closable="false" style="margin-bottom: 8px" :title="`已按讨论修订，并保存为规格 v${specVersions.length}（左：修订前，右：修订后）`">
-                <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px">
-                  <el-button size="small" type="primary" @click="specBefore = null">看完了，继续编辑</el-button>
-                  <el-button size="small" @click="discardRevision">撤销修订</el-button>
-                  <span class="muted" style="font-size: 12px; align-self: center">撤销后编辑器回到修订前的内容，确认规格时另存为新版本</span>
-                </div>
-              </el-alert>
               <el-empty v-if="!ctx.spec" description="规格生成中" />
               <template v-else-if="oldSpec">
                 <SpecView v-if="specMode === 'read'" :spec="oldSpec.spec" :manual="[]" />
                 <CodeEditor v-else :model-value="json(ctx.spec)" :original="json(oldSpec.spec)" language="json" :height="460" />
               </template>
-              <template v-else-if="specMode === 'read' && specBefore === null">
+              <template v-else-if="specMode === 'read'">
                 <el-alert v-if="specText !== null" type="info" :closable="false" style="margin-bottom: 8px" title="JSON 中有未确认的修改，阅读视图显示的是修改后的内容" />
                 <SpecView :spec="specShown" :manual="manualCriteria" />
               </template>
-              <CodeEditor v-else-if="specBefore !== null" :model-value="specText ?? ''" :original="specBefore" language="json" :height="460" />
               <CodeEditor v-else :model-value="specText ?? json(ctx.spec)" language="json" :read-only="!canEditSpec" :height="460" @update:model-value="specText = $event" />
             </el-col>
           </el-row>

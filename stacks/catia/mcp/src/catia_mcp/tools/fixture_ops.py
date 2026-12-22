@@ -267,8 +267,14 @@ def _faces_along(
             continue
     rows = []
     for gi, guide in enumerate(guides, 1):
-        for k in range(1, samples + 1):
-            ratio = k / (samples + 1)
+        n = samples
+        if not _picked_edge(guide):  # a joined / cut curve (task 40): three points miss pieces of it
+            try:
+                n = max(samples, min(40, int(float(spa.GetMeasurable(refs.resolve(s, doc, part, guide)).Length) / 20)))
+            except Exception:  # noqa: BLE001 - unmeasurable: the default count
+                n = samples
+        for k in range(1, n + 1):
+            ratio = k / (n + 1)
             p = catia_gsd_point_on_curve(s, guide, ratio, name=f"Along{gi}_{k}", geo_set=g)["name"]
             m = spa.GetMeasurable(refs.resolve(s, doc, part, p))
             hits = []
@@ -282,8 +288,17 @@ def _faces_along(
     return rows, near, scope
 
 
+def _picked_edge(guide: str) -> bool:
+    return guide.startswith(("Selection_", "edge#")) or "Edge:(" in guide
+
+
 def _not_two(rows: list[dict[str, Any]]) -> list[str]:
-    return [f"{r['guide'][:40]} at {r['ratio']}: {len(r['faces'])} faces" for r in rows if len(r["faces"]) != 2]
+    """Places with fewer than two faces. More than two: the point is on a joint of the guide, skipped (_two_sided)."""
+    return [f"{r['guide'][:40]} at {r['ratio']}: {len(r['faces'])} faces" for r in rows if len(r["faces"]) < 2]
+
+
+def _two_sided(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in rows if len(r["faces"]) == 2]
 
 
 def _rows_out(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -364,6 +379,9 @@ def catia_flange_sides(
         rows, near, scope = _faces_along(s, guides, samples, scope, tmp)
         if bad := _not_two(rows):
             raise FeatureError(f"The guide is not on the boundary between two faces at {bad}.", hint=ADJUST_GUIDE)
+        rows = _two_sided(rows)
+        if not rows:
+            raise FeatureError("No place along the guide has one face on each side.", hint=ADJUST_GUIDE)
         tokens = list(dict.fromkeys(f for r in rows for f in r["faces"]))
         width = {t: _width(s, near[t]) for t in tokens}
         side: dict[str, str] = {}

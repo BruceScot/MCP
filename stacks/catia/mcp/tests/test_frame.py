@@ -127,3 +127,24 @@ def test_a_feature_of_a_body_stands_for_the_body(tools, s, app):
     call(tools, s, "catia_create_sketch", support="xy", elements=[rect], name="S")
     call(tools, s, "catia_pad", sketch="S", length=2, name="Solid.1")
     assert frame._bodies(s, ["Solid.1", "PartBody", "Other"]) == ["PartBody", "Other"]
+
+
+def test_the_run_direction_falls_back_when_the_edge_takes_no_projection(monkeypatch):
+    """Task 40: the run picked as an edge of the solid: projecting onto it fails; an extracted curve is used."""
+    from catia_mcp.tools import frame
+
+    tried = []
+
+    def project(s, el, support, name=None, geo_set=None, **kw):
+        tried.append(support)
+        if support == "EdgeOfSolid":
+            raise RuntimeError("The method UpdateObject failed")
+        return {"name": name}
+
+    monkeypatch.setattr(frame, "catia_gsd_project", project)
+    monkeypatch.setattr(frame, "catia_gsd_extract", lambda s, el, name=None, geo_set=None: {"name": name})
+    monkeypatch.setattr(frame, "catia_gsd_line_tangent", lambda s, c, p, ln, name=None, geo_set=None: {"name": name})
+    monkeypatch.setattr(frame, "_line_dir", lambda s, n: [1.0, 0.0, 0.0])
+    monkeypatch.setattr(frame, "_delete", lambda s, n: None)
+    assert frame._run_direction(None, "C", "EdgeOfSolid", "F", "Cons") == [1.0, 0.0, 0.0]
+    assert tried == ["EdgeOfSolid", "F_RefC"]

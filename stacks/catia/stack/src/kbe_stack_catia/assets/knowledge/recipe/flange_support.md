@@ -16,6 +16,7 @@
 11. 隐藏过程数据（A、B、G 副本、MidPoint、SectionPlane、PanelNormal、ReflectLine、TangentPoint、Pra、C、D 等）保留并隐藏，不删除；保留 name_Result 可见
 要点：
 - 设计师选了几段引导线时，先接合成一条（FlangeSides 的 name_Guide），后面全部用这一条：只在它的中点做一组截面（一个点、一个法平面、一条法线、一条反射线、一个交点），只做一条平行曲线。不要逐段处理，也不要沿引导线做很多点或截面（多截面法 catia_tangent_curve(method="sections") 只作备用）。
+- 把设计师选的几段边原样传给 FlangeSupport / FlangeSides（它自己接合，按每段取点找两侧面）；不要先自己接合成一条再传一条进去。要截断引导线时，截断后的曲线也可以传，函数会把它拆回各段边或沿全长加密取点。
 - 由引导线找 A/B 必须用 FlangeSides；某处不是两侧各一个面、两面宽度分不开、引导线不相连时，提示设计师调整引导线，不猜。
 - P 保持在引导线中点（0.5）；反射线在 B（翻边）上做；X 是 R 与 PL 的交点；Pra 是引导线在 B 上经过 X 的平行曲线。
 - C 只保留与 A 相接的一侧；切割方向不对时用 SplitKeeping 的自动翻转，不删除重建。
