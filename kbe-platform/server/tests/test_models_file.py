@@ -108,7 +108,7 @@ async def test_purposes_go_to_their_roles(tmp_path, models_toml):
         msg = [{"role": "user", "content": "hi"}]
         await gw.chat(msg, purpose="generate")
         await gw.chat(msg, purpose="expand")
-        await gw.chat(msg, purpose="spec_chat")  # [routes] override
+        await gw.chat(msg, purpose="spec_chat")  # [routes] for a main purpose is ignored: always reasoning
         await gw.chat(msg, purpose="expand#retry1")
         await gw.chat(msg, purpose="repair", role="premium")
         await gw.chat(msg, purpose="vision")  # no vision model: reasoning
@@ -116,7 +116,7 @@ async def test_purposes_go_to_their_roles(tmp_path, models_toml):
         assert [(p, m) for p, m, _ in seen] == [
             ("generate", "think-1"),
             ("expand", "general-1"),
-            ("spec_chat", "general-1"),
+            ("spec_chat", "think-1"),
             ("expand", "general-1"),
             ("repair", "premium-1"),
             ("vision", "think-1"),
@@ -197,20 +197,21 @@ def test_system_page_creates_and_edits_the_file(tmp_path, models_toml):
         assert not v["exists"] and v["path"] == str(path)
         cfg = v["config"]  # starts from the single model configured so far
         assert cfg["models"]["reasoning"]["model"] == "single-1" and cfg["providers"]["default"]["api_key_set"]
-        assert cfg["routes"]["expand"] == "general" and "spec" in v["purposes"] and "reasoning" in v["roles"]
+        assert cfg["routes"]["expand"] == "general" and "rerank" in v["purposes"] and "reasoning" in v["roles"]
+        assert "spec" not in v["purposes"] and "assistant" not in cfg["routes"]  # main AI: always reasoning
         assert "sk-old" not in str(v)
 
         cfg["providers"]["cheap"] = {"base_url": "https://cheap.example/v1", "api_key": "sk-cheap", "timeout_s": 60}
         cfg["models"]["general"] = {"provider": "cheap", "model": "general-9"}
-        cfg["routes"]["testspec"] = "general"
+        cfg["routes"]["vision"] = "general"
         r = c.put("/api/system/models", json=cfg)
         assert r.status_code == 200, r.text
         v = r.json()
         assert v["exists"] and v["active"] and not v["restart_needed"]
         saved = models_file.parse(path)
         assert saved.providers["default"].api_key == "sk-old"  # left empty: kept
-        assert saved.providers["cheap"].api_key == "sk-cheap" and saved.routes == {"testspec": "general"}
-        assert v["config"]["routes"]["testspec"] == "general" and v["config"]["providers"]["cheap"]["api_key"] == ""
+        assert saved.providers["cheap"].api_key == "sk-cheap" and saved.routes == {"vision": "general"}
+        assert v["config"]["routes"]["vision"] == "general" and v["config"]["providers"]["cheap"]["api_key"] == ""
         assert app.state.svc.llm.has_role("general")  # used at once
 
         seen.clear()
@@ -292,7 +293,8 @@ def _answers(text):
 
 
 async def test_native_tool_calls_are_switched_on_per_model(tmp_path):
-    """models.toml native_tools = true: that model calls tools natively; the others stay emulated (profile maas)."""
+    """models.toml native_tools = true: that model calls tools natively; the others stay emulated (profile maas).
+    The assistant always uses the reasoning model, even when [routes] names another role."""
     path = tmp_path / "models.toml"
     text = NO_EMBEDDING.replace('model = "general-1"', 'model = "general-1"\nnative_tools = true')
     path.write_text(text.replace("[routes]\nspec_chat", '[routes]\nassistant = "general"\nspec_chat'), encoding="utf-8")
@@ -301,7 +303,8 @@ async def test_native_tool_calls_are_switched_on_per_model(tmp_path):
     assert "native_tools = true" in models_file.dump(mf)  # kept when the System page saves the file
     gw = gateway.make_gateway(_settings(tmp_path, path))
     try:
-        assert gw.route("assistant").profile.native_tools is True
+        assert gw.route("expand").profile.native_tools is True
+        assert gw.route("assistant").profile.native_tools is False  # the route to general is ignored
         assert gw.route("generate").profile.native_tools is False
         assert gw.profile.native_tools is False  # the reasoning model
     finally:

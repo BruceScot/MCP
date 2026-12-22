@@ -79,7 +79,18 @@ from .failures import (
 )
 from .investigate import investigate
 from .names import code_names, mismatches, referenced
-from .schemas import Assertion, ManualCheck, Plan, RequirementSpec, SetupStep, TestSpec, question_text
+from .schemas import (
+    Approach,
+    ApproachCheck,
+    ApproachProblem,
+    Assertion,
+    ManualCheck,
+    Plan,
+    RequirementSpec,
+    SetupStep,
+    TestSpec,
+    question_text,
+)
 from .task_chat import guidance_prompt
 from .verify import MacroLog, Verifier, snapshot
 
@@ -192,7 +203,13 @@ class StageContext:
         if self.stack.key != "catia" or self.lang.is_mcp or self.stage in ("spec", "approach"):
             return []  # the approach stage chooses afresh: no bias from an earlier choice
         catalogue = self.lang.toolkit.helpers() if self.lang.is_dotnet else {}
-        return catalog_modules.from_approach(self.task.context or {}, catalogue)
+        keys = catalog_modules.from_approach(self.task.context or {}, catalogue)
+        if not keys:
+            return []
+        # modules the requirement names keep their full function entries even when the route left them out
+        # (production work is mostly in assemblies: "装配" / "组件" / "干涉" must still reach assembly functions)
+        named = catalog_modules.match([self.req.title or "", self.req.description or ""])
+        return [k for k in catalog_modules.MODULES if k in keys or k in named]
 
     async def load_modules(self) -> None:
         """The cards of the chosen modules (the designer may have edited them in the knowledge base)."""
@@ -621,6 +638,31 @@ async def back_to_approach(ctx: StageContext, reason: str) -> Transition:
     )
 
 
+def _library(ctx: StageContext) -> dict[str, Any]:
+    """The function library of the task's language (empty for languages without one)."""
+    if ctx.lang.family == "python":
+        return pyauto.helpers()
+    return ctx.lang.toolkit.helpers() if ctx.lang.is_compiled else {}
+
+
+async def _approach_misuses(ctx: StageContext, a: Approach) -> list[ApproachProblem]:
+    """The approach sees only the names of the library functions. Its options are checked once against the
+    signatures and descriptions of the functions they use: a function whose parameters do not fit the use."""
+    lib = _library(ctx)
+    used = {n for o in a.options for n in re.findall(r"\bKbe\.(\w+)", f"{o.how} {' '.join(o.tools)}")}
+    names = sorted(n for n in used if n in lib and lib[n]["params"] is not None and n.lower() not in _PLUMBING)
+    if not names:
+        return []
+    functions = "\n".join(f"- `Kbe.{n}({', '.join(lib[n]['params'])})` → {lib[n]['returns']}：{lib[n]['doc']}" for n in names)
+    options = "\n\n".join(f"选项 {o.key}：{o.title}\n做法：{o.how}" for o in a.options)
+    user = prompts.render("approach_check", spec=dumps(ctx.spec), options=options, functions=functions)
+    check = await ctx.svc.llm.structured(
+        [ctx.system(), {"role": "user", "content": user}], ApproachCheck, purpose="approach_check", tracer=ctx.trace
+    )
+    keys = {o.key for o in a.options}
+    return [p for p in check.problems if p.function and p.option in keys]
+
+
 async def stage_approach(ctx: StageContext) -> Transition:
     """Choose how to build it before planning: Automation code on CATIA only. Stops for the designer only when
     there is a real choice or an open question (or the designer is already discussing it)."""
@@ -651,6 +693,19 @@ async def stage_approach(ctx: StageContext) -> Transition:
     a = await llm_agent.run(
         agents.approach, user, gateway=ctx.svc.llm, purpose="approach", system=ctx.system()["content"], tracer=ctx.trace
     )
+    problems = await _approach_misuses(ctx, a)
+    if problems:  # task 34: chosen by name only, Kbe.CheckInterference (assembly instances) was to check a surface
+        notes = "\n".join(
+            f"- 选项 {p.option}：{p.function}：{p.problem}" + (f"；改为：{p.fix}" if p.fix else "") for p in problems
+        )
+        await ctx.trace({"kind": "info", "name": "approach_check", "ok": False, "output": notes})
+        user += (
+            "\n\n## 函数用途核对（平台按函数签名核对了上一版选型）\n"
+            "以下函数的用途与签名不符，请修订这些选项（其余内容保持不变），输出完整结果：\n" + notes
+        )
+        a = await llm_agent.run(
+            agents.approach, user, gateway=ctx.svc.llm, purpose="approach", system=ctx.system()["content"], tracer=ctx.trace
+        )
     ctx.update(approach=a.model_dump())
     rec = next(o for o in a.options if o.key == a.recommended)
     if not manual and not a.need_choice and not a.questions and not ctx.get("approach_chat") and not rec.infeasible:
@@ -793,6 +848,13 @@ _PLUMBING = {
 }
 
 
+# "Kbe.A / Kbe.B", "Kbe.A 或 Kbe.B", also with a note in brackets after A or a few words before B (task 34:
+# "Kbe.AddPlaneParallelThroughPoint（过点…）或 Kbe.AddPlaneEquation", "Kbe.CheckInterference / 逐段 Kbe.MinDistance")
+_ALT = r"\s*(?:[（(](?:[^（）()]|[（(][^（）()]*[）)]){0,80}[）)])?\s*(?:/|／|或)\s*[\u4e00-\u9fff]{0,4}\s*"
+# a fallback: "（备用：Kbe.X …）" or "备用：Kbe.X …" up to the end of the sentence
+_FALLBACK = re.compile(r"[（(]\s*(?:备用|降级)[：:][^（）()]*[）)]|(?:备用|降级)[：:][^。；;\n]*")
+
+
 def approach_functions(ctx: StageContext) -> list[list[str]]:
     """Function library functions the chosen route is built on, as groups of alternatives (one of each group must be
     called). Taken from the option's title and how (the route itself); its tools list only when those name none.
@@ -804,7 +866,7 @@ def approach_functions(ctx: StageContext) -> list[list[str]]:
     opt = next((o for o in a.get("options") or [] if o.get("key") == choice.get("key")), None)
     if opt is None:
         return []
-    lib = pyauto.helpers() if ctx.lang.family == "python" else ctx.lang.toolkit.helpers()
+    lib = _library(ctx)
 
     def core(name: str) -> bool:
         return name in lib and name.replace("_", "").lower() not in _PLUMBING
@@ -813,7 +875,8 @@ def approach_functions(ctx: StageContext) -> list[list[str]]:
         out: list[list[str]] = []
         name = r"(?:Kbe\.)?[A-Za-z_][A-Za-z0-9_]*" if bare else r"Kbe\.[A-Za-z_][A-Za-z0-9_]*"
         for text in texts:
-            for m in re.finditer(rf"{name}(?:\s*(?:/|／|或)\s*{name})*", text):
+            text = _FALLBACK.sub("", text)  # task 34: what is used only when something fails is not the route
+            for m in re.finditer(rf"{name}(?:{_ALT}{name})*", text):
                 names = [n for n in re.findall(r"(?:Kbe\.)?([A-Za-z_][A-Za-z0-9_]*)", m.group(0)) if core(n)]
                 if not bare:
                     names = [n for n in re.findall(r"Kbe\.(\w+)", m.group(0)) if core(n)]
@@ -848,6 +911,18 @@ def _approach_issue(ctx: StageContext, code: str) -> Issue | None:
     )
 
 
+def with_route_issue(result: CheckResult, issue: Issue) -> CheckResult:
+    """Only a swapped route (most of it missing, an error) sends the code back; a side helper left out (a warning)
+    is shown to the review. Task 34: the repairs added interference checks that had no use, only to pass this check."""
+    swapped = issue.severity == "error"
+    return CheckResult(
+        ok=result.ok and not swapped,
+        issues=[*result.issues, issue],
+        api_strict=result.api_strict,
+        stats=result.stats | {"errors": result.stats.get("errors", 0) + 1} if swapped else result.stats,
+    )
+
+
 async def stage_check(ctx: StageContext) -> Transition:
     cv = await ctx.latest_code()
     if cv is None:
@@ -869,12 +944,7 @@ async def stage_check(ctx: StageContext) -> Transition:
     off_route = _approach_issue(ctx, cv.code)
     if off_route is not None:
         await ctx.trace({"kind": "info", "name": "approach_missing", "ok": False, "output": off_route.message})
-        result = CheckResult(
-            ok=False,
-            issues=[*result.issues, off_route],
-            api_strict=result.api_strict,
-            stats=result.stats | {"errors": result.stats.get("errors", 0) + 1},
-        )
+        result = with_route_issue(result, off_route)
         cv.check = result.to_dict()
     if ctx.lang.key in ("csharp", "vbnet") and _SELECTION.search(dumps(ctx.spec)) and "PickField" not in cv.code:
         # task 6: the selection dialog was dropped while repairing; the reviewer has to see that
@@ -1124,10 +1194,13 @@ async def stage_repair(ctx: StageContext) -> Transition:
     rq = repair_queries(failure, base)  # what to look up depends on what failed
     api = await ctx.apis(rq["names"] + apis, rq["api_query"])
     errorfix = await ctx.docs(rq["fix_query"], ["errorfix"], k=3)
-    if rq["case_query"] or ctx.lang.key in RECIPE_LANGS:  # recipes: the call chain of the failing operation
-        cases = await ctx.cases(rq["case_query"] or rq["api_query"], k=2 if rq["case_query"] else 0)
-        if cases != "（无）":
-            errorfix += "\n\n" + cases
+    # recipes: the ones the code was written from (same query as plan / generate). Task 34: searched with the error
+    # text they were unrelated textbook recipes (material libraries, structure nibbling) round after round
+    recipe_text = await ctx.recipes(base) if ctx.lang.key in RECIPE_LANGS else "（无）"
+    cases = await ctx.cases(rq["case_query"], k=2, recipes=False) if rq["case_query"] else "（无）"
+    for extra in (recipe_text, cases):
+        if extra != "（无）":
+            errorfix += "\n\n" + extra
     user = prompts.render(
         "repair",
         stack=ctx.stack.key,

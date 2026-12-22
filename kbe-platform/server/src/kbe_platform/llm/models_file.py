@@ -73,6 +73,10 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "vision": ("截图理解：设计助手中的 CATIA 截图转成文字；KBE 程序运行中看图（Kbe.Look）", "vision"),
 }
 DEFAULT_ROUTES: dict[str, str] = {p: r for p, (_, r) in PURPOSES.items() if r != "reasoning"}
+# the only purposes a route can move: retrieval helpers, knowledge-base management and pictures. The design assistant,
+# the pipeline and the AI in KBE programs always use the reasoning model, so that what the designer tries in the
+# assistant behaves the same in the pipeline (the repair escalation to premium stays: it is its own setting)
+ROUTABLE = frozenset(DEFAULT_ROUTES)
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 REPO_ROOT = PACKAGE_DIR.parents[3]  # <repo>/kbe-platform/server/src/kbe_platform
 
@@ -141,7 +145,9 @@ class ModelsFile(BaseModel):
 
     def role_of(self, purpose: str) -> str:
         """Role configured for a purpose (falls back to reasoning when that role has no model)."""
-        role = self.routes.get(purpose) or DEFAULT_ROUTES.get(purpose, "reasoning")
+        if purpose not in ROUTABLE:
+            return "reasoning"
+        role = self.routes.get(purpose) or DEFAULT_ROUTES[purpose]
         return role if role in self.models else "reasoning"
 
     def settings_for(self, base: Settings, role: str) -> Settings:
@@ -228,7 +234,7 @@ def view(mf: ModelsFile) -> dict[str, Any]:
         }
         for r, m in mf.models.items()
     }
-    purposes = sorted({*DEFAULT_ROUTES, *mf.routes})
+    purposes = sorted(ROUTABLE)
     return {
         "path": mf.path,
         "roles": roles,

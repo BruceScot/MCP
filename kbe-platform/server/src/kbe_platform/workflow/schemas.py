@@ -79,6 +79,19 @@ def question_text(q: Any) -> str:
     return f"（关于方案 {keys}）{q.get('text', '')}" if keys else q.get("text", "")
 
 
+class ApproachProblem(BaseModel):
+    option: str = Field(description="选项编号")
+    function: str = Field(description="用途与签名不符的函数，如 Kbe.CheckInterference")
+    problem: str = Field(description="哪里不符：函数操作什么，路线却拿它做什么")
+    fix: str = Field("", description="应改用的函数或做法")
+
+
+class ApproachCheck(BaseModel):
+    """选型路线中函数用途的核对结果：只列用途与签名不符的。"""
+
+    problems: list[ApproachProblem] = Field(default_factory=list)
+
+
 class Approach(BaseModel):
     """选型：实现路线的候选、推荐和需要设计师回答的问题。"""
 

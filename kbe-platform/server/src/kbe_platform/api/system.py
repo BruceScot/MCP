@@ -127,7 +127,9 @@ async def put_models(body: dict, svc: Services = Depends(get_svc), _admin: User 
         if isinstance(p, dict) and not (p.get("api_key") or "").strip():
             # left empty: keep the key that is already set
             p["api_key"] = keys.get(name) or by_url.get((p.get("base_url") or "").strip().rstrip("/"), "EMPTY")
-    cfg["routes"] = {k: v for k, v in (cfg.get("routes") or {}).items() if v != models_file.PURPOSES.get(k, ("", "reasoning"))[1]}
+    cfg["routes"] = {  # main AI purposes always use reasoning: only helper purposes are saved
+        k: v for k, v in (cfg.get("routes") or {}).items() if k in models_file.ROUTABLE and v != models_file.PURPOSES[k][1]
+    }
     try:
         mf = models_file.ModelsFile.model_validate(cfg)
     except ValueError as exc:
@@ -188,7 +190,9 @@ def _models_view(svc: Services) -> dict:
             cfg["rerank"] = {"provider": "rerank", "model": st.rerank_model}
         cfg = _one_model_per_interface(cfg)
     # every purpose with the role configured for it (its default when the file says nothing)
-    cfg["routes"] = {p: (mf.routes.get(p) if mf else None) or d for p, (_, d) in models_file.PURPOSES.items()}
+    cfg["routes"] = {
+        p: (mf.routes.get(p) if mf else None) or d for p, (_, d) in models_file.PURPOSES.items() if p in models_file.ROUTABLE
+    }
     return {
         "path": str(path),
         "exists": path.is_file(),
@@ -197,7 +201,9 @@ def _models_view(svc: Services) -> dict:
         "fake": st.llm_provider == "fake",
         "config": cfg,
         "roles": {r: {"label": label, "description": d} for r, (label, d) in models_file.ROLE_INFO.items()},
-        "purposes": {p: {"label": label, "default": d} for p, (label, d) in models_file.PURPOSES.items()},
+        "purposes": {
+            p: {"label": label, "default": d} for p, (label, d) in models_file.PURPOSES.items() if p in models_file.ROUTABLE
+        },
         "profiles": sorted(BUILTIN),
     }
 

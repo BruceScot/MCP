@@ -621,3 +621,99 @@ async def test_each_numbered_step_of_the_requirement_finds_its_recipe(svc, monke
     assert len(asked) == 5  # four steps, then the whole text
     for doc in (1, 2, 3, 4):  # the three of the steps (the 厚曲面 step has none of its own), and the whole text's
         assert out.count(f"配方：{doc}") == 1
+
+
+async def test_route_check_reads_alternatives_and_fallbacks_and_only_a_swapped_route_blocks(svc):
+    """Task 34: "A（说明）或 B" and "A / 逐段 B" are alternatives, a fallback is not the route, and a side helper
+    left out no longer sends the code to repair (the repairs added interference checks only to pass the check)."""
+    from kbe_platform.codecheck.checker import CheckResult, Issue
+
+    tid = await _task(svc, language="csharp", stage="check", status="running")
+    how = (
+        "3) 截断：Kbe.AddPlaneParallelThroughPoint（过点 (0,0,CutPositionZ)、平行 XY）或 Kbe.AddPlaneEquation 建平面，"
+        "Kbe.SplitKeeping 保留一侧。4) Kbe.FlangeSupport 一次完成（备用：Kbe.ReflectLine、Kbe.Intersect 逐步）。"
+        "5) Kbe.Join 后用 Kbe.CheckInterference / 逐段 Kbe.MinDistance 验证。"
+    )
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = {"approach": {"options": [{"key": "A", "title": "配方", "how": how}]}, "approach_choice": {"key": "A"}}
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        assert stages.approach_functions(ctx) == [
+            ["AddPlaneParallelThroughPoint", "AddPlaneEquation"],
+            ["SplitKeeping"],
+            ["FlangeSupport"],
+            ["Join"],
+            ["CheckInterference", "MinDistance"],
+        ]
+        code = "Kbe.AddPlaneEquation(p, g, 0, 0, 1, 5, n); Kbe.SplitKeeping(); Kbe.FlangeSupport(); Kbe.Join();"
+        issue = stages._approach_issue(ctx, code)
+        assert issue.severity == "warning" and "Kbe.CheckInterference 或 Kbe.MinDistance" in issue.message
+        clean = CheckResult(ok=True, issues=[], api_strict=True, stats={"errors": 0})
+        kept = stages.with_route_issue(clean, issue)
+        assert kept.ok and kept.stats["errors"] == 0 and kept.issues == [issue]  # shown to the review only
+        swapped = stages.with_route_issue(clean, Issue("error", "approach", 1, "换了路线", ""))
+        assert not swapped.ok and swapped.stats["errors"] == 1
+
+
+async def test_approach_functions_are_checked_against_their_signatures(svc, monkeypatch):
+    """Task 34: chosen by name only, Kbe.CheckInterference (assembly instances) was to check that surfaces are
+    joined. The options are checked once against the signatures; a misused function makes the approach revise."""
+    from kbe_platform.workflow.schemas import Approach, ApproachCheck, ApproachProblem
+
+    tid = await _task(svc, language="csharp", stage="approach", status="running")
+    first = Approach.model_validate(
+        {
+            "options": [{"key": "A", "title": "接合", "how": "Kbe.Join 接合后用 Kbe.CheckInterference 检查连通"}],
+            "recommended": "A",
+            "need_choice": False,
+        }
+    )
+    fixed = Approach.model_validate(
+        {
+            "options": [{"key": "A", "title": "接合", "how": "Kbe.Join 接合，Kbe.GetArea 核对"}],
+            "recommended": "A",
+            "need_choice": False,
+        }
+    )
+    prompts_seen: list[str] = []
+    answers = iter([first, fixed])
+
+    async def run(agent, user, **kw):
+        prompts_seen.append(user)
+        return next(answers)
+
+    async def structured(messages, schema, **kw):
+        assert schema is ApproachCheck
+        prompts_seen.append(messages[-1]["content"])
+        return ApproachCheck(problems=[ApproachProblem(option="A", function="Kbe.CheckInterference", problem="查装配组件")])
+
+    monkeypatch.setattr(stages.llm_agent, "run", run)
+    monkeypatch.setattr(svc.llm, "structured", structured)
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        t.context = {"spec": {"summary": "接合曲面", "behaviour": ["接合"]}, "manual_ops": {"text": "-"}}
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        await stages.stage_approach(ctx)
+        check, again = prompts_seen[1], prompts_seen[2]
+        assert "Kbe.CheckInterference(dynamic product" in check and "Kbe.Join(" in check
+        assert "## 函数用途核对" in again and "Kbe.CheckInterference：查装配组件" in again
+        assert "GetArea" in ctx.get("approach")["options"][0]["how"]
+
+
+async def test_modules_named_in_the_requirement_keep_their_functions(svc):
+    """Production work is mostly in assemblies: when the requirement says so, the assembly functions keep their full
+    entries in later prompts even if the chosen route did not list the assembly module."""
+    tid = await _task(svc, language="csharp", stage="plan", status="running")
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        r = await s.get(Requirement, t.requirement_id)
+        r.description = "在装配中编辑后盖零件，检查检具与零件的干涉"
+        t.context = {
+            "approach": {"options": [{"key": "A", "title": "曲面", "how": "x", "modules": ["创成式外形"]}]},
+            "approach_choice": {"key": "A"},
+        }
+        ctx = StageContext(svc, s, t, r)
+        assert {"gsd", "product", "spa"} <= set(ctx.modules)
+        assert "Kbe.CheckInterference(dynamic product" in ctx.lang_values()["funclib"]
+        t.context = {}  # no route chosen yet: the whole library, nothing to add
+        assert StageContext(svc, s, t, r).modules == []
