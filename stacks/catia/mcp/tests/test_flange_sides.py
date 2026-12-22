@@ -179,3 +179,23 @@ def test_a_point_on_a_joint_of_the_guide_is_skipped_not_an_error():
     assert fixture_ops._not_two([{"guide": "G", "ratio": 0.5, "faces": ["a"]}])
     assert fixture_ops._picked_edge("Selection_REdge:(Edge:(Face:(Brp:(X;1))))")
     assert not fixture_ops._picked_edge("KBE_G0")
+
+
+def test_a_z_cut_cuts_the_guide_then_the_flange_at_the_point_z(monkeypatch):
+    """Plane Z = the point's Z; the guide keeps its midpoint side, the flange the new guide's side."""
+    made = []
+    monkeypatch.setattr(
+        fixture_ops,
+        "catia_gsd_plane_equation",
+        lambda s, a, b, c, d, name, geo_set: made.append((a, b, c, d, geo_set)) or {"name": name},
+    )
+    monkeypatch.setattr(fixture_ops, "catia_gsd_point_on_curve", lambda s, curve, ratio, name, geo_set: {"name": name})
+    splits = []
+    monkeypatch.setattr(
+        fixture_ops,
+        "catia_gsd_split",
+        lambda s, e, cut, keep_touching, name, geo_set: splits.append((e, cut, keep_touching)) or {"name": name},
+    )
+    g, f, at, plane = fixture_ops._cut_flange(None, "F_Guide", "F_Flange", "Z", [1.0, 2.0, 460.0], "F", "FCons", "Out")
+    assert made == [(0.0, 0.0, 1.0, 460.0, "Out")] and at == 460.0 and (g, f, plane) == ("F_GZ", "F_FZ", "F_CPZ")
+    assert splits == [("F_Guide", "F_CPZ", "F_MidZ"), ("F_Flange", "F_CPZ", "F_MidZ2")]

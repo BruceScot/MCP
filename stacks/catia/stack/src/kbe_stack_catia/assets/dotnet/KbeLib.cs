@@ -2454,6 +2454,9 @@ public static partial class Kbe
     public sealed class FlangeSupportResult
     {
         public FlangeSidesResult Sides;
+        public dynamic Guide;   // the guide used (joined, then cut by the Z / Y planes when given)
+        public dynamic Flange;  // the flange surface used (F0: cut the same way)
+        public System.Collections.Generic.List<object> CutPlanes = new System.Collections.Generic.List<object>();  // name_CPZ, name_CPY (results, visible)
         public dynamic TangentPoint;
         public dynamic Parallel;
         public double DeviationMm;
@@ -2473,13 +2476,25 @@ public static partial class Kbe
     public static FlangeSupportResult FlangeSupport(dynamic part, dynamic body, dynamic geoSet, object[] guides, double lengthMm,
         double ratio, string name)
     {
+        return FlangeSupport(part, body, geoSet, guides, lengthMm, ratio, name, null, null);
+    }
+
+    /// <summary>同上，带截断（配方“翻边支撑”第 2 步）：cutZPoint / cutYPoint 为截断点（点元素、选中的点或 double[3]，
+    /// 为 null 时不截）。给了 Z 向截断点时，经过它做垂直于 Z 轴的平面 name_CPZ（Z = 点的 Z 坐标），截断接合后的引导线
+    /// （保留引导线中点一侧）→ name_GZ，再截断翻边曲面（保留与新引导线相接的一侧）→ name_FZ；Y 向同理（name_CPY），
+    /// 两个都给时先 Z 后 Y，Y 在 Z 的结果上截。之后的切点、平行曲线、分割、外插都用截断后的引导线和翻边曲面
+    /// （结果的 Guide / Flange）。截断平面是输出（放在 geoSet、不隐藏，也在结果的 CutPlanes 里），下一步可用它截断别的曲面
+    /// （如文字框线用的后盖曲面）。截断平面与引导线不相交时报错。</summary>
+    public static FlangeSupportResult FlangeSupport(dynamic part, dynamic body, dynamic geoSet, object[] guides, double lengthMm,
+        double ratio, string name, object cutZPoint, object cutYPoint)
+    {
         if (lengthMm <= 0) throw new KbeException("外插延伸长度必须大于 0");
         if (string.IsNullOrEmpty(name)) name = "Flange";
         // Task 44: a failed run left elements that could not update; every later whole-part update (the next step's)
         // then failed on them. On failure the elements this call made are deleted (they are broken, not process data).
         dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
         int consBefore = ShapeCount(cons), setBefore = ShapeCount(geoSet);
-        try { return FlangeSupportCore(part, body, geoSet, guides, lengthMm, ratio, name); }
+        try { return FlangeSupportCore(part, body, geoSet, guides, lengthMm, ratio, name, cutZPoint, cutYPoint); }
         catch (Exception)
         {
             DeleteNewShapes(part, cons, consBefore);
@@ -2506,12 +2521,35 @@ public static partial class Kbe
     }
 
     static FlangeSupportResult FlangeSupportCore(dynamic part, dynamic body, dynamic geoSet, object[] guides, double lengthMm,
-        double ratio, string name)
+        double ratio, string name, object cutZPoint, object cutYPoint)
     {
         var r = new FlangeSupportResult();
         r.Sides = FlangeSides(part, body, geoSet, guides, name);
         dynamic guide = r.Sides.GuideCopy, panel = r.Sides.Panel, flange = r.Sides.Flange;
         dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
+        foreach (object[] cut in new[] { new object[] { "Z", cutZPoint, 2 }, new object[] { "Y", cutYPoint, 1 } })
+        {
+            if (cut[1] == null) continue;
+            string axis = (string)cut[0];
+            int k = (int)cut[2];
+            double[] q = cut[1] as double[] ?? GetPointCoords(part, cut[1]);
+            // the cut planes are results (in geoSet, kept visible): the next step cuts the panel surface with them too
+            dynamic cp = Built(part, AddPlaneEquation(part, geoSet, k == 0 ? 1 : 0, k == 1 ? 1 : 0, k == 2 ? 1 : 0, q[k], name + "_CP" + axis),
+                axis + " 向截断平面（" + axis + " = " + q[k].ToString("0.###") + "）");
+            r.CutPlanes.Add(cp);
+            dynamic mid = Built(part, AddPointOnCurve(part, cons, guide, 0.5, null));
+            try { guide = SplitKeeping(part, cons, guide, cp, mid, name + "_G" + axis); }
+            catch (Exception e)
+            {
+                throw new KbeException(axis + " 向截断平面（" + axis + " = " + q[k].ToString("0.###") + "）截不断引导线（截断点不在引导线范围内？）："
+                    + e.Message);
+            }
+            dynamic mid2 = Built(part, AddPointOnCurve(part, cons, guide, 0.5, null));
+            flange = SplitKeeping(part, cons, flange, cp, mid2, name + "_F" + axis);
+            Log("FlangeSupport: 已按 " + axis + " = " + q[k].ToString("0.###") + " 截断引导线和翻边曲面");
+        }
+        r.Guide = guide;
+        r.Flange = flange;
         r.TangentPoint = TangentPoint(part, cons, guide, panel, flange, ratio, name + "_X");
         r.Parallel = ParallelCurveThrough(part, cons, guide, flange, r.TangentPoint, name + "_Pra");
         r.DeviationMm = MeasureInPart(part, r.Parallel, r.TangentPoint);
@@ -2677,11 +2715,18 @@ public static partial class Kbe
     /// 字母必须和后盖在同一个零件里（装配中先复制过来）。</summary>
     public static double[] LettersExtent(dynamic part, dynamic geoSet, object[] solids, object panel, object reference)
     {
+        return LettersExtent(part, geoSet, solids, panel, reference, null);
+    }
+
+    /// <summary>同上；normal 为垂直于文字的方向（直线、平面或 double[3]）时先做平面：经过字母重心、垂直于 normal，
+    /// 框只在这个平面上算，不把重心投影到后盖（后盖由选中的面接合、缺面时投影会失败，任务 43/44）；panel 可为 null。</summary>
+    public static double[] LettersExtent(dynamic part, dynamic geoSet, object[] solids, object panel, object reference, object normal)
+    {
         solids = SolidBodies(part, solids);
         var temp = new System.Collections.Generic.List<object>();
         try
         {
-            double[] r = FrameAxes(part, geoSet, solids, panel, reference, temp);
+            double[] r = FrameAxes(part, geoSet, solids, panel, reference, temp, normal);
             double[] c = { r[0], r[1], r[2] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
             double[] e = FrameExtent(part, geoSet, solids, c, u, v);
             double[] all = new double[16];
@@ -2702,9 +2747,16 @@ public static partial class Kbe
     public static dynamic[] ProjectedFrame(dynamic part, dynamic geoSet, dynamic constructionSet, object[] solids, object panel,
         object reference, double marginMm, string name)
     {
+        return ProjectedFrame(part, geoSet, constructionSet, solids, panel, reference, null, marginMm, name);
+    }
+
+    /// <summary>同上；给了垂直于文字的方向 normal 时，框所在平面先按它做出来（见 LettersExtent），再沿 normal 投影到后盖。</summary>
+    public static dynamic[] ProjectedFrame(dynamic part, dynamic geoSet, dynamic constructionSet, object[] solids, object panel,
+        object reference, object normal, double marginMm, string name)
+    {
         solids = SolidBodies(part, solids);
         var keep = new System.Collections.Generic.List<object>();
-        double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep);
+        double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep, normal);
         double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
         double[] e = FrameExtent(part, constructionSet, solids, c, u, v);
         double u0 = e[0] - marginMm, u1 = e[1] + marginMm, v0 = e[2] - marginMm, v1 = e[3] + marginMm;
@@ -2745,10 +2797,18 @@ public static partial class Kbe
     public static dynamic[] FrameSketch(dynamic part, dynamic constructionSet, dynamic body, object[] solids, object panel,
         object reference, double marginMm, double offsetMm, double offset2Mm, string name)
     {
+        return FrameSketch(part, constructionSet, body, solids, panel, reference, null, marginMm, offsetMm, offset2Mm, name);
+    }
+
+    /// <summary>同上；normal 为垂直于文字的方向（直线、平面或 double[3]）：先做平面（经过字母重心、垂直于 normal），
+    /// 框和三个草图都在这个平面上，不用后盖（panel 可为 null）。设计师给了文字法向时优先用这个（任务 43/44）。</summary>
+    public static dynamic[] FrameSketch(dynamic part, dynamic constructionSet, dynamic body, object[] solids, object panel,
+        object reference, object normal, double marginMm, double offsetMm, double offset2Mm, string name)
+    {
         solids = SolidBodies(part, solids);
         string label = string.IsNullOrEmpty(name) ? "FrameSketch" : name;
         var keep = new System.Collections.Generic.List<object>();
-        double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep);
+        double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep, normal);
         double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
         double[] e = FrameExtent(part, constructionSet, solids, c, u, v);
         dynamic pl = Built(part, AddPlaneEquation(part, constructionSet, n[0], n[1], n[2], Dot3(n, c), label + "_Plane"), "草图平面");
@@ -2819,7 +2879,7 @@ public static partial class Kbe
     }
 
     static double[] FrameAxes(dynamic part, dynamic geoSet, object[] solids, object panel, object reference,
-        System.Collections.Generic.List<object> made)
+        System.Collections.Generic.List<object> made, object normalDir)
     {
         if (solids == null || solids.Length == 0) throw new KbeException("没有给字母实体");
         double[] c0 = new double[3];
@@ -2830,11 +2890,24 @@ public static partial class Kbe
         }
         dynamic raw = Built(part, AddPoint(part, geoSet, c0[0], c0[1], c0[2], null), "字母重心点");
         made.Add(raw);
-        dynamic centre = Built(part, Project(part, geoSet, raw, panel, null), "字母重心投影到后盖曲面（" + Describe(panel) + "）的点");
-        made.Add(centre);
-        dynamic normal = Built(part, AddLineNormal(part, geoSet, panel, centre, 50.0, null), "后盖在字母中心处的法线");
-        made.Add(normal);
-        double[] n = GetLineDirection(part, normal), t;
+        dynamic centre;
+        double[] n, t;
+        if (normalDir != null)  // the plane first (tasks 43/44): no projection onto the panel
+        {
+            n = DirectionOf(part, normalDir);
+            made.Add(Built(part, AddPlaneEquation(part, geoSet, n[0], n[1], n[2], Dot3(n, c0), null), "经过字母重心、垂直于文字法向的平面"));
+            centre = raw;
+        }
+        else
+        {
+            if (panel == null) throw new KbeException("没有给后盖曲面，也没有给垂直于文字的方向");
+            centre = Built(part, Project(part, geoSet, raw, panel, null), "字母重心投影到后盖曲面（" + Describe(panel) + "）的点"
+                + "（失败时可改为给出垂直于文字的方向，先做平面）");
+            made.Add(centre);
+            dynamic normal = Built(part, AddLineNormal(part, geoSet, panel, centre, 50.0, null), "后盖在字母中心处的法线");
+            made.Add(normal);
+            n = GetLineDirection(part, normal);
+        }
         double[] vec = reference as double[];
         if (vec != null) t = vec;
         else
@@ -2844,8 +2917,28 @@ public static partial class Kbe
         double k0 = Dot3(t, n);
         double[] u = Unit3(new double[] { t[0] - k0 * n[0], t[1] - k0 * n[1], t[2] - k0 * n[2] });
         double[] v = Unit3(Cross(n, u));
-        double[] c = GetPointCoords(part, centre);
+        double[] c = normalDir != null ? c0 : GetPointCoords(part, centre);
         return new double[] { c[0], c[1], c[2], n[0], n[1], n[2], u[0], u[1], u[2], v[0], v[1], v[2] };
+    }
+
+    // A direction from a vector double[3], a line or curve (start to end), or a plane (its normal).
+    static double[] DirectionOf(dynamic part, object x)
+    {
+        var vec = x as double[];
+        if (vec != null) return Unit3(vec);
+        try { return Unit3(GetLineDirection(part, x)); }
+        catch (Exception) { }
+        try { return Unit3(GetPlaneNormal(part, x)); }
+        catch (Exception) { }
+        try
+        {
+            double[] e = GetCurveEnds(part, x);
+            return Unit3(new double[] { e[6] - e[0], e[7] - e[1], e[8] - e[2] });
+        }
+        catch (Exception e)
+        {
+            throw new KbeException("垂直于文字的方向（" + Describe(x) + "）取不出方向：请选一条直线或平面，或给出方向向量（" + e.Message + "）");
+        }
     }
 
     // Direction of the letters' run at the point of 'reference' nearest the centre. Task 40: the run was picked as an edge
@@ -3349,8 +3442,8 @@ public static partial class Kbe
         if (diameter <= 0) throw new KbeException("圆直径必须大于 0");
         double r = diameter / 2, pref = Math.Max(edgePreferred, edgeMin);
         object[] one = { surface };
-        try { ax = FrameAxes(part, geoSet, one, surface, new double[] { 1, 0, 0 }, made); }
-        catch (KbeException) { ax = FrameAxes(part, geoSet, one, surface, new double[] { 0, 1, 0 }, made); }
+        try { ax = FrameAxes(part, geoSet, one, surface, new double[] { 1, 0, 0 }, made, null); }
+        catch (KbeException) { ax = FrameAxes(part, geoSet, one, surface, new double[] { 0, 1, 0 }, made, null); }
         dynamic bnd = Built(part, Boundary(part, geoSet, surface, null));
         made.Add(bnd);
         var cands = new System.Collections.Generic.List<object[]>();  // {point on the surface, raw point or null}

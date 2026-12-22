@@ -37,7 +37,7 @@ from .gsd_toolbars import (
     catia_gsd_plane_equation,
 )
 from .sketch import catia_create_sketch, catia_sketch_add
-from .support import _cross, _delete, _dist, _hide, _line_dir, _unit, _xyz
+from .support import _cross, _delete, _dist, _hide, _line_dir, _plane_normal, _unit, _xyz
 
 CONSTRUCTION = "FrameConstruction"
 _FAR = 5000.0  # mm beyond the centre: the measuring planes are outside any lettering
@@ -47,6 +47,13 @@ Solids = Annotated[
     Field(min_length=1, max_length=100, description="The letter solids (bodies), e.g. ['Letter_A', 'Letter_B']."),
 ]
 Panel = Annotated[Ref, Field(description="The panel surface the letters sit on (tailgate outer surface).")]
+Normal = Annotated[
+    Optional[Union[Annotated[list[float], Field(min_length=3, max_length=3)], str]],
+    Field(
+        description="Direction normal to the letters (a line, a plane or [dx,dy,dz]). Given: the frame plane is "
+        "built through the letters' centre normal to it first and the panel is not used for the frame."
+    ),
+]
 Reference = Annotated[
     Union[Annotated[list[float], Field(min_length=3, max_length=3)], str],
     Field(
@@ -116,14 +123,40 @@ def _bodies(s: Session, solids: list[str]) -> list[str]:
     return out
 
 
-def _axes(s: Session, solids: list[str], panel: str, reference: Any, tag: str, geo_set: str) -> dict[str, Any]:
-    """Centre on the panel, normal n, frame directions u, v (unit vectors) and the construction names."""
+def _direction(s: Session, normal: Any) -> list[float]:
+    """A vector [dx,dy,dz], a line / curve (start to end) or a plane (its normal)."""
+    if isinstance(normal, list):
+        return _unit([float(x) for x in normal])
+    try:
+        return _line_dir(s, normal)
+    except Exception:  # noqa: BLE001 - not a curve: a plane
+        try:
+            return _plane_normal(s, normal)
+        except Exception as exc:  # noqa: BLE001
+            raise FeatureError(
+                f"No direction from {str(normal)[:60]}.", hint="Pick a line or a plane, or give [dx,dy,dz]."
+            ) from exc
+
+
+def _axes(
+    s: Session, solids: list[str], panel: str, reference: Any, tag: str, geo_set: str, normal: Any = None
+) -> dict[str, Any]:
+    """Centre, normal n, frame directions u, v (unit vectors) and the construction names.
+
+    Without 'normal': the letters' centre projected onto the panel and the panel normal there. With it (the
+    direction normal to the letters, task 43/44): the plane through the letters' centre normal to it is built first
+    and everything stays in that plane; the panel is not used (a panel joined from picked faces may miss some)."""
     cogs = [_cog(s, x) for x in solids]
     c0 = [sum(p[i] for p in cogs) / len(cogs) for i in range(3)]
     raw = catia_gsd_point(s, *c0, name=f"{tag}_Cog", geo_set=geo_set)["name"]
-    centre = catia_gsd_project(s, raw, panel, name=f"{tag}_Center", geo_set=geo_set)["name"]
-    normal = catia_gsd_line_normal(s, panel, centre, 50.0, name=f"{tag}_N", geo_set=geo_set)["name"]
-    n = _line_dir(s, normal)
+    if normal is not None:
+        n = _direction(s, normal)
+        plane = catia_gsd_plane_equation(s, *n, _dot(n, c0), name=f"{tag}_Plane0", geo_set=geo_set)["name"]
+        centre, normal_line = raw, plane
+    else:
+        centre = catia_gsd_project(s, raw, panel, name=f"{tag}_Center", geo_set=geo_set)["name"]
+        normal_line = catia_gsd_line_normal(s, panel, centre, 50.0, name=f"{tag}_N", geo_set=geo_set)["name"]
+        n = _line_dir(s, normal_line)
     if isinstance(reference, list):
         t = [float(x) for x in reference]
     else:
@@ -135,7 +168,8 @@ def _axes(s: Session, solids: list[str], panel: str, reference: Any, tag: str, g
         raise FeatureError(
             "The reference direction is along the panel normal: choose a curve or line running along the letters."
         ) from exc
-    return {"centre": centre, "c": _xyz(s, centre), "n": n, "u": u, "v": _unit(_cross(n, u)), "normal_line": normal}
+    c = c0 if normal is not None else _xyz(s, centre)
+    return {"centre": centre, "c": c, "n": n, "u": u, "v": _unit(_cross(n, u)), "normal_line": normal_line}
 
 
 def _run_direction(s: Session, centre: str, reference: str, tag: str, geo_set: str) -> list[float]:
@@ -200,7 +234,7 @@ def _report(ax: dict[str, Any], ext: dict[str, float]) -> dict[str, Any]:
 
 
 @tool("measure", tier="read")
-def catia_letters_extent(s: Session, solids: Solids, panel: Panel, reference: Reference) -> dict:
+def catia_letters_extent(s: Session, solids: Solids, panel: Panel, reference: Reference, normal: Normal = None) -> dict:
     """Extent of lettering solids on a panel, in the panel's tangent plane at the letters' centre (read only).
 
     Returns the centre on the panel, the panel normal there, the frame directions u (along 'reference') and
@@ -209,7 +243,7 @@ def catia_letters_extent(s: Session, solids: Solids, panel: Panel, reference: Re
     """
     solids = _bodies(s, solids)
     with _scratch(s) as tmp:
-        ax = _axes(s, solids, panel, reference, "LtrExt", tmp)
+        ax = _axes(s, solids, panel, reference, "LtrExt", tmp, normal)
         return {**_report(ax, _extent(s, solids, ax, "LtrExt")), "solids": solids}
 
 
@@ -221,6 +255,7 @@ def catia_projected_frame(
     reference: Reference,
     margin: Annotated[float, Field(ge=0, description="Added on every side of the frame (mm).")] = 0.0,
     name: Annotated[str, Field(min_length=1, max_length=40, description="Prefix of the frame curves.")] = "Frame",
+    normal: Normal = None,
     geo_set: GeoSet = None,
 ) -> dict:
     """Smallest frame around lettering solids on a panel (tailgate), projected onto the panel: four curves.
@@ -234,7 +269,7 @@ def catia_projected_frame(
     g = CONSTRUCTION
     solids = _bodies(s, solids)
     _not_built(s, name, ["U1", "U2", "V1", "V2", "Cog"])
-    ax = _axes(s, solids, panel, reference, name, g)
+    ax = _axes(s, solids, panel, reference, name, g, normal)
     ext = _extent(s, solids, ax, name)
     c, u, v, n = ax["c"], ax["u"], ax["v"], ax["n"]
     lo_u, hi_u = ext["u_min"] - margin, ext["u_max"] + margin
@@ -298,6 +333,7 @@ def catia_frame_sketch(
     name: Annotated[str, Field(min_length=1, max_length=40, description="Prefix: <name>_Sketch1/2/3.")] = (
         "FrameSketch"
     ),
+    normal: Normal = None,
 ) -> dict:
     """The lettering frame as closed rectangles in sketches, in the plane (not projected onto the panel).
 
@@ -307,7 +343,8 @@ def catia_frame_sketch(
     sketch 3 <name>_Sketch3 is sketch 2 enlarged by 'offset2' more on every side; without it there is no sketch 3.
     All are in the in-work body, on one plane <name>_Plane through the centre normal to the panel (kept hidden in
     'FrameConstruction'). Returns the sketches, the plane, the size and the corners [x,y,z] of each; read back with
-    catia_sketch_info.
+    catia_sketch_info. With 'normal' (the direction normal to the letters) the plane is built first, through the
+    letters' centre normal to it, and the panel is not needed for the sketches (preferred: tasks 43/44).
     """
     g = CONSTRUCTION
     solids = _bodies(s, solids)
@@ -315,7 +352,7 @@ def catia_frame_sketch(
     if offset2 is not None and offset2 > 0 and offset <= 0:
         raise ValidationError_("offset2 needs sketch 2: offset must be greater than 0 when offset2 is given.")
     with _scratch(s) as tmp:
-        ax = _axes(s, solids, panel, reference, f"{name}_A", tmp)
+        ax = _axes(s, solids, panel, reference, f"{name}_A", tmp, normal)
         ext = _extent(s, solids, ax, name)
     c, u, v, n = ax["c"], ax["u"], ax["v"], ax["n"]
     plane = catia_gsd_plane_equation(s, *n, _dot(n, c), name=f"{name}_Plane", geo_set=g)["name"]

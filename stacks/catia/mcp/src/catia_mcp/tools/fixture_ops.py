@@ -288,6 +288,32 @@ def _faces_along(
     return rows, near, scope
 
 
+CutPoint = Union[Annotated[list[float], Field(min_length=3, max_length=3)], str]
+
+
+def _cut_flange(
+    s: Session, guide: str, flange: str, axis: str, point: Any, name: str, cons: str, out_set: str
+) -> tuple[str, str, float, str]:
+    """Cut the guide and the flange by the plane normal to the axis through the point (the user's Z / Y cut)."""
+    k = {"Y": 1, "Z": 2}[axis]
+    at = float(point[k]) if isinstance(point, list) else _xyz(s, point)[k]
+    normal = [0.0, 0.0, 0.0]
+    normal[k] = 1.0
+    # an output (in the result set, visible): the next step cuts the panel surface with it too
+    plane = catia_gsd_plane_equation(s, *normal, at, name=f"{name}_CP{axis}", geo_set=out_set)["name"]
+    mid = catia_gsd_point_on_curve(s, guide, 0.5, name=f"{name}_Mid{axis}", geo_set=cons)["name"]
+    try:
+        g = catia_gsd_split(s, guide, plane, keep_touching=mid, name=f"{name}_G{axis}", geo_set=cons)["name"]
+    except Exception as exc:  # noqa: BLE001
+        raise FeatureError(
+            f"The {axis} = {at:.3f} plane does not cut the guide: {str(exc).splitlines()[0]}",
+            hint="The cut point must lie within the guide's range along that axis.",
+        ) from exc
+    mid2 = catia_gsd_point_on_curve(s, g, 0.5, name=f"{name}_Mid{axis}2", geo_set=cons)["name"]
+    f = catia_gsd_split(s, flange, plane, keep_touching=mid2, name=f"{name}_F{axis}", geo_set=cons)["name"]
+    return g, f, round(at, 4), plane
+
+
 def _picked_edge(guide: str) -> bool:
     return guide.startswith(("Selection_", "edge#")) or "Edge:(" in guide
 
@@ -507,11 +533,21 @@ def catia_flange_support(
         ),
     ] = "Flange",
     geo_set: Annotated[str, Field(min_length=1, description="Geometrical set for the results.")] = "FlangeSupport",
+    cut_z_point: Annotated[
+        Optional[CutPoint], Field(description="Z cut: a point (or [x,y,z]); the guide and the flange are cut at its Z.")
+    ] = None,
+    cut_y_point: Annotated[
+        Optional[CutPoint], Field(description="Y cut: a point (or [x,y,z]); cut at its Y, after the Z cut.")
+    ] = None,
 ) -> dict:
     """Hem support surface of a checking fixture in one call (recipe 翻边支撑), from the guide the designer
     picked - one curve or several that run on from each other.
 
     1. catia_flange_sides: the guide pieces are joined into ONE curve <name>_Guide; panel A and flange B beside it;
+       cuts (when given): plane <name>_CPZ normal to Z through cut_z_point cuts the guide (the side holding its
+       midpoint is kept) -> <name>_GZ and B (the side touching the new guide) -> <name>_FZ; then the same along Y on
+       that result (<name>_CPY, _GY, _FY). The cut planes are outputs (in geo_set, visible; 'cuts'): the next step
+       cuts the panel surface with them too. Everything below uses the cut guide and flange;
     2. ONE section on the joined guide at 'ratio': point, plane normal to the guide, line normal to A, reflect line
        of B along it (90 deg), its intersection with the plane = the tangent point X;
     3. <name>_Pra: the parallel curve of the joined guide on B through X ('deviation_mm' to X);
@@ -531,6 +567,11 @@ def catia_flange_support(
     sides = catia_flange_sides(s, guides, samples=samples, scope=scope, name=name, geo_set=geo_set)
     guide, panel, flange = sides["guide_copy"], sides["panel"], sides["flange"]
     cons = f"{name}Construction"
+    cuts = []
+    for axis, point in (("Z", cut_z_point), ("Y", cut_y_point)):
+        if point is not None:
+            guide, flange, at, plane = _cut_flange(s, guide, flange, axis, point, name, cons, geo_set)
+            cuts.append({"axis": axis, "at": at, "plane": plane, "guide": guide, "flange": flange})
     tag = _tag(s)
     tp = _tangent_point(s, guide, panel, flange, ratio, tag)
     pra = _parallel_through(s, guide, flange, tp["point"], f"{name}_Pra", cons)
@@ -570,6 +611,8 @@ def catia_flange_support(
         "extrapolated_by": extrapolated_by,
         "check": check,
     }
+    if cuts:
+        out["cuts"] = cuts
     warnings = [w for w in (tp.get("warning"), c.get("warning")) if w]
     if pra["deviation_mm"] > 0.01:
         warnings.append(f"{pra['name']} misses the tangent point by {pra['deviation_mm']} mm.")

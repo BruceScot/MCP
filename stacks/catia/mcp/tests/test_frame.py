@@ -148,3 +148,18 @@ def test_the_run_direction_falls_back_when_the_edge_takes_no_projection(monkeypa
     monkeypatch.setattr(frame, "_delete", lambda s, n: None)
     assert frame._run_direction(None, "C", "EdgeOfSolid", "F", "Cons") == [1.0, 0.0, 0.0]
     assert tried == ["EdgeOfSolid", "F_RefC"]
+
+
+def test_with_the_letter_normal_the_plane_is_built_first_and_the_panel_is_not_projected_on(tools, s, app, scene):
+    """Tasks 43/44: projecting the centre onto a panel joined from picked faces failed; the plane comes first."""
+    projected = []
+    real = frame.catia_gsd_project
+    frame.catia_gsd_project = lambda *a, **k: projected.append(a) or real(*a, **k)
+    try:
+        r = call(
+            tools, s, "catia_letters_extent", solids=["LetterA", "LetterB"], panel="Panel", reference=[1, 0, 0],
+            normal=[0, 0, 2],
+        )  # fmt: skip
+    finally:
+        frame.catia_gsd_project = real
+    assert projected == [] and r["normal"] == [0.0, 0.0, 1.0] and r["extent_mm"]["u_max"] == 20
