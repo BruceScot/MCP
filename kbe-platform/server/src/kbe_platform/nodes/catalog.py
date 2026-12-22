@@ -76,7 +76,7 @@ def describe(tool: dict[str, Any], params: bool = True) -> str:
     label = GROUP_LABELS.get(group_of(tool), group_of(tool))
     line = f"- {tool['name']}（{label}，{'只读' if tier_of(tool) == 'read' else '修改模型'}）：{text}"
     if params:
-        ps = [f"{n}{'（必填）' if req else ''}{'：' + d[:160] if d else ''}" for n, d, req in params_of(tool)]
+        ps = [f"{n}{'（必填）' if req else ''}{'：' + d if d else ''}" for n, d, req in params_of(tool)]
         if ps:
             line += "\n  参数：" + "；".join(ps)
     return line

@@ -14,6 +14,7 @@ The support face is then catia_gsd_sweep_line(guide=<curve>, surface=A, angle=90
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Annotated, Any, Literal
 
@@ -36,6 +37,7 @@ from .gsd import (
 )
 from .gsd_toolbars import catia_gsd_extremum, catia_gsd_line_normal, catia_gsd_reflect_line
 
+log = logging.getLogger(__name__)
 CONSTRUCTION = "TangentConstruction"
 
 
@@ -189,6 +191,14 @@ def _parallel_through(
     Without geo_set it goes where other GSD elements go (the set worked in), not into the construction set."""
     geo_set = geo_set or _default_set(s)
     start = max(_dist(s, guide, point), 0.01)
+    # CATIA's own "passing point" parallel curve (the dialog's Point option): the definition keeps guide + B + point
+    exact = _passing_point(s, guide, surface_b, point, start, geo_set)
+    if exact is not None:
+        if name:
+            _, part = s.part_doc()
+            _find(part, exact["name"]).Name = name
+            exact["name"] = name
+        return exact
     best: dict | None = None
     for reverse in (False, True):
         try:
@@ -214,6 +224,32 @@ def _parallel_through(
         _find(part, best["name"]).Name = name
         best["name"] = name
     return best
+
+
+PASSING_TOL_MM = 0.01
+
+
+def _passing_point(s: Session, guide: str, surface_b: str, point: str, start: float, geo_set: str) -> dict | None:
+    """HybridShapeCurvePar.PassingPoint: the curve passes through the point by definition (no offset to solve).
+    None when CATIA refuses it or the result misses the point; the offset search is used then."""
+
+    def make(d: Any, p: Any, f: Any) -> Any:
+        c = f.AddNewCurvePar(refs.resolve(s, d, p, guide), refs.resolve(s, d, p, surface_b), start, False, True)
+        c.PassingPoint = refs.resolve(s, d, p, point)
+        return c
+
+    try:
+        built = _build(s, "Parallel", None, geo_set, make)
+    except (FeatureError, AttributeError) as exc:
+        log.info("parallel curve with a passing point refused: %s", exc)
+        return None
+    dev = _dist(s, built["name"], point)
+    if dev > PASSING_TOL_MM:
+        log.info("parallel curve with a passing point misses it by %.4f mm", dev)
+        _delete(s, built["name"])
+        return None
+    return {"name": built["name"], "type": built.get("type"), "geometrical_set": built.get("geometrical_set"),
+            "deviation_mm": dev, "mode": "passing_point", "passing_point": point}  # fmt: skip
 
 
 def _solve_offset(s: Session, shape_name: str, point: str, start: float) -> tuple[float, float]:

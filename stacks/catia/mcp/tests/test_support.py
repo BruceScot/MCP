@@ -31,6 +31,8 @@ def geo(tools, s, monkeypatch):
             shape = support._find(part, a)
         except Exception:  # noqa: BLE001
             return 5.0  # guide -> tangent point (chord)
+        if getattr(shape, "PassingPoint", None) is not None:
+            return 1.0  # the simulator does not honour PassingPoint: the offset search takes over
         off = getattr(shape, "Offset", None)
         return abs(off - true_offset) if isinstance(off, float) else 0.0
 
@@ -70,8 +72,10 @@ def test_tangent_point_falls_back_to_the_extremum_and_flags_an_arc_end(tools, s,
 
 
 def test_tangent_curve_two_methods(tools, s, app, geo):
+    # where CATIA does not honour PassingPoint (here: the simulator), the offset is solved to the point
     r = call(tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", name="TgPar")  # parallel
     assert abs(r["offset_mm"] - geo) < 1e-3 and r["deviation_mm"] < 1e-3 and r["name"] == "TgPar"
+    assert "mode" not in r and len([n for n in _names(app, "Inputs") if n.startswith("Parallel")]) == 0
     assert [c["ratio"] for c in r["check"]] == [0.0, 1.0] and "sweep_line" in r["next"]
     with pytest.raises(Exception, match="parallel"):  # the isoparametric method was removed
         call(tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", method="isoparametric")
@@ -98,3 +102,23 @@ def test_without_geo_set_a_new_element_goes_to_the_set_worked_in_last(tools, s, 
     call(tools, s, "catia_gsd_point", x=1, y=0, z=0, name="P1", geo_set="Support")
     call(tools, s, "catia_gsd_point", x=2, y=0, z=0, name="P2")
     assert _names(app, "Support") == ["P1", "P2"] and _names(app, "Inputs") == ["P0"]
+
+
+def test_parallel_curve_passes_through_the_tangent_point_by_definition(tools, s, app, geo, monkeypatch):
+    """Site task 35: the parallel curve must be defined by guide + B + tangent point (CATIA's Point option), not by a
+    distance; the offset search is only the fallback."""
+    measure = support._dist
+
+    def dist(s_, a, b):
+        _, part = s_.part_doc()
+        try:
+            shape = support._find(part, a)
+        except Exception:  # noqa: BLE001
+            return measure(s_, a, b)
+        return 0.0 if getattr(shape, "PassingPoint", None) is not None else measure(s_, a, b)
+
+    monkeypatch.setattr(support, "_dist", dist)
+    r = call(tools, s, "catia_tangent_curve", guide="Edge", surface_a="A", surface_b="B", name="TgPar")
+    assert r["mode"] == "passing_point" and r["name"] == "TgPar" and r["deviation_mm"] == 0.0
+    shape = support._find(app.ActiveDocument.Part, "TgPar")
+    assert shape.PassingPoint is not None and "offset_mm" not in r

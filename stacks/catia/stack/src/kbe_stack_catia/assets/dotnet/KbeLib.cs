@@ -1171,6 +1171,9 @@ public static partial class Kbe
     static dynamic Measurable(dynamic part, object element)
     {
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        // A feature just built (Finish does not update) has no geometry yet: measuring it fails with an opaque
+        // "GetPointsOnCurve failed" (task 35). Update it first; references (faces / edges) and names are left alone.
+        if (!(element is string)) { try { part.UpdateObject(element); } catch (Exception) { } }
         try { return ComDispatch.For((object)spa.GetMeasurable(Ref(part, element))); }
         catch (Exception e) { throw new KbeException("测不了 " + Describe(element) + "（未更新、建失败或不是几何元素）：" + e.Message); }
     }
@@ -1202,7 +1205,11 @@ public static partial class Kbe
     {
         dynamic m = Measurable(part, element);
         object[] p = new object[9];
-        m.GetPointsOnCurve(p);
+        try { m.GetPointsOnCurve(p); }
+        catch (Exception e)
+        {
+            throw new KbeException("读不出 " + Describe(element) + " 的端点（建失败、输入不对，或不是一条曲线）：" + e.Message);
+        }
         return Doubles(p);
     }
 
@@ -1455,6 +1462,14 @@ public static partial class Kbe
         return shape;
     }
 
+    // Built, naming the step when CATIA refuses ("The method UpdateObject failed" alone does not say which, task 35).
+    static dynamic Built(dynamic part, dynamic shape, string what)
+    {
+        try { part.UpdateObject(shape); }
+        catch (Exception e) { throw new KbeException(what + "建不出来：" + e.Message); }
+        return shape;
+    }
+
     static double[] Cross(double[] a, double[] b)
     {
         double[] c = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
@@ -1510,12 +1525,30 @@ public static partial class Kbe
         return ParallelCurveThrough(part, geoSet, guide, surfaceB, tp, name);
     }
 
-    /// <summary>经过点的平行曲线：曲线 curve 在支持面 support 上的平行曲线（测地线距离），偏移量和方向自动求解，
-    /// 使曲线经过点 point（偏差写入日志，可用 MeasureInPart 读回）。</summary>
+    /// <summary>经过点的平行曲线：曲线 curve 在支持面 support 上的平行曲线，定义为“曲线 + 支持面 + 经过点”
+    /// （CATIA 平行曲线对话框中的“点”方式，HybridShapeCurvePar.PassingPoint），修改点后曲线跟着变。
+    /// CATIA 不接受经过点时，退回为求解测地线距离使曲线经过点（偏差写入日志，可用 MeasureInPart 读回）。</summary>
     public static dynamic ParallelCurveThrough(dynamic part, dynamic geoSet, object curve, object support, object point, string name)
     {
         object guide = curve, surfaceB = support, tp = point;
         double start = Math.Max(MeasureInPart(part, guide, tp), 0.01);
+        dynamic exact = null;
+        try
+        {
+            dynamic pp = part.HybridShapeFactory.AddNewCurvePar(Ref(part, guide), Ref(part, surfaceB), start, false, true);
+            pp.PassingPoint = Ref(part, tp);
+            exact = Built(part, Finish(part, geoSet, pp, null));
+            double dv = MeasureInPart(part, exact, tp);
+            if (dv <= 0.01)
+            {
+                Log("ParallelCurveThrough passing point, deviation=" + dv.ToString("0.#####", System.Globalization.CultureInfo.InvariantCulture) + " mm");
+                if (!string.IsNullOrEmpty(name)) exact.Name = name;
+                return exact;
+            }
+            Log("ParallelCurveThrough: passing point misses by " + dv.ToString("0.#####", System.Globalization.CultureInfo.InvariantCulture) + " mm, solving the offset");
+        }
+        catch (Exception e) { Log("ParallelCurveThrough: passing point refused (" + e.Message + "), solving the offset"); }
+        if (exact != null) { try { DeleteObject(part, exact); } catch (Exception) { } }
         dynamic best = null;
         double bestDev = double.MaxValue;
         foreach (bool reverse in new[] { false, true })
@@ -2591,7 +2624,7 @@ public static partial class Kbe
         double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep);
         double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
         double[] e = FrameExtent(part, constructionSet, solids, c, u, v);
-        dynamic pl = Built(part, AddPlaneEquation(part, constructionSet, n[0], n[1], n[2], Dot3(n, c), label + "_Plane"));
+        dynamic pl = Built(part, AddPlaneEquation(part, constructionSet, n[0], n[1], n[2], Dot3(n, c), label + "_Plane"), "草图平面");
         var margins = new System.Collections.Generic.List<double> { marginMm };
         if (offsetMm > 0)
         {
@@ -2668,20 +2701,21 @@ public static partial class Kbe
             double[] g = Cog(Measurable(part, x));
             for (int k = 0; k < 3; k++) c0[k] += g[k] / solids.Length;
         }
-        dynamic raw = Built(part, AddPoint(part, geoSet, c0[0], c0[1], c0[2], null));
+        dynamic raw = Built(part, AddPoint(part, geoSet, c0[0], c0[1], c0[2], null), "字母重心点");
         made.Add(raw);
-        dynamic centre = Built(part, Project(part, geoSet, raw, panel, null));
+        dynamic centre = Built(part, Project(part, geoSet, raw, panel, null), "字母重心投影到后盖曲面（" + Describe(panel) + "）的点");
         made.Add(centre);
-        dynamic normal = Built(part, AddLineNormal(part, geoSet, panel, centre, 50.0, null));
+        dynamic normal = Built(part, AddLineNormal(part, geoSet, panel, centre, 50.0, null), "后盖在字母中心处的法线");
         made.Add(normal);
         double[] n = GetLineDirection(part, normal), t;
         double[] vec = reference as double[];
         if (vec != null) t = vec;
         else
         {
-            dynamic near = Built(part, Project(part, geoSet, centre, reference, null));
+            dynamic near = Built(part, Project(part, geoSet, centre, reference, null),
+                "字母中心投影到走向参考（" + Describe(reference) + "）的点（参考要是一条曲线或直线）");
             made.Add(near);
-            dynamic tan = Built(part, AddLineTangent(part, geoSet, reference, near, 50.0, null));
+            dynamic tan = Built(part, AddLineTangent(part, geoSet, reference, near, 50.0, null), "走向参考的切线");
             made.Add(tan);
             t = GetLineDirection(part, tan);
         }
