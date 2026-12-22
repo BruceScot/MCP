@@ -253,7 +253,7 @@ End Sub
 - [ ] KBE 函数库收到 CATIA 的 Reference（`Kbe.Faces` / `Kbe.Edges` / `FlangeSides` 找出的面和边）时原样使用，不再 `CreateReferenceFromObject`（任务 34：`FlangeSides` 合并外板、翻边的面时报 “The method CreateReferenceFromObject failed”）；按 `DisplayName` 属性判断是不是 Reference：R34 中特征对象读 `DisplayName` 会报错、Reference 能读到。现场用设计师选的几段引导线再跑一次 `Kbe.FlangeSides` / `Kbe.FlangeSupport` 确认。
 - [ ] 工具对话框的新布局（左侧输入、结果和按钮宽 l，按钮多时换行；图表在右侧再宽 l；高度不超过 l；AI 对话窗口 l × l 开在工具对话框右边）在 Windows 和设计师的屏幕缩放（125% / 150%）下的效果；只在 Linux 的 Mono 上截图看过。
 - [ ] 经过点的平行曲线（`ParallelCurveThrough` / `catia_gsd_parallel_curve` 的 through_point / `catia_tangent_curve`）：先用 `HybridShapeCurvePar.PassingPoint`（对话框里的“点”方式，定义为引导线 + 曲面 + 切点）。确认 R34 接受这个属性、更新后曲线经过切点（偏差 ≤ 0.01 mm）；不接受时日志写 “passing point refused”，退回为求解距离。
-- [ ] 工具运行中的窗口（C# / VB.NET 运行时 `Busy`）：点“运行”或步骤按钮后，对话框原位置显示变灰的画面（`Graphics.CopyFromScreen` 截取）并置顶，只能点“强制关闭”（结束程序进程）。在 Windows 上确认：截图位置正确（125% / 150% 缩放）；置顶窗口在 CATIA 弹出选择提示、AI 对话框、消息框时会让开；强制关闭后 CATIA 不受影响，未完成的操作可以撤销。
+- [ ] 工具运行中的窗口（C# / VB.NET 运行时 `Busy`）：点“运行”或步骤按钮后，对话框原位置显示变灰的画面（`Graphics.CopyFromScreen` 截取），不置顶（打开时在前面一次，调试时可以切到别的窗口），只能点“强制关闭”（结束程序进程）。在 Windows 上确认：截图位置正确（125% / 150% 缩放）；CATIA 弹出选择提示、AI 对话框、消息框时它会让开；强制关闭后 CATIA 不受影响，未完成的操作可以撤销。
 
 ## 5. 模型
 

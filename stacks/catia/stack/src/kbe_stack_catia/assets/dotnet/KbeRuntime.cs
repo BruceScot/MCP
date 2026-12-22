@@ -1149,7 +1149,8 @@ internal static class Busy
                 f.ShowIcon = false;
                 f.ShowInTaskbar = false;
                 f.StartPosition = FormStartPosition.Manual;
-                f.TopMost = true;  // stays in front of CATIA while the program runs
+                // not always on top (designer request 12-22: it gets in the way of debugging); shown in front once
+                f.Shown += delegate { f.Activate(); };
                 f.Bounds = bounds;
                 System.Drawing.Bitmap grey = new System.Drawing.Bitmap(shot.Width, shot.Height);
                 using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(grey))

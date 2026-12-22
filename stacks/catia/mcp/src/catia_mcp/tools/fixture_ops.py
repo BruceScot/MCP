@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import bisect
+import logging
 import math
 import re
 from typing import Annotated, Any, Literal, Optional, Union
@@ -63,6 +64,8 @@ from .support import (
     _tangent_point,
     _xyz,
 )
+
+log = logging.getLogger(__name__)
 
 CUT_CONSTRUCTION = "CutConstruction"
 CIRCLE_CONSTRUCTION = "CircleConstruction"
@@ -433,6 +436,42 @@ def _edges_along(s: Session, surface: str, curve: str, away_from: str) -> list[s
     return out
 
 
+def _delete_quietly(s: Session, name: str) -> None:
+    try:
+        _delete(s, name)
+    except Exception:  # noqa: BLE001 - not there
+        pass
+
+
+def _extrapolate_along(s: Session, cut: str, edges: list[str], surface: str, length: float, name: str,
+                       cons: str) -> tuple[list[str], str]:  # fmt: skip
+    """One extrapolation along the whole cut (task 36: one edge per flange face; extrapolating them one by one left
+    short pieces CATIA could not update). The cut is the parallel curve, so it is the boundary; else the edges joined
+    into one curve; only then edge by edge (_D1..)."""
+    tried = []
+    for how in ("parallel", "joined"):
+        made: list[str] = []
+        try:
+            boundary = cut
+            if how == "joined":
+                if len(edges) < 2:
+                    continue
+                boundary = catia_gsd_join(s, edges, name=f"{name}_Edge", geo_set=cons)["name"]
+                made.append(boundary)
+            d = catia_gsd_extrapolate(s, boundary, surface, length, name=name, geo_set=cons)["name"]
+            return [d], how
+        except Exception as exc:  # noqa: BLE001 - CATIA refuses this boundary: the next way
+            tried.append(f"{how}: {str(exc).splitlines()[0]}")
+            for n in made:
+                _delete_quietly(s, n)
+            _delete_quietly(s, name)  # a failed extrapolation stays in the tree
+    log.info("flange support: one extrapolation refused (%s), edge by edge", "; ".join(tried))
+    return [
+        catia_gsd_extrapolate(s, e, surface, length, name=f"{name}{k}", geo_set=cons)["name"]
+        for k, e in enumerate(edges, 1)
+    ], "edges"
+
+
 @tool("gsd", tier="write")
 def catia_flange_support(
     s: Session,
@@ -477,10 +516,7 @@ def catia_flange_support(
             f"No edge of {c['name']} lies along {pra['name']}.",
             hint="Check the split (catia_gsd_inspect); the tangent point may be at the end of the flange arc.",
         )
-    ext = [
-        catia_gsd_extrapolate(s, e, c["name"], length, name=f"{name}_D{k}", geo_set=cons)["name"]
-        for k, e in enumerate(edges, 1)
-    ]
+    ext, extrapolated_by = _extrapolate_along(s, pra["name"], edges, c["name"], length, f"{name}_D", cons)
     result = catia_gsd_join(s, [*ext, c["name"]], name=f"{name}_Result", geo_set=geo_set)["name"]
     check = []
     for k, r in enumerate((0.0, 1.0), 1):
@@ -506,6 +542,7 @@ def catia_flange_support(
         "flipped": c.get("flipped"),
         "edges": edges,
         "extrapolations": ext,
+        "extrapolated_by": extrapolated_by,
         "check": check,
     }
     warnings = [w for w in (tp.get("warning"), c.get("warning")) if w]

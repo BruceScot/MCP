@@ -36,6 +36,14 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+@pytest.fixture(autouse=True)
+def _automatic_tests(monkeypatch):
+    """These pipelines run against the simulated CATIA: the automatic test, not the designer's manual default."""
+    from kbe_platform.workflow import designer_test
+
+    monkeypatch.setattr(designer_test, "default_mode", lambda spec_text, lang, stack: "auto")
+
+
 @pytest.fixture
 def server(tmp_path):
     port = free_port()
@@ -1031,17 +1039,21 @@ async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(se
             assert note in json.dumps(await _trace_input(c, tid, "repair"), ensure_ascii=False)  # repair got the note
             # (the simulated model cannot change the code: the repair stops; go on with the code as it is)
             assert t["stage"] == "repair" and t["status"] == "needs_human", t["message"]
-            # manual: the test is designed again (only the test model), nothing is checked automatically
+            closed = await _trace_input(c, tid, "catia_close_document")  # the kept test model was closed
+            assert closed is not None
+            # manual: no test design and no test model (the designer prepares CATIA), nothing checked automatically
             assert (await c.post(f"/api/tasks/{tid}/test-mode", json={"mode": "manual"})).status_code == 200
             assert (await c.post(f"/api/tasks/{tid}/skip", json={}, headers=ADMIN)).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "execute" and t["context"]["pending_verdict"]["mode"] == "manual", t["message"]
-            assert t["test_runs"][-1]["assertions"] == [] and t["context"]["test_spec"]["setup"]
+            assert t["test_runs"][-1]["assertions"] == [] and not t["context"]["test_spec"].get("setup")
+            assert "opened" not in t["context"]["pending_verdict"]
+            assert any("跳过测试设计" in e["title"] for e in t["context"]["journal"])
+            closes = len(await _trace_all(c, tid, "catia_close_document"))
             assert (await c.post(f"/api/tasks/{tid}/verdict", json={"ok": True})).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "review" and t["test_runs"][-1]["ok"], t["message"]
-            closed = await _trace_input(c, tid, "catia_close_document")  # the kept test model is closed afterwards
-            assert closed is not None
+            assert len(await _trace_all(c, tid, "catia_close_document")) == closes  # the designer's documents stay
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)
@@ -1125,6 +1137,11 @@ async def test_manual_approach_mode_lays_out_modules_and_waits(server):
         finally:
             btask.cancel()
             await asyncio.gather(btask, return_exceptions=True)
+
+
+async def _trace_all(c: httpx.AsyncClient, tid: int, name: str) -> list:
+    trace = (await c.get(f"/api/tasks/{tid}/trace", params={"full": True}, headers=ADMIN)).json()
+    return [e for e in trace if e["name"] == name]
 
 
 async def _trace_input(c: httpx.AsyncClient, tid: int, name: str):

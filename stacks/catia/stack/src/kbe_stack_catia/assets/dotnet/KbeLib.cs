@@ -2410,7 +2410,7 @@ public static partial class Kbe
     /// guides 为设计师选的引导线（一条或首尾相连的几条）。先用 FlangeSides 把几段接合成一条 name_Guide 并找出外板 A、翻边 B；
     /// 只在接合后的引导线比例 ratio（通常 0.5）处做一组截面：点、法平面、A 的法线、B 的反射线、交点 = 切点 X；
     /// name_Pra = 接合引导线在 B 上经过 X 的平行曲线；name_C = B 被 Pra 分割后与 A 相接的一侧；
-    /// C 在 Pra 上的每条边各外插 lengthMm → name_D1..；name_Result = D.. 与 C 接合（A 不参与）。
+    /// C 沿 Pra 的整条边一次外插 lengthMm → name_D（边界用 Pra；不行时用这些边接合的曲线，再不行才逐段外插后接合）；name_Result = D 与 C 接合（A 不参与）。
     /// CheckMm：引导线两端处真实切点到 Pra 的距离（做不出时为 NaN）。过程数据保留并隐藏。读回用 InspectShape / MeasureInPart。</summary>
     public static FlangeSupportResult FlangeSupport(dynamic part, dynamic body, dynamic geoSet, object[] guides, double lengthMm,
         double ratio, string name)
@@ -2438,8 +2438,7 @@ public static partial class Kbe
             catch (Exception) { }
         }
         if (r.Edges.Count == 0) throw new KbeException("切出的翻边在平行曲线上没有边：检查分割结果，切点可能在翻边圆弧的端部");
-        for (int i = 0; i < r.Edges.Count; i++)
-            r.Extensions.Add(Built(part, Extrapolate(part, cons, r.Edges[i], r.Trimmed, lengthMm, name + "_D" + (i + 1))));
+        r.Extensions.Add(ExtrapolateAlong(part, cons, r.Parallel, r.Edges, r.Trimmed, lengthMm, name + "_D"));
         var all = new System.Collections.Generic.List<object>(r.Extensions);
         all.Add(r.Trimmed);
         r.Result = Join(part, geoSet, all.ToArray(), name + "_Result");
@@ -2455,6 +2454,43 @@ public static partial class Kbe
         if (r.DeviationMm > 0.01) Log("FlangeSupport: 平行曲线距切点 " + r.DeviationMm.ToString("0.####") + " mm");
         foreach (object h in new object[] { guide, panel, flange, cons }) HideQuietly(part, h);
         return r;
+    }
+
+    // One extrapolation along the whole cut (task 36: C has one edge per flange face; extrapolating them one by one left
+    // short pieces that CATIA could not update, e.g. _D8). The cut is the parallel curve itself, so it is the boundary;
+    // else the edges joined into one curve; only then edge by edge (_D1.., failing on the first piece that cannot be built).
+    static dynamic ExtrapolateAlong(dynamic part, dynamic cons, object cut, System.Collections.Generic.List<object> edges,
+        object surface, double lengthMm, string name)
+    {
+        string why = "";
+        foreach (int how in new[] { 0, 1 })
+        {
+            dynamic boundary = cut, joined = null, d = null;
+            try
+            {
+                if (how == 1)
+                {
+                    if (edges.Count < 2) continue;
+                    joined = Built(part, Join(part, cons, edges.ToArray(), name + "_Edge"));
+                    boundary = joined;
+                }
+                d = Built(part, Extrapolate(part, cons, boundary, surface, lengthMm, name));
+                Log("FlangeSupport: 外插一次完成（边界：" + (how == 0 ? "平行曲线" : "接合的 " + edges.Count + " 段边") + "）");
+                return d;
+            }
+            catch (Exception e)
+            {
+                why += (how == 0 ? "平行曲线作边界：" : "接合边作边界：") + e.Message + "；";
+                if (d != null) { try { DeleteObject(part, d); } catch (Exception) { } }
+                if (joined != null) { try { DeleteObject(part, joined); } catch (Exception) { } }
+            }
+        }
+        Log("FlangeSupport: 不能一次外插（" + why + "），改为逐段外插 " + edges.Count + " 段");
+        var pieces = new System.Collections.Generic.List<object>();
+        for (int i = 0; i < edges.Count; i++)
+            pieces.Add(Built(part, Extrapolate(part, cons, edges[i], surface, lengthMm, name + (i + 1)),
+                "第 " + (i + 1) + "/" + edges.Count + " 段外插（" + name + (i + 1) + "）"));
+        return Built(part, Join(part, cons, pieces.ToArray(), name), "逐段外插的接合");
     }
 
     /// <summary>整车坐标系（当前装配顶层产品）中的方向换算到零件坐标系：零件在装配中编辑时按各级实例的位置换算；
@@ -3504,7 +3540,10 @@ public static partial class Kbe
     {
         _sketchFactories.Remove((object)sketch);
         sketch.CloseEdition();
-        Update(part);
+        // the sketch only: a whole-part update fails on any broken feature elsewhere (task 36: a failed extrapolation
+        // of the flange support stopped the letter frame sketches, which do not depend on it)
+        try { part.UpdateObject(sketch); }
+        catch (Exception e) { throw new KbeException("草图 " + Describe(sketch) + " 更新失败：" + e.Message); }
     }
 
     /// <summary>草图直线（坐标为草图 H/V 方向的 mm）。</summary>

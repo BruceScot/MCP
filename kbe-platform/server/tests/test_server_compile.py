@@ -64,6 +64,14 @@ async def test_server_compiled_program_runs_from_memory_through_the_loader(tmp_p
     assert [p.name for p in pc.rglob("*") if p.is_file()] and not list(pc.rglob("KbeTool*"))
 
 
+@pytest.fixture(autouse=True)
+def _automatic_tests(monkeypatch):
+    """These pipelines run against the simulated CATIA: the automatic test, not the designer's manual default."""
+    from kbe_platform.workflow import designer_test
+
+    monkeypatch.setattr(designer_test, "default_mode", lambda spec_text, lang, stack: "auto")
+
+
 @pytest.fixture
 def server(tmp_path):
     port = free_port()

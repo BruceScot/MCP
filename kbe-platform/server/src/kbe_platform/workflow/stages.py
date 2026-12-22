@@ -1414,6 +1414,10 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     if earlier:
         feedback.append(earlier)
     mode = designer_test.mode_of(ctx)
+    if mode == "manual":  # the designer prepares CATIA, runs the program and judges: nothing to design
+        ctx.update(test_spec=designer_test.MANUAL_SPEC)
+        harness.record(ctx.task, ctx.stage, "action", "手动测试：跳过测试设计，测试环境由设计师在 CATIA 中准备")
+        return Transition("execute", "queued")
     if mode != "auto":
         feedback.append(prompts.render(f"testspec_{mode}"))
     query = "\n".join([ctx.spec.get("summary", ""), *acceptance])

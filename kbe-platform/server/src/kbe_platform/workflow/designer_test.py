@@ -42,9 +42,13 @@ def mode_of(ctx) -> str:
     return mode if mode in MODES and supported(ctx.lang, ctx.stack.key) else "auto"
 
 
+# manual: no test design, no test model; the designer prepares CATIA and starts from the program's dialog
+MANUAL_SPEC = {"description": "手动测试：测试环境由设计师在 CATIA 中准备", "assertions": [{"type": "macro_ok"}]}
+
+
 def default_mode(spec_text: str, lang, stack: str) -> str:
-    """Semi-automatic when the spec asks for a dialog or picking in CATIA, else automatic."""
-    return "semi" if supported(lang, stack) and _INTERACTIVE.search(spec_text) else "auto"
+    """Manual where the designer can take part (C# / VB.NET on CATIA, designer's choice 12-22), else automatic."""
+    return "manual" if supported(lang, stack) else "auto"
 
 
 async def run(ctx, conn) -> Any:
@@ -83,6 +87,13 @@ async def run(ctx, conn) -> Any:
                 "- 程序结束后请回到任务页给出测试结论；测试模型保持打开，给出结论后关闭\n"
                 "不会修改您已打开的文档。是否允许？"
             )
+            if mode == "manual":
+                summary = (
+                    f"任务 #{ctx.task.id} 第 {cv.version} 版将在您的 CATIA 中手动测试：\n"
+                    "- 请先在 CATIA 中准备好测试环境（打开零件或装配），再点允许\n"
+                    "- 平台以交互方式启动程序，由您操作对话框\n"
+                    "- 程序结束后请回到任务页给出测试结论；平台不关闭任何文档\n是否允许？"
+                )
             if not await conn.consent(f"KBE {MODES[mode]}测试", summary):
                 return Transition("execute", "needs_human", "用户拒绝了本次测试运行；可在任务页面点击重试")
             run = TestRun(task_id=ctx.task.id, code_version_id=cv.id, node_id=conn.node_id, run_dir=run_dir)
@@ -121,9 +132,8 @@ async def run(ctx, conn) -> Any:
     run.ok = False  # until the designer's verdict
     run.duration_s = (datetime.now(UTC) - started).total_seconds()
     await ctx.s.flush()
-    ctx.update(
-        pending_verdict={"run_id": run.id, "version": cv.version, "mode": mode, "opened": sorted(opened), "run_dir": run_dir}
-    )
+    keep = {"opened": sorted(opened)} if mode != "manual" else {}  # manual: the designer's documents stay
+    ctx.update(pending_verdict={"run_id": run.id, "version": cv.version, "mode": mode, "run_dir": run_dir} | keep)
     passed = sum(1 for r in results if r["ok"])
     ran = "程序运行出错" if not out.get("ok") or log.errors else "程序正常结束"
     checks = f"，自动检查 {passed}/{len(results)} 条通过" if results else ""
@@ -137,7 +147,7 @@ async def apply_verdict(ctx, conn, verdict: dict[str, Any]) -> Any:
 
     pending = ctx.pop("pending_verdict") or {}
     run = await ctx.s.get(TestRun, pending["run_id"]) if pending.get("run_id") else None
-    if conn is not None and conn.mcp.ready.is_set() and pending:  # the test model was kept open for the designer
+    if conn is not None and conn.mcp.ready.is_set() and "opened" in pending:  # the test model was kept open
         try:
             async with conn.use(f"关闭任务 #{ctx.task.id} 的测试模型", "task", ctx.task.id, wait_s=120):
                 await _close_test_documents(ctx, conn.mcp, set(pending.get("opened") or []), pending.get("run_dir", ""))

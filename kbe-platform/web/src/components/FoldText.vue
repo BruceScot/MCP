@@ -21,12 +21,15 @@ const html = computed(() => (props.markdown ? DOMPurify.sanitize(marked.parse(sh
 </script>
 
 <template>
+  <!-- opened, a long text can be folded again from its top too, not only after scrolling to its end -->
+  <div v-if="long && open" class="fold-top"><a class="fold" @click="open = false">收起</a></div>
   <div v-if="markdown" class="md" v-html="html" />
   <span v-else>{{ shown }}</span>
   <a v-if="long" class="fold" @click="open = !open">{{ open ? "收起" : "展开" }}</a>
 </template>
 
 <style scoped>
+.fold-top { text-align: right; line-height: 1; }
 .fold { margin-left: 6px; font-size: 12px; cursor: pointer; color: var(--kbe-accent); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 .md { white-space: normal; }
 .md :deep(> :first-child) { margin-top: 0; }

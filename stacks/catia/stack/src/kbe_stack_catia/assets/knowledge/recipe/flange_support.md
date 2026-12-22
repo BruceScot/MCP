@@ -11,9 +11,9 @@
 6. 平行曲线：catia_gsd_parallel_curve(curve=Flange_Guide, support=Flange_Flange, through_point=TangentPoint) / Kbe.ParallelCurveThrough(Flange_Guide, Flange_Flange, TangentPoint) → name_Pra；报告到 X 的偏差（> 0.01 mm 时提示）
 7. 切 B：catia_gsd_split(element=Flange_Flange, cutting=name_Pra, keep_touching=Flange_Panel) / Kbe.SplitKeeping(Flange_Flange, name_Pra, Flange_Panel) → name_C（只保留与 A 相连的一侧；把 flipped、touching_mm 报出；两侧都不与 A 相接时停止）
 8. 找 C 在 Pra 上的边：列出 C 的边 catia_list_edges(scope=name_C) / Kbe.Edges(part, C 对象)（Kbe.Edges 要传切出的曲面对象，不能只传名称字符串），取与 name_Pra 距离约为 0、且不与 A 相接的边（两端从引导线到 Pra 的短边与 A 相接，不要）。翻边由几个面接合时每个面一条，几条都要。CATIA 的 Extrapolate 需要曲面边界边，不能直接传 Pra 曲线
-9. 延长：对每条边 catia_gsd_extrapolate(boundary=<edge token>, element=name_C, length=外插延伸长度) / Kbe.Extrapolate(part, geoSet, 边, name_C, 外插延伸长度) → name_D1、name_D2…
-10. 接合：catia_gsd_join(elements=[name_D1, name_D2…, name_C]) / Kbe.Join(part, geoSet, [...]) → name_Result；检查为一个连通曲面。A（Flange_Panel）不参与接合
-11. 隐藏过程数据（A、B、G 副本、MidPoint、SectionPlane、PanelNormal、ReflectLine、TangentPoint、Pra、C、D1… 等）保留并隐藏，不删除；保留 name_Result 可见
+9. 延长：沿 Pra 的整条切口一次外插，边界直接用平行曲线 name_Pra：catia_gsd_extrapolate(boundary=name_Pra, element=name_C, length=外插延伸长度) / Kbe.Extrapolate(part, geoSet, name_Pra, name_C, 外插延伸长度) → name_D。不要逐段外插（翻边由多个面组成时切口有很多段边，短的一段常常更新失败）；Pra 不被接受时，先把这些边接合成一条曲线再外插
+10. 接合：catia_gsd_join(elements=[name_D, name_C]) / Kbe.Join(part, geoSet, [...]) → name_Result；检查为一个连通曲面。A（Flange_Panel）不参与接合
+11. 隐藏过程数据（A、B、G 副本、MidPoint、SectionPlane、PanelNormal、ReflectLine、TangentPoint、Pra、C、D 等）保留并隐藏，不删除；保留 name_Result 可见
 要点：
 - 设计师选了几段引导线时，先接合成一条（FlangeSides 的 name_Guide），后面全部用这一条：只在它的中点做一组截面（一个点、一个法平面、一条法线、一条反射线、一个交点），只做一条平行曲线。不要逐段处理，也不要沿引导线做很多点或截面（多截面法 catia_tangent_curve(method="sections") 只作备用）。
 - 由引导线找 A/B 必须用 FlangeSides；某处不是两侧各一个面、两面宽度分不开、引导线不相连时，提示设计师调整引导线，不猜。

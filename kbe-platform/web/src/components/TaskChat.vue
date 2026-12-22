@@ -49,7 +49,10 @@ const view = ref<"all" | "process" | "chat">("all");
 const opened = ref<Set<string>>(new Set());
 // a long title is the head of the detail (server: harness.record): opened, the whole text replaces it in place
 const inPlace = (e: Entry) => !!e.detail && e.title.endsWith("……") && e.detail.startsWith(e.title.slice(0, -2));
-const toggle = (k: string) => { const s = new Set(opened.value); if (s.has(k)) s.delete(k); else s.add(k); opened.value = s; };
+const toggle = (k: string) => {
+  if (window.getSelection()?.toString()) return; // selecting text to copy it, not opening / closing
+  const s = new Set(opened.value); if (s.has(k)) s.delete(k); else s.add(k); opened.value = s;
+};
 const time = (at?: string) => (at ? Date.parse(at) || 0 : 0);
 // journal entries and messages in time order (a message without a time stays where the discussion had it)
 const items = computed<Item[]>(() => {
@@ -224,7 +227,7 @@ const APPLY = computed(() =>
         </div>
         <div v-else :class="['msg', `r-${it.msg.role}`]">
           <ThinkingBlock v-if="it.msg.role === 'assistant' && it.msg.thinking" :thinking="it.msg.thinking" />
-          <div class="bubble"><FoldText :text="it.msg.content" /></div>
+          <div class="bubble"><FoldText :text="it.msg.content" :markdown="it.msg.role === 'assistant'" /></div>
           <div v-if="it.msg.steps?.length" class="steps">
             <span v-for="(st, j) in it.msg.steps" :key="j" :class="['step', { bad: st.ok === false }]">{{ toolText(st) }}</span>
           </div>

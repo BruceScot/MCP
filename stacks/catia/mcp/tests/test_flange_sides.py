@@ -145,6 +145,28 @@ def test_flange_support_works_on_the_joined_guide_with_one_section(tools, s, app
     assert calls["tangent"][0] == ("Flange_Guide", "Flange_Panel", "Flange_Flange", 0.5)  # one section, joined guide
     assert [c[3] for c in calls["tangent"][1:]] == [0.0, 1.0]  # only the end checks besides it
     assert calls["parallel"] == [("Flange_Guide", "Flange_Flange", "X0.5")]
-    assert calls["extrapolate"] == [("edge#2@Flange_C", "Flange_C", 15), ("edge#5@Flange_C", "Flange_C", 15)]
-    assert calls["join"] == [["Flange_D1", "Flange_D2", "Flange_C"]] and r["result"] == "Flange_Result"
+    # task 36: one extrapolation along the whole cut (the parallel curve), not one per edge
+    assert calls["extrapolate"] == [("Flange_Pra", "Flange_C", 15)] and r["extrapolated_by"] == "parallel"
+    assert calls["join"] == [["Flange_D", "Flange_C"]] and r["result"] == "Flange_Result"
     assert [c["distance_mm"] for c in r["check"]] == [0.0, 0.0] and "warnings" not in r
+
+
+def test_flange_support_falls_back_to_the_joined_edges_then_edge_by_edge(monkeypatch):
+    made, deleted = [], []
+
+    def extrapolate(s, b, e, length, name, geo_set):
+        if b in refuse:
+            raise RuntimeError("Extrapolate failed")
+        made.append((b, name))
+        return {"name": name}
+
+    monkeypatch.setattr(fixture_ops, "catia_gsd_extrapolate", extrapolate)
+    monkeypatch.setattr(fixture_ops, "catia_gsd_join", lambda s, el, name, geo_set: {"name": name})
+    monkeypatch.setattr(fixture_ops, "_delete", lambda s, n: deleted.append(n))
+    refuse = {"Pra"}
+    assert fixture_ops._extrapolate_along(None, "Pra", ["e1", "e2"], "C", 5, "F_D", "Cons") == (["F_D"], "joined")
+    assert made == [("F_D_Edge", "F_D")]
+    refuse = {"Pra", "F_D_Edge"}
+    made.clear()
+    out = fixture_ops._extrapolate_along(None, "Pra", ["e1", "e2"], "C", 5, "F_D", "Cons")
+    assert out == (["F_D1", "F_D2"], "edges") and "F_D_Edge" in deleted
