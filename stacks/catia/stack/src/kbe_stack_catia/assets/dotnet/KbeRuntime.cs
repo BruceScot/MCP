@@ -587,6 +587,7 @@ public static partial class Kbe
     // Selection.SelectElement2 in the active document: waits until the user picks one object (Esc cancels).
     static string PickInCatia(string filter, string prompt)
     {
+        Busy.Pause();  // the designer works in CATIA now
         try
         {
             dynamic sel = ActiveDocument().Selection;
@@ -603,6 +604,7 @@ public static partial class Kbe
             NativeUi.MessageBox("在 CATIA 中选择失败：" + e.Message + "\r\n可以直接在对话框中输入名称。", 0x30);
             return null;
         }
+        finally { Busy.Resume(); }
     }
 
     /// <summary>当前文档中用户已选对象的名称，按选择的先后顺序（第一个选的在最前）。
@@ -1075,6 +1077,165 @@ internal sealed class ChartView : Control
     }
 }
 
+// While the program works after the designer pressed 运行 / 确定 / a step button: the dialog's picture stays where
+// it was, greyed and in front, with 强制关闭 as the only action. Paused while another dialog or a CATIA selection
+// needs the designer; gone when the program ends (background thread).
+internal static class Busy
+{
+    static readonly object _lock = new object();
+    static Form _win;
+    static string _title;
+    static System.Drawing.Rectangle _bounds;
+    static System.Drawing.Bitmap _shot;
+    static int _paused;
+
+    // the dialog has just been accepted: show its picture until the next dialog
+    internal static void Run(string title, System.Drawing.Rectangle bounds, System.Drawing.Bitmap shot)
+    {
+        lock (_lock) { _title = title; _bounds = bounds; _shot = shot; _paused = 0; }
+        Show();
+    }
+
+    // the program goes on without its dialog picture (cancelled, or the last dialog closed)
+    internal static void Stop()
+    {
+        lock (_lock) { _shot = null; _paused = 0; }
+        Hide();
+    }
+
+    internal static void Pause()
+    {
+        lock (_lock) _paused++;
+        Hide();
+    }
+
+    internal static void Resume()
+    {
+        lock (_lock) { if (_paused > 0) _paused--; }
+        Show();
+    }
+
+    static void Hide()
+    {
+        Form w;
+        lock (_lock) { w = _win; _win = null; }
+        if (w == null) return;
+        try { w.Invoke((MethodInvoker)delegate { w.Tag = "end"; w.Close(); }); } catch (Exception) { }
+    }
+
+    static void Show()
+    {
+        string title;
+        System.Drawing.Rectangle bounds;
+        System.Drawing.Bitmap shot;
+        lock (_lock)
+        {
+            if (_win != null || _shot == null || _paused > 0 || !Kbe.Interactive) return;
+            title = _title; bounds = _bounds; shot = _shot;
+        }
+        ManualResetEvent ready = new ManualResetEvent(false);
+        Thread t = new Thread(delegate()
+        {
+            Form f = null;
+            try
+            {
+                Style.Init();
+                f = new Form();
+                f.Text = title + "（运行中）";
+                f.Font = Style.Font;
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.MaximizeBox = false;
+                f.MinimizeBox = false;
+                f.ShowIcon = false;
+                f.ShowInTaskbar = false;
+                f.StartPosition = FormStartPosition.Manual;
+                f.TopMost = true;  // stays in front of CATIA while the program runs
+                f.Bounds = bounds;
+                System.Drawing.Bitmap grey = new System.Drawing.Bitmap(shot.Width, shot.Height);
+                using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(grey))
+                {
+                    g.DrawImage(shot, 0, 0, shot.Width, shot.Height);
+                    using (System.Drawing.SolidBrush veil = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(150, System.Drawing.SystemColors.Control)))
+                        g.FillRectangle(veil, 0, 0, shot.Width, shot.Height);
+                }
+                PictureBox pic = new PictureBox();
+                pic.Dock = DockStyle.Fill;
+                pic.Image = grey;
+                pic.SizeMode = PictureBoxSizeMode.Normal;
+                pic.Enabled = false;
+                Panel bar = new Panel();
+                bar.Dock = DockStyle.Bottom;
+                bar.Height = (int)Math.Round(Style.UnitPx(f) * 52 / (double)Style.Unit);
+                bar.Padding = new Padding(12, 8, 12, 8);
+                bar.BackColor = System.Drawing.SystemColors.Control;
+                Label text = new Label();
+                text.Dock = DockStyle.Fill;
+                text.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+                text.Text = "正在运行，请稍候（运行中不能操作）";
+                Button kill = Style.Button("强制关闭", 96);
+                kill.Dock = DockStyle.Right;
+                bar.Controls.Add(text);
+                bar.Controls.Add(kill);
+                f.Controls.Add(pic);
+                f.Controls.Add(bar);
+                DateTime started = DateTime.Now;
+                System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
+                tick.Interval = 1000;
+                tick.Tick += delegate
+                {
+                    int sec = (int)(DateTime.Now - started).TotalSeconds;
+                    string step = Kbe.CurrentStep;
+                    text.Text = "正在运行" + (string.IsNullOrEmpty(step) ? "" : "：" + step) + "（" + sec + " 秒，运行中不能操作）";
+                };
+                kill.Click += delegate { ForceClose(f); };
+                f.FormClosing += delegate(object sender, FormClosingEventArgs e)
+                {
+                    if (f.Tag as string == "end") return;
+                    e.Cancel = true;  // the title-bar X asks the same as 强制关闭
+                    ForceClose(f);
+                };
+                f.Shown += delegate { tick.Start(); ready.Set(); };
+                f.FormClosed += delegate { tick.Stop(); };
+                lock (_lock) _win = f;
+                Application.Run(f);
+            }
+            catch (Exception) { }
+            finally
+            {
+                lock (_lock) { if (_win == f) _win = null; }
+                ready.Set();
+            }
+        });
+        t.IsBackground = true;
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        ready.WaitOne(3000);
+    }
+
+    static void ForceClose(Form f)
+    {
+        string text = "强制关闭会立即结束这个工具。\r\n正在进行的 CATIA 操作可能只完成了一半，请检查模型（可以用 CATIA 的撤销）。\r\n\r\n确定强制关闭？";
+        if (System.Windows.Forms.MessageBox.Show(f, text, "KBE", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        try { Kbe.Log("FORCE_CLOSE step=[" + Kbe.CurrentStep + "]"); } catch (Exception) { }
+        System.Diagnostics.Process.GetCurrentProcess().Kill();
+    }
+
+    // the dialog's client area as it is on screen (taken while it is still shown)
+    internal static System.Drawing.Bitmap Shot(Form f)
+    {
+        try
+        {
+            System.Drawing.Size size = f.ClientSize;
+            if (size.Width <= 0 || size.Height <= 0) return null;
+            System.Drawing.Bitmap b = new System.Drawing.Bitmap(size.Width, size.Height);
+            using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(b))
+                g.CopyFromScreen(f.PointToScreen(System.Drawing.Point.Empty), System.Drawing.Point.Empty, size);
+            return b;
+        }
+        catch (Exception) { return null; }
+    }
+}
+
 internal static class NativeUi
 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -1082,13 +1243,17 @@ internal static class NativeUi
 
     internal static void MessageBox(string text, uint icon)
     {
+        Busy.Pause();
         try { MessageBoxW(IntPtr.Zero, text, "KBE", icon); } catch (Exception) { Console.WriteLine(text); }
+        finally { Busy.Resume(); }
     }
 
     // a message box with buttons (e.g. MB_YESNO): the button pressed (IDYES = 6, IDNO = 7); 0 when no box can be shown
     internal static int Ask(string text, uint type)
     {
+        Busy.Pause();
         try { return MessageBoxW(IntPtr.Zero, text, "KBE", type); } catch (Exception) { Console.WriteLine(text); return 0; }
+        finally { Busy.Resume(); }
     }
 
     // One dialog with every declared input (label + text box, prefilled), OK / Cancel. null = cancelled.
@@ -1121,6 +1286,9 @@ internal static class NativeUi
         List<string[]> outputs, Dictionary<string, string> shown, string status, string okText, string cancelText,
         List<string> actions, KbeChartData chart)
     {
+        Busy.Pause();  // this dialog is the designer's now
+        System.Drawing.Bitmap shot = null;
+        System.Drawing.Rectangle shotBounds = System.Drawing.Rectangle.Empty;
         int pressed = -1;
         Dictionary<string, string> result = null;
         Queue<KeyValuePair<string, TextBox>> requests = new Queue<KeyValuePair<string, TextBox>>();
@@ -1291,7 +1459,11 @@ internal static class NativeUi
                 f.CancelButton = cancel;
                 f.Load += delegate { Style.FitToScreen(f, page, buttons, left, right, outputs != null ? _lastLocation : null); };
                 form = f;
-                f.FormClosing += delegate(object sender, FormClosingEventArgs e) { if (picking) e.Cancel = true; };
+                f.FormClosing += delegate(object sender, FormClosingEventArgs e)
+                {
+                    if (picking) { e.Cancel = true; return; }
+                    if (f.DialogResult == DialogResult.OK) { shot = Busy.Shot(f); shotBounds = f.Bounds; }  // shown while it runs
+                };
                 System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
                 watch.Interval = 700;
                 watch.Tick += delegate
@@ -1364,6 +1536,8 @@ internal static class NativeUi
             if (closed) break;
         }
         t.Join();
+        if (result != null && shot != null) Busy.Run(title ?? "KBE", shotBounds, shot);
+        else Busy.Stop();
         return result;
     }
 
@@ -1371,6 +1545,14 @@ internal static class NativeUi
     // withNote: a change the designer may refuse with an opinion; returns "" for "执行", "\u0001" + opinion for a
     // refusal with one, null for a plain refusal. Otherwise returns the (edited) answer, null when cancelled.
     internal static string AiDialog(string title, string intro, string answer, bool editable, byte[] image,
+        string okText, string cancelText, bool withNote)
+    {
+        Busy.Pause();
+        try { return AiDialogCore(title, intro, answer, editable, image, okText, cancelText, withNote); }
+        finally { Busy.Resume(); }
+    }
+
+    static string AiDialogCore(string title, string intro, string answer, bool editable, byte[] image,
         string okText, string cancelText, bool withNote)
     {
         string result = null;
@@ -1464,6 +1646,13 @@ internal static class NativeUi
     // instructions at any time and takes the conclusion. post(path, json) returns { status, text } (see Kbe.AiPost).
     // Returns the conclusion, or null when the designer ends the conversation without taking one.
     internal static string AgentChat(string goal, Func<string, string, string[]> post, Action<string> log)
+    {
+        Busy.Pause();
+        try { return AgentChatCore(goal, post, log); }
+        finally { Busy.Resume(); }
+    }
+
+    static string AgentChatCore(string goal, Func<string, string, string[]> post, Action<string> log)
     {
         string result = null;
         Thread t = new Thread(delegate()
@@ -1627,6 +1816,7 @@ internal static class NativeUi
     // Microsoft.VisualBasic.Interaction.InputBox via reflection: no compile-time reference needed.
     internal static string InputBox(string prompt, string defaultValue)
     {
+        Busy.Pause();
         try
         {
             Type t = Type.GetType("Microsoft.VisualBasic.Interaction, Microsoft.VisualBasic, Version=10.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a");
@@ -1637,6 +1827,7 @@ internal static class NativeUi
             }
         }
         catch (Exception) { }
+        finally { Busy.Resume(); }
         return defaultValue;
     }
 }

@@ -13,7 +13,7 @@ import ThinkingBlock from "./ThinkingBlock.vue";
 
 type Action = { name: string; label: string; note?: string; done?: string };
 type Msg = { role: "user" | "assistant"; content: string; thinking?: string; at?: string; stage?: string; steps?: { tool: string; args?: any; ok?: boolean }[]; action?: Action };
-type Entry = { at: string; stage: string; kind: "think" | "problem" | "action" | "result"; title: string; detail?: string };
+type Entry = { at: string; stage: string; kind: "think" | "problem" | "action" | "result" | "designer"; title: string; detail?: string };
 type Item = { type: "msg"; at?: string; stage?: string; msg: Msg; index: number } | { type: "entry"; at: string; stage: string; entry: Entry; key: string };
 
 const props = defineProps<{
@@ -43,6 +43,7 @@ const KIND: Record<string, { label: string; cls: string }> = {
   problem: { label: "问题", cls: "problem" },
   action: { label: "决定", cls: "action" },
   result: { label: "结果", cls: "result" },
+  designer: { label: "设计师", cls: "designer" },
 };
 const view = ref<"all" | "process" | "chat">("all");
 const opened = ref<Set<string>>(new Set());
@@ -275,6 +276,8 @@ const APPLY = computed(() =>
 .entry.problem, .entry.bad { border-left-color: var(--kbe-red); }
 .entry.action { border-left-color: var(--kbe-orange); }
 .entry.result { border-left-color: var(--kbe-green); }
+.entry.designer { border-left-color: var(--el-color-primary); background: color-mix(in srgb, var(--el-color-primary) 7%, transparent); }
+.entry.designer .kind { color: var(--el-color-primary); }
 .entry-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; line-height: 1.5; }
 .entry-head.more { cursor: pointer; }
 .entry .kind { flex: none; font-size: 11.5px; font-weight: 600; color: var(--kbe-text-2); }

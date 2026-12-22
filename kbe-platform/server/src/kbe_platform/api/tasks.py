@@ -353,8 +353,9 @@ async def discuss_approach(
 
 
 class VerdictIn(BaseModel):
-    ok: bool
+    ok: bool = False
     comment: str = Field("", max_length=4000)
+    retry: bool = False  # run the same version again instead of judging it
 
 
 @router.post("/{tid}/verdict")
@@ -365,7 +366,7 @@ async def verdict(
     user: User = Depends(current_user),
     svc: Services = Depends(get_svc),
 ):
-    return await _act(s, svc, actions.verdict, await _task(s, tid), user, body.ok, body.comment)
+    return await _act(s, svc, actions.verdict, await _task(s, tid), user, body.ok, body.comment, body.retry)
 
 
 class SkipIn(BaseModel):
@@ -507,8 +508,9 @@ async def task_chat_action(
     elif name == "test_mode":
         out = await set_test_mode(tid, TestModeIn(mode=_word(note, ("auto", "semi", "manual"))), s, svc)
     elif name == "verdict":
-        ok = not note.startswith(("不通过", "不合格", "失败"))
-        out = await verdict(tid, VerdictIn(ok=ok, comment=note), s, user, svc)
+        again = note.startswith(("重试", "重新测试"))
+        ok = not again and not note.startswith(("不通过", "不合格", "失败"))
+        out = await verdict(tid, VerdictIn(ok=ok, comment=note, retry=again), s, user, svc)
     elif name == "run":
         out = await run_manually(tid, RunIn(), s, user, svc)
     elif name == "skip":

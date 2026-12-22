@@ -20,7 +20,7 @@ from typing import Any
 from ..models import Task
 
 JOURNAL_MAX = 300
-KINDS = ("think", "problem", "action", "result")
+KINDS = ("think", "problem", "action", "result", "designer")  # designer: the designer's inputs and decisions
 TEST_PROBLEMS_KEPT = 8
 
 
@@ -61,7 +61,7 @@ def record(task: Task, stage: str, kind: str, title: str, detail: Any = "") -> N
 
 def journal_text(ctx: dict[str, Any], n: int = 30) -> str:
     """The latest entries, for a model."""
-    names = {"think": "分析", "problem": "问题", "action": "决定", "result": "结果"}
+    names = {"think": "分析", "problem": "问题", "action": "决定", "result": "结果", "designer": "设计师"}
     lines = []
     for e in (ctx.get("journal") or [])[-n:]:
         detail = (e.get("detail") or "").replace("\n", " ")[:300]

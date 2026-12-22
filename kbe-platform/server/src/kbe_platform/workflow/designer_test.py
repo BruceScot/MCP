@@ -146,8 +146,10 @@ async def apply_verdict(ctx, conn, verdict: dict[str, Any]) -> Any:
     ok, note = bool(verdict.get("ok")), str(verdict.get("comment") or "").strip()
     version = pending.get("version") or (await ctx.latest_code()).version
     if run is not None:
-        run.ok = ok
+        run.ok = ok  # a retry is not a pass: the run stays failed, marked by its verdict (retry)
         run.macro = dict(run.macro or {}) | {"verdict": verdict}
+    if verdict.get("retry"):  # the same version again: no judgement on the code, no repair round
+        return Transition("execute", "queued", f"按设计师要求重新测试第 {version} 版")
     if ok:
         harness.record_score(ctx, version, None)
         if ctx.svc.settings.require_review:

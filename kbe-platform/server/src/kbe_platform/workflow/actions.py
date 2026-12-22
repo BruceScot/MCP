@@ -17,11 +17,17 @@ class ActionError(ValueError):
     pass
 
 
-def _requeue(task: Task, stage: str, message: str = "", detail: str = "") -> None:
+def _designer(task: Task, title: str, detail: str = "", user: User | None = None) -> None:
+    """The designer's input or decision, in the task's record (shown under 过程与讨论 with what they wrote)."""
     from .harness import record
 
-    if message:  # the designer's decisions are part of the task's record
-        record(task, task.stage, "action", message, detail)
+    by = (user.display_name or user.username) if user else ""
+    record(task, task.stage, "designer", f"{by}：{title}" if by else title, detail.strip())
+
+
+def _requeue(task: Task, stage: str, message: str = "", detail: str = "", user: User | None = None) -> None:
+    if message:  # every requeue here is the designer's decision: part of the task's record
+        _designer(task, message, detail, user)
     task.stage = stage
     task.status = "queued"
     task.message = message
@@ -76,9 +82,10 @@ async def approve(
         if test_spec is not None:
             ctx["test_spec"] = TestSpec.model_validate(test_spec).model_dump()
         task.context = ctx
-        _requeue(task, "approach", "规格已确认")
+        edited = "（修改了规格）" if spec is not None else ""
+        _requeue(task, "approach", f"规格已确认{edited}", comment, user)
     elif task.stage == "review":
-        _requeue(task, "publish", "评审通过")
+        _requeue(task, "publish", "评审通过", comment, user)
     else:
         raise ActionError(f"阶段 {task.stage} 不支持审批")
 
@@ -109,7 +116,7 @@ async def reject(s: AsyncSession, task: Task, user: User, comment: str, target: 
     s.add(Approval(task_id=task.id, stage=task.stage, decision="reject", comment=comment, user_id=user.id))
     if task.stage == "spec_review":
         task.context = dict(task.context or {}) | {"spec_feedback": comment}
-        _requeue(task, "spec", "按意见重新整理规格")
+        _requeue(task, "spec", "驳回规格，按意见重新整理", comment, user)
         return
     if task.stage != "review":
         raise ActionError(f"阶段 {task.stage} 不支持驳回")
@@ -121,21 +128,21 @@ async def reject(s: AsyncSession, task: Task, user: User, comment: str, target: 
     if target == "code":  # the test is designed again after the repair, so it checks what the reviewer asked for
         ctx |= {"last_failure": {"kind": "review", "summary": comment, "detail": f"评审意见：{comment}"}, "testspec_hint": hint}
         task.context = ctx
-        _requeue(task, "repair", "按评审意见修改代码")
+        _requeue(task, "repair", "评审驳回：修改代码", comment, user)
     elif target == "test":
         ctx |= {"testspec_hint": hint}
         task.context = ctx
-        _requeue(task, "testspec", "按评审意见重新设计测试")
+        _requeue(task, "testspec", "评审驳回：重新设计测试", comment, user)
     else:
         task.context = ctx
-        _back_to_spec(task, comment, "按评审意见修改规格")
+        _back_to_spec(task, comment, "评审驳回：修改规格", user)
 
 
-def _back_to_spec(task: Task, comment: str, message: str) -> None:
+def _back_to_spec(task: Task, comment: str, message: str, user: User | None = None) -> None:
     ctx = {k: v for k, v in (task.context or {}).items() if k not in (*_STALE, *_TEST_STATE, "last_failure", "plan")}
     task.context = ctx | {"spec_feedback": comment}
     task.repair_round = 0
-    _requeue(task, "spec", message, comment)
+    _requeue(task, "spec", message, comment, user)
 
 
 async def revise_spec(s: AsyncSession, task: Task, user: User, comment: str) -> None:
@@ -149,7 +156,7 @@ async def revise_spec(s: AsyncSession, task: Task, user: User, comment: str) -> 
 
     s.add(Approval(task_id=task.id, stage=task.stage, decision="respec", comment=comment, user_id=user.id))
     add_guidance(task, f"修改规格：{comment}")
-    _back_to_spec(task, comment, "按设计师的意见修改规格")
+    _back_to_spec(task, comment, "修改规格", user)
 
 
 async def retry(s: AsyncSession, task: Task, guidance: str = "") -> None:
@@ -187,6 +194,8 @@ async def set_test_mode(s: AsyncSession, task: Task, req: Requirement, mode: str
     task.context = ctx
     if task.stage in ("testspec", "execute") and task.status != "done":
         _requeue(task, "testspec", f"测试方式改为{MODES[mode]}，重新设计测试")
+    else:
+        _designer(task, f"测试方式改为{MODES[mode]}")
 
 
 APPROACH_MODES = {"auto": "自动", "manual": "手动"}
@@ -206,6 +215,8 @@ async def set_approach_mode(s: AsyncSession, task: Task, mode: str) -> None:
     task.context = ctx | {"approach_mode": mode}
     if task.stage == "approach":
         _requeue(task, "approach", f"选型方式改为{APPROACH_MODES[mode]}，重新选型")
+    else:
+        _designer(task, f"选型方式改为{APPROACH_MODES[mode]}")
 
 
 async def set_manual_ops(s: AsyncSession, task: Task, user: User, text: str) -> None:
@@ -216,7 +227,9 @@ async def set_manual_ops(s: AsyncSession, task: Task, user: User, text: str) -> 
     task.context = ctx | {"manual_ops": {"text": text.strip(), "by": user.display_name or user.username}}
     s.add(Approval(task_id=task.id, stage=task.stage, decision="manual_ops", comment=text.strip()[:4000], user_id=user.id))
     if task.stage == "approach" and task.status == "waiting_human":
-        _requeue(task, "approach", "按修改后的手动操作参考重新选型")
+        _requeue(task, "approach", "修改手动操作参考，重新选型", text, user)
+    else:
+        _designer(task, "修改手动操作参考", text, user)
 
 
 def _waiting_for_approach(task: Task) -> dict[str, Any]:
@@ -237,7 +250,7 @@ async def choose_approach(s: AsyncSession, task: Task, user: User, key: str, not
         raise ActionError(f"方案 {key} 被代码复查判定为不可行：{opts[key]['infeasible'][:300]}")
     s.add(Approval(task_id=task.id, stage="approach", decision="choose", comment=f"{key} {note}".strip(), user_id=user.id))
     task.context = ctx | {"approach_choice": {"key": key, "note": note.strip(), "by": user.display_name or user.username}}
-    _requeue(task, "plan", f"选型：{key}. {opts[key]['title']}", note.strip())
+    _requeue(task, "plan", f"选定方案 {key}. {opts[key]['title']}", note.strip(), user)
 
 
 async def discuss_approach(s: AsyncSession, task: Task, user: User, message: str) -> None:
@@ -248,19 +261,23 @@ async def discuss_approach(s: AsyncSession, task: Task, user: User, message: str
     chat = [*(ctx.get("approach_chat") or []), {"role": "model", "approach": ctx["approach"]}]
     chat.append({"role": "designer", "text": message.strip(), "by": user.display_name or user.username})
     task.context = ctx | {"approach_chat": chat}
-    _requeue(task, "approach", "按设计师的回复修订选型", message.strip())
+    _requeue(task, "approach", "回复选型，请修订选项", message.strip(), user)
 
 
-async def verdict(s: AsyncSession, task: Task, user: User, ok: bool, comment: str = "") -> None:
-    """The designer's overall verdict on a semi-automatic / manual test run."""
+async def verdict(s: AsyncSession, task: Task, user: User, ok: bool, comment: str = "", retry: bool = False) -> None:
+    """The designer's overall verdict on a semi-automatic / manual test run; ``retry`` runs the same version again
+    (the designer set something up wrongly, or wants to look once more) without judging the code."""
     ctx = task.context or {}
     if not (task.stage == "execute" and task.status == "waiting_human" and ctx.get("pending_verdict")):
         raise ActionError("现在不需要给出测试结论")
-    if not ok and not comment.strip():
+    if not ok and not retry and not comment.strip():
         raise ActionError("请说明哪里不符合需求：修复代码时要用到")
-    s.add(Approval(task_id=task.id, stage="execute", decision="pass" if ok else "fail", comment=comment, user_id=user.id))
-    task.context = ctx | {"verdict": {"ok": ok, "comment": comment.strip(), "by": user.display_name or user.username}}
-    _requeue(task, "execute", f"设计师测试结论：{'通过' if ok else '不通过'}", comment.strip())
+    decision = "retest" if retry else "pass" if ok else "fail"
+    s.add(Approval(task_id=task.id, stage="execute", decision=decision, comment=comment, user_id=user.id))
+    by = user.display_name or user.username
+    task.context = ctx | {"verdict": {"ok": ok and not retry, "retry": retry, "comment": comment.strip(), "by": by}}
+    title = "重新测试" if retry else f"测试结论：{'通过' if ok else '不通过'}"
+    _requeue(task, "execute", title, comment.strip(), user)
 
 
 async def cancel(s: AsyncSession, task: Task) -> None:
@@ -268,6 +285,7 @@ async def cancel(s: AsyncSession, task: Task) -> None:
         raise ActionError("任务已结束")
     if task.status == "running":
         raise ActionError("任务正在运行，但不在本服务进程中，无法停止；请稍后再试")
+    _designer(task, "取消任务")
     task.status = "cancelled"
     task.message = "已取消"
 
@@ -372,6 +390,7 @@ async def skip(
     if stage == "publish":
         note += "，没有发布工具"
     s.add(Approval(task_id=task.id, stage=stage, decision="skip", comment=reason or note, user_id=user.id))
+    _designer(task, note, user=user)
     task.stage, task.status, task.message, task.updated_at = nxt[0], nxt[1], note, utcnow()
     return note
 
@@ -384,7 +403,7 @@ async def restart(s: AsyncSession, task: Task, user: User) -> None:
     old = task.context or {}  # the record of what happened stays, and so do the spec versions and the routes found infeasible
     task.context = {k: old[k] for k in ("journal", "spec_versions", "approach_reviews") if k in old}
     task.repair_round = 0
-    _requeue(task, "spec", "重新开始：从需求规格开始重新运行流水线", f"操作人：{user.username}")
+    _requeue(task, "spec", "重新开始：从需求规格开始重新运行流水线", user=user)
 
 
 async def optimize(s: AsyncSession, task: Task, user: User, request: str) -> None:
@@ -428,7 +447,7 @@ async def optimize(s: AsyncSession, task: Task, user: User, request: str) -> Non
     add_guidance(task, f"优化已发布的 v{rel.version}：{request.strip()}")
     s.add(Approval(task_id=task.id, stage="publish", decision="optimize", comment=request.strip(), user_id=user.id))
     task.repair_round = 0
-    _requeue(task, "repair", f"优化工具（基于 v{rel.version}）：{request.strip()}", f"操作人：{by}")
+    _requeue(task, "repair", f"优化工具（基于 v{rel.version}）：{request.strip()}", user=user)
 
 
 async def cancel_optimize(s: AsyncSession, task: Task, user: User) -> None:
@@ -470,5 +489,5 @@ async def edit_code(s: AsyncSession, task: Task, user: User, code: str, note: st
     cv = CodeVersion(task_id=task.id, version=(n or 0) + 1, source="human", code=code, notes=notes)
     s.add(cv)
     task.repair_round = 0
-    _requeue(task, "check", "人工修改代码，重新检查")
+    _requeue(task, "check", f"人工修改代码（第 {cv.version} 版），重新检查", note, user)
     return cv

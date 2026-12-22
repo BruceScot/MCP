@@ -164,12 +164,12 @@ async function setApproachMode(mode: string) {
 async function setTestMode(mode: string) {
   await act("test-mode", { mode });
 }
-async function giveVerdict(ok: boolean) {
-  if (!ok && !verdictNote.value.trim()) {
+async function giveVerdict(ok: boolean, retry = false) {
+  if (!ok && !retry && !verdictNote.value.trim()) {
     ElMessage.warning("请写明哪里不符合需求：修复代码时要用到");
     return;
   }
-  await act("verdict", { ok, comment: verdictNote.value });
+  await act("verdict", { ok, retry, comment: verdictNote.value });
   verdictNote.value = "";
 }
 const alertType = computed(() => (["failed", "needs_human"].includes(task.value?.status) ? "error" : task.value?.status === "done" ? "success" : task.value?.status === "waiting_human" ? "warning" : "info"));
@@ -543,10 +543,11 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         <ul v-if="verdictFailed.length" class="verdict-failed">
           <li v-for="(r, i) in verdictFailed" :key="i">{{ r.error ? "（检查写法有误，不算代码问题）" : "" }}{{ r.assertion?.type }}：{{ r.detail }}</li>
         </ul>
-        <el-input v-model="verdictNote" type="textarea" :rows="2" maxlength="4000" placeholder="说明（不通过时必填：哪里不符合需求、看到了什么）" />
+        <el-input v-model="verdictNote" type="textarea" :rows="2" maxlength="4000" placeholder="说明（不通过时必填：哪里不符合需求、看到了什么；重试时可写原因）" />
         <div class="verdict-actions">
           <el-button type="success" @click="giveVerdict(true)">通过</el-button>
           <el-button type="danger" plain @click="giveVerdict(false)">不通过</el-button>
+          <el-button title="关闭测试模型，用同一版代码重新运行一次测试（不算通过或不通过，不进入修复）" @click="giveVerdict(false, true)">重试</el-button>
         </div>
       </el-card>
       <el-alert v-if="queueText" :title="queueText" :type="task.catia_queue.state === 'running' ? 'success' : 'info'" show-icon :closable="false" class="gap" />
@@ -750,7 +751,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
               <el-empty v-if="!task.test_runs.length" description="还没有运行测试" />
               <el-card v-for="r in [...task.test_runs].reverse()" :key="r.id" shadow="never" style="margin-bottom: 12px">
                 <template #header>
-                  运行 #{{ r.id }} <el-tag :type="r.ok ? 'success' : 'danger'" size="small">{{ r.ok ? "通过" : "未通过" }}</el-tag>
+                  运行 #{{ r.id }} <el-tag :type="r.ok ? 'success' : r.macro?.verdict?.retry ? 'info' : 'danger'" size="small">{{ r.ok ? "通过" : r.macro?.verdict?.retry ? "已重试" : "未通过" }}</el-tag>
                   <span class="muted" style="margin-left: 8px">{{ fmtTime(r.created_at) }} · {{ r.duration_s.toFixed(1) }}s{{ r.node_name ? ` · ${r.node_name}` : "" }}</span>
                 </template>
                 <div class="muted run-dir">目录：{{ r.run_dir }}</div>

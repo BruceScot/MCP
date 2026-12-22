@@ -1009,6 +1009,18 @@ async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(se
             assert run["assertions"] and all(r["ok"] for r in run["assertions"])  # the checks ran on the test model
             assert "--interactive" in json.dumps(await _trace_input(c, tid, "catia_run_program"))
             assert t["context"]["test_spec"]["scenarios"] == []  # the designer operates one run
+            # retry: the same version runs again, no verdict on the code and no repair
+            runs, rounds = len(t["test_runs"]), t["repair_round"]
+            r = await c.post(f"/api/tasks/{tid}/verdict", json={"retry": True, "comment": "忘了先选曲面"})
+            assert r.status_code == 200
+            t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
+            assert t["stage"] == "execute" and t["context"]["pending_verdict"]["version"] == pending["version"]
+            assert len(t["test_runs"]) == runs + 1 and t["test_runs"][-2]["macro"]["verdict"]["retry"]
+            assert t["repair_round"] == rounds  # no repair round
+            # the designer's inputs and decisions are in the task record (过程与讨论)
+            mine = [e for e in t["context"]["journal"] if e["kind"] == "designer"]
+            assert any("测试方式改为" in e["title"] for e in mine) and any("规格已确认" in e["title"] for e in mine)
+            assert any(e["title"].endswith("重新测试") and e["detail"] == "忘了先选曲面" for e in mine)
             # a failed verdict needs a note; with one, the code is repaired and tested with the designer again
             assert (await c.post(f"/api/tasks/{tid}/verdict", json={"ok": False})).status_code == 409
             note = "对话框中点的间距不对"

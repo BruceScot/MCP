@@ -87,7 +87,7 @@ async def test_the_spec_can_be_revised_from_any_stop(svc):
         assert (t.stage, t.status, t.repair_round) == ("spec", "queued", 0)
         ctx = t.context
         assert ctx["spec_feedback"].startswith("第一条") and "test_spec" not in ctx and "plan" not in ctx
-        assert "修改规格" in ctx["user_guidance"][-1]["text"] and ctx["journal"][-1]["kind"] == "action"
+        assert "修改规格" in ctx["user_guidance"][-1]["text"] and ctx["journal"][-1]["kind"] == "designer"
         t.status = "running"
         with pytest.raises(actions.ActionError):
             await actions.revise_spec(s, t, u, "x")
