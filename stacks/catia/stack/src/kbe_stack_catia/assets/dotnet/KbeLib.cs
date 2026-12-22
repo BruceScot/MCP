@@ -2364,7 +2364,7 @@ public static partial class Kbe
         public System.Collections.Generic.List<double> CheckMm = new System.Collections.Generic.List<double>();
     }
 
-    /// <summary>检具翻边曲面支撑一次完成（配方“检具翻边曲面支撑”，与 catia-mcp catia_flange_support 相同）：
+    /// <summary>翻边支撑一次完成（配方“翻边支撑”，与 catia-mcp catia_flange_support 相同）：
     /// guides 为设计师选的引导线（一条或首尾相连的几条）。先用 FlangeSides 把几段接合成一条 name_Guide 并找出外板 A、翻边 B；
     /// 只在接合后的引导线比例 ratio（通常 0.5）处做一组截面：点、法平面、A 的法线、B 的反射线、交点 = 切点 X；
     /// name_Pra = 接合引导线在 B 上经过 X 的平行曲线；name_C = B 被 Pra 分割后与 A 相接的一侧；

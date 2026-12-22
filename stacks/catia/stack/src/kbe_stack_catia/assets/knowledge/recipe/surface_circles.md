@@ -1,5 +1,5 @@
-配方：曲面制作圆（每个圆心一个草图）
-标题：曲面制作圆
+配方：曲面自动分布圆（每个圆心一个草图）
+标题：曲面自动分布圆
 适用：CATIA V5 零件；在曲面 s 上沿外轮廓布多个圆，每个圆单独一个草图；每个草图平面经过对应圆心、垂直于用户指定的方向线 dir
 调用链：
 1. 读取输入：catia_get_selection / Kbe.MultiPickField → 曲面 s、方向线 dir；半径 r；相邻圆的建议间距 spacing（圆边到圆边）；圆到曲面内外轮廓的建议距离 edgePreferred；最小边距 edgeMin（默认 1 mm，用户可指定）；可选圆心 centres、外轮廓 contour、最大数量 maxCount、名称前缀 name（默认 Circle）

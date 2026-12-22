@@ -444,7 +444,7 @@ def catia_flange_support(
     name: Annotated[str, Field(min_length=1, max_length=30, description="Prefix of the results.")] = "Flange",
     geo_set: Annotated[str, Field(min_length=1, description="Geometrical set for the results.")] = "FlangeSupport",
 ) -> dict:
-    """Hem support surface of a checking fixture in one call (recipe 检具翻边曲面支撑), from the guide the designer
+    """Hem support surface of a checking fixture in one call (recipe 翻边支撑), from the guide the designer
     picked - one curve or several that run on from each other.
 
     1. catia_flange_sides: the guide pieces are joined into ONE curve <name>_Guide; panel A and flange B beside it;

@@ -1,6 +1,6 @@
-配方：检具字母外轮廓框（平面框线草图 1 + 外扩草图 2/3）
-标题：检具字母外轮廓框
-适用：CATIA V5 零件（后盖外板曲面、后盖上沿字母排列方向的参考曲线、字母实体在同一零件中）；检具设计中定位字母的检测框
+配方：文字实体最小外框（平面框线草图 1 + 外扩草图 2/3）
+标题：文字实体最小外框
+适用：文字（字母）实体的最小外框，如检测文字位置的检具；CATIA V5 零件（后盖外板曲面、后盖上沿字母排列方向的参考曲线、字母实体在同一零件中）；检具设计中定位字母的检测框
 调用链：
 1. 读取输入：catia_get_selection / Kbe.PickField + Kbe.MultiPickField → 后盖曲面 panel、参考曲线 reference、字母实体 solids（Body 或 Body 中的特征）
 2. 只读测量：catia_letters_extent / Kbe.LettersExtent(solids, panel, reference) → 框中心（字母重心在后盖上的投影）、该处后盖法向 n、方向 u（参考曲线切向去掉 n 分量）、v = n × u、四个方向的范围和框尺寸

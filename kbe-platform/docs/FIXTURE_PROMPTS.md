@@ -73,7 +73,7 @@
 - 外插延伸长度（mm，必填，> 0）；
 - 结果名称前缀（默认 Flange_Support；下文用 name 表示此前缀）。
 
-处理（按知识库配方“检具翻边曲面支撑”）：
+处理（按知识库配方“翻边支撑”）：
 1. Kbe.FlangeSides 由引导线得到 Flange_Guide、外板 Flange_Panel（A）、翻边 Flange_Flange（B）；
    它报错（要求调整引导线、引导线不相连）时把原因显示给设计师并停止。
 2. 中点 MidPoint、外板法线 PanelNormal（L）、截面 SectionPlane（PL）；

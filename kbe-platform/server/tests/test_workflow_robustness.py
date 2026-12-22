@@ -580,3 +580,44 @@ def test_spec_versions_keep_every_different_spec():
     chat = [{"role": "user", "stage": "spec_review", "at": "2999-01-01T00:00:00+00:00", "content": "确定"}]
     assert len(sv.unapplied_discussion(ctx | {"task_chat": chat})) == 1
     assert sv.unapplied_discussion(ctx | {"task_chat": [chat[0] | {"at": "2000-01-01T00:00:00+00:00"}]}) == []
+
+
+async def test_each_numbered_step_of_the_requirement_finds_its_recipe(svc, monkeypatch):
+    """Site 12-22: a 7-step fixture requirement got none of the 3 recipes in its spec - the spec stage did not
+    search recipes, and the whole text was one query. Each numbered step is now searched on its own."""
+    from kbe_platform.workflow.context import requirement_items
+
+    text = "检具需求：\n1. 选择引导线，做翻边支撑\n   截断可选\n2. 文字实体最小外框草图\n3. 厚曲面\n4. 曲面上自动分布圆"
+    assert requirement_items(text) == [
+        "1. 选择引导线，做翻边支撑\n   截断可选", "2. 文字实体最小外框草图", "3. 厚曲面", "4. 曲面上自动分布圆"
+    ]  # fmt: skip
+    assert requirement_items("没有编号的需求") == []
+    tid = await _task(svc, language="csharp", stage="spec", status="running")
+    titles = {"翻边支撑": 1, "文字实体最小外框": 2, "曲面自动分布圆": 3, "其他配方": 4}
+    asked: list[str] = []
+
+    async def search(s, query, kinds=None, k=5, **kw):
+        asked.append(query)
+        hit = next((t for t in titles if t[:2] in query), None)  # the step names its recipe
+        hits = [hit] if hit and len(query) < 40 else ["其他配方"]  # the whole text: one unrelated recipe wins
+        return [Hit(chunk_id=titles[h], doc_id=titles[h], kind="recipe", title=h, text=h, score=1.0) for h in hits]
+
+    from kbe_platform.kb.service import Hit
+
+    async def whole(s, doc_id):
+        return f"配方：{doc_id}"
+
+    async def no_cite(self, hits):
+        return None
+
+    monkeypatch.setattr(StageContext, "cite", no_cite)
+    monkeypatch.setattr(svc.kb, "search", search)
+    monkeypatch.setattr(svc.kb, "document_text", whole)
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        req = await s.get(Requirement, t.requirement_id)
+        req.description = text
+        out = await StageContext(svc, s, t, req).recipes(text)
+    assert len(asked) == 5  # four steps, then the whole text
+    for doc in (1, 2, 3, 4):  # the three of the steps (the 厚曲面 step has none of its own), and the whole text's
+        assert out.count(f"配方：{doc}") == 1

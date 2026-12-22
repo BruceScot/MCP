@@ -162,6 +162,11 @@ async def doc_context(
                 "output": trace_hits(hits),
             }
         )
+    return await format_hits(kb, s, profile, hits)
+
+
+async def format_hits(kb: KnowledgeService, s: AsyncSession, profile: ModelProfile, hits: list[Hit]) -> str:
+    """Hits as labelled sections, rules first; a recipe whole (its chunks once)."""
     if not hits:
         return "（无）"
     order = {"rule": 0, "module": 1, "funclib": 2, "api": 3, "errorfix": 4, "recipe": 5, "case": 6, "code": 7, "doc": 8}
@@ -178,6 +183,21 @@ async def doc_context(
             body = clip(h.text, per)
         parts.append(f"### 【{hit_label(h)}】{h.title}\n{body}")
     return "\n\n".join(parts)
+
+
+_ITEM = re.compile(r"^\s*(?:\d+|[一二三四五六七八九十]+)\s*[.、．)）]")
+
+
+def requirement_items(text: str) -> list[str]:
+    """The numbered items of a requirement (1. ... 2. ...), each with the lines that follow it; [] without items.
+    A recipe matches one step: searched with the whole multi-step text it loses its place to the others."""
+    items: list[list[str]] = []
+    for line in text.splitlines():
+        if _ITEM.match(line):
+            items.append([line])
+        elif items and line.strip():
+            items[-1].append(line)
+    return ["\n".join(x).strip() for x in items if "".join(x).strip()]
 
 
 def repair_queries(failure: dict[str, Any], spec_q: str) -> dict[str, Any]:

@@ -57,7 +57,16 @@ from ..services import Services
 from ..stacks import get_stack
 from . import agents, designer_test, harness, spec_versions, testcheck
 from .code_review import ApproachInfeasible, review_code
-from .context import api_context, doc_context, dumps, expand_query, repair_queries, spec_query
+from .context import (
+    api_context,
+    doc_context,
+    dumps,
+    expand_query,
+    format_hits,
+    repair_queries,
+    requirement_items,
+    spec_query,
+)
 from .failures import (
     Blocker,
     _signature,
@@ -310,16 +319,37 @@ class StageContext:
         await self.cite(hits)
         return text
 
-    async def cases(self, query: str, k: int) -> str:
-        """Cases and code of this language (k of them; 0 = none); C# / Python programs also get operation recipes."""
+    async def cases(self, query: str, k: int, recipes: bool = True) -> str:
+        """Cases and code of this language (k of them; 0 = none); with 'recipes', C# / Python programs also get
+        operation recipes for the query (stages that show recipes on their own call recipes() instead)."""
         cases = await self.docs(query, ["case", "code"], k=k) if k else "（无）"
-        rk = self.svc.settings.rag_recipe_k
-        if self.lang.key not in RECIPE_LANGS or rk <= 0:
+        if not recipes:
             return cases
-        recipes = await self.docs(query, ["recipe"], k=rk)
+        recipes = await self.recipes(query, by_step=False)
         if recipes == "（无）":
             return cases
         return recipes if cases == "（无）" else f"{recipes}\n\n{cases}"
+
+    async def recipes(self, query: str, by_step: bool = True) -> str:
+        """Operation recipes for C# / Python programs: the best one for each numbered step of the requirement
+        (a recipe matches one step; against the whole multi-step text it loses its place to the others), then the
+        best for the whole query, up to rag_recipe_k documents (more when the steps found more)."""
+        rk = self.svc.settings.rag_recipe_k
+        if self.lang.key not in RECIPE_LANGS or rk <= 0:
+            return "（无）"
+        found: list = []
+        for item in requirement_items(self.req.description or "") if by_step else []:
+            await doc_context(self.svc.kb, self.s, self.profile, item, ["recipe"], self.trace, k=1,
+                              language=self.lang.key, stack=self.stack.key, hits_out=found, modules=self.modules)  # fmt: skip
+        step_docs = list(dict.fromkeys(h.doc_id for h in found))
+        whole: list = []
+        await doc_context(self.svc.kb, self.s, self.profile, query, ["recipe"], self.trace, k=rk,
+                          language=self.lang.key, stack=self.stack.key, hits_out=whole, modules=self.modules)  # fmt: skip
+        docs = step_docs + [d for d in dict.fromkeys(h.doc_id for h in whole) if d not in step_docs]
+        keep = set(docs[: max(rk, len(step_docs))])
+        hits = [h for h in found + whole if h.doc_id in keep]
+        await self.cite(hits)
+        return await format_hits(self.svc.kb, self.s, self.profile, hits)
 
     async def cite(self, hits: list) -> None:
         """Record which knowledge this task used, in which stages (shown on the task page); a document's citation
@@ -609,7 +639,8 @@ async def stage_approach(ctx: StageContext) -> Transition:
         # site rules decide modules (task 8: rotation checks belong to DMU Kinematics); searched apart from the
         # cases so that they never lose a top-k place to them
         site_rules=await ctx.docs(q, ["rule"], k=3),
-        cases=await ctx.cases(q, k=3),
+        recipes=await ctx.recipes(q),
+        cases=await ctx.cases(q, k=3, recipes=False),
         tools=catalog.prompt(q, tier="read", k=8) if catalog else ctx.stack.verifiable_default,
         chat=_approach_chat(ctx.task.context or {}),
         module_list="\n".join(f"- {m.name}（{', '.join(m.libraries)}）" for m in catalog_modules.MODULES.values()),
@@ -637,6 +668,7 @@ async def stage_spec(ctx: StageContext) -> Transition:
         ctx.pop(key)
     q, _ = await ctx.query(f"{ctx.req.title}\n{ctx.req.description}")
     knowledge = await ctx.docs(q, ["rule", "case", "doc"])
+    recipes = await ctx.recipes(q)  # the call chains the designer keeps for steps like these
     # acceptance criteria are only useful if the test can read the quantity back: show what the MCP server can read
     # (until a node of the stack has reported its tool list: the stack's default description)
     catalog = await load_catalog(ctx.svc, ctx.node(), ctx.stack.key)
@@ -649,6 +681,7 @@ async def stage_spec(ctx: StageContext) -> Transition:
         title=ctx.req.title,
         description=ctx.req.description,
         knowledge=knowledge,
+        recipes=recipes,
         verifiable=verifiable,
         feedback=f"## 用户对上一版规格的意见\n{feedback}\n" if feedback else "",
     )
@@ -673,7 +706,8 @@ def _uncovered(plan: Plan, behaviour: list[str]) -> list[int]:
 async def stage_plan(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
     api = await ctx.apis(approach_apis(ctx.task.context or {}) + apis, q)
-    cases = await ctx.cases(q, k=3)
+    recipes = await ctx.recipes(q)
+    cases = await ctx.cases(q, k=3, recipes=False)
     behaviour = [str(b) for b in ctx.spec.get("behaviour") or []]
     user = prompts.render(
         "plan",
@@ -682,6 +716,7 @@ async def stage_plan(ctx: StageContext) -> Transition:
         spec=dumps(ctx.spec),
         behaviour="\n".join(f"{i}. {b}" for i, b in enumerate(behaviour, 1)) or "（规格中没有功能条目）",
         api=api,
+        recipes=recipes,
         cases=cases,
         **ctx.lang_values(),
     )
@@ -713,7 +748,8 @@ async def stage_generate(ctx: StageContext) -> Transition:
     q, apis = await ctx.query(spec_query(ctx.spec))
     names = [a for st in plan.get("steps", []) for a in st.get("apis", [])] + approach_apis(ctx.task.context or {}) + apis
     api = await ctx.apis(names, q)
-    cases = await ctx.cases(q, k=2)
+    recipes = await ctx.recipes(q)
+    cases = await ctx.cases(q, k=2, recipes=False)
     user = prompts.render(
         "generate",
         stack=ctx.stack.key,
@@ -726,6 +762,7 @@ async def stage_generate(ctx: StageContext) -> Transition:
             else ""
         ),
         api=api,
+        recipes=recipes,
         cases=cases,
         **ctx.lang_values(),
     )

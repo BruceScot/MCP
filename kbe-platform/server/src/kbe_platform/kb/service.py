@@ -64,6 +64,8 @@ def default_authority(kind: str, origin: str, status: str | None) -> int:
         return 2
     if origin == "auto":
         return 2 if status == "approved" else 0
+    if origin == "repo":  # kept in git by the stack's developers: reviewed there
+        return 2
     return 1
 
 
