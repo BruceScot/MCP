@@ -107,7 +107,7 @@ cd kbe-platform/web && npm run build        # 含 vue-tsc 类型检查
 ```
 - 修改检索（分词、切分、融合、术语表、增强、模型）时，**先后各跑一次检索评测**（`server/tests/test_rag_eval.py` 或 `eval/rag_eval.py`），并在 `docs/RAG.md` 第 7 节记录前后数字；对着评测用例调出来的提升要注明“偏乐观”。
 - 修改工作流时，`tests/test_e2e.py`（真实 HTTP + WebSocket + Bridge + 模拟 CATIA）必须通过。
-- 改了页面要构建并截图看一眼（浅色 / 深色 / 手机宽度）。
+- 改了页面要构建并截图看一眼（浅色 / 深色）；目前没有手机使用场景，不检查手机宽度。
 - 真实 CATIA、真实 GPU 模型在本环境无法验证：明确说明“只用模拟器 / 替身模型验证过”。
 
 ### 新增配置项

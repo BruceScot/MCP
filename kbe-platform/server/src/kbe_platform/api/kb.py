@@ -368,7 +368,7 @@ async def patch_doc(did: int, body: DocPatch, s: AsyncSession = Depends(get_sess
             raise HTTPException(404)
         if body.kind is not None and d.kind == "api":
             raise HTTPException(400, "API docs keep their type")
-        if repo.is_repo(d) and any(v is not None for k, v in body.model_dump().items() if k != "enabled"):
+        if repo.is_repo(d) and any(v is not None for k, v in body.model_dump().items() if k in repo.GIT_FIELDS):
             raise HTTPException(400, repo.READ_ONLY)
         # A file of the knowledge-base folder follows its type / stack into the matching folder
         src = Path(d.source or "")

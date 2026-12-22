@@ -667,7 +667,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           <el-table-column label="状态" width="86"><template #default="{ row }"><el-tag size="small" :type="STATUS[row.status]?.type">{{ STATUS[row.status]?.label ?? row.status }}</el-tag></template></el-table-column>
           <el-table-column label="技术栈" width="120">
             <template #default="{ row }">
-              <el-select :model-value="row.stack" size="small" @change="(v: string) => patchDoc(row, { stack: v })">
+              <el-select :model-value="row.stack" size="small" :disabled="row.origin === 'repo'" @change="(v: string) => patchDoc(row, { stack: v })">
                 <el-option v-for="s in KB_STACKS" :key="s.value" :value="s.value" :label="s.label" />
               </el-select>
             </template>
@@ -693,7 +693,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           </el-table-column>
           <el-table-column label="启用" width="70"><template #default="{ row }"><el-switch :model-value="row.enabled" size="small" @change="toggle(row)" /></template></el-table-column>
           <el-table-column label="时间" width="170"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
-          <el-table-column width="80"><template #default="{ row }"><el-button v-if="row.kind !== 'api'" size="small" type="danger" plain @click="del(row)">删除</el-button></template></el-table-column>
+          <el-table-column width="80"><template #default="{ row }"><el-button v-if="row.kind !== 'api' && row.origin !== 'repo'" size="small" type="danger" plain @click="del(row)">删除</el-button></template></el-table-column>
         </el-table>
         <el-pagination v-if="docs.length > PAGE_SIZE" v-model:current-page="page" :page-size="PAGE_SIZE" :total="docs.length"
           layout="prev, pager, next" small background style="margin-top: 14px; justify-content: flex-end" />
@@ -935,7 +935,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
               <el-button size="small" @click="startEdit">编辑</el-button>
             </div>
             <el-alert v-else-if="viewer.doc.origin === 'repo'" type="info" :closable="false" show-icon style="margin-bottom: 6px"
-              :title="`来自代码库（${viewer.doc.source?.replace('repo:', '')}），只能查看和启用 / 停用；修改请改代码库中的文件并提交，服务器拉代码后自动生效。`" />
+              :title="`来自代码库（${viewer.doc.source?.replace('repo:', '')}）：内容、标题、类型和技术栈请改代码库中的文件并提交，服务器拉代码后自动生效；启用、权威度、语言在列表中调整，文件更新后保留。`" />
             <div v-for="(t, i) in viewer.doc.chunks_text" :key="i" class="chunk"><span class="chunk-no">#{{ i + 1 }}</span><pre>{{ t }}</pre></div>
           </template>
         </template>

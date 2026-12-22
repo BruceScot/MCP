@@ -22,7 +22,14 @@ from .ingest import read_file
 
 PREFIX = "repo:"
 ORIGIN = "repo"
-READ_ONLY = "这条知识来自代码库，请修改代码库中的文件并提交（服务器拉代码后自动生效）"
+READ_ONLY = (
+    "这条知识的内容、标题、类型和技术栈来自代码库，请修改代码库中的文件并提交（服务器拉代码后自动生效）；"
+    "启用、权威度、语言可以在这里调整"
+)
+# From the file in git (content, the title line, the folder): read only on the page
+GIT_FIELDS = ("title", "kind", "stack")
+# Kept in the database only: set by the administrator, carried over when the file changes and is synced again
+DB_FIELDS = ("enabled", "authority", "language", "ref_count")
 _TITLE = re.compile(r"^\s*(?:#\s+|标题[：:]\s*)(.+?)\s*$", re.M)
 
 
@@ -85,8 +92,9 @@ async def sync(svc, s) -> dict[str, Any]:
                 is_code=is_code,
                 stack=key,
             )
-            if old is not None and doc is not None and not old.enabled:  # the switch set on the page stays
-                doc.enabled = False
+            if old is not None and doc is not None:  # what the administrator set on the page stays
+                for field in DB_FIELDS:
+                    setattr(doc, field, getattr(old, field))
                 await s.flush()
                 await svc.kb.sync_docs(s, [doc.id])
             updated += old is not None

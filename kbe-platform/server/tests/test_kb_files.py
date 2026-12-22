@@ -220,7 +220,8 @@ def test_changing_type_or_stack_on_the_page_moves_the_file(tmp_path):
 
 
 def test_knowledge_kept_in_git_is_synced_and_read_only(tmp_path, monkeypatch):
-    """Recipes committed with a stack package (assets/knowledge/recipe/*.md) are knowledge; edit them in git."""
+    """Recipes committed with a stack package (assets/knowledge/recipe/*.md) are knowledge; edit them in git.
+    What lives only in the database (enabled, authority, language) the administrator sets on the page."""
     from kbe_platform.kb import repo
 
     folder = tmp_path / "pkg" / "knowledge"
@@ -234,17 +235,21 @@ def test_knowledge_kept_in_git_is_synced_and_read_only(tmp_path, monkeypatch):
         assert row["key"] == "repo:catia/recipe/frame.md" and row["can_delete"] is False and row["kinds"] == ["recipe"]
         doc = c.get("/api/kb/docs", params={"file": row["key"]}).json()[0]
         assert doc["title"] == "检具字母外轮廓框" and doc["origin"] == "repo"
-        assert c.patch(f"/api/kb/docs/{doc['id']}", json={"title": "x"}).status_code == 400
+        assert doc["authority"] == 2  # kept in git: reviewed there
+        for git_field in ({"title": "x"}, {"kind": "doc"}, {"stack": "common"}):
+            assert c.patch(f"/api/kb/docs/{doc['id']}", json=git_field).status_code == 400
         assert c.delete(f"/api/kb/docs/{doc['id']}").status_code == 400
         assert c.request("DELETE", "/api/kb/files", params={"key": row["key"]}).status_code == 400
-        assert c.patch(f"/api/kb/docs/{doc['id']}", json={"enabled": False}).status_code == 200
+        r = c.patch(f"/api/kb/docs/{doc['id']}", json={"enabled": False, "authority": 3, "language": "csharp"})
+        assert r.status_code == 200 and r.json()["authority"] == 3
         assert _sync(c)["repo"]["skipped"] == 1
 
-        # edited in git: new text, the switch set on the page stays; removed from git: gone
+        # edited in git: new text, what was set on the page stays; removed from git: gone
         f.write_text("配方：字母框\n标题：检具字母外轮廓框\n调用链：\n1. catia_frame_sketch(offset=15)", encoding="utf-8")
         assert _sync(c)["repo"]["updated"] == 1
         doc = c.get("/api/kb/docs", params={"file": row["key"]}).json()[0]
-        assert doc["enabled"] is False
+        assert (doc["enabled"], doc["authority"], doc["language"]) == (False, 3, "csharp")
+        assert c.patch(f"/api/kb/docs/{doc['id']}", json={"authority": -1}).json()["authority"] == 2  # default again
         f.unlink()
         assert _sync(c)["repo"]["removed"] == 1
         assert not [x for x in c.get("/api/kb/files").json() if x["type"] == "repo"]
