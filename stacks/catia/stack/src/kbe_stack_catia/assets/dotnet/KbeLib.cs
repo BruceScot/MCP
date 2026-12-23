@@ -1540,8 +1540,16 @@ public static partial class Kbe
     {
         double[] d = DirectionOf(part, direction);
         dynamic f = part.HybridShapeFactory;
-        dynamic line = f.AddNewLinePtDir(Ref(part, point), f.AddNewDirectionByCoord(d[0], d[1], d[2]), -100.0, 100.0, false);
-        line.LengthType = 1;  // catLengthTypeInfinite
+        // ±50 m: if CATIA takes no infinite type the line still reaches the panel (task 56: no LengthType property)
+        dynamic line = f.AddNewLinePtDir(Ref(part, point), f.AddNewDirectionByCoord(d[0], d[1], d[2]), -50000.0, 50000.0, false);
+        bool infinite = false;
+        try { line.SetLengthType(1); infinite = true; }  // catLengthTypeInfinite
+        catch (Exception)
+        {
+            try { line.LengthType = 1; infinite = true; }
+            catch (Exception) { }
+        }
+        if (!infinite) Log("直线 " + (name ?? "") + "：CATIA 不接受无限长类型，改为两侧各 50 m 的直线");
         return Finish(part, geoSet, line, name);
     }
 

@@ -813,3 +813,43 @@ def test_a_list_of_faces_given_by_points_keeps_their_commas(tmp_path):
     subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
     r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
+INFINITE_LINE_TEST = """
+using System;
+public class Line { public string Name; public double From, To; }
+public class Factory {
+  public object AddNewDirectionByCoord(double x, double y, double z) { return new object(); }
+  public Line AddNewLinePtDir(object p, object d, double a, double b, bool o) {
+    Line l = new Line(); l.From = a; l.To = b; return l; } }
+public class Doc { public string Name = "Fixture.CATPart"; }
+public class Set { public System.Collections.Generic.List<object> Items = new System.Collections.Generic.List<object>();
+  public void AppendHybridShape(object s) { Items.Add(s); } }
+public class Part { public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc();
+  public object CreateReferenceFromObject(object o) { return o; }
+  public void UpdateObject(object o) { } }
+public static class T { public static int Main() {
+  dynamic part = new Part(); Set set = new Set();
+  // task 56: the line has neither SetLengthType nor LengthType here; the library falls back to a ±50 m line
+  Line l = (Line)Kbe.AddLineInfinite(part, set, new Line(), new double[] { 0, 0, 2 }, "TextNormalAxis");
+  if (l.From != -50000.0 || l.To != 50000.0 || l.Name != "TextNormalAxis") return 1;
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_an_infinite_line_falls_back_to_a_long_one_when_catia_takes_no_length_type(tmp_path):
+    """Task 56: 'System.__ComObject has no LengthType' stopped the lettering frame."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(INFINITE_LINE_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])

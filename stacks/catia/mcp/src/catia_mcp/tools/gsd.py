@@ -363,9 +363,17 @@ def catia_gsd_line_pt_dir(
 
     def make(d: Any, p: Any, f: Any) -> Any:
         dirn = _direction(s, d, p, f, direction)
-        line = f.AddNewLinePtDir(refs.resolve(s, d, p, point), dirn, -length_back, length, False)
-        if infinite:
-            line.LengthType = 1  # catLengthTypeInfinite
+        if not infinite:
+            return f.AddNewLinePtDir(refs.resolve(s, d, p, point), dirn, -length_back, length, False)
+        # ±50 m if CATIA takes no infinite type (task 56: no LengthType property; the method is SetLengthType)
+        line = f.AddNewLinePtDir(refs.resolve(s, d, p, point), dirn, -50000.0, 50000.0, False)
+        try:
+            line.SetLengthType(1)  # catLengthTypeInfinite
+        except Exception:  # noqa: BLE001
+            try:
+                line.LengthType = 1
+            except Exception:  # noqa: BLE001 - the long line reaches the surface all the same
+                pass
         return line
 
     return _build(s, "Line", name, geo_set, make)
