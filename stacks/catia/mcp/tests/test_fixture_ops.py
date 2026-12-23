@@ -167,6 +167,22 @@ def test_circle_centres_along_the_outer_contour_checked_against_holes_and_spacin
     assert relaxed["count"] == 2 and relaxed["centres"][1]["nearest_gap_mm"] == 2.0
 
 
+def test_circle_centres_when_the_surface_centre_does_not_project_onto_it(tools, s, app, part, panel, monkeypatch):
+    """Task 57: the centre of gravity of the picked surface did not project onto it (Project.2 / .3 failed); the
+    nearest point of its boundary and the normal there are used instead."""
+
+    def no_projection(*a, **k):
+        raise fixture_ops.FeatureError("Project failed: The method UpdateObject failed")
+
+    xyz = fixture_ops._xyz
+    monkeypatch.setattr(fixture_ops, "_axes", no_projection)
+    monkeypatch.setattr(fixture_ops, "_cog", lambda s, n: [0.0, 0.0, 5.0])
+    monkeypatch.setattr(fixture_ops, "_line_dir", lambda s, n: [0.0, 0.0, 1.0])
+    monkeypatch.setattr(fixture_ops, "_xyz", lambda s, n: [0.0, -30.0, 0.0] if n.endswith("_CenterB") else xyz(s, n))
+    r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8)
+    assert r["count"] >= 6
+
+
 def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_direction(tools, s, app, part, panel):
     r = call(
         tools, s, "catia_circles_on_surface", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8,

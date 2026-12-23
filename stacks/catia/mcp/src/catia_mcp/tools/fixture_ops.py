@@ -885,11 +885,8 @@ def _place(
     r = diameter / 2
     pref = edge_min if edge_preferred is None else max(edge_preferred, edge_min)
     surface = _as_surface(s, surface, tag, g)
-    try:
-        ax = _axes(s, [surface], surface, [1.0, 0.0, 0.0], tag, g)
-    except FeatureError:  # X along the surface normal
-        ax = _axes(s, [surface], surface, [0.0, 1.0, 0.0], tag, g)
     boundary = catia_gsd_boundary(s, surface, name=f"{tag}_Bnd", geo_set=g)["name"]
+    ax = _surface_axes(s, surface, boundary, tag, g)
     cands: list[tuple[str, str | None]] = []  # (point on the surface, construction point to remove with it)
     if centres:
         for k, c in enumerate(centres, 1):
@@ -982,6 +979,29 @@ def catia_circle_centres(
 def _sketch_axis(s: Session, sketch: str) -> list[float]:
     _, part = s.part_doc()
     return list(s.vbs_array(s.find(part, sketch), "GetAbsoluteAxisData", 9))
+
+
+def _surface_axes(s: Session, surface: str, boundary: str, tag: str, g: str) -> dict[str, Any]:
+    """Centre, normal n and in-surface directions u, v of a surface: its centre of gravity projected onto it; when that
+    does not project (task 57: a hollow or strongly curved surface, the centre of gravity off it), the nearest point
+    of its boundary and the surface normal there. Only directions are taken from the user's line, never a hit."""
+    for k, ref in enumerate(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0])):
+        try:
+            return _axes(s, [surface], surface, ref, f"{tag}{'' if k == 0 else 'b'}", g)
+        except FeatureError as exc:  # X along the normal, or the centre does not project
+            log.info("surface centre by projection failed: %s", exc)
+    raw = catia_gsd_point(s, *_cog(s, surface), name=f"{tag}_CogB", geo_set=g)["name"]
+    on = catia_gsd_project(s, raw, boundary, name=f"{tag}_CenterB", geo_set=g)["name"]
+    line = catia_gsd_line_normal(s, surface, on, 50.0, name=f"{tag}_NB", geo_set=g)["name"]
+    n = _line_dir(s, line)
+    for t in ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]):
+        k = _dot(t, n)
+        u = [t[i] - k * n[i] for i in range(3)]
+        if _len(u) > 1e-6:
+            break
+    u = [x / _len(u) for x in u]
+    v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
+    return {"centre": on, "c": _xyz(s, on), "n": n, "u": u, "v": v, "normal_line": line}
 
 
 def _direction_of(s: Session, direction: Any) -> list[float]:

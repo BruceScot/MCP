@@ -3779,17 +3779,49 @@ public static partial class Kbe
         return Dist(PolyAt(pts, cum, ts[n - 1]), pts[0]) >= d - 1e-9 ? ts : null;
     }
 
+    // Centre, normal, u, v of a surface (as FrameAxes): its centre of gravity projected onto it; when that does not
+    // project (task 57: a hollow or strongly curved surface, the centre of gravity off it), the nearest point of its
+    // boundary and the surface normal there. The user's direction line only gives a direction, it need not meet it.
+    static double[] SurfaceAxes(dynamic part, dynamic geoSet, object surface, object boundary,
+        System.Collections.Generic.List<object> made)
+    {
+        object[] one = { surface };
+        string why = "";
+        foreach (double[] t0 in new[] { new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 } })
+        {
+            try { return FrameAxes(part, geoSet, one, surface, t0, made, null); }
+            catch (Exception e) { why = e.Message; }
+        }
+        Log("曲面中心：重心投影不到曲面上（" + why + "），改用曲面边界上离重心最近的点和该处法向");
+        double[] g = Cog(Measurable(part, surface));
+        dynamic raw = Built(part, AddPoint(part, geoSet, g[0], g[1], g[2], null), "曲面重心点");
+        made.Add(raw);
+        dynamic on = Built(part, Project(part, geoSet, raw, boundary, null), "重心在曲面边界上的最近点");
+        made.Add(on);
+        dynamic nl = Built(part, AddLineNormal(part, geoSet, surface, on, 50.0, null), "曲面在边界点处的法线");
+        made.Add(nl);
+        double[] n = Unit3(GetLineDirection(part, nl));
+        double[] u = null;
+        foreach (double[] t in new[] { new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 } })
+        {
+            double k = Dot3(t, n);
+            double[] w = { t[0] - k * n[0], t[1] - k * n[1], t[2] - k * n[2] };
+            if (Math.Sqrt(Dot3(w, w)) > 1e-6) { u = Unit3(w); break; }
+        }
+        double[] v = Unit3(Cross(n, u));
+        double[] c = GetPointCoords(part, on);
+        return new double[] { c[0], c[1], c[2], n[0], n[1], n[2], u[0], u[1], u[2], v[0], v[1], v[2] };
+    }
+
     static System.Collections.Generic.List<object[]> PlaceCircles(dynamic part, dynamic geoSet, object surface, double diameter,
         double gap, double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount,
         double spacingTolerance, System.Collections.Generic.List<object> made, out double[] ax)
     {
         if (diameter <= 0) throw new KbeException("圆直径必须大于 0");
         double r = diameter / 2, pref = Math.Max(edgePreferred, edgeMin);
-        object[] one = { surface };
-        try { ax = FrameAxes(part, geoSet, one, surface, new double[] { 1, 0, 0 }, made, null); }
-        catch (KbeException) { ax = FrameAxes(part, geoSet, one, surface, new double[] { 0, 1, 0 }, made, null); }
         dynamic bnd = Built(part, Boundary(part, geoSet, surface, null));
         made.Add(bnd);
+        ax = SurfaceAxes(part, geoSet, surface, bnd, made);
         var cands = new System.Collections.Generic.List<object[]>();  // {point on the surface, raw point or null}
         dynamic f = part.HybridShapeFactory;
         if (centres != null && centres.Length > 0)
