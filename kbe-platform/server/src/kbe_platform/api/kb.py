@@ -12,7 +12,8 @@ from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ..kb import candidates, library, recipes, repo
+from .. import prompts
+from ..kb import candidates, library, recipe_refs, recipes, repo
 from ..kb import files as kb_files
 from ..kb import glossary as kb_glossary
 from ..kb.ingest import SUPPORTED, code_language, ingest_paths
@@ -21,6 +22,7 @@ from ..kb.textindex import index_terms
 from ..llm.gateway import LLMError
 from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
 from ..services import Services, start_kb_job
+from ..workflow import actions
 from . import serializers as ser
 from .deps import current_user, get_session, get_svc, is_admin, require_admin
 
@@ -136,6 +138,50 @@ async def get_doc(did: int, s: AsyncSession = Depends(get_session)):
         .all()
     )
     return ser.kdoc(d, len(chunks)) | {"chunks_text": list(chunks)}
+
+
+class RecipeRefIn(BaseModel):
+    language: Literal["csharp", "vbnet", "pyauto"] = "csharp"
+
+
+@router.get("/docs/{did}/reference-programs")
+async def reference_programs(did: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """The recipe's reference programs (designer 12-23), without their code."""
+    d = await s.get(KnowledgeDoc, did)
+    if d is None or d.kind != "recipe":
+        raise HTTPException(404, "不是操作配方")
+    return recipe_refs.listing(svc.settings, d, await svc.kb.document_text(s, did))
+
+
+@router.get("/docs/{did}/reference-programs/{language}")
+async def reference_program(did: int, language: str, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    d = await s.get(KnowledgeDoc, did)
+    ref = None if d is None else recipe_refs.load(svc.settings, d, await svc.kb.document_text(s, did), language)
+    if ref is None:
+        raise HTTPException(404, "这个配方还没有该语言的参考程序")
+    return {"code": ref["code"], "stale": ref["stale"], **ref["info"]}
+
+
+@router.post("/docs/{did}/reference-programs")
+async def start_reference_program(
+    did: int,
+    body: RecipeRefIn,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    svc: Services = Depends(get_svc),
+):
+    """A requirement drafted from the recipe; its published program becomes the recipe's reference."""
+    d = await s.get(KnowledgeDoc, did)
+    if d is None or d.kind != "recipe":
+        raise HTTPException(404, "不是操作配方")
+    text = await svc.kb.document_text(s, did)
+    name = d.title.removeprefix("配方：")
+    desc = prompts.render("recipe_reference", stack=d.stack, title=name, recipe=text)
+    req, task = await actions.create_requirement(s, user, f"参考程序：{name}"[:300], desc, body.language)
+    task.context = {**(task.context or {}), "recipe_ref": {"doc_id": d.id, "title": d.title}}
+    await s.commit()
+    svc.extras["engine"].wake()
+    return {"requirement": ser.requirement(req), "task": ser.task_brief(task)}
 
 
 class DocIn(BaseModel):

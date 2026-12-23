@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Upload } from "@element-plus/icons-vue";
 import PageHeader from "../components/PageHeader.vue";
@@ -340,6 +340,7 @@ watch(tab, (t) => {
   if (t === "funclib" && !lib.loaded) loadLib();
 });
 const route = useRoute();
+const router = useRouter();
 const files = ref<any[]>([]);
 const fileQuery = ref("");
 const fileStack = ref("");
@@ -444,8 +445,36 @@ async function openDoc(id: number) {
   try {
     viewer.doc = await api(`/api/kb/docs/${id}`);
     if (!viewer.title) viewer.title = (viewer.doc as any)?.title ?? "";
+    refs.list = viewer.doc?.kind === "recipe" ? await api(`/api/kb/docs/${id}/reference-programs`) : [];
+    refs.code = null;
   } finally {
     viewer.loading = false;
+  }
+}
+// ---- recipe reference programs (designer 12-23): run the recipe through the pipeline; the tested program is kept
+const REF_LANGS: Record<string, string> = { csharp: "C#", vbnet: "VB.NET", pyauto: "Python" };
+const refs = reactive({ list: [] as any[], code: null as any, language: "csharp", starting: false });
+async function viewRef(language: string) {
+  refs.code = await api(`/api/kb/docs/${viewer.doc.id}/reference-programs/${language}`);
+}
+async function startRef() {
+  try {
+    await ElMessageBox.confirm(
+      `按配方《${viewer.doc.title}》新建一个 ${REF_LANGS[refs.language]} 需求并运行流水线。测试通过并发布后，程序保存为这个配方的参考程序（已有的同语言参考程序会被替换）。`,
+      "生成参考程序", { confirmButtonText: "新建需求", cancelButtonText: "取消" },
+    );
+  } catch {
+    return;
+  }
+  refs.starting = true;
+  try {
+    const r = await post(`/api/kb/docs/${viewer.doc.id}/reference-programs`, { language: refs.language });
+    ElMessage.success(`已新建需求，任务 #${r.task.id}`);
+    router.push(`/tasks/${r.task.id}`);
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    refs.starting = false;
   }
 }
 async function viewFile(f: any) {
@@ -937,6 +966,22 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             <el-alert v-else-if="viewer.doc.origin === 'repo'" type="info" :closable="false" show-icon style="margin-bottom: 6px"
               :title="`来自代码库（${viewer.doc.source?.replace('repo:', '')}）：内容、标题、类型和技术栈请改代码库中的文件并提交，服务器拉代码后自动生效；启用、权威度、语言在列表中调整，文件更新后保留。`" />
             <div v-for="(t, i) in viewer.doc.chunks_text" :key="i" class="chunk"><span class="chunk-no">#{{ i + 1 }}</span><pre>{{ t }}</pre></div>
+            <template v-if="viewer.doc.kind === 'recipe'">
+              <h4>参考程序 <span class="muted" style="font-weight: 400">按配方运行流水线，CATIA 中测试通过并发布的程序；需求命中这个配方时，生成和修复代码会参考它</span></h4>
+              <p v-if="!refs.list.length" class="muted">还没有参考程序。</p>
+              <div v-for="r in refs.list" :key="r.language" class="entry" @click="viewRef(r.language)">
+                <span>{{ REF_LANGS[r.language] ?? r.language }} · {{ r.lines }} 行<template v-if="r.task_id"> · 任务 #{{ r.task_id }}</template><template v-if="r.release"> · 发布 v{{ r.release }}</template></span>
+                <span :class="r.stale.length ? 'warn' : 'muted'">{{ r.stale.length ? r.stale.join("；") : "有效" }} · {{ fmtTime(r.saved_at) }}</span>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center; margin-top: 8px">
+                <el-select v-model="refs.language" style="width: 120px"><el-option v-for="(v, k) in REF_LANGS" :key="k" :value="k" :label="v" /></el-select>
+                <el-button :loading="refs.starting" @click="startRef">生成参考程序</el-button>
+              </div>
+              <template v-if="refs.code">
+                <p class="muted">{{ REF_LANGS[refs.code.language] ?? refs.code.language }} 参考程序（任务 #{{ refs.code.task_id }}）</p>
+                <pre class="ref-code">{{ refs.code.code }}</pre>
+              </template>
+            </template>
           </template>
         </template>
       </div>
@@ -1047,6 +1092,8 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
 .entry { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 10px; cursor: pointer; font-size: 13.5px; }
 .entry:hover, .entry.active { background: var(--kbe-fill-2); }
 .entry .muted { flex: none; font-size: 12px; }
+.entry .warn { flex: none; font-size: 12px; color: var(--kbe-orange); }
+.ref-code { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--kbe-fill-2); white-space: pre; overflow: auto; max-height: 480px; font-size: 12px; line-height: 1.5; }
 .chunk { position: relative; margin-bottom: 10px; }
 .chunk pre { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--kbe-fill-2); white-space: pre-wrap; word-break: break-word; font-size: 12.5px; line-height: 1.55; }
 .chunk-no { position: absolute; right: 10px; top: 6px; font-size: 11px; color: var(--kbe-text-3); }

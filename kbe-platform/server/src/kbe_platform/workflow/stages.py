@@ -34,7 +34,7 @@ from ..codecheck.languages import Language, get_language
 from ..codecheck.pycom import unknown_members
 from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, module_name
 from ..kb import modules as catalog_modules
-from ..kb import recipes
+from ..kb import recipe_refs, recipes
 from ..kb.recipes import RECIPE_LANGS
 from ..llm import agent as llm_agent
 from ..llm.gateway import LLMError
@@ -366,7 +366,24 @@ class StageContext:
         keep = set(docs[: max(rk, len(step_docs))])
         hits = [h for h in found + whole if h.doc_id in keep]
         await self.cite(hits)
-        return await format_hits(self.svc.kb, self.s, self.profile, hits)
+        text = await format_hits(self.svc.kb, self.s, self.profile, hits)
+        refs = await self.recipe_references([d for d in docs if d in keep])
+        return f"{text}\n\n{refs}" if refs and text != "（无）" else text
+
+    async def recipe_references(self, doc_ids: list[int]) -> str:
+        """The reference programs of these recipes (designer 12-23): whole for generate / repair (the first
+        MAX_FULL), their library calls in order for the other stages."""
+        out, full_left = [], recipe_refs.MAX_FULL if self.task.stage in recipe_refs.FULL_STAGES else 0
+        for doc_id in doc_ids:
+            doc = await self.s.get(KnowledgeDoc, doc_id)
+            if doc is None or doc.kind != "recipe":
+                continue
+            ref = recipe_refs.load(self.svc.settings, doc, await self.svc.kb.document_text(self.s, doc_id), self.lang.key)
+            if ref is None:
+                continue
+            out.append(recipe_refs.section(doc.title, ref, full_left > 0))
+            full_left -= 1
+        return "\n\n".join(out)
 
     async def cite(self, hits: list) -> None:
         """Record which knowledge this task used, in which stages (shown on the task page); a document's citation
@@ -2213,10 +2230,23 @@ async def stage_publish(ctx: StageContext) -> Transition:
     if opt:  # the optimisation is published: nothing left to cancel
         ctx.pop("optimizing")
     await _learn(ctx, cv, title)
+    saved = await _save_recipe_reference(ctx, cv, version)
     if ctx.lang.is_mcp:
         tools = await _adopt_module(ctx, cv, title)
         return Transition("done", "done", f"已采用 {name}（{'、'.join(tools)}），等待管理员构建并发布 catia-mcp")
-    return Transition("done", "done", f"已发布 {name} v{version}")
+    return Transition("done", "done", f"已发布 {name} v{version}{saved}")
+
+
+async def _save_recipe_reference(ctx: StageContext, cv: CodeVersion, version: int) -> str:
+    """A task started from a recipe ("生成参考程序"): the published, tested program becomes its reference."""
+    doc_id = (ctx.get("recipe_ref") or {}).get("doc_id")
+    doc = await ctx.s.get(KnowledgeDoc, doc_id) if doc_id else None
+    if doc is None or doc.kind != "recipe":
+        return ""
+    text = await ctx.svc.kb.document_text(ctx.s, doc.id)
+    meta = {"task_id": ctx.task.id, "requirement_id": ctx.req.id, "release": version, "code_version": cv.version}
+    recipe_refs.save(ctx.svc.settings, doc, text, ctx.lang.key, cv.code, meta)
+    return f"；已保存为配方《{doc.title}》的参考程序"
 
 
 async def _adopt_module(ctx: StageContext, cv: CodeVersion, title: str) -> list[str]:

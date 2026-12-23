@@ -6,10 +6,11 @@ import asyncio
 import json
 
 import pytest
+from sqlalchemy import select
 
 from kbe_platform.config import Settings
 from kbe_platform.db import init_db
-from kbe_platform.models import Requirement, Task, TraceEvent, User
+from kbe_platform.models import CodeVersion, KnowledgeChunk, Requirement, Task, TraceEvent, User
 from kbe_platform.services import Services
 from kbe_platform.workflow import actions, failures, stages
 from kbe_platform.workflow.engine import MAX_INTERRUPTIONS, WorkflowEngine
@@ -721,3 +722,60 @@ async def test_modules_named_in_the_requirement_keep_their_functions(svc):
         assert "Kbe.CheckInterference(dynamic product" in ctx.lang_values()["funclib"]
         t.context = {}  # no route chosen yet: the whole library, nothing to add
         assert StageContext(svc, s, t, r).modules == []
+
+
+async def test_a_recipe_run_through_the_pipeline_keeps_its_published_program_as_reference(svc, monkeypatch):
+    """Designer 12-23: a recipe is run through the pipeline once; the tested, published program is kept in a server
+    folder and given next to the recipe later (whole for generate / repair, its calls for the plan)."""
+    from types import SimpleNamespace
+
+    from kbe_platform.api import kb as kb_api
+    from kbe_platform.kb import recipe_refs
+    from kbe_platform.kb.service import Hit
+
+    svc.extras["engine"] = SimpleNamespace(wake=lambda: None)
+    recipe = "标题：翻边支撑\n调用链：\n1. Kbe.FlangeSupport(…)\n要点：\n- 过程数据保留"
+    tid = await _task(svc, language="csharp", stage="generate", status="running")
+    async with svc.sm() as s:
+        doc = await svc.kb.add_document(s, kind="recipe", title="配方：翻边支撑", content=recipe, stack="catia")
+        user = await s.get(User, (await s.get(Task, tid)).owner_id)
+        out = await kb_api.start_reference_program(doc.id, kb_api.RecipeRefIn(), s, user, svc)
+        ref_task = await s.get(Task, out["task"]["id"])
+        req = await s.get(Requirement, ref_task.requirement_id)
+        assert req.title == "参考程序：翻边支撑" and "Kbe.FlangeSupport" in req.description
+        assert ref_task.context["recipe_ref"]["doc_id"] == doc.id
+        code = (
+            "public static class KbeTool { public static void Run() {\n"
+            '  var r = Kbe.FlangeSupport(part, null, g, gs, 20, 0.5, "F", null, null);\n'
+            '  Kbe.Join(part, g, x, "J"); } }'
+        )
+        cv = CodeVersion(task_id=ref_task.id, version=3, source="repair", code=code)
+        s.add(cv)
+        await s.flush()
+        ctx = StageContext(svc, s, ref_task, req)
+        assert "参考程序" in await stages._save_recipe_reference(ctx, cv, 1)
+        assert recipe_refs.listing(svc.settings, doc, await svc.kb.document_text(s, doc.id))[0]["release"] == 1
+        await s.commit()
+        doc_id = doc.id
+
+    async def search(s, query, kinds=None, k=5, **kw):
+        return [Hit(chunk_id=1, doc_id=doc_id, kind="recipe", title="配方：翻边支撑", text=recipe, score=1.0)]
+
+    async def no_cite(self, hits):
+        return None
+
+    monkeypatch.setattr(StageContext, "cite", no_cite)
+    monkeypatch.setattr(svc.kb, "search", search)
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        text = await ctx.recipes("翻边支撑")
+        assert "【配方参考程序｜CATIA 中测试通过】" in text and "Kbe.FlangeSupport(part, null" in text and "改过" not in text
+        t.stage = "plan"
+        text = await ctx.recipes("翻边支撑")
+        assert "Kbe.FlangeSupport、Kbe.Join" in text and "Kbe.FlangeSupport(part" not in text
+        t.stage = "generate"
+        chunk = (await s.execute(select(KnowledgeChunk).where(KnowledgeChunk.doc_id == doc_id))).scalars().first()
+        chunk.text += "\n- 新要点"  # the recipe changed after its reference was made
+        await s.flush()
+        assert "配方在参考程序生成后改过" in await ctx.recipes("翻边支撑")
