@@ -853,3 +853,67 @@ def test_an_infinite_line_falls_back_to_a_long_one_when_catia_takes_no_length_ty
     subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
     r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
+SKETCH_TO_CURVE_TEST = """
+using System;
+using System.Collections.Generic;
+public class Shape { public string Name; public bool Updated; public object[] Inputs; }
+public class Line2D { public double[] E; public bool Construction = false;
+  public void GetEndPoints(object[] o) { for (int i = 0; i < 4; i++) o[i] = E[i]; } }
+public class Elements { public List<object> L = new List<object>(); public int Count { get { return L.Count; } }
+  public object Item(int i) { return L[i - 1]; } }
+public class Sketch { public string Name = "Frame"; public Elements GeometricElements = new Elements();
+  public void GetAbsoluteAxisData(object[] a) {
+    double[] v = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }; for (int i = 0; i < 9; i++) a[i] = v[i]; } }
+public class Join : Shape { public void AddElement(object r) { } }
+public class Factory {
+  public Shape AddNewPointCoord(double x, double y, double z) { return new Shape(); }
+  public Shape AddNewLinePtPt(object a, object b) { Shape s = new Shape(); s.Inputs = new object[] { a, b }; return s; }
+  public Join AddNewJoin(object a, object b) { Join j = new Join(); j.Inputs = new object[] { a, b }; return j; } }
+public class Doc { public string Name = "Fixture.CATPart"; }
+public class Shapes { public List<object> L = new List<object>(); public int Count { get { return L.Count; } }
+  public object Item(int i) { return L[i - 1]; } }
+public class Set { public string Name; public Shapes HybridShapes = new Shapes();
+  public void AppendHybridShape(object s) { HybridShapes.L.Add(s); } }
+public class Sets { public List<Set> L = new List<Set>(); public int Count { get { return L.Count; } }
+  public Set Item(object i) { if (i is int) return L[(int)i - 1]; foreach (Set s in L) if (s.Name == (string)i) return s;
+    throw new Exception("no set"); }
+  public Set Add() { Set s = new Set(); L.Add(s); return s; } }
+public class Part { public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc();
+  public Sets HybridBodies = new Sets();
+  public object CreateReferenceFromObject(object o) { return o; }
+  public void Inactivate(object o) { }
+  // CATIA refuses to build a shape whose inputs were never built (task 64)
+  public void UpdateObject(object o) { Shape s = (Shape)o;
+    if (s.Inputs != null) foreach (object i in s.Inputs)
+      if (!((Shape)i).Updated) throw new Exception("The method UpdateObject failed");
+    s.Updated = true; } }
+public static class T { public static int Main() {
+  dynamic part = new Part(); Set set = part.HybridBodies.Add(); set.Name = "Out";
+  Sketch sk = new Sketch();
+  double[][] r = { new double[] { 0, 0, 10, 0 }, new double[] { 10, 0, 10, 5 },
+    new double[] { 10, 5, 0, 5 }, new double[] { 0, 5, 0, 0 } };
+  foreach (double[] e in r) { Line2D l = new Line2D(); l.E = e; sk.GeometricElements.L.Add(l); }
+  Shape c = (Shape)Kbe.SketchToCurve(part, set, sk, "Frame_Curve");
+  if (!(c is Join) || !c.Updated || c.Name != "Frame_Curve") return 1;
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_a_sketch_is_copied_as_built_lines_joined(tmp_path):
+    """Task 64: the sketch's points and lines were never built, and the join over them failed."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(SKETCH_TO_CURVE_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])

@@ -1624,18 +1624,33 @@ public static partial class Kbe
             dynamic datum = part.HybridShapeFactory.AddNewCurveDatum(part.CreateReferenceFromObject(sk));
             return Built(part, Finish(part, geoSet, datum, label), "草图 " + Convert.ToString(sk.Name) + " 的空间副本");
         }
+        // task 64: the points and lines were appended without being built, and the join over them failed
+        // ("UpdateObject failed", every piece "not updated"); each piece is now built as it is made, so a refused
+        // one is named, and the sketch's datum curve is tried when the pieces do not join
         dynamic pieces = GetOrCreateGeoSet(part, label + "_Pieces");
         var lines = new object[segs.Count];
-        for (int k = 0; k < segs.Count; k++)
+        try
         {
-            double[] g = segs[k];
-            dynamic p1 = AddPoint(part, pieces, g[0], g[1], g[2], label + "_P" + (k + 1) + "a");
-            dynamic p2 = AddPoint(part, pieces, g[3], g[4], g[5], label + "_P" + (k + 1) + "b");
-            lines[k] = AddLine(part, segs.Count == 1 ? geoSet : pieces, p1, p2, segs.Count == 1 ? label : label + "_L" + (k + 1));
+            for (int k = 0; k < segs.Count; k++)
+            {
+                double[] g = segs[k];
+                string at = "草图 " + Convert.ToString(sk.Name) + " 第 " + (k + 1) + " 条直线的";
+                dynamic p1 = Built(part, AddPoint(part, pieces, g[0], g[1], g[2], label + "_P" + (k + 1) + "a"), at + "起点");
+                dynamic p2 = Built(part, AddPoint(part, pieces, g[3], g[4], g[5], label + "_P" + (k + 1) + "b"), at + "终点");
+                lines[k] = Built(part, AddLine(part, segs.Count == 1 ? geoSet : pieces, p1, p2,
+                    segs.Count == 1 ? label : label + "_L" + (k + 1)), at + "空间副本");
+            }
+            HideQuietly(part, pieces);
+            if (segs.Count == 1) return lines[0];
+            return Join(part, geoSet, lines, label);
         }
-        HideQuietly(part, pieces);
-        if (segs.Count == 1) return Built(part, lines[0], "草图 " + Convert.ToString(sk.Name) + " 的空间直线");
-        return Built(part, Join(part, geoSet, lines, label), "草图 " + Convert.ToString(sk.Name) + " 各直线接合成的空间曲线");
+        catch (KbeException e)
+        {
+            HideQuietly(part, pieces);
+            Log("草图 " + Convert.ToString(sk.Name) + " 按直线逐段复制失败（" + e.Message + "），改用草图的基准曲线");
+            dynamic datum = part.HybridShapeFactory.AddNewCurveDatum(part.CreateReferenceFromObject(sk));
+            return Built(part, Finish(part, geoSet, datum, label + "_Datum"), "草图 " + Convert.ToString(sk.Name) + " 的空间副本");
+        }
     }
 
     /// <summary>把点、曲线或整个草图沿方向 direction（直线、平面的法向或 double[3]）投影到支持面上（direction 为 null 时沿法向）。
@@ -1950,8 +1965,13 @@ public static partial class Kbe
     /// <summary>接合两个以上的曲线或曲面。实体上选的面 / 边（选择名或 Faces、Edges 返回的引用）先逐个提取（不传播，放在隐藏的 name_Pieces）再接合。</summary>
     public static dynamic Join(dynamic part, dynamic geoSet, object[] elements, string name)
     {
-        if (elements == null || elements.Length < 2) throw new KbeException("接合至少要 2 个元素");
+        if (elements == null || elements.Length == 0) throw new KbeException("接合没有给元素");
         elements = Extracted(part, elements, name);
+        if (elements.Length == 1)  // task 64: one picked face needs no join; it is used as it is (extracted when on a solid)
+        {
+            Log("接合只给了 1 个元素，直接使用它" + (string.IsNullOrEmpty(name) ? "" : "（未建 " + name + "）"));
+            return elements[0];
+        }
         dynamic j = part.HybridShapeFactory.AddNewJoin(Ref(part, elements[0]), Ref(part, elements[1]));
         for (int i = 2; i < elements.Length; i++) j.AddElement(Ref(part, elements[i]));
         return Finish(part, geoSet, j, name);

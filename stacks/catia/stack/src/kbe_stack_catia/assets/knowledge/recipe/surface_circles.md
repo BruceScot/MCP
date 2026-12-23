@@ -2,8 +2,11 @@
 标题：曲面自动分布圆
 适用：CATIA V5 零件；在曲面 s 上沿外轮廓布多个圆，每个圆单独一个草图；每个草图平面经过对应圆心、垂直于用户指定的方向线 dir
 调用链：
-1. 读取输入：catia_get_selection / Kbe.MultiPickField → 曲面 s、方向线 dir；半径 r；相邻圆的建议间距 spacing（圆边到圆边）；圆到曲面内外轮廓的建议距离 edgePreferred；最小边距 edgeMin（默认 1 mm，用户可指定）；间距容差 spacingTolerance（默认 10 mm，用户可指定）；可选圆心 centres、外轮廓 contour、内部边界 inner（曲面上已投影的封闭曲线，如文字框线）、最大数量 maxCount（0 或不填为不限）、名称前缀 name（默认 Circle）
-2. 先看圆心（可选，推荐）：catia_circle_centres(surface=s, diameter=2r, gap=spacing, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=spacingTolerance, centres / contour / max_count, inner_boundaries=inner) / Kbe.CircleCentres(part, geoSet, s, 2r, spacing, edgeMin, edgePreferred, centres, contour, maxCount, spacingTolerance, inner) → 接受的圆心和拒绝原因；向设计师报告圆心位置、edge_gap_mm、inner_gap_mm、nearest_gap_mm 和状态
+1. 读取输入：catia_get_selection / Kbe.MultiPickField → 曲面 s、方向线 dir；半径 r；相邻圆的建议间距 spacing（圆边到圆边）；圆到曲面内外轮廓的建议距离 edgePreferred；最小边距 edgeMin（默认 1 mm，用户可指定）；间距容差 spacingTolerance（默认 10 mm，用户可指定）；可选圆心 centres、外轮廓 contour、内部边界 inner（可选，曲面上已投影的封闭曲线，如文字框线；可以不输入）、最大数量 maxCount（0 或不填为不限）、名称前缀 name（默认 Circle）
+2. 先看圆心（可选，推荐）：catia_circle_centres(surface=s, diameter=2r, gap=spacing, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=spacingTolerance, centres / contour / max_count, inner_boundaries=inner) / Kbe.CircleCentres(part, geoSet, s, 2r, spacing, edgeMin, edgePreferred, centres, contour, maxCount, spacingTolerance, inner) → 接受的圆心和拒绝原因；向设计师报告圆心位置、edge_gap_mm、nearest_gap_mm 和状态（有内部边界时再加 inner_gap_mm）
+   - 内部边界按“是否输入”分两种情况：
+     - 没有输入内部曲线：inner 传 null（catia-mcp 不传 inner_boundaries），不做内部曲线的任何校验，不计算、不报告到内部曲线的距离，只按外轮廓 / 曲面边界检查
+     - 输入了内部曲线：下面两条校验都要做，并一起报告
    - 给了内部边界时先校验它：必须封闭、在曲面上（距离 ≤ 0.01 mm）、不碰外边界，不满足就报错说明原因（不封闭先接合，不在曲面上先投影）；然后用它挖孔
    - 每个圆心单独核对内部边界：圆心在曲线内 → 剔除（inside_inner_boundary）；到曲线距离 − r < edgeMin → 剔除（too_close_to_inner_boundary）
    - 没有给 centres 时，圆心沿曲面外轮廓内侧建议边距处的一排取，相邻圆心直线距离相等且不小于 2r + spacing（闭合一排时最后一个到第一个也一样，拐角处不留空缺）；给了 centres 时按给定点投影到曲面后检查
@@ -16,7 +19,7 @@
    - Pi 本来就在 PLi 上，投影坐标就是 Pi 的坐标；不额外建投影点、不加约束
    - 所有过程数据放在 name_Construction，隐藏不删除：圆心点（含被剔除的）、排布采样点、外轮廓平行线、挖孔后的曲面、平面，以及 CATIA 建不出来的元素（停用后保留，可在树中看它的输入）；草图在目标 body 中
    - 被剔除的圆心和原因逐个写进日志
-4. 读回：catia_sketch_info / Kbe.ListSketchGeometry 检查每个 name_SketchN 中只有一个半径 r 的圆；有内部边界时，核对每个圆心到内部边界的距离 − r ≥ edgeMin、且不在曲线内；输出草图名称列表和圆心
+4. 读回：catia_sketch_info / Kbe.ListSketchGeometry 检查每个 name_SketchN 中只有一个半径 r 的圆；只有输入了内部边界时，才核对每个圆心到内部边界的距离 − r ≥ edgeMin、且不在曲线内（没输入就跳过这项）；输出草图名称列表和圆心
 5. 生成后的调整：设计师或 AI 改圆心（整体改或只改 centres 中某一个点）后，用同一 name、传新的 centres 和 replace=true 再调一次 catia_circle_sketches / Kbe.CircleSketches
    - replace=true 不删除、不替换旧结果：同名前缀的 name_SketchN 和 name_Construction 改名为 name_Old<k>_...（k 依次递增）并隐藏，再按新圆心建新的一组；旧的可以随时打开对比
    - 也可以换一个 name 建新的一组
