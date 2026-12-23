@@ -21,6 +21,7 @@
 - 几何元素作为输入时，通常先用 `part.CreateReferenceFromObject(obj)` 转成 Reference。
 - 自己用 HybridShapeFactory 建的线框/曲面元素要 `geoSet.AppendHybridShape(elem)`，再 `part.UpdateObject(elem)` 只更新这个元素。Kbe 库函数建的元素已经逐个更新过，调用后不要再整体 `Kbe.Update(part)`：整体更新会重算零件里所有元素，只要有一个旧的或别处的元素更新失败，这一步和后面所有步骤都会报错（任务 44）。检查结果用 `Kbe.InspectShape` / `Kbe.MeasureInPart`。
 - Kbe 库函数建的元素建好就更新；CATIA 建不出来（输入为空、类型不对、在别的零件里）时元素**保留在树中并停用**（设计师要看它的输入找原因），并抛出 `KbeException`，说明是哪个元素；运行时会把树中停用或未更新的元素记到日志。不要用 try/catch 吞掉这个异常后继续往下建：后面的元素会缺少输入。自己建的元素 `part.UpdateObject` 失败时同样保留：`part.Inactivate(元素)` 后报错，**不要删除**（过程数据不删除，只隐藏）。
+- Kbe 函数的可选对象参数（如 FlangeSupport 的 body）不给时传 `null`（VB.NET：`Nothing`）；`Kbe.Nothing` 只用于直接调用 CATIA 的 COM 方法（任务 50）。
 - 沿某个方向投影用 `Kbe.ProjectAlong(part, geoSet, 元素或草图, 支持面, 方向, 名称)`（方向可以是直线、平面或 double[3]）；不要自己给 `HybridShapeProject.Direction` 赋 Reference，它只接受 `HybridShapeDirection`（`AddNewDirection` / `AddNewDirectionByCoord`）。
 - 读回与核对（面积、长度、距离、数量）只用来报告：结果用 `Kbe.Result` 显示，不符合预期时用 `Kbe.Log` 写警告并在结果里说明，不要因为核对没通过或测量失败（如 `The method Area failed`）就中断或删除已经建好的结果；只有需求明确写了“必须满足、否则不生成”的条件才中断。比较数值要留容差（面积、长度用相对 1%，距离用 0.01 mm 这一级），接合、修复后的面积本来就会和各面之和略有差别。
 - 不要自己写“按几何集前后差集删除新元素”的清理：Kbe 函数的过程数据放在别的几何集（如 name + "Construction"），只删结果几何集里的元素会让过程元素缺少输入（任务 45：删掉引导线后 Point.78 “没有选择曲线”）。Kbe 函数失败时已自己清理；要撤销整步时用 `Kbe.DeleteObject` 删这一步返回的结果元素，并把它的过程数据一起删掉，或者干脆保留并隐藏。

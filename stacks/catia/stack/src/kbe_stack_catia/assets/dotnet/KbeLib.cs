@@ -11,6 +11,15 @@ public static partial class Kbe
         get { return new System.Runtime.InteropServices.DispatchWrapper(null); }
     }
 
+    // Task 50: generated code passed Kbe.Nothing (a DispatchWrapper around null) for "no body"; the library then used it
+    // as a body and CATIA refused ("The method Add failed"). Null, Kbe.Nothing, Missing and DBNull all mean "none".
+    static bool IsNothing(object x)
+    {
+        if (x == null || x is DBNull || x == Type.Missing || x is System.Reflection.Missing) return true;
+        var w = x as System.Runtime.InteropServices.DispatchWrapper;
+        return w != null && w.WrappedObject == null;
+    }
+
     /// <summary>当前激活的文档；失败时说明这个 CATIA 有几个打开的文档（0 个通常是连到了另一个 CATIA 进程）。</summary>
     public static dynamic ActiveDocument()
     {
@@ -2312,7 +2321,7 @@ public static partial class Kbe
     /// <summary>几何体中特征的名称（按特征树顺序）；body 为 null 时取主几何体。</summary>
     public static System.Collections.Generic.List<string> ListFeatures(dynamic part, dynamic body)
     {
-        if (body == null) body = part.MainBody;
+        if (IsNothing(body)) body = part.MainBody;
         var r = new System.Collections.Generic.List<string>();
         dynamic shapes = body.Shapes;
         for (int i = 1; i <= (int)shapes.Count; i++) r.Add(Convert.ToString(shapes.Item(i).Name));
@@ -2372,7 +2381,7 @@ public static partial class Kbe
 
     static System.Collections.Generic.List<object> Topology(dynamic part, dynamic body, string kind)
     {
-        if (body == null) body = part.MainBody;
+        if (IsNothing(body)) body = part.MainBody;
         dynamic sel = Selection(part);
         var r = new System.Collections.Generic.List<object>();
         try
@@ -2426,7 +2435,7 @@ public static partial class Kbe
     {
         if (samples < 1) samples = 1;
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
-        if (body == null) body = OwnerBody(part, guides);
+        if (IsNothing(body)) body = OwnerBody(part, guides);
         // only the faces touching the guides are checked at the points (site 12-20: a car panel body of a few hundred
         // faces timed out when every point was checked against every face)
         var curves = new System.Collections.Generic.List<object>();
@@ -2672,16 +2681,17 @@ public static partial class Kbe
     {
         if (lengthMm <= 0) throw new KbeException("外插延伸长度必须大于 0");
         if (string.IsNullOrEmpty(name)) name = "Flange";
-        // Task 44: a failed run left elements that could not update; every later whole-part update (the next step's)
-        // then failed on them. On failure the elements this call made are deleted (they are broken, not process data).
         dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
         int consBefore = ShapeCount(cons), setBefore = ShapeCount(geoSet);
+        if (IsNothing(body)) body = null;
         try { return FlangeSupportCore(part, body, geoSet, guides, lengthMm, ratio, name, cutZPoint, cutYPoint); }
         catch (Exception)
         {
-            DeleteNewShapes(part, cons, consBefore);
-            DeleteNewShapes(part, geoSet, setBefore);
-            Log("FlangeSupport 失败：已删除本次生成的元素，零件中不留下无法更新的元素");
+            // designer 12-23: process data is kept for the analysis; the elements CATIA could not build are deactivated
+            // (Finish), so later whole-part updates do not stop on them (task 44)
+            Log("FlangeSupport 失败：本次生成的元素保留（" + (ShapeCount(cons) - consBefore) + " 个在 " + name
+                + "Construction，" + (ShapeCount(geoSet) - setBefore) + " 个在结果几何集），建不出来的已停用，供检查");
+            LogTree(part, "FlangeSupport 失败");
             throw;
         }
     }
@@ -2690,16 +2700,6 @@ public static partial class Kbe
     {
         try { return set == null ? 0 : (int)set.HybridShapes.Count; }
         catch (Exception) { return 0; }
-    }
-
-    static void DeleteNewShapes(dynamic part, dynamic set, int before)
-    {
-        if (set == null) return;
-        for (int i = ShapeCount(set); i > before; i--)
-        {
-            try { DeleteObject(part, set.HybridShapes.Item(i)); }
-            catch (Exception) { }
-        }
     }
 
     static FlangeSupportResult FlangeSupportCore(dynamic part, dynamic body, dynamic geoSet, object[] guides, double lengthMm,
@@ -3500,7 +3500,7 @@ public static partial class Kbe
         if (dn < 1e-12) throw new KbeException("方向向量为零");
         if (maxCount < 1) throw new KbeException("maxCount 必须大于 0");
         string label = string.IsNullOrEmpty(name) ? "Circle" : name;
-        if (body == null) body = part.MainBody;
+        if (IsNothing(body)) body = part.MainBody;
         string setName = label + "_Construction";
         dynamic cons = FindGeoSet(part, setName);
         var old = new System.Collections.Generic.List<dynamic>();
@@ -3972,7 +3972,7 @@ public static partial class Kbe
     /// 之后用 SketchLine / SketchRectangle / SketchCircle ... 画图（坐标为草图 H/V 方向的 mm），最后 SketchEnd。</summary>
     public static dynamic SketchBegin(dynamic part, dynamic body, object plane)
     {
-        if (body == null) body = part.MainBody;
+        if (IsNothing(body)) body = part.MainBody;
         part.InWorkObject = body;
         dynamic sk = body.Sketches.Add(Ref(part, plane));
         _sketchFactories[(object)sk] = sk.OpenEdition();
