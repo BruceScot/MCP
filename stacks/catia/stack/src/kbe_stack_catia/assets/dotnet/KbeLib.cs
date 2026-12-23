@@ -3560,16 +3560,19 @@ public static partial class Kbe
     /// edgePreferred（不大于 edgeMin 时用 edgeMin）+ 半径的曲线上，按相邻圆心直线距离相等且不小于 diameter + gap 取点（闭合一排时首尾也一样，拐角不留空缺）；也可以给 centres
     /// （x,y,z 依次排列，如 AI 或设计师给出的点），投影到曲面上。每个点检查：到曲面边界（含孔）的距离 − 半径 ≥ edgeMin，
     /// 两圆边到边（直线距离 − 直径）≥ gap − spacingTolerance（默认 0 为严格），最多 maxCount 个。contour 为外轮廓曲线
-    /// （null 时从边界中自动找最外的一圈）。临时元素在 geoSet 中建并删除。</summary>
+    /// （null 时从边界中自动找最外的一圈）。innerBoundaries 为曲面上的封闭曲线（已投影到曲面上，如文字框线），当作内部边界（孔）：
+    /// 先用它们把曲面挖空（保留与原外边界相连的部分），圆到它们的距离同样要满足 edgeMin / edgePreferred，圆心落在曲线内的剔除。
+    /// 临时元素在 geoSet 中建并删除。</summary>
     public static double[] CircleCentres(dynamic part, dynamic geoSet, object surface, double diameter, double gap,
-        double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount, double spacingTolerance = 0.0)
+        double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount, double spacingTolerance = 0.0,
+        object[] innerBoundaries = null)
     {
         var temp = new System.Collections.Generic.List<object>();
         try
         {
             double[] ax;
             surface = AsSurface(part, geoSet, surface, temp);
-            var rows = PlaceCircles(part, geoSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, spacingTolerance, temp, out ax);
+            var rows = PlaceCircles(part, geoSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, spacingTolerance, innerBoundaries, temp, out ax);
             var r = new System.Collections.Generic.List<double>();
             foreach (object[] x in rows)
             {
@@ -3589,12 +3592,13 @@ public static partial class Kbe
     /// 在每个满足要求的圆心处（沿 direction 看）画圆，返回草图。圆心点和草图平面留在 constructionSet；不满足要求的圆心删除。
     /// 一个都放不下时报错。</summary>
     public static dynamic CirclesOnSurface(dynamic part, dynamic constructionSet, dynamic body, object surface, double diameter,
-        double gap, double edgeMin, double edgePreferred, double[] direction, double[] centres, object contour, int maxCount, string name)
+        double gap, double edgeMin, double edgePreferred, double[] direction, double[] centres, object contour, int maxCount, string name,
+        object[] innerBoundaries = null)
     {
         var temp = new System.Collections.Generic.List<object>();
         double[] ax;
         surface = AsSurface(part, constructionSet, surface, null);  // kept: the centre points depend on it
-        var rows = PlaceCircles(part, constructionSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, 0.0, temp, out ax);
+        var rows = PlaceCircles(part, constructionSet, surface, diameter, gap, edgeMin, edgePreferred, centres, contour, maxCount, 0.0, innerBoundaries, temp, out ax);
         // process data (centres, rejected ones too, contour row, plane) is kept in constructionSet, hidden
         if (rows.Count == 0) { HideQuietly(part, constructionSet); throw new KbeException("曲面上一个圆都放不下：减小边距 / 间距，或给出圆心（CircleCentres 可先查看）"); }
         double[] c = { ax[0], ax[1], ax[2] };
@@ -3623,7 +3627,7 @@ public static partial class Kbe
     /// 圆心和间距按圆心距离近似检查（不精确到两圆的真实最近点）。查询用 CircleCentres。</summary>
     public static dynamic[] CircleSketches(dynamic part, dynamic body, object surface, double radius, double spacing,
         double spacingTolerance, double edgeMin, double edgePreferred, double[] direction, double[] centres,
-        object contour, int maxCount, bool replace, string name)
+        object contour, int maxCount, bool replace, string name, object[] innerBoundaries = null)
     {
         if (radius <= 0) throw new KbeException("圆半径必须大于 0");
         if (spacing < 0 || spacingTolerance < 0) throw new KbeException("间距和间距容差不能为负");
@@ -3654,7 +3658,7 @@ public static partial class Kbe
         double[] ax;
         surface = AsSurface(part, geoSet, surface, null);
         var rows = PlaceCircles(part, geoSet, surface, radius * 2, spacing, edgeMin, edgePreferred, centres, contour,
-            maxCount, spacingTolerance, temp, out ax);
+            maxCount, spacingTolerance, innerBoundaries, temp, out ax);
         if (rows.Count == 0)
         {
             HideQuietly(part, geoSet);
@@ -3821,12 +3825,45 @@ public static partial class Kbe
         return new double[] { c[0], c[1], c[2], n[0], n[1], n[2], u[0], u[1], u[2], v[0], v[1], v[2] };
     }
 
+    // Designer 12-23: a whole surface and closed curves on it as inner boundaries. Each curve trims a hole: the surface
+    // is split by it and the piece still touching the original outer boundary is kept (flipped when CATIA kept the
+    // inside). The trimmed surfaces stay in geoSet (process data).
+    static object CutHoles(dynamic part, dynamic geoSet, object surface, object[] inner,
+        System.Collections.Generic.List<object> made)
+    {
+        dynamic outer = Built(part, Boundary(part, geoSet, surface, null), "曲面外边界");
+        made.Add(outer);
+        foreach (object curve in inner)
+        {
+            dynamic cut;
+            try
+            {
+                cut = Built(part, Split(part, geoSet, surface, curve, false, null));
+                if (MeasureInPart(part, cut, outer) > 0.01)
+                {
+                    DeleteObject(part, cut);
+                    cut = Built(part, Split(part, geoSet, surface, curve, true, null));
+                }
+            }
+            catch (Exception e)
+            {
+                throw new KbeException("内部边界 " + Convert.ToString(curve) + " 切不开曲面：要求是曲面上的封闭曲线（先投影到曲面上），"
+                    + "并且在曲面内、不碰外边界：" + e.Message);
+            }
+            made.Add(cut);
+            surface = cut;
+        }
+        return surface;
+    }
+
     static System.Collections.Generic.List<object[]> PlaceCircles(dynamic part, dynamic geoSet, object surface, double diameter,
         double gap, double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount,
-        double spacingTolerance, System.Collections.Generic.List<object> made, out double[] ax)
+        double spacingTolerance, object[] inner, System.Collections.Generic.List<object> made, out double[] ax)
     {
         if (diameter <= 0) throw new KbeException("圆直径必须大于 0");
         double r = diameter / 2, pref = Math.Max(edgePreferred, edgeMin);
+        bool holes = inner != null && inner.Length > 0;
+        if (holes) surface = CutHoles(part, geoSet, surface, inner, made);
         dynamic bnd = Built(part, Boundary(part, geoSet, surface, null));
         made.Add(bnd);
         ax = SurfaceAxes(part, geoSet, surface, bnd, made);
@@ -3898,6 +3935,7 @@ public static partial class Kbe
         var accepted = new System.Collections.Generic.List<object[]>();
         foreach (object[] cd in cands)
         {
+            if (holes && MeasureInPart(part, cd[0], surface) > 0.01) continue;  // inside an inner boundary
             double edge = MeasureInPart(part, cd[0], bnd) - r;  // to every boundary (holes included) minus the radius
             if (edge < edgeMin || accepted.Count >= maxCount) continue;
             double[] p = GetPointCoords(part, cd[0]);

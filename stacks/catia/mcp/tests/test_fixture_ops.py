@@ -183,6 +183,33 @@ def test_circle_centres_when_the_surface_centre_does_not_project_onto_it(tools, 
     assert r["count"] >= 6
 
 
+def test_a_closed_curve_on_the_surface_is_an_inner_boundary(tools, s, app, part, panel, monkeypatch):
+    """Designer 12-23: a whole surface plus a closed curve on it (the lettering frame): the hole is cut by the curve,
+    the piece touching the outer edge is kept, and centres inside the curve are rejected."""
+    splits = []
+
+    def record(s, element, cutting, **kw):  # the fake cannot measure the side: the holed surface keeps the name
+        splits.append((element, cutting, kw.get("keep_touching")))
+        return {"name": element}
+
+    dist = fixture_ops._dist
+    monkeypatch.setattr(fixture_ops, "catia_gsd_split", record)
+    # the point in the upper row's middle lies inside the frame (off the holed surface)
+    monkeypatch.setattr(
+        fixture_ops, "_dist",
+        lambda s, a, b: (5.0 if fixture_ops._xyz(s, a)[1] > 16 and abs(fixture_ops._xyz(s, a)[0]) < 12 else 0.0)
+        if b == "Panel" else dist(s, a, b),
+    )  # fmt: skip
+    r = call(
+        tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8,
+        inner_boundaries=["Frame"],
+    )  # fmt: skip
+    assert splits == [("Panel", "Frame", "Hc_Outer0")]
+    inside = [c for c in r["rejected"] if c["status"] == "inside_inner_boundary"]
+    assert inside and all(c["xyz"][1] > 16 and abs(c["xyz"][0]) < 12 for c in inside)
+    assert all(not (c["xyz"][1] > 16 and abs(c["xyz"][0]) < 12) for c in r["centres"])
+
+
 def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_direction(tools, s, app, part, panel):
     r = call(
         tools, s, "catia_circles_on_surface", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8,

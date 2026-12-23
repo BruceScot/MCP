@@ -2,7 +2,7 @@
 标题：曲面自动分布圆
 适用：CATIA V5 零件；在曲面 s 上沿外轮廓布多个圆，每个圆单独一个草图；每个草图平面经过对应圆心、垂直于用户指定的方向线 dir
 调用链：
-1. 读取输入：catia_get_selection / Kbe.MultiPickField → 曲面 s、方向线 dir；半径 r；相邻圆的建议间距 spacing（圆边到圆边）；圆到曲面内外轮廓的建议距离 edgePreferred；最小边距 edgeMin（默认 1 mm，用户可指定）；可选圆心 centres、外轮廓 contour、最大数量 maxCount、名称前缀 name（默认 Circle）
+1. 读取输入：catia_get_selection / Kbe.MultiPickField → 曲面 s、方向线 dir；半径 r；相邻圆的建议间距 spacing（圆边到圆边）；圆到曲面内外轮廓的建议距离 edgePreferred；最小边距 edgeMin（默认 1 mm，用户可指定）；可选圆心 centres、外轮廓 contour、内部边界 inner（曲面上已投影的封闭曲线，如文字框线）、最大数量 maxCount、名称前缀 name（默认 Circle）
 2. 先看圆心（可选，推荐）：catia_circle_centres(surface=s, diameter=2r, gap=spacing, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=0.5, centres / contour / max_count) / Kbe.CircleCentres(s, 2r, spacing, edgeMin, edgePreferred, centres, contour, maxCount, 0.5) → 接受的圆心和拒绝原因；向设计师报告圆心位置、edge_gap_mm、nearest_gap_mm 和状态
    - 没有给 centres 时，圆心沿曲面外轮廓内侧建议边距处的一排取，相邻圆心直线距离相等且不小于 2r + spacing（闭合一排时最后一个到第一个也一样，拐角处不留空缺）；给了 centres 时按给定点投影到曲面后检查
    - 圆到边界的粗略距离 = 圆心到边界（含内外轮廓 / 孔）的最小距离 − r；圆间粗略距离 = 圆心距 − 2r
@@ -19,6 +19,7 @@
 - 一个圆心一个草图，不是把所有圆放进同一个草图；圆的平面经过圆心且法向为 dir，圆不在曲面 s 上。
 - 曲面上的点由中心查询 / 布圆算法产生；edgeMin（默认 1 mm）是严格下限，其他间距用圆心近似计算。
 - 建议间距允许少量不足（spacingTolerance，默认 0.5 mm）；不要因为边距建议而牺牲间距，但任何圆都不得小于 edgeMin。
+- 曲面不中空、要避开的区域用一条投影到曲面上的封闭曲线给出时：把它作为内部边界传入（catia-mcp 的 inner_boundaries / Kbe 函数最后一个参数 innerBoundaries）。函数先用它在曲面上挖孔，圆仍沿外轮廓排；最小、建议边距对这条曲线同样有效，圆心落在曲线内的剔除（状态 inside_inner_boundary）。曲线要先投影到曲面上，并且封闭、不碰外边界。
 - 方向线只取方向，不需要与曲面相交（方向线是有限长的、延长后碰不到曲面也可以）；草图平面过圆心。曲面中心取曲面重心在曲面上的投影，投影不到时（曲面中空或弯得厉害，任务 57）函数自动改用曲面边界上离重心最近的点和该处法向。圆心在曲面上的位置由 (x, y, z) 决定。
 - 调整后重建会删除旧的同名前缀草图；有下游特征时先确认，不要悄悄覆盖其他名称。
 - 查询用 catia_circle_centres / Kbe.CircleCentres；生成用 catia_circle_sketches / Kbe.CircleSketches；过程数据保留并隐藏。

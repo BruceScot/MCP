@@ -747,6 +747,15 @@ Contour = Annotated[
     Field(description="Outer contour curve of the surface. Default: found from the boundary (the piece furthest out)."),
 ]
 MaxCount = Annotated[int, Field(ge=1, le=200, description="At most this many circles.")]
+InnerBoundaries = Annotated[
+    Optional[list[Ref]],
+    Field(
+        max_length=20,
+        description="Closed curves lying on the surface (project them first, e.g. a lettering frame) used as inner "
+        "boundaries: holes are cut by them, circles keep edge_min / edge_preferred from them as from the edge, and "
+        "centres inside them are rejected (status inside_inner_boundary).",
+    ),
+]
 
 
 def _length(s: Session, name: str) -> float:
@@ -867,6 +876,23 @@ def _even_ratios(pts: list[list[float]], pitch: float) -> list[float] | None:
     return [ratio(t) for t in ts]
 
 
+def _cut_holes(s: Session, surface: str, inner: list[str], tag: str, g: str) -> str:
+    """Designer 12-23: a whole surface and closed curves on it. Each curve trims a hole; the piece still touching the
+    original outer boundary is kept. The trimmed surfaces stay in the set (process data)."""
+    outer = catia_gsd_boundary(s, surface, name=f"{tag}_Outer0", geo_set=g)["name"]
+    for k, curve in enumerate(inner, 1):
+        try:
+            surface = catia_gsd_split(
+                s, surface, curve, keep_touching=outer, name=f"{tag}_Holed{k}", geo_set=g
+            )["name"]  # fmt: skip
+        except FeatureError as exc:
+            raise FeatureError(
+                f"Inner boundary {curve} does not cut {surface}: it must be a closed curve on the surface (project "
+                "it first) inside it, not touching the outer edge."
+            ) from exc
+    return surface
+
+
 def _place(
     s: Session,
     surface: str,
@@ -880,11 +906,14 @@ def _place(
     tag: str,
     g: str,
     spacing_tolerance: float = 0.0,
+    inner: list[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict], list[dict]]:
     """(axes at the surface centre, accepted, rejected); each centre {'point','xyz','edge_gap_mm',...}."""
     r = diameter / 2
     pref = edge_min if edge_preferred is None else max(edge_preferred, edge_min)
     surface = _as_surface(s, surface, tag, g)
+    if inner:
+        surface = _cut_holes(s, surface, inner, tag, g)
     boundary = catia_gsd_boundary(s, surface, name=f"{tag}_Bnd", geo_set=g)["name"]
     ax = _surface_axes(s, surface, boundary, tag, g)
     cands: list[tuple[str, str | None]] = []  # (point on the surface, construction point to remove with it)
@@ -912,11 +941,14 @@ def _place(
     for point, raw in cands:
         edge = _dist(s, point, boundary) - r  # to every boundary (holes included) minus the radius
         status = "too_close_to_edge" if edge < edge_min else "below_preferred_edge" if edge < pref - 1e-6 else "ok"
+        if inner and _dist(s, point, surface) > 0.01:
+            status = "inside_inner_boundary"
         row = {"point": point, "raw": raw, "xyz": _xyz(s, point), "edge_gap_mm": round(edge, 4), "status": status}
         rows.append(row)
     accepted: list[dict] = []
-    rejected = [x for x in rows if x["status"] == "too_close_to_edge"]
-    for row in (x for x in rows if x["status"] != "too_close_to_edge"):
+    bad = ("too_close_to_edge", "inside_inner_boundary")
+    rejected = [x for x in rows if x["status"] in bad]
+    for row in (x for x in rows if x["status"] not in bad):
         near = min((_len(_sub(row["xyz"], a["xyz"])) - diameter for a in accepted), default=None)
         row["nearest_gap_mm"] = None if near is None else round(near, 4)
         if near is not None and near < gap - spacing_tolerance:
@@ -949,6 +981,7 @@ def catia_circle_centres(
         float,
         Field(ge=0, description="Allow circles to be up to this much closer than 'gap' (mm); 0 = strict."),
     ] = 0.0,
+    inner_boundaries: InnerBoundaries = None,
 ) -> dict:
     """Centres for circles on a surface, checked (read only; catia_circles_on_surface builds them).
 
@@ -957,7 +990,9 @@ def catia_circle_centres(
     closed row the last one back to the first too, so corners leave no holes). Each point:
     'edge_gap_mm' = distance to the surface boundary (holes included) minus the radius, 'nearest_gap_mm' to the
     nearest kept circle (straight distance minus the diameter); status ok / below_preferred_edge (kept) /
-    too_close_to_edge / too_close_to_circle / over_max_count. 'spacing_tolerance' allows a small shortfall below
+    too_close_to_edge / too_close_to_circle / over_max_count / inside_inner_boundary. 'inner_boundaries': closed
+    curves on the surface treated as holes (distances to them count as to the edge).
+    'spacing_tolerance' allows a small shortfall below
     'gap' (still reports the actual 'nearest_gap_mm'). Only coordinates are returned (the points are temporary): to
     adjust, pass the [x,y,z] of the centres you keep as 'centres'. For other layouts look at the surface and pass
     your own 'centres'.
@@ -965,7 +1000,7 @@ def catia_circle_centres(
     with _scratch(s) as tmp:
         _, acc, rej = _place(
             s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, "Hc", tmp,
-            spacing_tolerance=spacing_tolerance,
+            spacing_tolerance=spacing_tolerance, inner=inner_boundaries,
         )  # fmt: skip
     # the points were in the scratch set (deleted): only coordinates are returned; pass them as 'centres'
     drop = ("point", "raw")
@@ -1035,6 +1070,7 @@ def catia_circles_on_surface(
     contour: Contour = None,
     max_count: MaxCount = 50,
     name: Annotated[str, Field(min_length=1, max_length=30, description="Prefix of the new elements.")] = "Circle",
+    inner_boundaries: InnerBoundaries = None,
 ) -> dict:
     """Circles of a diameter on a surface (which may have holes), in one sketch.
 
@@ -1045,7 +1081,10 @@ def catia_circles_on_surface(
     the plane stay in 'CircleConstruction', hidden; rejected centres are listed with the reason.
     """
     g = CIRCLE_CONSTRUCTION
-    ax, acc, rej = _place(s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, name, g)
+    ax, acc, rej = _place(
+        s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, name, g,
+        inner=inner_boundaries,
+    )  # fmt: skip
     if not acc:
         _hide(s, g)
         raise FeatureError(
@@ -1106,6 +1145,7 @@ def catia_circle_sketches(
     replace: Annotated[
         bool, Field(description="Delete the sketches and construction of an earlier call with this name first.")
     ] = False,
+    inner_boundaries: InnerBoundaries = None,
 ) -> dict:
     """Circles on a surface, each in its own sketch on a plane through its centre normal to 'direction'.
 
@@ -1132,7 +1172,7 @@ def catia_circle_sketches(
     g = f"{label}_Construction"
     _, acc, rej = _place(
         s, surface, 2 * radius, spacing, edge_min, edge_preferred, centres, contour, max_count, label, g,
-        spacing_tolerance=spacing_tolerance,
+        spacing_tolerance=spacing_tolerance, inner=inner_boundaries,
     )  # fmt: skip
     if not acc:
         _hide(s, g)
