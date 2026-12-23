@@ -27,6 +27,7 @@
 - Kbe 库函数建的元素建好就更新；CATIA 建不出来（输入为空、类型不对、在别的零件里）时元素**保留在树中并停用**（设计师要看它的输入找原因），并抛出 `KbeException`，说明是哪个元素；运行时会把树中停用或未更新的元素记到日志。不要用 try/catch 吞掉这个异常后继续往下建：后面的元素会缺少输入。自己建的元素 `part.UpdateObject` 失败时同样保留：`part.Inactivate(元素)` 后报错，**不要删除**（过程数据不删除，只隐藏）。
 - Kbe 函数的可选对象参数（如 FlangeSupport 的 body）不给时传 `null`；`Kbe.Nothing` 只用于直接调用 CATIA 的 COM 方法（任务 50）。
 - 沿某个方向投影用 `Kbe.ProjectAlong(part, geoSet, 元素或草图, 支持面, 方向, 名称)`（方向可以是直线、平面或 double[3]）；不要自己给 `HybridShapeProject.Direction` 赋 Reference，它只接受 `HybridShapeDirection`（`AddNewDirection` / `AddNewDirectionByCoord`）。
+- 设计师选的方向线（如文字法向）是有限长的：要与曲面求交时先用 `Kbe.AddLineInfinite(part, geoSet, 点, 方向, 名称)` 做无限长直线再 `Kbe.Intersect`，不要用 `AddLinePtDir` 的有限长直线（任务 51）。草图不能直接投影：`Kbe.Project` / `Kbe.ProjectAlong` 遇到草图会自动先用 `Kbe.SketchToCurve` 变成空间曲线，也可以自己先调它。
 - 读回与核对（面积、长度、距离、数量）只用来报告：结果用 `Kbe.Result` 显示，不符合预期时用 `Kbe.Log` 写警告并在结果里说明，不要因为核对没通过或测量失败（如 `The method Area failed`）就中断或删除已经建好的结果；只有需求明确写了“必须满足、否则不生成”的条件才中断。比较数值要留容差（面积、长度用相对 1%，距离用 0.01 mm 这一级），接合、修复后的面积本来就会和各面之和略有差别。
 - 不要自己写“按几何集前后差集删除新元素”的清理：Kbe 函数的过程数据放在别的几何集（如 name + "Construction"），只删结果几何集里的元素会让过程元素缺少输入（任务 45：删掉引导线后 Point.78 “没有选择曲线”）。Kbe 函数失败时已自己清理；要撤销整步时用 `Kbe.DeleteObject` 删这一步返回的结果元素，并把它的过程数据一起删掉，或者干脆保留并隐藏。
 - 装配中设计师在别的零件上选的元素（如后盖上的边、面）不能直接传给在另一个零件里建模的 Kbe 函数（会报“选中的元素在 X 中”）：先用 `Kbe.CopyToComponent` 把它们带链接复制到建模的零件，再用复制出的元素。

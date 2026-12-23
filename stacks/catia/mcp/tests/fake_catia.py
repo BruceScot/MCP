@@ -328,6 +328,9 @@ class HShape(Obj):
         self._type_name = base
         self.__dict__.update(kw)
 
+    def AddElement(self, ref):  # a join of more than two elements
+        self.__dict__.setdefault("more", []).append(ref)
+
 
 class HybridShapeFactory:
     def AddNewPointCoord(self, x, y, z):
@@ -886,6 +889,8 @@ class SystemService:
             r = args[0].ref
             x, y, z = r.point
             return (x - 1, y, z, x, y, z, x + 1, y, z)
+        if "GetEndPoints" in code:
+            return tuple(args[0].coords)
         if "GetAbsoluteAxisData" in code:
             return tuple(args[0].axis_data)
         if "GetPlane" in code:

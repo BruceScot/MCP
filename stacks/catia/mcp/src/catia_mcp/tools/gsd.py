@@ -353,12 +353,20 @@ def catia_gsd_line_pt_dir(
     length_back: Annotated[float, Field(description="Length against the direction (mm).")] = 0.0,
     name: NewName = None,
     geo_set: GeoSet = None,
+    infinite: Annotated[
+        bool,
+        Field(description="Infinite line (lengths ignored): to intersect with a surface wherever it lies (task 51)."),
+    ] = False,
 ) -> dict:
-    """Line from a point along a direction."""
+    """Line from a point along a direction (finite, or infinite both ways). Read back: catia_measure_between /
+    the line's direction with catia_element_info."""
 
     def make(d: Any, p: Any, f: Any) -> Any:
         dirn = _direction(s, d, p, f, direction)
-        return f.AddNewLinePtDir(refs.resolve(s, d, p, point), dirn, -length_back, length, False)
+        line = f.AddNewLinePtDir(refs.resolve(s, d, p, point), dirn, -length_back, length, False)
+        if infinite:
+            line.LengthType = 1  # catLengthTypeInfinite
+        return line
 
     return _build(s, "Line", name, geo_set, make)
 
@@ -435,7 +443,11 @@ def catia_gsd_project(
         bool, Field(description="Hide the projected element afterwards (it is only a construction input).")
     ] = False,
 ) -> dict:
-    """Projection of a point or curve onto a plane or surface (normal, or along a direction)."""
+    """Projection of a point or curve onto a plane or surface (normal, or along a direction). A sketch is first made
+    a 3D curve (catia_gsd_sketch_to_curve, <sketch>_Curve): CATIA does not project the sketch itself (task 51)."""
+    doc, part = s.part_doc()
+    if isinstance(element, str) and type_name(_find_quiet(s, part, element)) == "Sketch":
+        element = catia_gsd_sketch_to_curve(s, element, name=f"{element}_Curve", geo_set=geo_set)["name"]
 
     def make(d: Any, p: Any, f: Any) -> Any:
         pr = f.AddNewProject(refs.resolve(s, d, p, element), refs.resolve(s, d, p, support))
@@ -453,6 +465,58 @@ def catia_gsd_project(
         except Exception as exc:  # noqa: BLE001 - the projection itself is done
             out["hide_error"] = str(exc)
     return out
+
+
+def _find_quiet(s: Session, part: Any, name: str) -> Any:
+    try:
+        return s.find(part, name)
+    except Exception:  # noqa: BLE001 - not a named feature (a face, a selection): not a sketch
+        return None
+
+
+@tool("gsd", tier="write")
+def catia_gsd_sketch_to_curve(
+    s: Session,
+    sketch: Annotated[str, Field(description="Sketch name.")],
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """A sketch as a 3D curve (space element) for projecting, splitting or joining: a sketch of lines (e.g. the
+    lettering frames) is rebuilt as 3D lines joined into one curve (the points and lines kept hidden in
+    <name>_Pieces); other sketches become an isolated copy (datum). Read back with catia_measure_length."""
+    doc, part = s.part_doc()
+    sk = s.find(part, sketch)
+    a = list(s.vbs_array(sk, "GetAbsoluteAxisData", 9))
+    segs, other = [], False
+    for e in iter_collection(sk.GeometricElements):
+        t = type_name(e)
+        if t in ("Axis2D", "Point2D") or safe_get(e, "Construction"):
+            continue
+        if t != "Line2D":
+            other = True
+            continue
+        x1, y1, x2, y2 = s.vbs_array(e, "GetEndPoints", 4)
+        segs.append([[a[i] + x * a[3 + i] + y * a[6 + i] for i in range(3)] for x, y in ((x1, y1), (x2, y2))])
+    out_name = name or f"{sketch}_Curve"
+    if segs and not other:
+        pieces = f"{out_name}_Pieces"  # process data: kept, hidden
+        lines = []
+        for k, (p1, p2) in enumerate(segs, start=1):
+            a1 = catia_gsd_point(s, *p1, name=f"{out_name}_P{k}a", geo_set=pieces)["name"]
+            a2 = catia_gsd_point(s, *p2, name=f"{out_name}_P{k}b", geo_set=pieces)["name"]
+            if len(segs) == 1:
+                out = catia_gsd_line(s, a1, a2, name=out_name, geo_set=geo_set)
+            else:
+                lines.append(catia_gsd_line(s, a1, a2, name=f"{out_name}_L{k}", geo_set=pieces)["name"])
+        if lines:
+            out = catia_gsd_join(s, lines, name=out_name, geo_set=geo_set)
+        try:
+            s.hide(doc, s.find(part, pieces))
+        except Exception:  # noqa: BLE001 - hiding is cosmetic
+            pass
+        return {**out, "how": "lines", "segments": len(segs)}
+    out = _build(s, "Curve", out_name, geo_set, lambda d, p, f: f.AddNewCurveDatum(refs.resolve(s, d, p, sketch)))
+    return {**out, "how": "datum"}
 
 
 @tool("gsd", tier="write")

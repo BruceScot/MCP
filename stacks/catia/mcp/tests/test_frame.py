@@ -163,3 +163,25 @@ def test_with_the_letter_normal_the_plane_is_built_first_and_the_panel_is_not_pr
     finally:
         frame.catia_gsd_project = real
     assert projected == [] and r["normal"] == [0.0, 0.0, 1.0] and r["extent_mm"]["u_max"] == 20
+
+
+def test_a_sketch_is_projected_as_a_3d_curve_and_the_text_normal_line_is_infinite(tools, s, app, scene):
+    """Task 51: CATIA did not project the frame sketch itself (made into space lines first), and the line along the
+    picked text normal stopped short of the panel (now infinite)."""
+    lines = []
+    real = frame.catia_gsd_line_pt_dir
+    frame.catia_gsd_line_pt_dir = lambda *a, **k: lines.append(k.get("infinite")) or real(*a, **k)
+    try:
+        call(
+            tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
+            normal=[0, 0, 1], name="Tf",
+        )  # fmt: skip
+    finally:
+        frame.catia_gsd_line_pt_dir = real
+    assert lines == [True]
+    r = call(tools, s, "catia_gsd_project", element="Tf_Sketch2", support="Panel", direction=[0, 0, 1], name="Tf_O2")
+    assert r["name"] == "Tf_O2"
+    made = {x.Name: x for h in app.ActiveDocument.Part.HybridBodies._items for x in h.HybridShapes._items}
+    assert "Tf_Sketch2_Curve" in made and "Tf_Sketch2_Curve_L4" in made  # 4 sides rebuilt in space, then joined
+    assert made["Tf_O2"].elem.Name == "Tf_Sketch2_Curve"  # the projection takes the curve, not the sketch
+    assert "Tf_Sketch2_Curve_P1a" in made

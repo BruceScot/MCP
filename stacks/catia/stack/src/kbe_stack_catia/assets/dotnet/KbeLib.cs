@@ -666,7 +666,47 @@ public static partial class Kbe
             dynamic hit = FindIn(sets.Item(i), key);
             if (hit != null) return hit;
         }
-        throw new KbeException("零件中找不到几何元素：" + name + "（只查基准面和几何图形集；名称要和特征树一致）");
+        dynamic sk = FindSketch(part, key);  // task 51: showing / projecting TextFrame_Sketch1 found nothing
+        if (sk != null) return sk;
+        throw new KbeException("零件中找不到几何元素：" + name + "（查基准面、几何图形集和草图；名称要和特征树一致）");
+    }
+
+    // A sketch by name: in the bodies, then in the geometrical sets (sketches made there).
+    static dynamic FindSketch(dynamic part, string name)
+    {
+        try
+        {
+            dynamic bodies = part.Bodies;
+            for (int i = 1; i <= (int)bodies.Count; i++)
+            {
+                dynamic sks = bodies.Item(i).Sketches;
+                for (int k = 1; k <= (int)sks.Count; k++)
+                    if (Convert.ToString(sks.Item(k).Name) == name) return sks.Item(k);
+            }
+        }
+        catch (Exception) { }  // no bodies to look in
+        dynamic sets = part.HybridBodies;
+        for (int i = 1; i <= (int)sets.Count; i++)
+        {
+            try
+            {
+                dynamic sks = sets.Item(i).HybridSketches;
+                for (int k = 1; k <= (int)sks.Count; k++)
+                    if (Convert.ToString(sks.Item(k).Name) == name) return sks.Item(k);
+            }
+            catch (Exception) { }
+        }
+        return null;
+    }
+
+    // The sketch an element stands for (a sketch object or its name), else null.
+    static dynamic AsSketch(dynamic part, object element)
+    {
+        string name = element as string;
+        if (name != null) return IsBRepName(name) ? null : FindSketch(part, name.Trim());
+        if (element == null || IsReference(element)) return null;
+        try { object g = ((dynamic)element).GeometricElements; return g != null ? element : null; }
+        catch (Exception) { return null; }
     }
 
     static dynamic FindIn(dynamic set, string name)
@@ -1494,6 +1534,17 @@ public static partial class Kbe
         return Finish(part, geoSet, f.AddNewLinePtDir(Ref(part, point), dir, 0.0, lengthMm, false), name);
     }
 
+    /// <summary>过点 point、沿方向 direction（直线、平面的法向或 double[3]）的无限长直线：与曲面求交时不会因直线太短而交不到（任务 51：
+    /// 设计师选的文字方向是有限长的，先做无限长直线再与后盖相交）。查询：GetLineDirection。</summary>
+    public static dynamic AddLineInfinite(dynamic part, dynamic geoSet, object point, object direction, string name)
+    {
+        double[] d = DirectionOf(part, direction);
+        dynamic f = part.HybridShapeFactory;
+        dynamic line = f.AddNewLinePtDir(Ref(part, point), f.AddNewDirectionByCoord(d[0], d[1], d[2]), -100.0, 100.0, false);
+        line.LengthType = 1;  // catLengthTypeInfinite
+        return Finish(part, geoSet, line, name);
+    }
+
     /// <summary>三点平面。</summary>
     public static dynamic AddPlane3Points(dynamic part, dynamic geoSet, object p1, object p2, object p3, string name)
     {
@@ -1518,15 +1569,72 @@ public static partial class Kbe
     /// <summary>把点或曲线沿法向投影到支持面上。</summary>
     public static dynamic Project(dynamic part, dynamic geoSet, object element, object support, string name)
     {
+        if (AsSketch(part, element) != null) element = SketchToCurve(part, geoSet, element, null);  // task 51
         dynamic pr = part.HybridShapeFactory.AddNewProject(Ref(part, element), Ref(part, support));
         try { pr.Normal = true; } catch (Exception) { }
         return Finish(part, geoSet, pr, name);
+    }
+
+    /// <summary>把草图变成空间曲线（投影、分割、接合用：CATIA 不直接投影草图，任务 51）：只有直线的草图（如文字框）按草图中各直线的
+    /// 端点在空间重建直线再接合成一条曲线（点和直线隐藏保留在 name_Pieces）；含圆弧等时做成隔离副本（Datum）。name 为空时用 草图名_Curve。
+    /// 查询：MeasureLength / GetCurveEnds。</summary>
+    public static dynamic SketchToCurve(dynamic part, dynamic geoSet, object sketch, string name)
+    {
+        dynamic sk = AsSketch(part, sketch);
+        if (sk == null) throw new KbeException("不是草图：" + Describe(sketch));
+        string label = string.IsNullOrEmpty(name) ? Convert.ToString(sk.Name) + "_Curve" : name;
+        object[] axis = new object[9];
+        sk.GetAbsoluteAxisData(axis);
+        double[] a = Doubles(axis);
+        var segs = new System.Collections.Generic.List<double[]>();
+        bool other = false;
+        dynamic els = sk.GeometricElements;
+        for (int i = 1; i <= (int)els.Count; i++)
+        {
+            dynamic e = els.Item(i);
+            bool construction = false;
+            try { construction = (bool)e.Construction; } catch (Exception) { }
+            if (construction) continue;
+            object[] ends = new object[4];
+            try { e.GetEndPoints(ends); }
+            catch (Exception) { continue; }  // points, the sketch axes
+            bool curved = false;
+            try { object r = e.Radius; curved = r != null; } catch (Exception) { }
+            try { object r = e.MajorRadius; curved = curved || r != null; } catch (Exception) { }
+            if (curved) { other = true; continue; }
+            double[] xy = Doubles(ends);
+            var seg = new double[6];
+            for (int k = 0; k < 3; k++)
+            {
+                seg[k] = a[k] + xy[0] * a[3 + k] + xy[1] * a[6 + k];
+                seg[3 + k] = a[k] + xy[2] * a[3 + k] + xy[3] * a[6 + k];
+            }
+            segs.Add(seg);
+        }
+        if (segs.Count == 0 || other)
+        {
+            dynamic datum = part.HybridShapeFactory.AddNewCurveDatum(part.CreateReferenceFromObject(sk));
+            return Built(part, Finish(part, geoSet, datum, label), "草图 " + Convert.ToString(sk.Name) + " 的空间副本");
+        }
+        dynamic pieces = GetOrCreateGeoSet(part, label + "_Pieces");
+        var lines = new object[segs.Count];
+        for (int k = 0; k < segs.Count; k++)
+        {
+            double[] g = segs[k];
+            dynamic p1 = AddPoint(part, pieces, g[0], g[1], g[2], label + "_P" + (k + 1) + "a");
+            dynamic p2 = AddPoint(part, pieces, g[3], g[4], g[5], label + "_P" + (k + 1) + "b");
+            lines[k] = AddLine(part, segs.Count == 1 ? geoSet : pieces, p1, p2, segs.Count == 1 ? label : label + "_L" + (k + 1));
+        }
+        HideQuietly(part, pieces);
+        if (segs.Count == 1) return Built(part, lines[0], "草图 " + Convert.ToString(sk.Name) + " 的空间直线");
+        return Built(part, Join(part, geoSet, lines, label), "草图 " + Convert.ToString(sk.Name) + " 各直线接合成的空间曲线");
     }
 
     /// <summary>把点、曲线或整个草图沿方向 direction（直线、平面的法向或 double[3]）投影到支持面上（direction 为 null 时沿法向）。
     /// 文字框：草图 2 / 3 沿草图平面的法向投影到后盖。查询：读投影结果的端点 / 长度（GetCurveEnds、MeasureLength）。</summary>
     public static dynamic ProjectAlong(dynamic part, dynamic geoSet, object element, object support, object direction, string name)
     {
+        if (AsSketch(part, element) != null) element = SketchToCurve(part, geoSet, element, null);  // task 51
         if (direction == null) return Project(part, geoSet, element, support, name);
         double[] d = DirectionOf(part, direction);
         dynamic f = part.HybridShapeFactory;
@@ -3092,9 +3200,7 @@ public static partial class Kbe
                 // there is the plane of the three sketches, and its normal the projection direction
                 try
                 {
-                    dynamic f = part.HybridShapeFactory;
-                    dynamic axis = Finish(part, geoSet, f.AddNewLinePtDir(Ref(part, raw), f.AddNewDirectionByCoord(n[0], n[1], n[2]),
-                        -FrameFar, FrameFar, false), "TextNormalAxis");
+                    dynamic axis = AddLineInfinite(part, geoSet, raw, n, "TextNormalAxis");  // task 51: infinite
                     made.Add(axis);
                     dynamic p = Intersect(part, geoSet, axis, panel, "TextNormalOnPanel");
                     made.Add(p);
@@ -3168,6 +3274,8 @@ public static partial class Kbe
     static double[] ReferenceDirection(dynamic part, dynamic geoSet, dynamic centre, object reference,
         System.Collections.Generic.List<object> made)
     {
+        double[] straight = StraightDirection(part, reference);
+        if (straight != null) return straight;  // task 51: a straight run needs no projection (failed on a solid's edge)
         string why = "";
         foreach (int how in new[] { 0, 1 })
         {
@@ -3204,6 +3312,22 @@ public static partial class Kbe
             throw new KbeException("文字走向参考（" + Describe(reference) + "）取不出方向（" + why + e.Message
                 + "）：请选一条曲线或直线，或给出方向向量");
         }
+    }
+
+    // Start-to-end direction of a straight curve or edge (its middle point on the chord), else null.
+    static double[] StraightDirection(dynamic part, object curve)
+    {
+        double[] e;
+        try { e = GetCurveEnds(part, curve); }
+        catch (Exception) { return null; }
+        double[] t = { e[6] - e[0], e[7] - e[1], e[8] - e[2] };
+        double len = Math.Sqrt(Dot3(t, t));
+        if (len < 1e-6) return null;
+        t = new double[] { t[0] / len, t[1] / len, t[2] / len };
+        double[] rel = { e[3] - e[0], e[4] - e[1], e[5] - e[2] };
+        double k = Dot3(rel, t);
+        double[] off = { rel[0] - k * t[0], rel[1] - k * t[1], rel[2] - k * t[2] };
+        return Math.Sqrt(Dot3(off, off)) <= 1e-3 * len ? t : null;
     }
 
     static double[] FrameExtent(dynamic part, dynamic geoSet, object[] solids, double[] c, double[] u, double[] v)

@@ -166,7 +166,9 @@ def _axes(
         n = _direction(s, normal)
         if panel:
             try:
-                axis = catia_gsd_line_pt_dir(s, raw, n, 1000.0, 1000.0, name=f"{tag}_N", geo_set=geo_set)["name"]
+                # infinite (task 51): a finite line can stop short of the panel
+                line = catia_gsd_line_pt_dir(s, raw, n, 1000.0, 1000.0, name=f"{tag}_N", geo_set=geo_set, infinite=True)
+                axis = line["name"]
                 hit = catia_gsd_intersection(s, axis, panel, name=f"{tag}_Center", geo_set=geo_set)["name"]
                 plane = catia_gsd_plane_tangent(s, panel, hit, name=f"{tag}_Plane0", geo_set=geo_set)["name"]
                 pn = _plane_normal(s, plane)
@@ -199,6 +201,9 @@ def _axes(
 def _run_direction(s: Session, centre: str, reference: str, tag: str, geo_set: str) -> list[float]:
     """Direction of the run at the point of 'reference' nearest the centre. Task 40: an edge of the solid as the run
     did not take the projected point; then a curve extracted from it, then its start-to-end direction."""
+    straight = _straight_dir(s, reference)
+    if straight is not None:  # task 51: a straight run needs no projection (which failed on a solid's edge)
+        return straight
     tried = []
     for how in ("edge", "extract"):
         curve = reference
@@ -222,6 +227,24 @@ def _run_direction(s: Session, centre: str, reference: str, tag: str, geo_set: s
             f"No direction from the run reference {reference[:60]} ({'; '.join(tried)}; {exc}).",
             hint="Pick a curve or line along the letters, or give a vector [dx,dy,dz].",
         ) from exc
+
+
+def _straight_dir(s: Session, name: str) -> list[float] | None:
+    """Start-to-end direction of a straight curve or edge (its middle point on the chord), else None."""
+    try:
+        doc, part = s.part_doc()
+        p = list(s.vbs_array(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, name)), "GetPointsOnCurve", 9))
+    except Exception:  # noqa: BLE001 - not a curve
+        return None
+    chord = [p[6 + i] - p[i] for i in range(3)]
+    length = sum(x * x for x in chord) ** 0.5
+    if length < 1e-6:
+        return None
+    t = [x / length for x in chord]
+    rel = [p[3 + i] - p[i] for i in range(3)]
+    k = _dot(rel, t)
+    off = sum((rel[i] - k * t[i]) ** 2 for i in range(3)) ** 0.5
+    return t if off <= 1e-3 * length else None
 
 
 def _reach(s: Session, solids: list[str], c: list[float], d: list[float], geo_set: str, tag: str) -> float:
