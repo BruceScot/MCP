@@ -553,7 +553,11 @@ async def test_manual_operation_reference_reaches_later_stages_and_can_be_correc
     svc.llm.chat = chat
     async with svc.sm() as s:
         t = await s.get(Task, tid)
-        t.context = {"spec": {"summary": "创建坐标点", "behaviour": ["创建点"]}}
+        t.context = {"spec": {"summary": "创建坐标点", "behaviour": ["创建点"]}}  # off by default (12-23)
+        ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
+        await stages.stage_approach(ctx)
+        assert "manual_ops" not in seen and ctx.get("manual_ops") is None
+        t.context = {"spec": {"summary": "创建坐标点", "behaviour": ["创建点"]}, "manual_ops_on": True}
         ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
         await stages.stage_approach(ctx)
         assert seen.count("manual_ops") == 1 and "零件设计" in ctx.get("manual_ops")["text"]

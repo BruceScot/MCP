@@ -61,3 +61,11 @@ def test_programs_with_the_interactive_runtime_default_to_a_semi_automatic_test(
     assert default_mode(asks, get_language("csharp"), "catia") == "semi"
     assert default_mode("沿X方向创建N个点", get_language("csharp"), "catia") == "semi"
     assert default_mode(asks, get_language("catscript"), "catia") == "auto"  # no interactive runtime
+
+
+def test_a_new_task_shows_its_test_mode_from_the_start():
+    """12-23: the task page showed 自动 until the spec stage set the mode; it is set when the task is made."""
+    from kbe_platform.workflow.actions import new_task_context
+
+    assert new_task_context("csharp") == {"test_mode": "semi"}
+    assert new_task_context("catscript", manual_ops=True) == {"test_mode": "auto", "manual_ops_on": True}

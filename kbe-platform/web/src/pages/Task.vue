@@ -309,7 +309,7 @@ async function restart() {
   }
   act("restart");
 }
-const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始", respec: "修改规格", optimize: "优化工具", cancel_optimize: "取消优化" };
+const DECISION: Record<string, string> = { approve: "通过", reject: "驳回", skip: "跳过", restart: "重新开始", respec: "修改规格", spec_revise: "提交讨论", optimize: "优化工具", cancel_optimize: "取消优化" };
 // optimising a published tool: back to repair with the request; publishing it again makes the next version
 const releases = computed<any[]>(() => task.value?.releases ?? []);
 const optimizing = computed<any>(() => ctx.value.optimizing);

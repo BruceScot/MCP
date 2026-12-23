@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import progress, prompts
 from ..codecheck.languages import get_language
 from ..llm.tools import run_agent
-from ..models import CodeVersion, Requirement, Task, TestRun
+from ..models import Approval, CodeVersion, Requirement, Task, TestRun
 from ..services import Services
 from . import harness, spec_versions
 from .actions import SKIPPABLE_STATUS, STAGE_NAMES, ActionError
@@ -290,6 +290,7 @@ async def revise_spec(
     spec: dict[str, Any] | None,
     instruction: str = "",
     by: str = "",
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """A revised spec from the discussion and its confirmed conclusion. It becomes the current spec at once, as a
     new spec version (source revise); the task page shows it as a diff against the version before, and the
@@ -314,7 +315,21 @@ async def revise_spec(
         tracer=svc.tracer(task.id, "spec_review"),
     )
     revised = new.model_dump()
-    task.context = spec_versions.with_version(task.context or {}, revised, "revise", by=by, note=instruction)
+    ctx = dict(task.context or {})
+    if instruction:  # what the designer typed before submitting: part of the discussion, shown in 过程与讨论
+        chat = list(ctx.get("task_chat") or [])
+        chat.append({"role": "user", "content": instruction, "at": _now(), "stage": "spec_review", "applied": True})
+        ctx["task_chat"] = chat
+    task.context = spec_versions.with_version(ctx, revised, "revise", by=by, note=instruction)
+    version = (task.context.get("spec_versions") or [{}])[-1].get("version")
+    title = f"提交讨论，生成规格 v{version}"
+    note = title + (f"：{instruction}" if instruction else "")
+    s.add(
+        Approval(
+            task_id=task.id, stage="spec_review", decision="spec_revise", comment=note[:4000], user_id=user_id or task.owner_id
+        )
+    )
+    harness.record(task, "spec_review", "designer", f"{by}：{title}" if by else title, instruction)
     return revised
 
 

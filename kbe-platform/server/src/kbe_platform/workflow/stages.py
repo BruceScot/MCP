@@ -563,8 +563,9 @@ def manual_ops_prompt(context: dict[str, Any]) -> str:
 
 
 async def ensure_manual_ops(ctx: StageContext) -> None:
-    """Ask once per spec how the task is done by hand (kept when the designer discusses or chooses again)."""
-    if ctx.get("manual_ops") is not None:
+    """Ask once per spec how the task is done by hand (kept when the designer discusses or chooses again); only when
+    switched on at submission."""
+    if ctx.get("manual_ops") is not None or not ctx.get("manual_ops_on"):
         return
     user = prompts.render("manual_ops", stack=ctx.stack.key, lang=ctx.lang.key, spec=dumps(ctx.spec))
     try:

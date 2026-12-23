@@ -56,5 +56,5 @@ def unapplied_discussion(context: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         m
         for m in context.get("task_chat") or []
-        if m.get("stage") == "spec_review" and m.get("role") == "user" and (m.get("at") or "") >= since
+        if m.get("stage") == "spec_review" and m.get("role") == "user" and not m.get("applied") and (m.get("at") or "") >= since
     ]

@@ -28,7 +28,12 @@ const EXAMPLES: Record<string, { title: string; text: string; hint: string }> = 
 };
 // a draft from the design assistant ("生成 KBE 工具") arrives in history.state
 const draft = (history.state?.draft ?? null) as { title: string; description: string; language: string; notes?: string } | null;
-const form = reactive({ title: draft?.title ?? "", description: draft?.description ?? "", language: draft?.language ?? "catscript" });
+const form = reactive({
+  title: draft?.title ?? "",
+  description: draft?.description ?? "",
+  language: draft?.language ?? "catscript",
+  manual_ops: false,
+});
 const stack = ref(languageStack(form.language));
 const languages = computed(() => LANGUAGES.filter((l) => l.stack === stack.value));
 const example = computed(() => EXAMPLES[form.language === "mcppy" ? "mcppy" : stack.value]);
@@ -69,6 +74,14 @@ async function submit() {
         <el-select v-model="form.language" style="width: 100%; max-width: 360px">
           <el-option v-for="l in languages" :key="l.value" :value="l.value" :label="l.label" />
         </el-select>
+      </el-form-item>
+      <el-form-item>
+        <div>
+          <el-checkbox v-model="form.manual_ops">选型前生成手动操作参考</el-checkbox>
+          <div class="muted" style="font-size: 12px; line-height: 1.5">
+            可选，默认不生成。开启后，选型前先让模型写出在 CATIA 界面中手动怎样操作（未验证，可在流水线中修改），作为后续各阶段的参考。
+          </div>
+        </div>
       </el-form-item>
       <el-button type="primary" @click="submit">提交</el-button>
       <el-button @click="Object.assign(form, { title: example.title, description: example.text })">填入示例</el-button>

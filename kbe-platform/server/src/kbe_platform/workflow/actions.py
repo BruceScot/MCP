@@ -34,8 +34,26 @@ def _requeue(task: Task, stage: str, message: str = "", detail: str = "", user: 
     task.updated_at = utcnow()
 
 
+def new_task_context(language: str, manual_ops: bool = False) -> dict[str, Any]:
+    """A new run's starting context: the test mode is known from the language (shown from the start, not only after
+    the spec); the manual-operation reference before 选型 only when asked for at submission (off by default)."""
+    from .designer_test import default_mode
+
+    lang = get_language(language)
+    ctx: dict[str, Any] = {"test_mode": default_mode("", lang, lang.stack)}
+    if manual_ops:
+        ctx["manual_ops_on"] = True
+    return ctx
+
+
 async def create_requirement(
-    s: AsyncSession, user: User, title: str, description: str, language: str, capability_request_id: int | None = None
+    s: AsyncSession,
+    user: User,
+    title: str,
+    description: str,
+    language: str,
+    capability_request_id: int | None = None,
+    manual_ops: bool = False,
 ) -> tuple[Requirement, Task]:
     req = Requirement(
         title=title,
@@ -46,7 +64,9 @@ async def create_requirement(
     )
     s.add(req)
     await s.flush()
-    task = Task(requirement_id=req.id, owner_id=user.id, stage="spec", status="queued", context={})
+    task = Task(
+        requirement_id=req.id, owner_id=user.id, stage="spec", status="queued", context=new_task_context(language, manual_ops)
+    )
     s.add(task)
     await s.flush()
     return req, task

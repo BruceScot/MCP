@@ -213,7 +213,9 @@ async def spec_revise(
 ):
     """A revised spec from the discussion: stored at once as a new spec version (the designer still confirms it)."""
     by = user.display_name or user.username
-    _, spec = await _spec_call(s, tid, lambda *a: task_chat.revise_spec(svc, *a, by=by), body.spec, body.instruction)
+    _, spec = await _spec_call(
+        s, tid, lambda *a: task_chat.revise_spec(svc, *a, by=by, user_id=user.id), body.spec, body.instruction
+    )
     await s.commit()
     return {"spec": spec}
 

@@ -122,7 +122,11 @@ async def test_full_pipeline_with_bridge(server):
         versions = t["context"]["spec_versions"]
         assert [(v["version"], v["source"], v["by"]) for v in versions] == [(1, "generate", ""), (2, "revise", "alice")]
         assert versions[1]["note"] == conclusion.strip()[:1000] and versions[1]["created_at"]
-        assert len(t["context"]["task_chat"]) == 2
+        # 12-23: what was typed before submitting is in the discussion, and the submission in 过程与讨论
+        assert [m["role"] for m in t["context"]["task_chat"]] == ["user", "assistant", "user"]
+        assert t["context"]["task_chat"][-1]["content"] == conclusion.strip()
+        assert any(e["kind"] == "designer" and "生成规格 v2" in e["title"] for e in t["context"]["journal"])
+        assert t["approvals"][-1]["decision"] == "spec_revise"
         trace = (await c.get(f"/api/tasks/{tid}/trace")).json()
         assert {"spec_chat", "spec_revise"} <= {e["name"] for e in trace if e["stage"] == "spec_review"}
         # task 15: a reply after the latest version is not in the spec yet: confirming asks first
