@@ -965,7 +965,6 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             </div>
             <el-alert v-else-if="viewer.doc.origin === 'repo'" type="info" :closable="false" show-icon style="margin-bottom: 6px"
               :title="`来自代码库（${viewer.doc.source?.replace('repo:', '')}）：内容、标题、类型和技术栈请改代码库中的文件并提交，服务器拉代码后自动生效；启用、权威度、语言在列表中调整，文件更新后保留。`" />
-            <div v-for="(t, i) in viewer.doc.chunks_text" :key="i" class="chunk"><span class="chunk-no">#{{ i + 1 }}</span><pre>{{ t }}</pre></div>
             <template v-if="viewer.doc.kind === 'recipe'">
               <h4>参考程序 <span class="muted" style="font-weight: 400">按配方运行流水线，CATIA 中测试通过并发布的程序；需求命中这个配方时，生成和修复代码会参考它</span></h4>
               <p v-if="!refs.list.length" class="muted">还没有参考程序。</p>
@@ -982,6 +981,8 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
                 <pre class="ref-code">{{ refs.code.code }}</pre>
               </template>
             </template>
+            <h4 v-if="viewer.doc.kind === 'recipe'">配方内容</h4>
+            <div v-for="(t, i) in viewer.doc.chunks_text" :key="i" class="chunk"><span class="chunk-no">#{{ i + 1 }}</span><pre>{{ t }}</pre></div>
           </template>
         </template>
       </div>
