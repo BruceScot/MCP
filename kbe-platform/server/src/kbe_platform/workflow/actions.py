@@ -34,7 +34,7 @@ def _requeue(task: Task, stage: str, message: str = "", detail: str = "", user: 
     task.updated_at = utcnow()
 
 
-def new_task_context(language: str, manual_ops: bool = False) -> dict[str, Any]:
+def new_task_context(language: str, manual_ops: bool = False, ref_tools: list[int] | None = None) -> dict[str, Any]:
     """A new run's starting context: the test mode is known from the language (shown from the start, not only after
     the spec); the manual-operation reference before 选型 only when asked for at submission (off by default)."""
     from .designer_test import default_mode
@@ -43,6 +43,8 @@ def new_task_context(language: str, manual_ops: bool = False) -> dict[str, Any]:
     ctx: dict[str, Any] = {"test_mode": default_mode("", lang, lang.stack)}
     if manual_ops:
         ctx["manual_ops_on"] = True
+    if ref_tools:
+        ctx["ref_tools"] = list(dict.fromkeys(ref_tools))  # published tools (requirement ids) to reuse
     return ctx
 
 
@@ -54,6 +56,7 @@ async def create_requirement(
     language: str,
     capability_request_id: int | None = None,
     manual_ops: bool = False,
+    ref_tools: list[int] | None = None,
 ) -> tuple[Requirement, Task]:
     req = Requirement(
         title=title,
@@ -64,9 +67,8 @@ async def create_requirement(
     )
     s.add(req)
     await s.flush()
-    task = Task(
-        requirement_id=req.id, owner_id=user.id, stage="spec", status="queued", context=new_task_context(language, manual_ops)
-    )
+    ctx = new_task_context(language, manual_ops, ref_tools)
+    task = Task(requirement_id=req.id, owner_id=user.id, stage="spec", status="queued", context=ctx)
     s.add(task)
     await s.flush()
     return req, task

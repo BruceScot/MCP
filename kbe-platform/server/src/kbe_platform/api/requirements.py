@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Requirement, Task, User
+from ..activity import client_ip
+from ..models import Node, Requirement, Task, TestRun, User
 from ..services import Services
 from ..workflow import actions
 from . import serializers as ser
@@ -21,6 +22,7 @@ class RequirementIn(BaseModel):
     description: str = Field(min_length=1, max_length=50000)
     language: Literal["catscript", "vba", "csharp", "vbnet", "tcjava", "mcppy", "pyauto"] = "catscript"
     manual_ops: bool = False  # ask the model how it is done by hand before 选型 (off by default)
+    ref_tools: list[int] = Field(default_factory=list, max_length=5)  # published tools to reuse (requirement ids)
 
 
 @router.post("")
@@ -30,21 +32,53 @@ async def create(
     user: User = Depends(current_user),
     svc: Services = Depends(get_svc),
 ):
-    req, task = await actions.create_requirement(s, user, body.title, body.description, body.language, manual_ops=body.manual_ops)
+    req, task = await actions.create_requirement(
+        s, user, body.title, body.description, body.language, manual_ops=body.manual_ops, ref_tools=body.ref_tools
+    )
     await s.commit()
     svc.extras["engine"].wake()
     return {"requirement": ser.requirement(req), "task": ser.task_brief(task)}
 
 
 @router.get("")
-async def list_requirements(s: AsyncSession = Depends(get_session), limit: int = 100, offset: int = 0):
+async def list_requirements(
+    request: Request,
+    s: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
+    limit: int = 100,
+    offset: int = 0,
+):
     reqs = (await s.execute(select(Requirement).order_by(Requirement.id.desc()).limit(limit).offset(offset))).scalars().all()
     tasks = (await s.execute(select(Task).where(Task.requirement_id.in_([r.id for r in reqs])))).scalars().all()
     by_req: dict[int, list[Task]] = {}
     for t in tasks:
         by_req.setdefault(t.requirement_id, []).append(t)
     names = await ser.user_names(s, [r.created_by for r in reqs] + [t.owner_id for t in tasks])
-    return [ser.requirement(r, sorted(by_req.get(r.id, []), key=lambda t: t.id), names) for r in reqs]
+    places = await _task_nodes(s, tasks, user, client_ip(request.headers, request.client))
+    return [ser.requirement(r, sorted(by_req.get(r.id, []), key=lambda t: t.id), names, places) for r in reqs]
+
+
+async def _task_nodes(s: AsyncSession, tasks: list[Task], user: User, ip: str) -> dict[int, dict]:
+    """Per task: the computer (Bridge) that ran its last test, and whether it is the browser's computer - the
+    user's Bridge connects from the same address as their browser (designer 12-23: "我的任务" = user + this PC).
+    A task not tested yet counts as here when it is the user's and one of their Bridges is on this computer."""
+    ids = [t.id for t in tasks]
+    last: dict[int, int] = {}
+    if ids:
+        rows = await s.execute(
+            select(TestRun.task_id, TestRun.node_id)
+            .where(TestRun.task_id.in_(ids), TestRun.node_id.is_not(None))
+            .order_by(TestRun.id)
+        )
+        last = {tid: nid for tid, nid in rows.all()}
+    nodes = {n.id: n for n in (await s.execute(select(Node).where(Node.id.in_(set(last.values()))))).scalars()} if last else {}
+    here = set((await s.execute(select(Node.id).where(Node.user_id == user.id, Node.ip == ip))).scalars()) if ip else set()
+    out = {}
+    for t in tasks:
+        nid = last.get(t.id)
+        on_here = (nid in here) if nid else bool(here)
+        out[t.id] = {"node_host": nodes[nid].hostname if nid in nodes else "", "here": t.owner_id == user.id and on_here}
+    return out
 
 
 @router.get("/{rid}")
@@ -65,10 +99,9 @@ async def new_task(
     if r is None:
         raise HTTPException(404)
     last = (await s.execute(select(Task).where(Task.requirement_id == rid).order_by(Task.id.desc()).limit(1))).scalar()
-    on = bool(last and (last.context or {}).get("manual_ops_on"))  # a new run keeps the submission's choice
-    t = Task(
-        requirement_id=rid, owner_id=user.id, stage="spec", status="queued", context=actions.new_task_context(r.language, on)
-    )
+    old = (last.context or {}) if last else {}  # a new run keeps the submission's choices
+    ctx = actions.new_task_context(r.language, bool(old.get("manual_ops_on")), old.get("ref_tools"))
+    t = Task(requirement_id=rid, owner_id=user.id, stage="spec", status="queued", context=ctx)
     s.add(t)
     await s.commit()
     svc.extras["engine"].wake()

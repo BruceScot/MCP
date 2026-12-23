@@ -3,7 +3,6 @@ import PageHeader from "../components/PageHeader.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api, authHeaders, fmtTime, langLabel, STACKS, stackLabel, stackTag, STAGES, STATUS } from "../api";
-import { me } from "../session";
 
 const rows = ref<any[]>([]);
 const loading = ref(true);
@@ -23,13 +22,14 @@ const GROUPS: Record<string, string[]> = {
   active: ["queued", "running", "waiting_node"],
   done: ["done"],
 };
-// "mine": the latest task is the signed-in user's (their PC's Bridge runs its tests) and is running or needs them
+// "mine": the latest task is the signed-in user's, runs on this computer (the server matches the browser's address
+// with the user's Bridge), and is running or needs them
 const inGroup = (r: any, g: string) =>
   g === "mine"
-    ? last(r)?.owner_id === me.value?.id && [...GROUPS.todo, ...GROUPS.active].includes(last(r)?.status)
+    ? !!last(r)?.here && [...GROUPS.todo, ...GROUPS.active].includes(last(r)?.status)
     : (GROUPS[g] ?? []).includes(last(r)?.status);
 const TILES = [
-  { key: "mine", title: "我的任务", hint: "在我的电脑上运行或需要我处理" },
+  { key: "mine", title: "我的任务", hint: "我负责、在这台电脑上运行或待处理" },
   { key: "todo", title: "需要处理", hint: "待确认、待评审、已停下" },
   { key: "active", title: "进行中", hint: "排队、运行、等待执行节点" },
   { key: "done", title: "已完成", hint: "已发布" },
@@ -112,8 +112,9 @@ async function exportStuck() {
         <el-table-column label="提交人" width="90"><template #default="{ row }">{{ row.created_by_name || "-" }}</template></el-table-column>
         <el-table-column label="负责人" width="100">
           <template #default="{ row }">
-            <span :title="'测试在负责人电脑上的 KBE Bridge 中运行'">{{ last(row)?.owner_name || "-" }}</span>
-            <div v-if="last(row) && last(row).owner_id === me?.id" class="sub">我的电脑</div>
+            <span title="测试在负责人电脑上的 KBE Bridge 中运行">{{ last(row)?.owner_name || "-" }}</span>
+            <div v-if="last(row)?.here" class="sub">这台电脑</div>
+            <div v-else-if="last(row)?.node_host" class="sub" :title="'上次测试的电脑'">{{ last(row).node_host }}</div>
           </template>
         </el-table-column>
         <el-table-column label="进度" min-width="180">

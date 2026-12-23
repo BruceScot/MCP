@@ -227,3 +227,33 @@ def test_the_discussion_drives_the_pipeline(tmp_path):
         c.portal.call(waiting, "review", {"name": "approve", "label": "评审通过", "note": ""})
         r = c.post(f"/api/tasks/{tid}/chat-action", json={"index": 1}, headers={"X-KBE-User": "bob"})
         assert r.status_code == 409  # a developer cannot pass the code review through the discussion either
+
+
+async def test_my_tasks_are_the_users_on_this_computer(svc):
+    """Workbench "我的任务" (designer 12-23: user + this computer): the browser's address matches the user's Bridge."""
+    from types import SimpleNamespace
+
+    from kbe_platform.api.requirements import _task_nodes
+    from kbe_platform.models import CodeVersion, Node, TestRun
+
+    async with svc.sm() as s:
+        t, _, u = await _task(s, "execute", "waiting_human")
+        other = Task(requirement_id=t.requirement_id, owner_id=u.id, stage="spec", status="queued", context={})
+        s.add(other)
+        pc = Node(user_id=u.id, hostname="PC-A", ip="10.0.0.5")
+        laptop = Node(user_id=u.id, hostname="PC-B", ip="10.0.0.9")
+        s.add_all([pc, laptop])
+        await s.flush()
+        cv = CodeVersion(task_id=t.id, version=1, source="llm", code="x")
+        s.add(cv)
+        await s.flush()
+        s.add(TestRun(task_id=t.id, code_version_id=cv.id, node_id=laptop.id))
+        await s.flush()
+        user = SimpleNamespace(id=u.id)
+        on_a = await _task_nodes(s, [t, other], user, "10.0.0.5")
+        on_b = await _task_nodes(s, [t, other], user, "10.0.0.9")
+        stranger = await _task_nodes(s, [t], SimpleNamespace(id=u.id + 100), "10.0.0.9")
+    assert on_a[t.id] == {"node_host": "PC-B", "here": False}  # tested on the other computer
+    assert on_b[t.id] == {"node_host": "PC-B", "here": True}
+    assert on_a[other.id]["here"] and on_b[other.id]["here"]  # not tested yet: any computer with the user's Bridge
+    assert not stranger[t.id]["here"]  # someone else's task

@@ -46,7 +46,9 @@ def task_brief(t: Task) -> dict[str, Any]:
     }
 
 
-def requirement(r: Requirement, tasks: list[Task] | None = None, names: dict[int, str] | None = None) -> dict[str, Any]:
+def requirement(
+    r: Requirement, tasks: list[Task] | None = None, names: dict[int, str] | None = None, places: dict[int, dict] | None = None
+) -> dict[str, Any]:
     out = {
         "id": r.id,
         "title": r.title,
@@ -60,7 +62,12 @@ def requirement(r: Requirement, tasks: list[Task] | None = None, names: dict[int
     }
     if tasks is not None:
         # the owner: whose PC (Bridge) runs the task's tests
-        out["tasks"] = [task_brief(t) | {"owner_id": t.owner_id, "owner_name": (names or {}).get(t.owner_id, "")} for t in tasks]
+        out["tasks"] = [
+            task_brief(t)
+            | {"owner_id": t.owner_id, "owner_name": (names or {}).get(t.owner_id, "")}
+            | (places or {}).get(t.id, {})
+            for t in tasks
+        ]
     return out
 
 

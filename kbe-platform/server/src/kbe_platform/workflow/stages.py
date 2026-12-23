@@ -351,9 +351,10 @@ class StageContext:
         """Operation recipes for C# / Python programs: the best one for each numbered step of the requirement
         (a recipe matches one step; against the whole multi-step text it loses its place to the others), then the
         best for the whole query, up to rag_recipe_k documents (more when the steps found more)."""
+        tools = await self.tool_references()
         rk = self.svc.settings.rag_recipe_k
         if self.lang.key not in RECIPE_LANGS or rk <= 0:
-            return "（无）"
+            return tools or "（无）"
         found: list = []
         for item in requirement_items(self.req.description or "") if by_step else []:
             await doc_context(self.svc.kb, self.s, self.profile, item, ["recipe"], self.trace, k=1,
@@ -368,7 +369,36 @@ class StageContext:
         await self.cite(hits)
         text = await format_hits(self.svc.kb, self.s, self.profile, hits)
         refs = await self.recipe_references([d for d in docs if d in keep])
-        return f"{text}\n\n{refs}" if refs and text != "（无）" else text
+        parts = [p for p in ("" if text == "（无）" else text, refs, tools) if p]
+        return "\n\n".join(parts) or "（无）"
+
+    async def tool_references(self) -> str:
+        """Published tools the designer asked to reuse (designer 12-23): chosen at submission, or named in the
+        requirement (《name》 or the plain name). Their current release's program: whole for generate / repair
+        (the first MAX_FULL of this language), the library calls in order otherwise."""
+        rows = (await self.s.execute(select(ToolRelease).order_by(ToolRelease.id))).scalars().all()
+        newest: dict[int, ToolRelease] = {}
+        for r in rows:
+            if r.requirement_id != self.req.id:
+                newest[r.requirement_id] = r
+        if not newest:
+            return ""
+        text = self.req.description or ""
+        wanted = [i for i in self.get("ref_tools") or [] if i in newest]
+        wanted += [i for i, r in newest.items() if i not in wanted and len(r.name) >= 2 and r.name in text]
+        out, full_left = [], recipe_refs.MAX_FULL if self.task.stage in recipe_refs.FULL_STAGES else 0
+        for rid in wanted[:5]:
+            req = await self.s.get(Requirement, rid)
+            rel = await self.s.get(ToolRelease, req.current_release_id) if req and req.current_release_id else None
+            rel = rel or newest[rid]
+            cv = await self.s.get(CodeVersion, rel.code_version_id)
+            if cv is None:
+                continue
+            same = req is not None and req.language == self.lang.key
+            lang = req.language if req else ""
+            out.append(recipe_refs.tool_section(rel.name, rel.version, lang, cv.code, same and full_left > 0))
+            full_left -= same
+        return "\n\n".join(out)
 
     async def recipe_references(self, doc_ids: list[int]) -> str:
         """The reference programs of these recipes (designer 12-23): whole for generate / repair (the first
@@ -1214,7 +1244,7 @@ async def stage_repair(ctx: StageContext) -> Transition:
     errorfix = await ctx.docs(rq["fix_query"], ["errorfix"], k=3)
     # recipes: the ones the code was written from (same query as plan / generate). Task 34: searched with the error
     # text they were unrelated textbook recipes (material libraries, structure nibbling) round after round
-    recipe_text = await ctx.recipes(base) if ctx.lang.key in RECIPE_LANGS else "（无）"
+    recipe_text = await ctx.recipes(base)  # recipes for C# / Python; tools to reuse for every language
     cases = await ctx.cases(rq["case_query"], k=2, recipes=False) if rq["case_query"] else "（无）"
     for extra in (recipe_text, cases):
         if extra != "（无）":

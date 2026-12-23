@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import PageHeader from "../components/PageHeader.vue";
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import { LANGUAGES, languageStack, post, STACKS } from "../api";
+import { api, LANGUAGES, langLabel, languageStack, post, STACKS } from "../api";
 
 const EXAMPLES: Record<string, { title: string; text: string; hint: string }> = {
   catia: {
@@ -33,7 +33,16 @@ const form = reactive({
   description: draft?.description ?? "",
   language: draft?.language ?? "catscript",
   manual_ops: false,
+  ref_tools: [] as number[],
 });
+// published tools to reuse (their current version); the pipeline gives their programs to its stages (12-23)
+const tools = ref<any[]>([]);
+onMounted(() =>
+  api<any[]>("/api/releases")
+    .then((r) => (tools.value = r.filter((x) => x.current)))
+    .catch(() => {}),
+);
+const stackTools = computed(() => tools.value.filter((t) => (t.stack || "catia") === stack.value));
 const stack = ref(languageStack(form.language));
 const languages = computed(() => LANGUAGES.filter((l) => l.stack === stack.value));
 const example = computed(() => EXAMPLES[form.language === "mcppy" ? "mcppy" : stack.value]);
@@ -74,6 +83,16 @@ async function submit() {
         <el-select v-model="form.language" style="width: 100%; max-width: 360px">
           <el-option v-for="l in languages" :key="l.value" :value="l.value" :label="l.label" />
         </el-select>
+      </el-form-item>
+      <el-form-item v-if="stackTools.length" label="参考已发布工具（可选）">
+        <el-select v-model="form.ref_tools" multiple filterable :multiple-limit="5" clearable placeholder="选择要复用做法的工具" style="width: 100%">
+          <el-option v-for="t in stackTools" :key="t.requirement_id" :value="t.requirement_id" :label="`${t.name} v${t.version}`">
+            {{ t.name }} v{{ t.version }} <span class="muted" style="font-size: 12px">· {{ langLabel(t.language) }}</span>
+          </el-option>
+        </el-select>
+        <div class="muted" style="font-size: 12px; line-height: 1.5">
+          流水线各阶段会参考所选工具当前版本的程序，复用其中相同功能的做法。也可以在需求描述中直接写出工具名称。
+        </div>
       </el-form-item>
       <el-form-item>
         <div>

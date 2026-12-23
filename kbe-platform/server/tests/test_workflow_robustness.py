@@ -779,3 +779,41 @@ async def test_a_recipe_run_through_the_pipeline_keeps_its_published_program_as_
         chunk.text += "\n- 新要点"  # the recipe changed after its reference was made
         await s.flush()
         assert "配方在参考程序生成后改过" in await ctx.recipes("翻边支撑")
+
+
+async def test_a_requirement_reuses_the_published_tools_it_names(svc, monkeypatch):
+    """Designer 12-23: a requirement asks to reuse a published tool (chosen at submission or named in the text);
+    the stages get its current release's program, whole for generate / repair, its calls otherwise."""
+    from kbe_platform.models import ToolRelease
+
+    async def no_hits(s, query, kinds=None, k=5, **kw):
+        return []
+
+    monkeypatch.setattr(svc.kb, "search", no_hits)
+    tid = await _task(svc, language="csharp", stage="generate", status="running")
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        r0 = Requirement(title="翻边支撑", description="d", language="csharp", created_by=t.owner_id)
+        s.add(r0)
+        await s.flush()
+        old = Task(requirement_id=r0.id, owner_id=t.owner_id, stage="done", status="done", context={})
+        s.add(old)
+        await s.flush()
+        code = 'public static class KbeTool { public static void Run() { Kbe.FlangeSupport(part, null, g, gs, 20, 0.5, "F"); } }'
+        cv = CodeVersion(task_id=old.id, version=2, source="repair", code=code)
+        s.add(cv)
+        await s.flush()
+        s.add(ToolRelease(requirement_id=old.requirement_id, task_id=old.id, code_version_id=cv.id, name="翻边支撑",
+                          version=1, released_by=old.owner_id))  # fmt: skip
+        t = await s.get(Task, tid)
+        req = await s.get(Requirement, t.requirement_id)
+        ctx = StageContext(svc, s, t, req)
+        assert await ctx.recipes("x") == "（无）"  # neither chosen nor named
+        req.description = "参考《翻边支撑》的做法，再加一个圆角"
+        text = await ctx.recipes("x")
+        assert "【参考已发布工具｜CATIA 中测试通过】翻边支撑 v1" in text and "Kbe.FlangeSupport(part" in text
+        req.description = "再加一个圆角"
+        t.context = {**t.context, "ref_tools": [old.requirement_id]}
+        t.stage = "plan"
+        text = await ctx.recipes("x")
+        assert "Kbe.FlangeSupport" in text and "Kbe.FlangeSupport(part" not in text

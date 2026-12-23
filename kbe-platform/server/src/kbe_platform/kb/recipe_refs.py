@@ -107,6 +107,15 @@ def calls(code: str) -> list[str]:
     return list(dict.fromkeys(_CALL.findall(code)))
 
 
+def tool_section(name: str, version: int, language: str, code: str, full: bool) -> str:
+    """A published tool the requirement asked to reuse (designer 12-23), given like a recipe's reference program."""
+    head = f"### 【参考已发布工具｜CATIA 中测试通过】{name} v{version}（{language}）"
+    if full:
+        return f"{head}\n```\n{code.strip()}\n```"
+    names = calls(code)
+    return f"{head}\n调用的库函数（按顺序）：{'、'.join('Kbe.' + n for n in names) if names else '（没有 Kbe 调用）'}"
+
+
 def section(title: str, ref: dict[str, Any], full: bool) -> str:
     """The reference program as a prompt section under its recipe (how to use it: the stage prompts)."""
     note = f"（{'；'.join(ref['stale'])}，以配方和当前函数库为准）" if ref["stale"] else ""
