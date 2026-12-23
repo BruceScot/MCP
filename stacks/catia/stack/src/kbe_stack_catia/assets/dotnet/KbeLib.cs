@@ -3226,33 +3226,27 @@ public static partial class Kbe
             centre = raw;
             if (panel != null)
             {
-                // designer 12-23: the text normal through the letters' centre meets the panel; the panel's tangent plane
-                // there is the plane of the three sketches, and its normal the projection direction
+                // designer 12-23: the text normal through the letters' centre meets the panel at the frame's centre; the
+                // text normal alone sets the plane's orientation (the panel normal is not used)
                 try
                 {
                     dynamic axis = AddLineInfinite(part, geoSet, raw, n, "TextNormalAxis");  // task 51: infinite
                     made.Add(axis);
-                    dynamic p = Intersect(part, geoSet, axis, panel, "TextNormalOnPanel");
+                    dynamic p = Built(part, Intersect(part, geoSet, axis, panel, "TextNormalOnPanel"), "文字法线与后盖的交点");
                     made.Add(p);
-                    dynamic tp = AddPlaneTangent(part, geoSet, panel, p, "TextTangentPlane");
-                    made.Add(tp);
-                    double[] pn = Unit3(GetPlaneNormal(part, tp));
-                    if (Dot3(pn, n) < 0) pn = new double[] { -pn[0], -pn[1], -pn[2] };
                     hit = GetPointCoords(part, p);
                     Log("文字框平面：文字法线与后盖交于 (" + Math.Round(hit[0], 3) + ", " + Math.Round(hit[1], 3) + ", "
-                        + Math.Round(hit[2], 3) + ")，取该处后盖切平面；法向与给定文字法向夹角 "
-                        + Math.Round(Math.Acos(Math.Max(-1.0, Math.Min(1.0, Dot3(pn, n)))) * 180 / Math.PI, 2) + "°");
-                    n = pn;
+                        + Math.Round(hit[2], 3) + ")，平面经过该点、垂直于文字法向");
                     centre = p;
                 }
                 catch (Exception e)
                 {
                     hit = null;
-                    Log("文字框平面：文字法线与后盖的交点或切平面做不出来（" + e.Message + "），改用经过字母重心、垂直于文字法向的平面");
+                    Log("文字框平面：文字法线与后盖的交点做不出来（" + e.Message + "），改用经过字母重心、垂直于文字法向的平面");
                 }
             }
-            if (hit == null)
-                made.Add(Built(part, AddPlaneEquation(part, geoSet, n[0], n[1], n[2], Dot3(n, c0), null), "经过字母重心、垂直于文字法向的平面"));
+            double[] on = hit ?? c0;
+            made.Add(Built(part, AddPlaneEquation(part, geoSet, n[0], n[1], n[2], Dot3(n, on), "TextFramePlane"), "文字框平面"));
         }
         else
         {
@@ -3266,6 +3260,7 @@ public static partial class Kbe
         }
         double[] vec = reference as double[];
         if (vec != null) t = vec;
+        else if (normalDir != null) t = RunOnPlane(part, geoSet, reference, n, hit ?? c0, made);
         else
         {
             t = ReferenceDirection(part, geoSet, centre, reference, made);
@@ -3342,6 +3337,32 @@ public static partial class Kbe
             throw new KbeException("文字走向参考（" + Describe(reference) + "）取不出方向（" + why + e.Message
                 + "）：请选一条曲线或直线，或给出方向向量");
         }
+    }
+
+    // Designer 12-23: the run's start and end projected onto the frame plane; the line between them is the long side.
+    // No projection onto the run itself (task 64: it failed when the run did not reach past the letters).
+    static double[] RunOnPlane(dynamic part, dynamic geoSet, object reference, double[] n, double[] on,
+        System.Collections.Generic.List<object> made)
+    {
+        double[] e;
+        try { e = GetCurveEnds(part, reference); }
+        catch (Exception x)
+        {
+            throw new KbeException("文字走向参考（" + Describe(reference) + "）取不到起点和终点（" + x.Message + "）：请选一条曲线或直线");
+        }
+        var ends = new double[2][];
+        for (int k = 0; k < 2; k++)
+        {
+            double[] q = { e[6 * k], e[6 * k + 1], e[6 * k + 2] };
+            double d = Dot3(new double[] { q[0] - on[0], q[1] - on[1], q[2] - on[2] }, n);
+            ends[k] = new double[] { q[0] - d * n[0], q[1] - d * n[1], q[2] - d * n[2] };
+            made.Add(Built(part, AddPoint(part, geoSet, ends[k][0], ends[k][1], ends[k][2], "TextRun" + (k == 0 ? "Start" : "End")),
+                "文字走向" + (k == 0 ? "起点" : "终点") + "在文字框平面上的投影"));
+        }
+        double[] t = { ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2] };
+        if (Math.Sqrt(Dot3(t, t)) < 1e-6) throw new KbeException("文字走向参考与文字法向平行：请选一条沿字母排列方向的曲线或直线");
+        Log("文字走向：参考曲线起点、终点投影到文字框平面，连线为框的长边方向");
+        return t;
     }
 
     // Start-to-end direction of a straight curve or edge (its middle point on the chord), else null.

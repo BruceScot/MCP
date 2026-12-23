@@ -43,7 +43,6 @@ from .gsd_toolbars import (
     catia_gsd_line_normal,
     catia_gsd_line_tangent,
     catia_gsd_plane_equation,
-    catia_gsd_plane_tangent,
 )
 from .sketch import catia_create_sketch, catia_sketch_add
 from .support import _cross, _delete, _dist, _hide, _line_dir, _plane_normal, _unit, _xyz
@@ -155,9 +154,10 @@ def _axes(
     """Centre, normal n, frame directions u, v (unit vectors) and the construction names.
 
     Without 'normal': the letters' centre projected onto the panel and the panel normal there. With it (the
-    direction normal to the letters, task 43/44): the line through the letters' centre along it meets the panel, and
-    the panel's tangent plane there is the frame's plane (designer 12-23); without a panel, or when the line misses
-    it, the plane through the letters' centre normal to the given direction."""
+    direction normal to the letters, task 43/44), designer 12-23: that direction alone sets the plane's orientation
+    (the panel normal is not used); the plane goes through the point where the line through the letters' centre
+    along it meets the panel (through the letters' centre without a panel, or when the line misses it); the run
+    is the reference's start and end projected onto that plane."""
     cogs = [_cog(s, x) for x in solids]
     c0 = [sum(p[i] for p in cogs) / len(cogs) for i in range(3)]
     raw = catia_gsd_point(s, *c0, name=f"{tag}_Cog", geo_set=geo_set)["name"]
@@ -170,14 +170,11 @@ def _axes(
                 line = catia_gsd_line_pt_dir(s, raw, n, 1000.0, 1000.0, name=f"{tag}_N", geo_set=geo_set, infinite=True)
                 axis = line["name"]
                 hit = catia_gsd_intersection(s, axis, panel, name=f"{tag}_Center", geo_set=geo_set)["name"]
-                plane = catia_gsd_plane_tangent(s, panel, hit, name=f"{tag}_Plane0", geo_set=geo_set)["name"]
-                pn = _plane_normal(s, plane)
-                n = pn if _dot(pn, n) >= 0 else [-x for x in pn]
             except Exception as exc:  # noqa: BLE001 - kept in the tree for the designer; the plane through the centre
-                _log.info("tangent plane at the text normal failed: %s", exc)
+                _log.info("the text normal does not meet the panel: %s", exc)
                 hit = None
-        if hit is None:
-            plane = catia_gsd_plane_equation(s, *n, _dot(n, c0), name=f"{tag}_PlaneC", geo_set=geo_set)["name"]
+        on = _xyz(s, hit) if hit else c0
+        plane = catia_gsd_plane_equation(s, *n, _dot(n, on), name=f"{tag}_Plane0", geo_set=geo_set)["name"]
         centre, normal_line = hit or raw, plane
     else:
         centre = catia_gsd_project(s, raw, panel, name=f"{tag}_Center", geo_set=geo_set)["name"]
@@ -185,6 +182,8 @@ def _axes(
         n = _line_dir(s, normal_line)
     if isinstance(reference, list):
         t = [float(x) for x in reference]
+    elif normal is not None:
+        t = _run_on_plane(s, reference, n, c0 if hit is None else _xyz(s, hit), tag, geo_set)
     else:
         t = _run_direction(s, centre, reference, tag, geo_set)
     k = _dot(t, n)
@@ -196,6 +195,30 @@ def _axes(
         ) from exc
     c = c0 if normal is not None and hit is None else _xyz(s, centre)
     return {"centre": centre, "c": c, "n": n, "u": u, "v": _unit(_cross(n, u)), "normal_line": normal_line}
+
+
+def _run_on_plane(s: Session, reference: str, n: list[float], on: list[float], tag: str, geo_set: str) -> list[float]:
+    """Designer 12-23: the run's start and end projected onto the frame plane; the line between them is the long side
+    (no projection onto the run itself, which failed when the run did not reach past the letters: task 64)."""
+    try:
+        doc, part = s.part_doc()
+        p = list(s.vbs_array(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, reference)), "GetPointsOnCurve", 9))
+    except Exception as exc:  # noqa: BLE001
+        raise FeatureError(
+            f"No start and end on the run reference {reference[:60]} ({exc}).",
+            hint="Pick a curve or line along the letters, or give a vector [dx,dy,dz].",
+        ) from exc
+    ends = []
+    for k, q in ((1, p[0:3]), (2, p[6:9])):
+        d = _dot([q[i] - on[i] for i in range(3)], n)
+        ends.append([q[i] - d * n[i] for i in range(3)])
+        catia_gsd_point(s, *ends[-1], name=f"{tag}_Run{k}", geo_set=geo_set)  # process data, kept hidden
+    t = [ends[1][i] - ends[0][i] for i in range(3)]
+    if sum(x * x for x in t) ** 0.5 < 1e-6:
+        raise FeatureError(
+            "The run reference is along the text normal: choose a curve or line running along the letters."
+        )
+    return t
 
 
 def _run_direction(s: Session, centre: str, reference: str, tag: str, geo_set: str) -> list[float]:

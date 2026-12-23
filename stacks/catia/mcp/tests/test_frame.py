@@ -184,7 +184,7 @@ def test_a_sketch_is_projected_as_a_3d_curve_and_the_text_normal_line_is_infinit
     frame.catia_gsd_line_pt_dir = lambda *a, **k: lines.append(k.get("infinite")) or real(*a, **k)
     try:
         call(
-            tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference="CharLine",
+            tools, s, "catia_frame_sketch", solids=["LetterA", "LetterB"], panel="Panel", reference=[1, 0, 0],
             normal=[0, 0, 1], name="Tf",
         )  # fmt: skip
     finally:
@@ -196,3 +196,16 @@ def test_a_sketch_is_projected_as_a_3d_curve_and_the_text_normal_line_is_infinit
     assert "Tf_Sketch2_Curve" in made and "Tf_Sketch2_Curve_L4" in made  # 4 sides rebuilt in space, then joined
     assert made["Tf_O2"].elem.Name == "Tf_Sketch2_Curve"  # the projection takes the curve, not the sketch
     assert "Tf_Sketch2_Curve_P1a" in made
+
+
+def test_with_the_letter_normal_the_run_is_its_ends_projected_onto_the_frame_plane(tools, s, app, scene, monkeypatch):
+    """Designer 12-23: the text normal alone sets the plane; the run's start and end projected onto it give the long
+    side (projecting the centre onto the run failed in task 64)."""
+    monkeypatch.setattr(frame.refs, "resolve", lambda *a: "ref")
+    monkeypatch.setattr(s, "spa", lambda doc: type("Spa", (), {"GetMeasurable": lambda self, r: r})())
+    monkeypatch.setattr(s, "vbs_array", lambda *a: (0, 0, 7, 5, 1, 7, 10, 0, -3))  # start, middle, end
+    made = []
+    monkeypatch.setattr(frame, "catia_gsd_point", lambda s_, *xyz, **k: made.append((k["name"], list(xyz))))
+    t = frame._run_on_plane(s, "Run", [0.0, 0.0, 1.0], [1.0, 2.0, 0.0], "F", "Cons")
+    assert t == [10.0, 0.0, 0.0]
+    assert made == [("F_Run1", [0.0, 0.0, 0.0]), ("F_Run2", [10.0, 0.0, 0.0])]
