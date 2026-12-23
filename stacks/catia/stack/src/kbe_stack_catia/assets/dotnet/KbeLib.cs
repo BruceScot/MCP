@@ -784,6 +784,9 @@ public static partial class Kbe
             throw new KbeException("选中的元素在 " + from + " 中，现在是在 " + into + " 中建模：不能直接引用别的零件里的元素"
                 + "（会生成缺少输入、无法更新的元素）。先用 Kbe.CopyToComponent 把它带链接复制到 " + into
                 + "，再用复制出的元素；或者在 " + from + " 中建模。元素：" + name);
+        if (name != null && System.Text.RegularExpressions.Regex.IsMatch(name.Trim(), "^" + ProximityPattern + "$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return NearestTopology(part, name.Trim());
         if (name != null && IsBRepName(name))
         {
             // 用户手选的面 / 边：选择集给出的名称（Selection_RSur:(Face:(Brp:(...)))...;GSMLine.73;Z0;G11486)）。
@@ -797,6 +800,51 @@ public static partial class Kbe
         if (name != null) obj = FindElement(part, name);
         else if (IsReference(obj)) return obj;  // a face / edge from Faces, Edges, FlangeSides...: CATIA refuses to wrap it again
         return part.CreateReferenceFromObject(obj);
+    }
+
+    // "face@x,y,z[@Body]" / "edge@...": the face / edge of the body (default the main body) through that point, as
+    // catia-mcp resolves it (task 46: test inputs written this way reached the program). Exactly one within 0.05 mm.
+    static dynamic NearestTopology(dynamic part, string token)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(token,
+            @"^(face|edge)@\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*(?:@(.+))?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        string kind = m.Groups[1].Value.ToLowerInvariant() == "face" ? "Face" : "Edge";
+        double x = double.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        double y = double.Parse(m.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture);
+        double z = double.Parse(m.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture);
+        string scope = m.Groups[5].Success ? m.Groups[5].Value.Trim() : "";
+        dynamic body = null;
+        if (scope != "")
+        {
+            try { body = part.Bodies.Item(scope); }
+            catch (Exception) { body = FindElement(part, scope); }
+        }
+        var candidates = Topology(part, body, kind);
+        if (candidates.Count == 0) throw new KbeException(token + "：" + (scope == "" ? "主几何体" : scope) + " 中没有" + (kind == "Face" ? "面" : "边"));
+        dynamic probeSet = part.HybridBodies.Add();
+        try
+        {
+            dynamic pt = part.HybridShapeFactory.AddNewPointCoord(x, y, z);
+            probeSet.AppendHybridShape(pt);
+            part.UpdateObject(pt);
+            dynamic pm = Measurable(part, pt);
+            object best = null;
+            double bestD = double.MaxValue;
+            int within = 0;
+            foreach (object c in candidates)
+            {
+                double d;
+                try { d = Convert.ToDouble(pm.GetMinimumDistance(c)); } catch (Exception) { continue; }
+                if (d <= 0.05) within++;
+                if (d < bestD) { bestD = d; best = c; }
+            }
+            if (best == null || bestD > 0.05)
+                throw new KbeException(token + "：没有" + (kind == "Face" ? "面" : "边") + "经过这个点（最近的相距 "
+                    + (best == null ? "?" : bestD.ToString("0.###")) + " mm），点要取在面 / 边上");
+            if (within > 1) Log("NearestTopology: " + token + " 附近有 " + within + " 个" + kind + "，取最近的");
+            return best;
+        }
+        finally { try { DeleteObject(part, probeSet); } catch (Exception) { } }
     }
 
     // A CATIA Reference (it has DisplayName; features and other objects do not). Task 34 (12-22): FlangeSides passed the

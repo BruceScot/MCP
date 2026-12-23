@@ -781,3 +781,31 @@ def test_an_element_catia_cannot_build_is_reported_at_once(tmp_path):
     subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
     r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
+ARG_LIST_TEST = """
+using System;
+public static class T { public static int Main() {
+  Kbe.Init("t.log", "Faces=face@-105,0,3@PartBody,face@40,0,3@PanelRight;Guides=G1,G2;Picked=A | B", false);
+  string[] f = Kbe.ArgList("Faces");
+  if (f.Length != 2 || f[0] != "face@-105,0,3@PartBody" || f[1] != "face@40,0,3@PanelRight") return 1;
+  if (Kbe.ArgList("Guides").Length != 2 || Kbe.ArgList("Picked")[1] != "B") return 2;
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_a_list_of_faces_given_by_points_keeps_their_commas(tmp_path):
+    """Task 46: the test input "face@-105,0,3@PartBody;face@40,0,3@PanelRight" reached the program cut at every
+    comma ("face@-105"); ArgList keeps each face@x,y,z[@Body] whole."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(ARG_LIST_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll"]
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])

@@ -361,16 +361,25 @@ public static partial class Kbe
         _fields.Add(new string[] { name, label ?? name, "", MultiPick });
     }
 
-    internal const string MultiPick = "*";  // filter of a MultiPickField: read the current selection
+    internal const string MultiPick = "*";
+    // a face / edge given by a point on it, as catia-mcp writes it: face@x,y,z or face@x,y,z@Body (test inputs)
+    internal const string ProximityPattern = @"(?:face|edge)@\s*-?[\d.]+\s*,\s*-?[\d.]+\s*,\s*-?[\d.]+(?:@[^,|]+)?";  // filter of a MultiPickField: read the current selection
 
     /// <summary>读取多个名称的输入项（MultiPickField，或用 | 分隔的文字）：按顺序返回名称数组，空则返回空数组。</summary>
     public static string[] ArgList(string name)
     {
         var r = new List<string>();
         string v = Arg(name, "") ?? "";
-        // the dialog joins picks with " | "; task 34: a test design wrote "Guide_1,Guide_2" (picked names have no comma)
-        foreach (string x in v.Split(v.IndexOf('|') >= 0 ? new[] { '|' } : new[] { '|', ',' }))
-            if (x.Trim().Length > 0) r.Add(x.Trim());
+        // the dialog joins picks with " | "; task 34: a test design wrote "Guide_1,Guide_2" (picked names have no comma).
+        // Task 46: a test input "face@-105,0,3@PartBody,face@40,0,3@PanelRight" (a face by a point on it) keeps its commas.
+        if (v.IndexOf('|') >= 0)
+        {
+            foreach (string x in v.Split('|')) if (x.Trim().Length > 0) r.Add(x.Trim());
+            return r.ToArray();
+        }
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(v, ProximityPattern + "|[^,]+",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            if (m.Value.Trim().Length > 0) r.Add(m.Value.Trim());
         return r.ToArray();
     }
 

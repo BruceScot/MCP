@@ -167,7 +167,7 @@ const roleLabel = (r: string) => view.value?.roles[r]?.label ?? r;
       </div>
     </div>
 
-    <h4>4. 分工 <span class="muted hint">设计助手、流水线和 KBE 程序中的 AI 固定用推理模型（两边结果一致）；下面的辅助用途可以改用其他角色，选了未启用的角色时由推理模型承担</span></h4>
+    <h4>4. 分工 <span class="muted hint">设计助手和 KBE 程序中的 AI 固定用推理模型；流水线各阶段默认用推理模型，可改用高端模型；辅助用途也可以改用其他角色，选了未启用的角色时由推理模型承担</span></h4>
     <div class="routes">
       <div v-for="p in Object.keys(view.purposes)" :key="p" class="route">
         <span class="route-label">{{ view.purposes[p].label }}</span>

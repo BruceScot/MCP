@@ -43,7 +43,7 @@ ROLE_INFO = {
     ),
     "premium": (
         "高端模型",
-        "可选。推理和图片都擅长、成本更高的模型：推理模型修复多轮仍失败后接手修复；整理操作配方、总结修复经验等知识库管理工作也默认用它。不配置时不升级，这些工作由推理模型承担。",
+        "可选。推理和图片都擅长、成本更高的模型：推理模型修复多轮仍失败后接手修复；整理操作配方、总结修复经验等知识库管理工作也默认用它；流水线各阶段可在分工中改用它。不配置时不升级，这些工作由推理模型承担。",
     ),
 }
 # purpose -> (what it is, default role); every purpose not listed uses reasoning
@@ -52,6 +52,8 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "spec_chat": ("规格讨论：在规格确认时回答设计师的问题", "reasoning"),
     "spec_revise": ("按讨论修订规格", "reasoning"),
     "manual_ops": ("手动操作参考：选型前问模型在 CATIA 界面中手动怎样完成（未验证，设计师可修改）", "reasoning"),
+    "approach": ("选型：比较可行的实现方式并推荐", "reasoning"),
+    "approach_check": ("选型核对：代码是否按选定的方式实现", "reasoning"),
     "plan": ("技术方案：拆解步骤、选择 API", "reasoning"),
     "generate": ("生成代码", "reasoning"),
     "repair": ("自动修复代码（多轮失败后可升级到高端模型）", "reasoning"),
@@ -73,10 +75,18 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "vision": ("截图理解：设计助手中的 CATIA 截图转成文字；KBE 程序运行中看图（Kbe.Look）", "vision"),
 }
 DEFAULT_ROUTES: dict[str, str] = {p: r for p, (_, r) in PURPOSES.items() if r != "reasoning"}
-# the only purposes a route can move: retrieval helpers, knowledge-base management and pictures. The design assistant,
-# the pipeline and the AI in KBE programs always use the reasoning model, so that what the designer tries in the
-# assistant behaves the same in the pipeline (the repair escalation to premium stays: it is its own setting)
-ROUTABLE = frozenset(DEFAULT_ROUTES)
+# the pipeline's stages: reasoning by default; a route may move them to the premium model (12-23: the designer
+# allows high-end models in the pipeline)
+PIPELINE = frozenset(
+    {
+        "spec", "spec_chat", "spec_revise", "manual_ops", "approach", "approach_check", "plan", "generate", "repair",
+        "code_review", "testspec", "investigate", "capability_check", "task_chat",
+    }
+)  # fmt: skip
+# what a route can move: retrieval helpers, knowledge-base management, pictures and the pipeline's stages. The design
+# assistant and the AI in KBE programs always use the reasoning model (the repair escalation to premium stays: it is
+# its own setting)
+ROUTABLE = frozenset(DEFAULT_ROUTES) | PIPELINE
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 REPO_ROOT = PACKAGE_DIR.parents[3]  # <repo>/kbe-platform/server/src/kbe_platform
 
@@ -147,7 +157,7 @@ class ModelsFile(BaseModel):
         """Role configured for a purpose (falls back to reasoning when that role has no model)."""
         if purpose not in ROUTABLE:
             return "reasoning"
-        role = self.routes.get(purpose) or DEFAULT_ROUTES[purpose]
+        role = self.routes.get(purpose) or PURPOSES[purpose][1]
         return role if role in self.models else "reasoning"
 
     def settings_for(self, base: Settings, role: str) -> Settings:

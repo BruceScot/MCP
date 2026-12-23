@@ -43,7 +43,7 @@ model = "embed-1"
 dim = 768
 
 [routes]
-spec_chat = "general"
+spec_chat = "premium"
 
 [escalation]
 repair_after_rounds = 2
@@ -108,7 +108,7 @@ async def test_purposes_go_to_their_roles(tmp_path, models_toml):
         msg = [{"role": "user", "content": "hi"}]
         await gw.chat(msg, purpose="generate")
         await gw.chat(msg, purpose="expand")
-        await gw.chat(msg, purpose="spec_chat")  # [routes] for a main purpose is ignored: always reasoning
+        await gw.chat(msg, purpose="spec_chat")  # 12-23: a pipeline stage may be routed to the premium model
         await gw.chat(msg, purpose="expand#retry1")
         await gw.chat(msg, purpose="repair", role="premium")
         await gw.chat(msg, purpose="vision")  # no vision model: reasoning
@@ -116,7 +116,7 @@ async def test_purposes_go_to_their_roles(tmp_path, models_toml):
         assert [(p, m) for p, m, _ in seen] == [
             ("generate", "think-1"),
             ("expand", "general-1"),
-            ("spec_chat", "think-1"),
+            ("spec_chat", "premium-1"),
             ("expand", "general-1"),
             ("repair", "premium-1"),
             ("vision", "think-1"),
@@ -198,7 +198,7 @@ def test_system_page_creates_and_edits_the_file(tmp_path, models_toml):
         cfg = v["config"]  # starts from the single model configured so far
         assert cfg["models"]["reasoning"]["model"] == "single-1" and cfg["providers"]["default"]["api_key_set"]
         assert cfg["routes"]["expand"] == "general" and "rerank" in v["purposes"] and "reasoning" in v["roles"]
-        assert "spec" not in v["purposes"] and "assistant" not in cfg["routes"]  # main AI: always reasoning
+        assert "spec" in v["purposes"] and "assistant" not in v["purposes"]  # the assistant: always reasoning
         assert "sk-old" not in str(v)
 
         cfg["providers"]["cheap"] = {"base_url": "https://cheap.example/v1", "api_key": "sk-cheap", "timeout_s": 60}
