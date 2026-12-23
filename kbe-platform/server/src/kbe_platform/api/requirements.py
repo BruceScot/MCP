@@ -43,7 +43,7 @@ async def list_requirements(s: AsyncSession = Depends(get_session), limit: int =
     by_req: dict[int, list[Task]] = {}
     for t in tasks:
         by_req.setdefault(t.requirement_id, []).append(t)
-    names = await ser.user_names(s, [r.created_by for r in reqs])
+    names = await ser.user_names(s, [r.created_by for r in reqs] + [t.owner_id for t in tasks])
     return [ser.requirement(r, sorted(by_req.get(r.id, []), key=lambda t: t.id), names) for r in reqs]
 
 

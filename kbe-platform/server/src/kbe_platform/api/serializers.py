@@ -59,7 +59,8 @@ def requirement(r: Requirement, tasks: list[Task] | None = None, names: dict[int
         "created_at": dt(r.created_at),
     }
     if tasks is not None:
-        out["tasks"] = [task_brief(t) for t in tasks]
+        # the owner: whose PC (Bridge) runs the task's tests
+        out["tasks"] = [task_brief(t) | {"owner_id": t.owner_id, "owner_name": (names or {}).get(t.owner_id, "")} for t in tasks]
     return out
 
 

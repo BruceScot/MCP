@@ -3,6 +3,7 @@ import PageHeader from "../components/PageHeader.vue";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api, authHeaders, fmtTime, langLabel, STACKS, stackLabel, stackTag, STAGES, STATUS } from "../api";
+import { me } from "../session";
 
 const rows = ref<any[]>([]);
 const loading = ref(true);
@@ -22,25 +23,34 @@ const GROUPS: Record<string, string[]> = {
   active: ["queued", "running", "waiting_node"],
   done: ["done"],
 };
-const groupOf = (r: any) => Object.keys(GROUPS).find((g) => GROUPS[g].includes(last(r)?.status)) ?? "other";
+// "mine": the latest task is the signed-in user's (their PC's Bridge runs its tests) and is running or needs them
+const inGroup = (r: any, g: string) =>
+  g === "mine"
+    ? last(r)?.owner_id === me.value?.id && [...GROUPS.todo, ...GROUPS.active].includes(last(r)?.status)
+    : (GROUPS[g] ?? []).includes(last(r)?.status);
 const TILES = [
+  { key: "mine", title: "我的任务", hint: "在我的电脑上运行或需要我处理" },
   { key: "todo", title: "需要处理", hint: "待确认、待评审、已停下" },
   { key: "active", title: "进行中", hint: "排队、运行、等待执行节点" },
   { key: "done", title: "已完成", hint: "已发布" },
-  { key: "", title: "全部需求", hint: "" },
+  { key: "", title: "全部需求", hint: "按下方状态筛选" },
 ];
 const group = ref("");
 const stack = ref("");
 const keyword = ref("");
-const count = (g: string) => (g ? rows.value.filter((r) => groupOf(r) === g).length : rows.value.length);
-const shown = computed(() =>
+// task status filter: cancelled ones are hidden unless chosen (12-23)
+const statuses = ref<string[]>(Object.keys(STATUS).filter((k) => k !== "cancelled"));
+const statusOk = (r: any) => (last(r) ? statuses.value.includes(last(r).status) : true);
+const filtered = computed(() =>
   rows.value.filter(
     (r) =>
+      statusOk(r) &&
       (!stack.value || (r.stack || "catia") === stack.value) &&
-      (!group.value || groupOf(r) === group.value) &&
       (!keyword.value || `${r.title} ${r.description}`.toLowerCase().includes(keyword.value.toLowerCase())),
   ),
 );
+const count = (g: string) => (g ? filtered.value.filter((r) => inGroup(r, g)).length : filtered.value.length);
+const shown = computed(() => filtered.value.filter((r) => !group.value || inGroup(r, group.value)));
 const steps = STAGES.length - 1; // "done" is the end, not a step
 const stageIndex = (k: string) => Math.max(0, STAGES.findIndex((s) => s.key === k));
 const stageTitle = (k: string) => STAGES.find((s) => s.key === k)?.title ?? k;
@@ -79,6 +89,9 @@ async function exportStuck() {
           <el-radio-button value="">全部技术栈</el-radio-button>
           <el-radio-button v-for="s in STACKS" :key="s.value" :value="s.value">{{ s.label }}</el-radio-button>
         </el-radio-group>
+        <el-select v-model="statuses" size="small" multiple collapse-tags collapse-tags-tooltip placeholder="任务状态" class="status-filter">
+          <el-option v-for="(v, k) in STATUS" :key="k" :value="k" :label="v.text" />
+        </el-select>
         <el-input v-model="keyword" size="small" clearable placeholder="搜索标题或描述" class="search" />
       </div>
       <el-table v-loading="loading" :data="shown" style="width: 100%" empty-text="没有符合条件的需求">
@@ -90,14 +103,20 @@ async function exportStuck() {
             <div class="desc" :title="row.description">{{ row.description }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="技术栈 / 语言" width="160">
+        <el-table-column label="技术栈 / 语言" width="120">
           <template #default="{ row }">
             <el-tag size="small" :type="stackTag(row.stack)" effect="plain">{{ stackLabel(row.stack) }}</el-tag>
             <div class="sub">{{ langLabel(row.language) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="提交人" width="110"><template #default="{ row }">{{ row.created_by_name || "-" }}</template></el-table-column>
-        <el-table-column label="进度" min-width="200">
+        <el-table-column label="提交人" width="90"><template #default="{ row }">{{ row.created_by_name || "-" }}</template></el-table-column>
+        <el-table-column label="负责人" width="100">
+          <template #default="{ row }">
+            <span :title="'测试在负责人电脑上的 KBE Bridge 中运行'">{{ last(row)?.owner_name || "-" }}</span>
+            <div v-if="last(row) && last(row).owner_id === me?.id" class="sub">我的电脑</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="进度" min-width="180">
           <template #default="{ row }">
             <template v-if="last(row)">
               <div class="stage">
@@ -126,7 +145,8 @@ async function exportStuck() {
 </template>
 
 <style scoped>
-.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+.status-filter { width: 260px; }
 .tile {
   text-align: left; border: 1px solid var(--kbe-sep); background: var(--kbe-surface); border-radius: 14px; padding: 12px 16px;
   cursor: pointer; display: flex; flex-direction: column; gap: 2px; color: var(--kbe-text); font: inherit; transition: border-color 0.15s;
@@ -136,6 +156,7 @@ async function exportStuck() {
 .tile-title { font-size: 13px; color: var(--kbe-text-2); }
 .tile b { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
 .tile.todo b { color: var(--kbe-orange); }
+.tile.mine b { color: var(--kbe-accent); }
 .tile.active b { color: var(--kbe-accent); }
 .tile.done b { color: var(--kbe-green); }
 .tile small { font-size: 12px; color: var(--kbe-text-3); }
