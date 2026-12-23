@@ -778,6 +778,12 @@ public static partial class Kbe
     {
         if (obj == null) throw new KbeException("对象参数为空（传入的几何元素或特征不存在）");
         string name = obj as string;
+        string from = PickedIn(name), into = "";
+        try { into = Convert.ToString(part.Parent.Name); } catch (Exception) { }
+        if (from != "" && into != "" && from != into)
+            throw new KbeException("选中的元素在 " + from + " 中，现在是在 " + into + " 中建模：不能直接引用别的零件里的元素"
+                + "（会生成缺少输入、无法更新的元素）。先用 Kbe.CopyToComponent 把它带链接复制到 " + into
+                + "，再用复制出的元素；或者在 " + from + " 中建模。元素：" + name);
         if (name != null && IsBRepName(name))
         {
             // 用户手选的面 / 边：选择集给出的名称（Selection_RSur:(Face:(Brp:(...)))...;GSMLine.73;Z0;G11486)）。
@@ -844,7 +850,25 @@ public static partial class Kbe
         return s.IndexOf("Brp:(", StringComparison.Ordinal) > 0 && s.IndexOf(":(", StringComparison.Ordinal) > 0;
     }
 
+    // Adds the new element to the set and builds it at once (12-23: elements CATIA could not build - an input missing,
+    // e.g. a point on a curve without its curve - stayed in the tree and the whole part failed to update later). An
+    // element that cannot be built is deleted and the error names it.
     static dynamic Finish(dynamic part, dynamic geoSet, dynamic shape, string name)
+    {
+        Append(geoSet, shape, name);
+        try { part.UpdateObject(shape); }
+        catch (Exception e)
+        {
+            string label = "";
+            try { label = Convert.ToString(shape.Name); } catch (Exception) { }
+            try { DeleteObject(part, shape); } catch (Exception) { }
+            throw new KbeException("“" + label + "”建不出来，已删除：CATIA 不接受它的输入（输入为空、类型不对，或是别的零件里的元素）："
+                + e.Message);
+        }
+        return shape;
+    }
+
+    static dynamic Append(dynamic geoSet, dynamic shape, string name)
     {
         geoSet.AppendHybridShape(shape);
         if (!string.IsNullOrEmpty(name)) shape.Name = name;
@@ -1770,7 +1794,7 @@ public static partial class Kbe
     // 建一个元素并立即更新；CATIA 不接受（更新报错或不是最新）时删除它并返回 null。
     static dynamic BuildChecked(dynamic part, dynamic geoSet, Func<dynamic> make, string name)
     {
-        dynamic shape = Finish(part, geoSet, make(), name);
+        dynamic shape = Append(geoSet, make(), name);
         bool ok;
         try { part.UpdateObject(shape); ok = (bool)part.IsUpToDate(shape); }
         catch (Exception) { ok = false; }

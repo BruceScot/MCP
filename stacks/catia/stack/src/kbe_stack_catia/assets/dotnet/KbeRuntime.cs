@@ -171,6 +171,26 @@ public static partial class Kbe
     static readonly Dictionary<string, string> _shown = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     static System.Text.StringBuilder _status;  // not null while ShowTool runs the calculation
     static readonly List<KeyValuePair<string, Action>> _actions = new List<KeyValuePair<string, Action>>();
+    // the document each picked element belongs to (selection name -> e.g. "Panel.CATPart"): in an assembly the
+    // designer picks on another part than the one the tool models in, and a reference built from that name in the
+    // wrong part makes a feature with a missing input (12-23)
+    static readonly Dictionary<string, string> _pickedIn = new Dictionary<string, string>();
+
+    static string Picked(dynamic item)
+    {
+        string name = Convert.ToString(item.Value.Name);
+        string doc = "";
+        try { doc = Convert.ToString(item.LeafProduct.ReferenceProduct.Parent.Name); } catch (Exception) { }
+        if (doc != "") _pickedIn[name] = doc;
+        return name;
+    }
+
+    // The document a picked element came from ("" when unknown: typed names, test inputs, a part document alone).
+    internal static string PickedIn(string name)
+    {
+        string doc;
+        return name != null && _pickedIn.TryGetValue(name, out doc) ? doc : "";
+    }
     static KbeChartData _chart;  // null: the tool dialog has no chart
     internal const string ActionKey = "\u0001action";
 
@@ -463,7 +483,7 @@ public static partial class Kbe
     {
         var r = new List<string>();
         dynamic sel = ActiveDocument().Selection;
-        for (int i = 1; i <= (int)sel.Count; i++) r.Add(Convert.ToString(sel.Item(i).Value.Name));
+        for (int i = 1; i <= (int)sel.Count; i++) r.Add(Picked(sel.Item(i)));
         return r;
     }
 
@@ -593,7 +613,7 @@ public static partial class Kbe
             dynamic sel = ActiveDocument().Selection;
             sel.Clear();
             string status = sel.SelectElement2(new object[] { filter }, "请选择：" + prompt, false);
-            string name = status == "Normal" && sel.Count > 0 ? Convert.ToString(sel.Item(1).Value.Name) : null;
+            string name = status == "Normal" && sel.Count > 0 ? Picked(sel.Item(1)) : null;
             Log("PICK " + filter + " " + status + (name != null ? " " + name : ""));
             sel.Clear();
             return name;
@@ -613,7 +633,7 @@ public static partial class Kbe
     {
         var r = new System.Collections.Generic.List<string>();
         dynamic sel = ActiveDocument().Selection;
-        for (int i = 1; i <= (int)sel.Count; i++) r.Add(Convert.ToString(sel.Item(i).Value.Name));
+        for (int i = 1; i <= (int)sel.Count; i++) r.Add(Picked(sel.Item(i)));
         Log("SELECTED " + string.Join(" | ", r.ToArray()));
         return r;
     }
@@ -668,6 +688,7 @@ public static partial class Kbe
         _outputs.Clear();
         _shown.Clear();
         _actions.Clear();
+        _pickedIn.Clear();
         _chart = null;
         foreach (string item in (argText ?? "").Split(';'))
         {

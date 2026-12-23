@@ -548,7 +548,7 @@ public class Feature { public string Name = "Line.1"; }
 public class Ex { public object Input; public int PropagationType; public string Name; }
 public class Factory { public Ex AddNewExtract(object r) { Ex e = new Ex(); e.Input = r; return e; } }
 public class Set { public void AppendHybridShape(object s) { } }
-public class Part { public Factory HybridShapeFactory = new Factory();
+public class Part { public Factory HybridShapeFactory = new Factory(); public void UpdateObject(object o) { }
   public object CreateReferenceFromObject(object o) {  // like CATIA: a Reference cannot be wrapped again
     if (o is FaceRef) throw new ArgumentException("The method CreateReferenceFromObject failed");
     return "ref:" + o.GetType().Name; } }
@@ -742,3 +742,42 @@ def test_choice_fields_action_buttons_and_chart_in_tests(tmp_path):
     log = (tmp_path / "t.log").read_text(encoding="utf-8")
     assert "RESULT Angle=CCW" in log and "ACTION Next" in log and "CHART d 10 1" in log
     assert "RESULT Angle=CW" in log  # default: the first option
+
+
+ELEMENT_BUILD_TEST = """
+using System;
+public class Line { public string Name; }
+public class Factory { public Line AddNewPointOnCurveFromPercent(object c, double r, bool b) { return new Line(); } }
+public class Doc { public string Name = "Fixture.CATPart"; }
+public class Set { public System.Collections.Generic.List<object> Items = new System.Collections.Generic.List<object>();
+  public void AppendHybridShape(object s) { Items.Add(s); } }
+public class Part { public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc();
+  public System.Collections.Generic.List<object> Deleted = new System.Collections.Generic.List<object>();
+  public object CreateReferenceFromObject(object o) { return o; }
+  public object FindObjectByName(string n) { return new Line(); }
+  public void UpdateObject(object o) { throw new Exception("The method UpdateObject failed"); } }
+public static class T { public static int Main() {
+  dynamic part = new Part(); Set set = new Set();
+  try { Kbe.AddPointOnCurve(part, set, new Line(), 0.5, "P"); return 1; }
+  catch (KbeException e) { if (!e.Message.Contains("“P”建不出来")) return 2; }
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_an_element_catia_cannot_build_is_reported_at_once(tmp_path):
+    """12-23: elements with a missing input stayed in the tree and the part failed to update later; the library
+    builds each element when it is made and stops with its name."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(ELEMENT_BUILD_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])

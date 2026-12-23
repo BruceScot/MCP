@@ -20,6 +20,8 @@
 - 集合索引从 1 开始：`For i As Integer = 1 To coll.Count : Dim x As Object = coll.Item(i) : Next`。
 - 几何元素作为输入时，通常先用 `part.CreateReferenceFromObject(obj)` 转成 Reference。
 - 自己用 HybridShapeFactory 建的线框/曲面元素要 `geoSet.AppendHybridShape(elem)`，再 `part.UpdateObject(elem)` 只更新这个元素。Kbe 库函数建的元素已经逐个更新过，调用后不要再整体 `Kbe.Update(part)`：整体更新会重算零件里所有元素，只要有一个旧的或别处的元素更新失败，这一步和后面所有步骤都会报错（任务 44）。检查结果用 `Kbe.InspectShape` / `Kbe.MeasureInPart`。
+- Kbe 库函数建的元素建好就更新；CATIA 建不出来（输入为空、类型不对、在别的零件里）时元素会被删除并抛出 `KbeException`，说明是哪个元素。不要用 try/catch 吞掉这个异常后继续往下建：后面的元素会缺少输入。自己建的元素 `part.UpdateObject` 失败时同样删除（`Kbe.DeleteObject`）并报错，不要留在树里。
+- 装配中设计师在别的零件上选的元素（如后盖上的边、面）不能直接传给在另一个零件里建模的 Kbe 函数（会报“选中的元素在 X 中”）：先用 `Kbe.CopyToComponent` 把它们带链接复制到建模的零件，再用复制出的元素。
 - 对象参数要传“空”（如 `loft.AddSectionToLoft(r, 1, Nothing)`）时传 `Kbe.Nothing`：后期绑定会把 `Nothing` 传成空变体，CATIA 报“类型不匹配”（DISP_E_TYPEMISMATCH）。
 - 活动文档用 `Kbe.ActivePart()`（零件）或 `Kbe.ActiveProduct()`（产品 / 装配）取得。
 - 旋转校核（部件绕轴转动时与另一部件的距离 / 干涉）：先 `Dim p0 As Double() = Kbe.GetPosition(product, inst)`，每个角度 `Kbe.SetPosition(product, inst, Kbe.Rotated(p0, 轴上一点, 轴方向, 角度))`（总是从 p0 算，不要逐步累加），再 `Kbe.MinDistance`；距离为 0 时用 `Kbe.CheckInterference` 取穿透深度。转动和测量放在 `Try` 中，`Finally` 里 `Kbe.SetPosition(product, inst, p0)` 放回原位。轴取自模型中的直线时用 `Kbe.LineAxis`。
