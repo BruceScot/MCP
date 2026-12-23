@@ -2928,8 +2928,10 @@ public static partial class Kbe
             catch (Exception e)
             {
                 why += (how == 0 ? "平行曲线作边界：" : "接合边作边界：") + e.Message + "；";
-                if (d != null) { try { DeleteObject(part, d); } catch (Exception) { } }
-                if (joined != null) { try { DeleteObject(part, joined); } catch (Exception) { } }
+                // designer 12-23: nothing is deleted; a failed attempt stays in the tree (Finish deactivates what CATIA
+                // refused), hidden, for the designer to see why
+                if (d != null) HideQuietly(part, d);
+                if (joined != null) HideQuietly(part, joined);
             }
         }
         Log("FlangeSupport: 不能一次外插（" + why + "），改为逐段外插 " + edges.Count + " 段");

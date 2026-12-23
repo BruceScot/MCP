@@ -1,5 +1,7 @@
 """Faces on both sides of a guide, merged per side (hem support); thick surface in vehicle axes."""
 
+import contextlib
+
 import pytest
 
 from catia_mcp.core.com import unwrap
@@ -163,13 +165,17 @@ def test_flange_support_falls_back_to_the_joined_edges_then_edge_by_edge(monkeyp
     monkeypatch.setattr(fixture_ops, "catia_gsd_extrapolate", extrapolate)
     monkeypatch.setattr(fixture_ops, "catia_gsd_join", lambda s, el, name, geo_set: {"name": name})
     monkeypatch.setattr(fixture_ops, "_delete", lambda s, n: deleted.append(n))
+    monkeypatch.setattr(fixture_ops, "keep_failed", lambda s: contextlib.nullcontext())
+    aside = []
+    monkeypatch.setattr(fixture_ops, "_set_aside", lambda s, n, new: aside.append(new))
     refuse = {"Pra"}
     assert fixture_ops._extrapolate_along(None, "Pra", ["e1", "e2"], "C", 5, "F_D", "Cons") == (["F_D"], "joined")
     assert made == [("F_D_Edge", "F_D")]
     refuse = {"Pra", "F_D_Edge"}
     made.clear()
     out = fixture_ops._extrapolate_along(None, "Pra", ["e1", "e2"], "C", 5, "F_D", "Cons")
-    assert out == (["F_D1", "F_D2"], "edges") and "F_D_Edge" in deleted
+    assert out == (["F_D1", "F_D2"], "edges")
+    assert deleted == [] and aside == ["F_D_Failed_parallel", "F_D_Failed_parallel", "F_D_Failed_joined"]  # kept
 
 
 def test_a_point_on_a_joint_of_the_guide_is_skipped_not_an_error():

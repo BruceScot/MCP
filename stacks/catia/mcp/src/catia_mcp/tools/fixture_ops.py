@@ -489,6 +489,17 @@ def _delete_quietly(s: Session, name: str) -> None:
         pass
 
 
+def _set_aside(s: Session, name: str, new: str) -> None:
+    """A kept failed attempt is renamed (the next attempt takes the name) and hidden; nothing is deleted."""
+    try:
+        doc, part = s.part_doc()
+        obj = s.find(part, name)
+    except Exception:  # noqa: BLE001 - nothing was kept
+        return
+    obj.Name = new
+    s.hide(doc, [obj])
+
+
 def _extrapolate_along(s: Session, cut: str, edges: list[str], surface: str, length: float, name: str,
                        cons: str) -> tuple[list[str], str]:  # fmt: skip
     """One extrapolation along the whole cut (task 36: one edge per flange face; extrapolating them one by one left
@@ -496,21 +507,18 @@ def _extrapolate_along(s: Session, cut: str, edges: list[str], surface: str, len
     into one curve; only then edge by edge (_D1..)."""
     tried = []
     for how in ("parallel", "joined"):
-        made: list[str] = []
         try:
             boundary = cut
             if how == "joined":
                 if len(edges) < 2:
                     continue
                 boundary = catia_gsd_join(s, edges, name=f"{name}_Edge", geo_set=cons)["name"]
-                made.append(boundary)
-            d = catia_gsd_extrapolate(s, boundary, surface, length, name=name, geo_set=cons)["name"]
+            with keep_failed(s):  # designer 12-23: a refused attempt stays (deactivated) to see why
+                d = catia_gsd_extrapolate(s, boundary, surface, length, name=name, geo_set=cons)["name"]
             return [d], how
         except Exception as exc:  # noqa: BLE001 - CATIA refuses this boundary: the next way
             tried.append(f"{how}: {str(exc).splitlines()[0]}")
-            for n in made:
-                _delete_quietly(s, n)
-            _delete_quietly(s, name)  # a failed extrapolation stays in the tree
+            _set_aside(s, name, f"{name}_Failed_{how}")
     log.info("flange support: one extrapolation refused (%s), edge by edge", "; ".join(tried))
     return [
         catia_gsd_extrapolate(s, e, surface, length, name=f"{name}{k}", geo_set=cons)["name"]
