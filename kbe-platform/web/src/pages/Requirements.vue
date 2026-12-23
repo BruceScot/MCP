@@ -35,7 +35,7 @@ const TILES = [
   { key: "done", title: "已完成", hint: "已发布" },
   { key: "", title: "全部需求", hint: "按下方状态筛选" },
 ];
-const group = ref("");
+const group = ref("mine"); // the workbench opens on "my tasks" (designer 12-23)
 const stack = ref("");
 const keyword = ref("");
 // task status filter: cancelled ones are hidden unless chosen (12-23)
