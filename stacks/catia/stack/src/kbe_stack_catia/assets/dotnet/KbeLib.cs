@@ -3555,7 +3555,8 @@ public static partial class Kbe
         return res;
     }
 
-    /// <summary>查询：曲面 surface（可以有孔）上放直径 diameter 的圆的圆心（检查后），每 5 个数一组 {x,y,z, 圆到边界距离, 状态}，
+    /// <summary>查询：曲面 surface（可以有孔）上放直径 diameter 的圆的圆心（检查后），每 5 个数一组 {x,y,z, 圆到边界距离, 状态}
+    /// （圆到边界距离 = 圆心到边界距离 − 半径，已经减过半径，不要再减），
     /// 状态 0 = 满足建议边距，1 = 只满足最小边距。centres 为 null 时沿曲面外轮廓布一排：在曲面内与外轮廓平行、距离为
     /// edgePreferred（不大于 edgeMin 时用 edgeMin）+ 半径的曲线上，按相邻圆心直线距离相等且不小于 diameter + gap 取点（闭合一排时首尾也一样，拐角不留空缺）；也可以给 centres
     /// （x,y,z 依次排列，如 AI 或设计师给出的点），投影到曲面上。每个点检查：到曲面边界（含孔）的距离 − 半径 ≥ edgeMin，
@@ -3661,10 +3662,13 @@ public static partial class Kbe
             dynamic sk = sketches.Item(i);
             if (IsNumbered(Convert.ToString(sk.Name), label + "_Sketch")) old.Add(sk);
         }
-        if ((old.Count > 0 || cons != null) && !replace)
-            throw new KbeException("已存在同名前缀的圆草图或构造集 " + label + "；请换名称，或 replace=true 重建");
+        // tasks 61 / 62: CircleCentres had just built its points in label_Construction (the recipe's query step), so a
+        // construction set without sketches is the query's process data and is reused; only earlier sketches conflict
+        if (old.Count > 0 && !replace)
+            throw new KbeException("已存在同名前缀的圆草图 " + label + "_SketchN；请换名称，或 replace=true（旧结果改名保留）");
+        if (old.Count == 0) cons = null;
         string tag = label;
-        if (replace && (old.Count > 0 || cons != null))
+        if (replace && old.Count > 0)
         {
             // designer 12-23: nothing is deleted; the earlier result is renamed label_Old<k>_... and hidden
             int k = 1;
@@ -3911,6 +3915,9 @@ public static partial class Kbe
     {
         if (diameter <= 0) throw new KbeException("圆直径必须大于 0");
         double r = diameter / 2, pref = Math.Max(edgePreferred, edgeMin);
+        string given = surface as string;
+        if (given != null && FindGeoSet(part, given) != null)  // task 61: the geometrical set was still selected
+            throw new KbeException("曲面输入 " + given + " 是几何图形集，不是曲面：请在 CATIA 中选曲面（或实体上的面）");
         bool holes = inner != null && inner.Length > 0;
         if (holes) surface = CutHoles(part, geoSet, surface, inner, made);
         dynamic bnd = Built(part, Boundary(part, geoSet, surface, null));
@@ -4004,7 +4011,7 @@ public static partial class Kbe
             bool clear = true;
             foreach (object[] a in accepted)
                 if (Dist(p, (double[])a[1]) - diameter < gap - spacingTolerance) { clear = false; break; }
-            if (clear) accepted.Add(new object[] { cd[0], p, edge, edge < pref - 1e-6 ? 1.0 : 0.0, cd[1] });
+            if (clear) accepted.Add(new object[] { cd[0], p, edge, edge < pref - 1e-3 ? 1.0 : 0.0, cd[1] });
             else Log(at + " 剔除：离已保留的圆太近（间距 < " + (gap - spacingTolerance).ToString("0.##") + " mm）");
         }
         Log("曲面布圆：候选圆心 " + cands.Count + " 个，保留 " + accepted.Count + " 个");

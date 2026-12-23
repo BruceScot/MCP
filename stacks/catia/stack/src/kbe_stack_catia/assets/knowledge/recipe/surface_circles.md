@@ -8,6 +8,8 @@
    - 每个圆心单独核对内部边界：圆心在曲线内 → 剔除（inside_inner_boundary）；到曲线距离 − r < edgeMin → 剔除（too_close_to_inner_boundary）
    - 没有给 centres 时，圆心沿曲面外轮廓内侧建议边距处的一排取，相邻圆心直线距离相等且不小于 2r + spacing（闭合一排时最后一个到第一个也一样，拐角处不留空缺）；给了 centres 时按给定点投影到曲面后检查
    - 圆到边界的粗略距离 = 圆心到边界（含内外轮廓 / 孔）的最小距离 − r；圆间粗略距离 = 圆心距 − 2r
+   - Kbe.CircleCentres 每 5 个数一组 {x, y, z, 圆到边界距离, 状态}：第 4 个数已经减过半径，直接作为边距报告，不要再减（任务 62 再减一次后边距全是 0）
+   - 查圆心时 geoSet 可以就用 name_Construction：之后 CircleSketches 发现它里面还没有草图，会直接沿用，不算“已存在”（任务 61 / 62）
    - edgeMin 是硬下限；spacing 是建议值，允许少 spacingTolerance（默认 10 mm）；优先保持圆间距，边距可低于 edgePreferred 但不得低于 edgeMin
 3. 生成草图：catia_circle_sketches(surface=s, radius=r, spacing=spacing, direction=dir, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=spacingTolerance, centres / contour / max_count, name=name, replace=false, inner_boundaries=inner) / Kbe.CircleSketches(part, body, s, r, spacing, spacingTolerance, edgeMin, edgePreferred, 方向向量, centres, contour, maxCount, false, name, inner)（KBE 的方向向量可用 Kbe.GetLineDirection(dir) 取）
    - 对每个接受的圆心 Pi：在 Pi 处做垂直于 dir 的平面 name_PlaneN；在平面内建草图 name_SketchN；以 Pi 在该平面上的投影坐标为圆心画半径 r 的圆

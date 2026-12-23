@@ -301,6 +301,21 @@ def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tool
         call(tools, s, "catia_circle_sketches", **args)
 
 
+def test_circle_sketches_reuse_the_set_the_query_filled(tools, s, app, part, panel):
+    """Tasks 61 / 62: the recipe queries centres into <name>_Construction first; the sketches step then refused
+    ('already exist'). A set without sketches is reused; a geometrical set given as the surface is refused."""
+    call(tools, s, "catia_new_geometrical_set", name="Dot_Construction")
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="Dot_K0", geo_set="Dot_Construction")
+    args = {
+        "surface": "Panel", "radius": 1, "spacing": 0, "direction": [0, 0, 1], "edge_min": 2,
+        "centres": [[0, 0, 3], [4, 0, 3]], "name": "Dot",
+    }  # fmt: skip
+    r = call(tools, s, "catia_circle_sketches", **args)
+    assert r["count"] == 2 and r["kept_old"] is None and r["construction"] == "Dot_Construction"
+    with pytest.raises(Exception, match="geometrical set"):
+        call(tools, s, "catia_circle_centres", surface="Dot_Construction", diameter=2, gap=0)
+
+
 def test_extrude_up_to_an_element_on_one_side(tools, s, app, part):
     call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P0", geo_set="Inputs")
     call(tools, s, "catia_gsd_point", x=1, y=0, z=0, name="P1", geo_set="Inputs")

@@ -945,6 +945,10 @@ def _place(
     """(axes at the surface centre, accepted, rejected); each centre {'point','xyz','edge_gap_mm',...}."""
     r = diameter / 2
     pref = edge_min if edge_preferred is None else max(edge_preferred, edge_min)
+    if _set_exists(s, surface):  # task 61: the geometrical set was still selected
+        raise ValidationError_(
+            f"{surface} is a geometrical set, not a surface.", hint="Pick the surface (or a face of the solid)."
+        )
     surface = _as_surface(s, surface, tag, g)
     if inner:
         surface = _cut_holes(s, surface, inner, tag, g)
@@ -974,7 +978,7 @@ def _place(
     rows = []
     for point, raw in cands:
         edge = _dist(s, point, boundary) - r  # to every boundary (holes included) minus the radius
-        status = "too_close_to_edge" if edge < edge_min else "below_preferred_edge" if edge < pref - 1e-6 else "ok"
+        status = "too_close_to_edge" if edge < edge_min else "below_preferred_edge" if edge < pref - 1e-3 else "ok"
         row = {"point": point, "raw": raw, "xyz": _xyz(s, point), "edge_gap_mm": round(edge, 4)}
         if inner:  # checked on its own too (designer 12-23): the circle against each inner boundary
             gap_in = min(_dist(s, point, c) for c in inner) - r
@@ -1000,6 +1004,11 @@ def _place(
         else:
             accepted.append(row)
     return ax, accepted, rejected
+
+
+def _set_exists(s: Session, g: str) -> bool:
+    _, part = s.part_doc()
+    return any(str(h.Name) == g for h in iter_collection(part.HybridBodies))
 
 
 def _run_tag(s: Session, g: str, base: str) -> str:
@@ -1230,7 +1239,9 @@ def catia_circle_sketches(
     label = name
     old_sketches, old_construction = _circle_group(s, label)
     kept_old = None
-    if old_sketches or old_construction is not None:
+    if not old_sketches:  # tasks 61 / 62: a set without sketches holds a query's process data; it is reused
+        old_construction = None
+    if old_sketches:
         if not replace:
             raise ValidationError_(
                 f"Circle sketches named '{label}' already exist.",
@@ -1238,8 +1249,9 @@ def catia_circle_sketches(
             )
         kept_old = _keep_old(s, label, old_sketches, old_construction)
     g = f"{label}_Construction"
-    # element names are unique in the part: after a replace the kept old elements still hold the plain prefix
-    tag = label if kept_old is None else f"{kept_old}_New"
+    # element names are unique in the part: after a replace the kept old elements still hold the plain prefix, and
+    # a reused set may already hold elements named with it
+    tag = f"{kept_old}_New" if kept_old is not None else label if not _set_exists(s, g) else _run_tag(s, g, label)
     with keep_failed(s):  # designer 12-23: the process stays visible, its errors included
         _, acc, rej = _place(
             s, surface, 2 * radius, spacing, edge_min, edge_preferred, centres, contour, max_count, tag, g,
