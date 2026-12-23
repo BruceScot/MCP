@@ -13,7 +13,7 @@
 - 曲面上的点由中心查询 / 布圆算法产生；edgeMin（默认 1 mm）是严格下限，其他间距用圆心近似计算。
 - 建议间距允许少量不足（spacingTolerance，默认 10 mm）；不要因为边距建议而牺牲间距，但任何圆都不得小于 edgeMin。
 - 曲面不中空、要避开的区域用一条投影到曲面上的封闭曲线给出时：把它作为内部边界传入（catia-mcp 的 inner_boundaries / Kbe 函数最后一个参数 innerBoundaries）。函数先用它在曲面上挖孔，圆仍沿外轮廓排；最小、建议边距对这条曲线同样有效，圆心落在曲线内的剔除（状态 inside_inner_boundary）。曲线要先投影到曲面上，并且封闭、不碰外边界。
-- 方向线只取方向，不需要与曲面相交（方向线是有限长的、延长后碰不到曲面也可以）；草图平面过圆心。曲面中心取曲面重心在曲面上的投影，投影不到时（曲面中空或弯得厉害，任务 57）函数自动改用曲面边界上离重心最近的点和该处法向。圆心在曲面上的位置由 (x, y, z) 决定。
+- 方向线只取方向，不需要与曲面相交（方向线是有限长的、延长后碰不到曲面也可以）；草图平面过圆心。曲面中心取曲面重心在曲面上的投影，投影不到时（曲面中空或弯得厉害）函数自动改用曲面边界上离重心最近的点和该处法向。圆心在曲面上的位置由 (x, y, z) 决定。
 - 过程中的点、元素和错误都保留（隐藏），不删除、不替换；调整后重建时旧结果改名保留，下游特征仍引用旧草图，需要时由设计师改引用。
 - 查询用 catia_circle_centres / Kbe.CircleCentres；生成用 catia_circle_sketches / Kbe.CircleSketches；过程数据保留并隐藏。
 原理（函数内部的步骤，供设计助手 / catia-mcp 逐步排查用；生成程序时不要逐步调用这些函数）：
@@ -26,8 +26,8 @@
    - 每个圆心单独核对内部边界：圆心在曲线内 → 剔除（inside_inner_boundary）；到曲线距离 − r < edgeMin → 剔除（too_close_to_inner_boundary）
    - 没有给 centres 时，圆心沿曲面外轮廓内侧建议边距处的一排取，相邻圆心直线距离相等且不小于 2r + spacing（闭合一排时最后一个到第一个也一样，拐角处不留空缺）；给了 centres 时按给定点投影到曲面后检查
    - 圆到边界的粗略距离 = 圆心到边界（含内外轮廓 / 孔）的最小距离 − r；圆间粗略距离 = 圆心距 − 2r
-   - Kbe.CircleCentres 每 5 个数一组 {x, y, z, 圆到边界距离, 状态}：第 4 个数已经减过半径，直接作为边距报告，不要再减（任务 62 再减一次后边距全是 0）
-   - 查圆心时 geoSet 可以就用 name_Construction：之后 CircleSketches 发现它里面还没有草图，会直接沿用，不算“已存在”（任务 61 / 62）
+   - Kbe.CircleCentres 每 5 个数一组 {x, y, z, 圆到边界距离, 状态}：第 4 个数已经减过半径，直接作为边距报告，不要再减
+   - 查圆心时 geoSet 可以就用 name_Construction：之后 CircleSketches 发现它里面还没有草图，会直接沿用，不算“已存在”
    - edgeMin 是硬下限；spacing 是建议值，允许少 spacingTolerance（默认 10 mm）；优先保持圆间距，边距可低于 edgePreferred 但不得低于 edgeMin
 3. 生成草图：catia_circle_sketches(surface=s, radius=r, spacing=spacing, direction=dir, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=spacingTolerance, centres / contour / max_count, name=name, replace=false, inner_boundaries=inner) / Kbe.CircleSketches(part, body, s, r, spacing, spacingTolerance, edgeMin, edgePreferred, 方向向量, centres, contour, maxCount, false, name, inner)（KBE 的方向向量可用 Kbe.GetLineDirection(dir) 取）
    - 对每个接受的圆心 Pi：在 Pi 处做垂直于 dir 的平面 name_PlaneN；在平面内建草图 name_SketchN；以 Pi 在该平面上的投影坐标为圆心画半径 r 的圆
