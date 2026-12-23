@@ -624,6 +624,10 @@ def catia_flange_support(
     if cuts:
         out["cuts"] = cuts
     warnings = [w for w in (tp.get("warning"), c.get("warning")) if w]
+    if tp.get("construction") == "extremum":
+        warnings.append("The tangent point used the fallback (extremum of the section), not the reflect line.")
+    if extrapolated_by == "edges":
+        warnings.append("No single extrapolation: extrapolated edge by edge, then joined.")
     if pra["deviation_mm"] > 0.01:
         warnings.append(f"{pra['name']} misses the tangent point by {pra['deviation_mm']} mm.")
     if warnings:

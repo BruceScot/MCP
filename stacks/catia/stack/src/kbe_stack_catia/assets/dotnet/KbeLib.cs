@@ -1806,6 +1806,15 @@ public static partial class Kbe
     /// 构造元素（引导线上的点、截面、A 的法线、反射线）留在 geoSet 中；读坐标用 GetPointCoords。</summary>
     public static dynamic TangentPoint(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio, string name)
     {
+        string method;
+        return TangentPoint(part, geoSet, guide, surfaceA, surfaceB, ratio, name, out method);
+    }
+
+    // method: "reflect_line" (reflect line on B crossed with the section plane) or "extremum" (the fallback)
+    static dynamic TangentPoint(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio,
+        string name, out string method)
+    {
+        method = "reflect_line";
         dynamic p = Built(part, AddPointOnCurve(part, geoSet, guide, ratio, null));
         dynamic pl = Built(part, Finish(part, geoSet, part.HybridShapeFactory.AddNewPlaneNormal(Ref(part, guide), Ref(part, p)), null));
         dynamic n = Built(part, AddLineNormal(part, geoSet, surfaceA, p, 10.0, null));
@@ -1821,7 +1830,11 @@ public static partial class Kbe
             if (!string.IsNullOrEmpty(name)) tp.Name = name;
             return tp;
         }
-        catch (Exception) { /* no reflect line here: fall back to the extremum of the section */ }
+        catch (Exception e)
+        {
+            Log("切点：反射线做不出来或与截面不相交（" + e.Message + "），改用截线的极值点（备用方法）");
+        }
+        method = "extremum";
         dynamic sec = Built(part, Intersect(part, geoSet, pl, surfaceB, null));
         double[] a = Cross(GetPlaneNormal(part, pl), GetLineDirection(part, n));
         double[] o = GetPointCoords(part, p);
@@ -1834,11 +1847,11 @@ public static partial class Kbe
             double r = Math.Abs((x[0] - o[0]) * a[0] + (x[1] - o[1]) * a[1] + (x[2] - o[2]) * a[2]);
             if (r > reach)
             {
-                if (best != null) DeleteObject(part, best);
+                if (best != null) HideQuietly(part, best);  // nothing is deleted: the other candidate stays, hidden
                 best = e;
                 reach = r;
             }
-            else DeleteObject(part, e);
+            else HideQuietly(part, e);
         }
         if (!string.IsNullOrEmpty(name)) best.Name = name;
         return best;
@@ -2792,6 +2805,9 @@ public static partial class Kbe
         public System.Collections.Generic.List<object> Extensions = new System.Collections.Generic.List<object>();
         public dynamic Result;
         public System.Collections.Generic.List<double> CheckMm = new System.Collections.Generic.List<double>();
+        public string TangentMethod;        // "reflect_line"，或 "extremum"（反射线做不出来时的备用方法）
+        public string ExtrapolateBoundary;  // "parallel"（平行曲线作边界一次外插）、"joined"（接合的边）或 "edges"（逐段外插后接合）
+        public System.Collections.Generic.List<string> Warnings = new System.Collections.Generic.List<string>();
     }
 
     /// <summary>翻边支撑一次完成（配方“翻边支撑”，与 catia-mcp catia_flange_support 相同）：
@@ -2868,7 +2884,10 @@ public static partial class Kbe
         }
         r.Guide = guide;
         r.Flange = flange;
-        r.TangentPoint = TangentPoint(part, cons, guide, panel, flange, ratio, name + "_X");
+        string method;
+        r.TangentPoint = TangentPoint(part, cons, guide, panel, flange, ratio, name + "_X", out method);
+        r.TangentMethod = method;
+        if (method != "reflect_line") r.Warnings.Add("切点用了备用方法（截线极值点），不是反射线与截面的交点");
         r.Parallel = ParallelCurveThrough(part, cons, guide, flange, r.TangentPoint, name + "_Pra");
         r.DeviationMm = MeasureInPart(part, r.Parallel, r.TangentPoint);
         r.Trimmed = SplitKeeping(part, cons, flange, r.Parallel, panel, name + "_C");
@@ -2885,7 +2904,10 @@ public static partial class Kbe
             catch (Exception) { }
         }
         if (r.Edges.Count == 0) throw new KbeException("切出的翻边在平行曲线上没有边：检查分割结果，切点可能在翻边圆弧的端部");
-        r.Extensions.Add(ExtrapolateAlong(part, cons, r.Parallel, r.Edges, r.Trimmed, lengthMm, name + "_D"));
+        string boundary;
+        r.Extensions.Add(ExtrapolateAlong(part, cons, r.Parallel, r.Edges, r.Trimmed, lengthMm, name + "_D", out boundary));
+        r.ExtrapolateBoundary = boundary;
+        if (boundary == "edges") r.Warnings.Add("不能一次外插，改为逐段外插后接合");
         var all = new System.Collections.Generic.List<object>(r.Extensions);
         all.Add(r.Trimmed);
         r.Result = Join(part, geoSet, all.ToArray(), name);
@@ -2898,7 +2920,11 @@ public static partial class Kbe
             }
             catch (Exception) { r.CheckMm.Add(double.NaN); }
         }
-        if (r.DeviationMm > 0.01) Log("FlangeSupport: 平行曲线距切点 " + r.DeviationMm.ToString("0.####") + " mm");
+        if (r.DeviationMm > 0.01)
+        {
+            Log("FlangeSupport: 平行曲线距切点 " + r.DeviationMm.ToString("0.####") + " mm");
+            r.Warnings.Add("平行曲线距切点 " + r.DeviationMm.ToString("0.####") + " mm（超过 0.01 mm）");
+        }
         foreach (object h in new object[] { guide, panel, flange, cons }) HideQuietly(part, h);
         return r;
     }
@@ -2907,22 +2933,23 @@ public static partial class Kbe
     // short pieces that CATIA could not update, e.g. _D8). The cut is the parallel curve itself, so it is the boundary;
     // else the edges joined into one curve; only then edge by edge (_D1.., failing on the first piece that cannot be built).
     static dynamic ExtrapolateAlong(dynamic part, dynamic cons, object cut, System.Collections.Generic.List<object> edges,
-        object surface, double lengthMm, string name)
+        object surface, double lengthMm, string name, out string boundary)
     {
         string why = "";
         foreach (int how in new[] { 0, 1 })
         {
-            dynamic boundary = cut, joined = null, d = null;
+            dynamic edge = cut, joined = null, d = null;
             try
             {
                 if (how == 1)
                 {
                     if (edges.Count < 2) continue;
                     joined = Built(part, Join(part, cons, edges.ToArray(), name + "_Edge"));
-                    boundary = joined;
+                    edge = joined;
                 }
-                d = Built(part, Extrapolate(part, cons, boundary, surface, lengthMm, name));
+                d = Built(part, Extrapolate(part, cons, edge, surface, lengthMm, name));
                 Log("FlangeSupport: 外插一次完成（边界：" + (how == 0 ? "平行曲线" : "接合的 " + edges.Count + " 段边") + "）");
+                boundary = how == 0 ? "parallel" : "joined";
                 return d;
             }
             catch (Exception e)
@@ -2935,6 +2962,7 @@ public static partial class Kbe
             }
         }
         Log("FlangeSupport: 不能一次外插（" + why + "），改为逐段外插 " + edges.Count + " 段");
+        boundary = "edges";
         var pieces = new System.Collections.Generic.List<object>();
         for (int i = 0; i < edges.Count; i++)
             pieces.Add(Built(part, Extrapolate(part, cons, edges[i], surface, lengthMm, name + (i + 1)),
