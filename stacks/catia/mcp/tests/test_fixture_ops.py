@@ -142,10 +142,16 @@ def panel(monkeypatch):
 
 
 def test_circle_centres_along_the_outer_contour_checked_against_holes_and_spacing(tools, s, app, part, panel):
-    r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8)
+    r = call(
+        tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8,
+        spacing_tolerance=0,
+    )  # fmt: skip
     first = r["rejected"][0]
     assert first["xyz"] == [37.0, 0.0, 0.0] and first["status"] == "too_close_to_edge"  # next to the hole
-    assert "point" not in first  # temporary points are gone: coordinates only
+    # designer 12-23: the points, rejected ones too, are kept (hidden) to look at the process
+    kept = _shapes(app, fixture_ops.CIRCLE_CHECK)
+    assert first["point"] == "Hc1_K0" and "Hc1_K0" in kept and "Hc1_Row0" in kept
+    assert next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == fixture_ops.CIRCLE_CHECK)._hidden
     assert r["count"] >= 6 and all(c["status"] == "ok" and c["edge_gap_mm"] == 8 for c in r["centres"])
     assert all(c["nearest_gap_mm"] is None or c["nearest_gap_mm"] >= 10 for c in r["centres"])
     assert {c["status"] for c in r["rejected"][1:]} <= {"too_close_to_circle"}  # across a corner
@@ -153,11 +159,15 @@ def test_circle_centres_along_the_outer_contour_checked_against_holes_and_spacin
     assert max(gaps) - min(gaps) < 1.5  # equal straight distances: corners do not leave holes in the row
     assert TMP_SET_NAME not in _set_names(app)
 
-    r = call(tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=1, centres=[[0, 0, 3], [4, 0, 3]])
+    r = call(
+        tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=1, spacing_tolerance=0,
+        centres=[[0, 0, 3], [4, 0, 3]],
+    )  # fmt: skip
     assert r["count"] == 1 and r["rejected"][0]["status"] == "too_close_to_circle"
 
     strict = call(
-        tools, s, "catia_circle_centres", surface="Panel", diameter=2, gap=3, centres=[[0, 0, 3], [4, 0, 3]]
+        tools, s, "catia_circle_centres", surface="Panel", diameter=2, gap=3, spacing_tolerance=0,
+        centres=[[0, 0, 3], [4, 0, 3]],
     )  # fmt: skip
     assert strict["count"] == 1
     relaxed = call(
@@ -195,19 +205,40 @@ def test_a_closed_curve_on_the_surface_is_an_inner_boundary(tools, s, app, part,
     dist = fixture_ops._dist
     monkeypatch.setattr(fixture_ops, "catia_gsd_split", record)
     # the point in the upper row's middle lies inside the frame (off the holed surface)
-    monkeypatch.setattr(
-        fixture_ops, "_dist",
-        lambda s, a, b: (5.0 if fixture_ops._xyz(s, a)[1] > 16 and abs(fixture_ops._xyz(s, a)[0]) < 12 else 0.0)
-        if b == "Panel" else dist(s, a, b),
-    )  # fmt: skip
-    r = call(
-        tools, s, "catia_circle_centres", surface="Panel", diameter=10, gap=10, edge_min=2, edge_preferred=8,
-        inner_boundaries=["Frame"],
-    )  # fmt: skip
-    assert splits == [("Panel", "Frame", "Hc_Outer0")]
+    frame_off = {"Panel": 0.0, "outer": 5.0}  # the frame lies on the panel, 5 mm from its outer edge
+
+    def fake_dist(s, a, b):
+        if a == "Frame":
+            return frame_off["outer"] if b.endswith("_Outer0") else frame_off["Panel"]
+        if b == "Panel":  # off the holed surface: inside the frame
+            x, y, _ = fixture_ops._xyz(s, a)
+            return 5.0 if y > 16 and abs(x) < 12 else 0.0
+        return dist(s, a, b)
+
+    monkeypatch.setattr(fixture_ops, "_dist", fake_dist)
+    args = {
+        "surface": "Panel", "diameter": 10, "gap": 10, "edge_min": 2, "edge_preferred": 8, "spacing_tolerance": 0,
+        "inner_boundaries": ["Frame"],
+    }  # fmt: skip
+    r = call(tools, s, "catia_circle_centres", **args)
+    assert splits == [("Panel", "Frame", "Hc1_Outer0")]
     inside = [c for c in r["rejected"] if c["status"] == "inside_inner_boundary"]
     assert inside and all(c["xyz"][1] > 16 and abs(c["xyz"][0]) < 12 for c in inside)
     assert all(not (c["xyz"][1] > 16 and abs(c["xyz"][0]) < 12) for c in r["centres"])
+    assert all("inner_gap_mm" in c for c in r["centres"])  # each circle checked against the inner boundary
+
+    # the inner boundary itself is checked first: closed, on the surface, clear of the outer edge
+    monkeypatch.setattr(fixture_ops, "_curve_ends", lambda s, n: ([0.0, 0.0, 0.0], [3.0, 0.0, 0.0]))
+    with pytest.raises(Exception, match="not closed"):
+        call(tools, s, "catia_circle_centres", **args)
+    monkeypatch.setattr(fixture_ops, "_curve_ends", lambda s, n: None)
+    frame_off["Panel"] = 2.0
+    with pytest.raises(Exception, match="not on the surface"):
+        call(tools, s, "catia_circle_centres", **args)
+    frame_off["Panel"] = 0.0
+    frame_off["outer"] = 0.0
+    with pytest.raises(Exception, match="touches the outer edge"):
+        call(tools, s, "catia_circle_centres", **args)
 
 
 def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_direction(tools, s, app, part, panel):
@@ -259,8 +290,13 @@ def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tool
 
     r = call(tools, s, "catia_circle_sketches", **dict(args, centres=[[0, 0, 3]], replace=True))
     assert r["count"] == 1 and [x["sketch"] for x in r["sketches"]] == ["Dot_Sketch1"]
-    names = [sk.Name for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name.startswith("Dot_")]
-    assert names == ["Dot_Sketch1"]
+    # designer 12-23: the earlier result is kept, renamed and hidden, not deleted
+    assert r["kept_old"] == "Dot_Old1"
+    sketches = app.ActiveDocument.Part.MainBody.Sketches._items
+    names = [sk.Name for sk in sketches if sk.Name.startswith("Dot_")]
+    assert names == ["Dot_Old1_Sketch1", "Dot_Old1_Sketch2", "Dot_Sketch1"]
+    old = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == "Dot_Old1_Construction")
+    assert old._hidden and "Dot_Plane1" in _shapes(app, "Dot_Old1_Construction")
     with pytest.raises(Exception, match="already exist"):
         call(tools, s, "catia_circle_sketches", **args)
 

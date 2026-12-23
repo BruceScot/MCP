@@ -25,6 +25,7 @@ from pydantic import Field
 
 from ..core import refs
 from ..core.errors import FeatureError, ValidationError_
+from ..core.features import keep_failed
 from ..core.session import Session, iter_collection, safe_get
 from ..core.sketcher import CircleEl
 from ..registry import tool
@@ -69,6 +70,7 @@ log = logging.getLogger(__name__)
 
 CUT_CONSTRUCTION = "CutConstruction"
 CIRCLE_CONSTRUCTION = "CircleConstruction"
+CIRCLE_CHECK = "CircleCheck"  # catia_circle_centres: its points are kept here, hidden (designer 12-23)
 _MAX_GRID = 400  # candidate centres tried at most (each is a projection in CATIA)
 
 Axis = Annotated[Literal["X", "Y", "Z"], Field(description="Axis of the axis system.")]
@@ -796,17 +798,16 @@ def _row(s: Session, contour: str, surface: str, offset: float, tag: str, g: str
 
 
 def _row_samples(s: Session, row: str, start: str, m: int, tag: str, g: str) -> list[list[float]]:
-    """m + 1 points at ratio j/m along the row from 'start' (measured, then deleted); [] when CATIA refuses."""
+    """m + 1 points at ratio j/m along the row from 'start' (kept, hidden, as process data); [] when CATIA refuses."""
     pts = []
     for j in range(m + 1):
         name = f"{tag}_S{j}"
         try:
             catia_gsd_point_on_curve(s, row, j / m, reference_point=start, name=name, geo_set=g)
             pts.append(_xyz(s, name))
-        except FeatureError:
+        except FeatureError as exc:
+            log.info("row sample %s: %s", name, exc)
             return []
-        finally:
-            _delete(s, name)
     return pts
 
 
@@ -876,10 +877,43 @@ def _even_ratios(pts: list[list[float]], pitch: float) -> list[float] | None:
     return [ratio(t) for t in ts]
 
 
+def _curve_ends(s: Session, name: str) -> tuple[list[float], list[float]] | None:
+    doc, part = s.part_doc()
+    try:
+        p = list(s.vbs_array(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, name)), "GetPointsOnCurve", 9))
+    except Exception:  # noqa: BLE001 - not readable as a curve
+        return None
+    return p[0:3], p[6:9]
+
+
+def _check_inner(s: Session, surface: str, outer: str, curve: str) -> None:
+    """An inner boundary must be closed, lie on the surface and keep clear of its outer edge."""
+    ends = _curve_ends(s, curve)
+    if ends is not None and _len(_sub(ends[0], ends[1])) > 0.01:
+        raise ValidationError_(
+            f"Inner boundary {curve} is not closed (its ends are {_len(_sub(ends[0], ends[1])):.3f} mm apart).",
+            hint="Join its pieces into one closed curve.",
+        )
+    off = _dist(s, curve, surface)
+    if off > 0.01:
+        raise ValidationError_(
+            f"Inner boundary {curve} is not on the surface ({off:.3f} mm away).",
+            hint="Project it onto the surface first (catia_gsd_project).",
+        )
+    if _dist(s, curve, outer) < 0.01:
+        raise ValidationError_(
+            f"Inner boundary {curve} touches the outer edge of the surface.",
+            hint="An inner boundary must lie inside the surface; use 'contour' for the outer one.",
+        )
+
+
 def _cut_holes(s: Session, surface: str, inner: list[str], tag: str, g: str) -> str:
-    """Designer 12-23: a whole surface and closed curves on it. Each curve trims a hole; the piece still touching the
-    original outer boundary is kept. The trimmed surfaces stay in the set (process data)."""
+    """Designer 12-23: a whole surface and closed curves on it. Each curve is checked (closed, on the surface, clear
+    of the outer edge), then trims a hole; the piece still touching the original outer boundary is kept. The
+    trimmed surfaces stay in the set (process data)."""
     outer = catia_gsd_boundary(s, surface, name=f"{tag}_Outer0", geo_set=g)["name"]
+    for curve in inner:
+        _check_inner(s, surface, outer, curve)
     for k, curve in enumerate(inner, 1):
         try:
             surface = catia_gsd_split(
@@ -941,12 +975,18 @@ def _place(
     for point, raw in cands:
         edge = _dist(s, point, boundary) - r  # to every boundary (holes included) minus the radius
         status = "too_close_to_edge" if edge < edge_min else "below_preferred_edge" if edge < pref - 1e-6 else "ok"
-        if inner and _dist(s, point, surface) > 0.01:
-            status = "inside_inner_boundary"
-        row = {"point": point, "raw": raw, "xyz": _xyz(s, point), "edge_gap_mm": round(edge, 4), "status": status}
+        row = {"point": point, "raw": raw, "xyz": _xyz(s, point), "edge_gap_mm": round(edge, 4)}
+        if inner:  # checked on its own too (designer 12-23): the circle against each inner boundary
+            gap_in = min(_dist(s, point, c) for c in inner) - r
+            row["inner_gap_mm"] = round(gap_in, 4)
+            if _dist(s, point, surface) > 0.01:
+                status = "inside_inner_boundary"
+            elif gap_in < edge_min:
+                status = "too_close_to_inner_boundary"
+        row["status"] = status
         rows.append(row)
     accepted: list[dict] = []
-    bad = ("too_close_to_edge", "inside_inner_boundary")
+    bad = ("too_close_to_edge", "inside_inner_boundary", "too_close_to_inner_boundary")
     rejected = [x for x in rows if x["status"] in bad]
     for row in (x for x in rows if x["status"] not in bad):
         near = min((_len(_sub(row["xyz"], a["xyz"])) - diameter for a in accepted), default=None)
@@ -960,6 +1000,14 @@ def _place(
         else:
             accepted.append(row)
     return ax, accepted, rejected
+
+
+def _run_tag(s: Session, g: str, base: str) -> str:
+    """A prefix not used yet in set g: element names must be unique in the part and earlier runs are kept."""
+    _, part = s.part_doc()
+    hb = next((h for h in iter_collection(part.HybridBodies) if str(h.Name) == g), None)
+    n = int(safe_get(hb.HybridShapes, "Count", 0) or 0) if hb is not None else 0
+    return f"{base}{n + 1}"
 
 
 def _public(row: dict) -> dict:
@@ -980,7 +1028,7 @@ def catia_circle_centres(
     spacing_tolerance: Annotated[
         float,
         Field(ge=0, description="Allow circles to be up to this much closer than 'gap' (mm); 0 = strict."),
-    ] = 0.0,
+    ] = 10.0,
     inner_boundaries: InnerBoundaries = None,
 ) -> dict:
     """Centres for circles on a surface, checked (read only; catia_circles_on_surface builds them).
@@ -993,21 +1041,26 @@ def catia_circle_centres(
     too_close_to_edge / too_close_to_circle / over_max_count / inside_inner_boundary. 'inner_boundaries': closed
     curves on the surface treated as holes (distances to them count as to the edge).
     'spacing_tolerance' allows a small shortfall below
-    'gap' (still reports the actual 'nearest_gap_mm'). Only coordinates are returned (the points are temporary): to
-    adjust, pass the [x,y,z] of the centres you keep as 'centres'. For other layouts look at the surface and pass
+    'gap' (still reports the actual 'nearest_gap_mm'). The points, rejected ones and any element CATIA refused
+    (deactivated) are kept hidden in 'CircleCheck' to look at; to adjust, pass the [x,y,z] of the centres you keep
+    as 'centres'. For other layouts look at the surface and pass
     your own 'centres'.
     """
-    with _scratch(s) as tmp:
-        _, acc, rej = _place(
-            s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, "Hc", tmp,
-            spacing_tolerance=spacing_tolerance, inner=inner_boundaries,
-        )  # fmt: skip
-    # the points were in the scratch set (deleted): only coordinates are returned; pass them as 'centres'
-    drop = ("point", "raw")
+    g = CIRCLE_CHECK
+    tag = _run_tag(s, g, "Hc")
+    try:
+        with keep_failed(s):  # designer 12-23: the points and any element CATIA refused stay, to see the process
+            _, acc, rej = _place(
+                s, surface, diameter, gap, edge_min, edge_preferred, centres, contour, max_count, tag, g,
+                spacing_tolerance=spacing_tolerance, inner=inner_boundaries,
+            )  # fmt: skip
+    finally:
+        _hide(s, g)
     return {
         "count": len(acc),
-        "centres": [{k: v for k, v in x.items() if k not in drop} for x in acc],
-        "rejected": [{k: v for k, v in x.items() if k not in drop} for x in rej],
+        "process_set": g,
+        "centres": [_public(x) for x in acc],
+        "rejected": [_public(x) for x in rej],
     }
 
 
@@ -1125,6 +1178,23 @@ def _circle_group(s: Session, label: str) -> tuple[list[Any], Any | None]:
     return sketches, construction
 
 
+def _keep_old(s: Session, label: str, sketches: list[Any], construction: Any) -> str:
+    """Rename an earlier circle set to <label>_Old<k>_... and hide it (designer 12-23: nothing is deleted)."""
+    doc, part = s.part_doc()
+    k = 1
+    while s.name_taken(part, f"{label}_Old{k}_Construction") or s.name_taken(part, f"{label}_Old{k}_Sketch1"):
+        k += 1
+    prefix = f"{label}_Old{k}"
+    for sk in sketches:
+        sk.Name = prefix + str(sk.Name)[len(label) :]
+    if construction is not None:
+        construction.Name = f"{prefix}_Construction"
+    shown = sketches + ([construction] if construction is not None else [])
+    if shown:
+        s.hide(doc, shown)
+    return prefix
+
+
 @tool("gsd", tier="write")
 def catia_circle_sketches(
     s: Session,
@@ -1137,7 +1207,7 @@ def catia_circle_sketches(
     spacing_tolerance: Annotated[
         float,
         Field(ge=0, description="Allow circles to be up to this much closer than 'spacing' (mm); 0 = strict."),
-    ] = 0.5,
+    ] = 10.0,
     centres: Centres = None,
     contour: Contour = None,
     max_count: MaxCount = 50,
@@ -1153,27 +1223,28 @@ def catia_circle_sketches(
     give). 'spacing' is a suggested edge-to-edge distance; a shortfall up to 'spacing_tolerance' is accepted.
     Each accepted centre Pi gets plane <name>_PlaneN through Pi normal to 'direction' and sketch <name>_SketchN
     with a circle of 'radius' at the projection of Pi (no projected construction point is needed because Pi lies
-    on the plane). All process data stays hidden in '<name>_Construction'; 'replace' rebuilds the whole set for
-    this name prefix. Read the circles back with catia_sketch_info.
+    on the plane). All process data stays hidden in '<name>_Construction', rejected centres and any element CATIA
+    refused (deactivated) included. 'replace' keeps the earlier result: its sketches and construction set are
+    renamed <name>_Old<k>_... and hidden, nothing is deleted. Read the circles back with catia_sketch_info.
     """
     label = name
-    doc, _ = s.part_doc()
     old_sketches, old_construction = _circle_group(s, label)
+    kept_old = None
     if old_sketches or old_construction is not None:
         if not replace:
             raise ValidationError_(
                 f"Circle sketches named '{label}' already exist.",
-                hint="Use another name prefix, or pass replace=true to rebuild this set.",
+                hint="Use another name prefix, or pass replace=true (the earlier set is kept, renamed and hidden).",
             )
-        if old_sketches:
-            s.delete(doc, old_sketches)
-        if old_construction is not None:
-            s.delete(doc, old_construction)
+        kept_old = _keep_old(s, label, old_sketches, old_construction)
     g = f"{label}_Construction"
-    _, acc, rej = _place(
-        s, surface, 2 * radius, spacing, edge_min, edge_preferred, centres, contour, max_count, label, g,
-        spacing_tolerance=spacing_tolerance, inner=inner_boundaries,
-    )  # fmt: skip
+    # element names are unique in the part: after a replace the kept old elements still hold the plain prefix
+    tag = label if kept_old is None else f"{kept_old}_New"
+    with keep_failed(s):  # designer 12-23: the process stays visible, its errors included
+        _, acc, rej = _place(
+            s, surface, 2 * radius, spacing, edge_min, edge_preferred, centres, contour, max_count, tag, g,
+            spacing_tolerance=spacing_tolerance, inner=inner_boundaries,
+        )  # fmt: skip
     if not acc:
         _hide(s, g)
         raise FeatureError(
@@ -1184,7 +1255,7 @@ def catia_circle_sketches(
     d = _direction_of(s, direction)
     made = []
     for i, row in enumerate(acc, 1):
-        plane = catia_gsd_plane_equation(s, *d, _dot(d, row["xyz"]), name=f"{label}_Plane{i}", geo_set=g)["name"]
+        plane = catia_gsd_plane_equation(s, *d, _dot(d, row["xyz"]), name=f"{tag}_Plane{i}", geo_set=g)["name"]
         sk = catia_create_sketch(s, support=plane, name=f"{label}_Sketch{i}")["name"]
         a = _sketch_axis(s, sk)
         rel = _sub(row["xyz"], a[0:3])
@@ -1211,6 +1282,7 @@ def catia_circle_sketches(
         "spacing_mm": spacing,
         "spacing_tolerance_mm": spacing_tolerance,
         "centres": [_public(x) for x in acc],
-        "rejected": [{k: v for k, v in _public(x).items() if k != "point"} for x in rej],
+        "rejected": [_public(x) for x in rej],
         "construction": g,
+        "kept_old": kept_old,
     }

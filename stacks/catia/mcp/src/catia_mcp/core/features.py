@@ -24,6 +24,21 @@ from .session import Session, safe_get, type_name
 log = logging.getLogger(__name__)
 
 
+class keep_failed:  # noqa: N801 - used as a context manager
+    """Within this block a feature CATIA cannot build is kept in the tree, deactivated, instead of deleted
+    (designer 12-23: the process, its errors included, must stay visible)."""
+
+    def __init__(self, s: Session):
+        self.s = s
+
+    def __enter__(self) -> None:
+        self.before = getattr(self.s, "keep_failed", False)
+        self.s.keep_failed = True
+
+    def __exit__(self, *exc: Any) -> None:
+        self.s.keep_failed = self.before
+
+
 class FeatureBuilder:
     def __init__(
         self,
@@ -58,6 +73,14 @@ class FeatureBuilder:
     def _remove(self) -> bool:
         if self.obj is None or self._removed:
             return False
+        if getattr(self.s, "keep_failed", False):
+            try:
+                self.part.Inactivate(self.obj)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("deactivating %s failed: %s", self.label, describe_exception(exc))
+            self._removed = True  # not removed: kept, deactivated; the messages below say so
+            self.kept = True
+            return False
         try:
             self.s.delete(self.doc, self.obj)
             self._removed = True
@@ -76,12 +99,17 @@ class FeatureBuilder:
         removed = self._remove()  # idempotent: commit() may already have removed it
         if isinstance(exc, FeatureError):
             return False
-        tail = " The partial feature was removed." if removed else ""
+        tail = " The partial feature was removed." if removed else self._kept_tail()
         if isinstance(exc, CatiaMcpError):
             raise FeatureError(f"{self.label} failed: {exc.args[0] if exc.args else exc}{tail}", hint=exc.hint) from exc
         raise FeatureError(
             f"{self.label} failed: {describe_exception(exc)}.{tail}", hint=_hint_for(self.label)
         ) from exc
+
+    def _kept_tail(self) -> str:
+        if not getattr(self, "kept", False):
+            return ""
+        return f" It was kept in the tree, deactivated ({safe_get(self.obj, 'Name', '?')})."
 
     def commit(self, **extra: Any) -> dict[str, Any]:
         if self.obj is None:
@@ -100,7 +128,7 @@ class FeatureBuilder:
             removed = self._remove()
             raise FeatureError(
                 f"{self.label} could not be built: {describe_exception(exc)}."
-                + (" The feature was removed." if removed else ""),
+                + (" The feature was removed." if removed else self._kept_tail()),
                 hint=_hint_for(self.label),
             ) from exc
         up_to_date = safe_get(self.part, "IsUpToDate")
@@ -109,7 +137,8 @@ class FeatureBuilder:
                 if not up_to_date(self.obj):
                     removed = self._remove()
                     raise FeatureError(
-                        f"{self.label} is in error after update." + (" It was removed." if removed else ""),
+                        f"{self.label} is in error after update."
+                        + (" It was removed." if removed else self._kept_tail()),
                         hint=_hint_for(self.label),
                     )
             except FeatureError:

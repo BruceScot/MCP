@@ -3560,11 +3560,12 @@ public static partial class Kbe
     /// edgePreferred（不大于 edgeMin 时用 edgeMin）+ 半径的曲线上，按相邻圆心直线距离相等且不小于 diameter + gap 取点（闭合一排时首尾也一样，拐角不留空缺）；也可以给 centres
     /// （x,y,z 依次排列，如 AI 或设计师给出的点），投影到曲面上。每个点检查：到曲面边界（含孔）的距离 − 半径 ≥ edgeMin，
     /// 两圆边到边（直线距离 − 直径）≥ gap − spacingTolerance（默认 0 为严格），最多 maxCount 个（≤ 0 为不限）。contour 为外轮廓曲线
-    /// （null 时从边界中自动找最外的一圈）。innerBoundaries 为曲面上的封闭曲线（已投影到曲面上，如文字框线），当作内部边界（孔）：
-    /// 先用它们把曲面挖空（保留与原外边界相连的部分），圆到它们的距离同样要满足 edgeMin / edgePreferred，圆心落在曲线内的剔除。
-    /// 临时元素在 geoSet 中建并删除。</summary>
+    /// （null 时从边界中自动找最外的一圈）。spacingTolerance 默认 10 mm。过程元素（圆心点、采样点、被剔除的点、CATIA 建不出来的元素）
+    /// 都保留在 geoSet 中并隐藏，不删除。innerBoundaries 为曲面上的封闭曲线（已投影到曲面上，如文字框线），当作内部边界（孔）：
+    /// 先校验（封闭、在曲面上、不碰外边界），再用它们把曲面挖空（保留与原外边界相连的部分），圆到它们的距离同样要满足 edgeMin，
+    /// 圆心落在曲线内的剔除。</summary>
     public static double[] CircleCentres(dynamic part, dynamic geoSet, object surface, double diameter, double gap,
-        double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount, double spacingTolerance = 0.0,
+        double edgeMin, double edgePreferred, double[] centres, object contour, int maxCount, double spacingTolerance = 10.0,
         object[] innerBoundaries = null)
     {
         var temp = new System.Collections.Generic.List<object>();
@@ -3583,13 +3584,27 @@ public static partial class Kbe
         }
         finally
         {
-            for (int i = temp.Count - 1; i >= 0; i--) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }
+            HideAll(part, temp);  // designer 12-23: the process (points, rejected ones, failed elements) is kept, hidden
         }
+    }
+
+    static void HideAll(dynamic part, System.Collections.Generic.List<object> items)
+    {
+        if (items.Count == 0) return;
+        dynamic sel = Selection(part);
+        try
+        {
+            sel.Clear();
+            foreach (object o in items) { try { sel.Add(o); } catch (Exception) { } }
+            sel.VisProperties.SetShow(1);
+        }
+        catch (Exception) { foreach (object o in items) HideQuietly(part, o); }
+        finally { try { sel.Clear(); } catch (Exception) { } }
     }
 
     /// <summary>在曲面 surface（可以有孔）上画直径 diameter 的圆，所有圆在一个草图中：先按 CircleCentres 的方法生成圆心点并检查，
     /// 再在过曲面中心、垂直于 direction（double[3]；null 为曲面中心处的法向）的平面上建草图 name_Sketch（建在 body 中，null 为主几何体），
-    /// 在每个满足要求的圆心处（沿 direction 看）画圆，返回草图。圆心点和草图平面留在 constructionSet；不满足要求的圆心删除。
+    /// 在每个满足要求的圆心处（沿 direction 看）画圆，返回草图。圆心点（含不满足要求的）和草图平面留在 constructionSet 并隐藏，不删除。
     /// 一个都放不下时报错。</summary>
     public static dynamic CirclesOnSurface(dynamic part, dynamic constructionSet, dynamic body, object surface, double diameter,
         double gap, double edgeMin, double edgePreferred, double[] direction, double[] centres, object contour, int maxCount, string name,
@@ -3623,7 +3638,8 @@ public static partial class Kbe
     /// <summary>在曲面 surface 上按 CircleCentres 的规则取圆心，每个圆心单独一个草图：每个草图平面过圆心、垂直于 direction，
     /// 草图内以该圆心在草图平面上的投影为圆心画半径 radius 的圆。spacing 是圆边到边的建议间距，允许少 spacingTolerance（mm）；
     /// edgeMin 是严格最小边距。返回草图数组，名字 name_Sketch1..N；平面为 name_Plane1..N，过程数据都在 name_Construction
-    /// 并隐藏。replace=true 时先删掉同名前缀的旧草图和 name_Construction。草图建在 body（null 为主几何体）中。
+    /// 并隐藏，被剔除的圆心和 CATIA 建不出来的元素也保留。replace=true 时同名前缀的旧草图和 name_Construction 改名为
+    /// name_Old&lt;k&gt;_... 并隐藏（不删除），再建新的一组。草图建在 body（null 为主几何体）中。
     /// 圆心和间距按圆心距离近似检查（不精确到两圆的真实最近点）。查询用 CircleCentres。</summary>
     public static dynamic[] CircleSketches(dynamic part, dynamic body, object surface, double radius, double spacing,
         double spacingTolerance, double edgeMin, double edgePreferred, double[] direction, double[] centres,
@@ -3647,10 +3663,21 @@ public static partial class Kbe
         }
         if ((old.Count > 0 || cons != null) && !replace)
             throw new KbeException("已存在同名前缀的圆草图或构造集 " + label + "；请换名称，或 replace=true 重建");
-        if (replace)
+        string tag = label;
+        if (replace && (old.Count > 0 || cons != null))
         {
-            foreach (dynamic sk in old) DeleteObject(part, sk);
-            if (cons != null) DeleteObject(part, cons);
+            // designer 12-23: nothing is deleted; the earlier result is renamed label_Old<k>_... and hidden
+            int k = 1;
+            while (FindGeoSet(part, label + "_Old" + k + "_Construction") != null || SketchNamed(sketches, label + "_Old" + k + "_Sketch1")) k++;
+            string prefix = label + "_Old" + k;
+            foreach (dynamic sk in old)
+            {
+                sk.Name = prefix + Convert.ToString(sk.Name).Substring(label.Length);
+                HideQuietly(part, sk);
+            }
+            if (cons != null) { cons.Name = prefix + "_Construction"; HideQuietly(part, cons); }
+            Log("同名前缀的旧结果已改名为 " + prefix + "_... 并隐藏（不删除）");
+            tag = prefix + "_New";  // the kept old planes still hold label_PlaneN
         }
         dynamic geoSet = GetOrCreateGeoSet(part, setName);
         var temp = new System.Collections.Generic.List<object>();
@@ -3668,7 +3695,7 @@ public static partial class Kbe
         for (int k = 0; k < rows.Count; k++)
         {
             double[] p = (double[])rows[k][1];
-            dynamic pl = Built(part, AddPlaneEquation(part, geoSet, d[0], d[1], d[2], Dot3(d, p), label + "_Plane" + (k + 1)));
+            dynamic pl = Built(part, AddPlaneEquation(part, geoSet, d[0], d[1], d[2], Dot3(d, p), tag + "_Plane" + (k + 1)));
             dynamic sk = SketchBegin(part, body, pl);
             sk.Name = label + "_Sketch" + (k + 1);
             object[] axis = new object[9];
@@ -3683,6 +3710,13 @@ public static partial class Kbe
         return result;
     }
 
+    static bool SketchNamed(dynamic sketches, string name)
+    {
+        for (int i = 1; i <= (int)sketches.Count; i++)
+            if (Convert.ToString(sketches.Item(i).Name) == name) return true;
+        return false;
+    }
+
     static bool IsNumbered(string text, string prefix)
     {
         if (text == null || !text.StartsWith(prefix, StringComparison.Ordinal)) return false;
@@ -3694,20 +3728,20 @@ public static partial class Kbe
 
     // accepted centres, each {point on the surface, xyz, gap to the boundary, 0 ok / 1 below preferred, raw point or null};
     // every element made goes into 'made'; ax = the surface centre, normal, u, v (FrameAxes)
-    // m + 1 points at ratio j/m along the row from 'start' (measured, then deleted); null when CATIA refuses.
-    static System.Collections.Generic.List<double[]> RowSamples(dynamic part, dynamic geoSet, object row, object start, int m)
+    // m + 1 points at ratio j/m along the row from 'start' (kept as process data, in 'made'); null when CATIA refuses.
+    static System.Collections.Generic.List<double[]> RowSamples(dynamic part, dynamic geoSet, object row, object start, int m,
+        System.Collections.Generic.List<object> made)
     {
         var pts = new System.Collections.Generic.List<double[]>();
         for (int j = 0; j <= m; j++)
         {
-            dynamic p = null;
             try
             {
-                p = Built(part, AddPointOnCurveFrom(part, geoSet, row, start, (double)j / m, null));
+                dynamic p = Built(part, AddPointOnCurveFrom(part, geoSet, row, start, (double)j / m, null));
+                made.Add(p);
                 pts.Add(GetPointCoords(part, p));
             }
-            catch (Exception) { return null; }
-            finally { if (p != null) try { DeleteObject(part, p); } catch (Exception) { } }
+            catch (Exception e) { Log("排布采样点 " + j + " 建不出来，改用等比例取点：" + e.Message); return null; }
         }
         return pts;
     }
@@ -3832,6 +3866,22 @@ public static partial class Kbe
     {
         dynamic outer = Built(part, Boundary(part, geoSet, surface, null), "曲面外边界");
         made.Add(outer);
+        foreach (object curve in inner)  // designer 12-23: each inner boundary is checked before it cuts
+        {
+            string label = curve as string;
+            if (label == null) { try { label = Convert.ToString(((dynamic)curve).Name); } catch (Exception) { label = "?"; } }
+            try
+            {
+                double[] e = GetCurveEnds(part, curve);
+                double gapEnds = Dist(new double[] { e[0], e[1], e[2] }, new double[] { e[6], e[7], e[8] });
+                if (gapEnds > 0.01) throw new KbeException("内部边界 " + label + " 不封闭（首尾相距 " + gapEnds.ToString("0.###") + " mm），请先接合成一条封闭曲线");
+            }
+            catch (KbeException) { throw; }
+            catch (Exception) { }  // ends not readable: the split below still tells
+            double off = MeasureInPart(part, curve, surface);
+            if (off > 0.01) throw new KbeException("内部边界 " + label + " 不在曲面上（相距 " + off.ToString("0.###") + " mm），请先投影到曲面上");
+            if (MeasureInPart(part, curve, outer) < 0.01) throw new KbeException("内部边界 " + label + " 碰到了曲面外边界，内部边界要在曲面里面");
+        }
         foreach (object curve in inner)
         {
             dynamic cut;
@@ -3918,7 +3968,7 @@ public static partial class Kbe
             cands.Add(new object[] { start, null });
             double pitch = diameter + gap;
             int m = Math.Min(160, Math.Max(48, (int)Math.Ceiling(3 * rowLength / pitch)));
-            double[] ratios = EvenRatios(RowSamples(part, geoSet, row, start, m), pitch);
+            double[] ratios = EvenRatios(RowSamples(part, geoSet, row, start, m, made), pitch);
             if (ratios == null)
             {
                 ratios = new double[n];
@@ -3941,6 +3991,13 @@ public static partial class Kbe
             double[] p = GetPointCoords(part, cd[0]);
             string at = "圆心 " + no + " (" + p[0].ToString("0.##") + ", " + p[1].ToString("0.##") + ", " + p[2].ToString("0.##") + ")";
             if (holes && MeasureInPart(part, cd[0], surface) > 0.01) { Log(at + " 剔除：在内部边界里面"); continue; }
+            if (holes)
+            {
+                double gi = double.MaxValue;
+                foreach (object c in inner) gi = Math.Min(gi, MeasureInPart(part, cd[0], c) - r);
+                if (gi < edgeMin) { Log(at + " 剔除：到内部边界 " + gi.ToString("0.##") + " mm < 最小边距 " + edgeMin); continue; }
+                Log(at + " 到内部边界 " + gi.ToString("0.##") + " mm");
+            }
             double edge = MeasureInPart(part, cd[0], bnd) - r;  // to every boundary (holes included) minus the radius
             if (edge < edgeMin) { Log(at + " 剔除：到边界 " + edge.ToString("0.##") + " mm < 最小边距 " + edgeMin); continue; }
             if (accepted.Count >= limit) { Log(at + " 剔除：已达最大数量 " + maxCount); continue; }
