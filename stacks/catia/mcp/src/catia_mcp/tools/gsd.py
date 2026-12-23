@@ -257,7 +257,15 @@ def catia_gsd_join(
 @tool("gsd", tier="write")
 def catia_gsd_fill(
     s: Session,
-    boundaries: Annotated[RefList, Field(description="Closed chain of boundary curves, in order.")],
+    boundaries: Annotated[
+        RefList,
+        Field(
+            description="ONE closed loop: boundary curves joined end to end, in order. Not an outer loop plus an "
+            "inner one - a fill has no holes (task 58: 'Update failed'). For a surface with a hole, fill the outer "
+            "loop and split it by the inner loop (catia_gsd_split), or pass the inner loop to the circle tools as "
+            "inner_boundaries."
+        ),
+    ],
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:

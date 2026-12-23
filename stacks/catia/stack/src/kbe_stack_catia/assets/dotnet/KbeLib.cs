@@ -3559,7 +3559,7 @@ public static partial class Kbe
     /// 状态 0 = 满足建议边距，1 = 只满足最小边距。centres 为 null 时沿曲面外轮廓布一排：在曲面内与外轮廓平行、距离为
     /// edgePreferred（不大于 edgeMin 时用 edgeMin）+ 半径的曲线上，按相邻圆心直线距离相等且不小于 diameter + gap 取点（闭合一排时首尾也一样，拐角不留空缺）；也可以给 centres
     /// （x,y,z 依次排列，如 AI 或设计师给出的点），投影到曲面上。每个点检查：到曲面边界（含孔）的距离 − 半径 ≥ edgeMin，
-    /// 两圆边到边（直线距离 − 直径）≥ gap − spacingTolerance（默认 0 为严格），最多 maxCount 个。contour 为外轮廓曲线
+    /// 两圆边到边（直线距离 − 直径）≥ gap − spacingTolerance（默认 0 为严格），最多 maxCount 个（≤ 0 为不限）。contour 为外轮廓曲线
     /// （null 时从边界中自动找最外的一圈）。innerBoundaries 为曲面上的封闭曲线（已投影到曲面上，如文字框线），当作内部边界（孔）：
     /// 先用它们把曲面挖空（保留与原外边界相连的部分），圆到它们的距离同样要满足 edgeMin / edgePreferred，圆心落在曲线内的剔除。
     /// 临时元素在 geoSet 中建并删除。</summary>
@@ -3634,7 +3634,6 @@ public static partial class Kbe
         if (direction == null || direction.Length != 3) throw new KbeException("需要一个方向向量（3 个数）");
         double dn = Math.Sqrt(Dot3(direction, direction));
         if (dn < 1e-12) throw new KbeException("方向向量为零");
-        if (maxCount < 1) throw new KbeException("maxCount 必须大于 0");
         string label = string.IsNullOrEmpty(name) ? "Circle" : name;
         if (IsNothing(body)) body = part.MainBody;
         string setName = label + "_Construction";
@@ -3932,18 +3931,26 @@ public static partial class Kbe
                 cands.Add(new object[] { p, null });
             }
         }
+        // task 58: MaxCount "不限" came as 0 and every centre was dropped without a word; 0 or less = no limit
+        int limit = maxCount > 0 ? maxCount : int.MaxValue;
         var accepted = new System.Collections.Generic.List<object[]>();
+        int no = 0;
         foreach (object[] cd in cands)
         {
-            if (holes && MeasureInPart(part, cd[0], surface) > 0.01) continue;  // inside an inner boundary
-            double edge = MeasureInPart(part, cd[0], bnd) - r;  // to every boundary (holes included) minus the radius
-            if (edge < edgeMin || accepted.Count >= maxCount) continue;
+            no++;
             double[] p = GetPointCoords(part, cd[0]);
+            string at = "圆心 " + no + " (" + p[0].ToString("0.##") + ", " + p[1].ToString("0.##") + ", " + p[2].ToString("0.##") + ")";
+            if (holes && MeasureInPart(part, cd[0], surface) > 0.01) { Log(at + " 剔除：在内部边界里面"); continue; }
+            double edge = MeasureInPart(part, cd[0], bnd) - r;  // to every boundary (holes included) minus the radius
+            if (edge < edgeMin) { Log(at + " 剔除：到边界 " + edge.ToString("0.##") + " mm < 最小边距 " + edgeMin); continue; }
+            if (accepted.Count >= limit) { Log(at + " 剔除：已达最大数量 " + maxCount); continue; }
             bool clear = true;
             foreach (object[] a in accepted)
                 if (Dist(p, (double[])a[1]) - diameter < gap - spacingTolerance) { clear = false; break; }
             if (clear) accepted.Add(new object[] { cd[0], p, edge, edge < pref - 1e-6 ? 1.0 : 0.0, cd[1] });
+            else Log(at + " 剔除：离已保留的圆太近（间距 < " + (gap - spacingTolerance).ToString("0.##") + " mm）");
         }
+        Log("曲面布圆：候选圆心 " + cands.Count + " 个，保留 " + accepted.Count + " 个");
         return accepted;
     }
 
