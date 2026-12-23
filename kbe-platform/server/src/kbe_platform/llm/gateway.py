@@ -354,9 +354,11 @@ class RoutedGateway(LLMGateway):
             return await gw.code(messages, purpose=purpose, **kw)
         except LLMError:
             fallback = self.route(purpose)
+            if fallback is gw:  # the purpose itself is routed to this model (12-23: generate / repair on premium)
+                fallback = self.gateways["reasoning"]
             if fallback is gw:
                 raise
-            # the escalation model gave no code (e.g. spent its whole output on reasoning): the usual model answers
+            # the escalation / premium model gave no code (e.g. spent its whole output on reasoning): reasoning answers
             return await fallback.code(messages, purpose=f"{purpose}#fallback", **kw)
 
 

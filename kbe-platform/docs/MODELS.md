@@ -57,18 +57,19 @@
 
 设计助手和 KBE 程序中的 AI（Kbe.Ask / Kbe.Agent）**固定使用推理模型**，`[routes]` 中写了这些用途也会被忽略；需要看图时（设计助手的截图、Kbe.Look、数模整理的截图）才交给视觉模型。
 
-流水线各阶段默认用推理模型，**可以改用高端模型**（12-23 设计师允许），例如代码生成和修复都用高端模型：
+流水线各阶段**可以改用高端模型**（12-23 设计师允许）。代码生成 `generate` 和修复 `repair` 默认就用高端模型（12-23 设计师选定）；没有配置高端模型时由推理模型承担；高端模型答不出代码时这一次改由推理模型回答。其他阶段默认用推理模型，例如测试设计也改用高端模型：
 
 ```toml
 [routes]
-generate = "premium"
-repair = "premium"
+testspec = "premium"
 ```
+
+要让生成、修复回到推理模型：`generate = "reasoning"`、`repair = "reasoning"`（修复仍按 `[escalation]` 在多轮失败后升级）。
 
 改了以后，同一做法在设计助手（推理模型）和流水线（高端模型）中的结果可能不同；比较两边时注意这一点。
 
 可调整的用途：
-- 流水线：`spec` `spec_chat` `spec_revise` `manual_ops` `approach` `approach_check` `plan` `generate` `repair` `code_review` `testspec` `investigate` `capability_check` `task_chat`（默认 reasoning）；
+- 流水线：`generate` `repair`（默认 premium），`spec` `spec_chat` `spec_revise` `manual_ops` `approach` `approach_check` `plan` `code_review` `testspec` `investigate` `capability_check` `task_chat`（默认 reasoning）；
 - 知识库管理：`recipe` `model_knowledge` `learn_fix`（默认 premium）；
 - 检索辅助：`expand` `enrich` `rerank`（默认 general）；
 - 看图：`vision`（默认 vision）。

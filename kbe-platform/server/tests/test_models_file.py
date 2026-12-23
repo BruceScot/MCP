@@ -114,7 +114,7 @@ async def test_purposes_go_to_their_roles(tmp_path, models_toml):
         await gw.chat(msg, purpose="vision")  # no vision model: reasoning
         assert gw.has_role("premium") and not gw.has_role("vision")
         assert [(p, m) for p, m, _ in seen] == [
-            ("generate", "think-1"),
+            ("generate", "premium-1"),  # 12-23: generate and repair default to the premium model
             ("expand", "general-1"),
             ("spec_chat", "premium-1"),
             ("expand", "general-1"),
@@ -128,6 +128,8 @@ async def test_purposes_go_to_their_roles(tmp_path, models_toml):
 
 async def test_late_repairs_escalate_to_premium(tmp_path, models_toml):
     path, seen = models_toml
+    # repairs routed back to the reasoning model still escalate after the configured rounds
+    path.write_text(path.read_text(encoding="utf-8").replace("[routes]\n", '[routes]\nrepair = "reasoning"\n'), encoding="utf-8")
     svc = Services.build(_settings(tmp_path, path))
     await init_db(svc.engine)
     try:
