@@ -363,6 +363,23 @@ def _not_built(s: Session, name: str, labels: list[str]) -> None:
         )
 
 
+def _keep_old_frame(s: Session, name: str) -> Optional[str]:
+    """Designer 12-23: a rerun keeps the earlier frame, renamed <name>_Old<k>_... and hidden; nothing is deleted."""
+    doc, part = s.part_doc()
+    wanted = {f"{name}_{x}" for x in ("Sketch1", "Sketch2", "Sketch3", "Plane")}
+    old = [o for _, o, _ in s.iter_part_objects(part) if str(safe_get(o, "Name", "")) in wanted]
+    if not old:
+        return None
+    k = 1
+    while s.name_taken(part, f"{name}_Old{k}_Sketch1") or s.name_taken(part, f"{name}_Old{k}_Plane"):
+        k += 1
+    prefix = f"{name}_Old{k}"
+    for o in old:
+        o.Name = prefix + str(o.Name)[len(name) :]
+    s.hide(doc, old)
+    return prefix
+
+
 @tool("sketch", tier="write")
 def catia_frame_sketch(
     s: Session,
@@ -392,10 +409,11 @@ def catia_frame_sketch(
     'FrameConstruction'). Returns the sketches, the plane, the size and the corners [x,y,z] of each; read back with
     catia_sketch_info. With 'normal' (the direction normal to the letters) the plane is built first, through the
     letters' centre normal to it, and the panel is not needed for the sketches (preferred: tasks 43/44).
+    A frame already built under the same name is kept: renamed <name>_Old<k>_... and hidden ('kept_old').
     """
     g = CONSTRUCTION
     solids = _bodies(s, solids)
-    _not_built(s, name, ["Sketch1", "Sketch2", "Sketch3", "Plane"])
+    kept_old = _keep_old_frame(s, name)
     if offset2 is not None and offset2 > 0 and offset <= 0:
         raise ValidationError_("offset2 needs sketch 2: offset must be greater than 0 when offset2 is given.")
     with _scratch(s) as tmp:
@@ -422,6 +440,7 @@ def catia_frame_sketch(
     _hide(s, g)
     return {
         "ok": True,
+        **({"kept_old": kept_old} if kept_old else {}),
         "sketch": sketches[0]["sketch"],
         "sketches": sketches,
         "plane": plane,

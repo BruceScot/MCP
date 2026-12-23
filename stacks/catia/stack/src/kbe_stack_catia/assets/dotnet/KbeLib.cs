@@ -3118,6 +3118,7 @@ public static partial class Kbe
     /// 草图 2 name_Sketch2 为草图 1 四边再外扩 offsetMm（工具输入默认 5；0 时只建草图 1）；给了第二个外扩 offset2Mm 时，
     /// 草图 3 name_Sketch3 为草图 2 四边再外扩 offset2Mm（0 时只建前两个；offset2Mm > 0 时 offsetMm 必须 > 0）。草图都建在 body 中、
     /// 同一个草图平面 name_Plane 上（过字母中心、垂直于后盖法向，放在 constructionSet 并隐藏）。返回按配置的 [草图 1, 草图 2, 草图 3]。
+    /// 同名前缀已有框线时，旧的草图和平面改名为 name_Old&lt;k&gt;_... 并隐藏（不删除），再建新的一组。
     /// 查询用 LettersExtent / 读草图几何。</summary>
     public static dynamic[] FrameSketch(dynamic part, dynamic constructionSet, dynamic body, object[] solids, object panel,
         object reference, double marginMm, double offsetMm, double offset2Mm, string name)
@@ -3132,6 +3133,7 @@ public static partial class Kbe
     {
         solids = SolidBodies(part, solids);
         string label = string.IsNullOrEmpty(name) ? "FrameSketch" : name;
+        KeepOldFrame(part, constructionSet, body, label);
         var keep = new System.Collections.Generic.List<object>();
         double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep, normal);
         double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
@@ -3732,6 +3734,33 @@ public static partial class Kbe
         }
         HideQuietly(part, geoSet);
         return result;
+    }
+
+    // Designer 12-23: a rerun with the same name keeps the earlier frame: its sketches and plane are renamed
+    // label_Old<k>_... and hidden (nothing is deleted), then the new frame takes the plain names.
+    static void KeepOldFrame(dynamic part, dynamic constructionSet, dynamic body, string label)
+    {
+        dynamic sketches = (IsNothing(body) ? part.MainBody : body).Sketches;
+        var old = new System.Collections.Generic.List<dynamic>();
+        for (int i = 1; i <= (int)sketches.Count; i++)
+        {
+            dynamic sk = sketches.Item(i);
+            string n = Convert.ToString(sk.Name);
+            if (n == label + "_Sketch1" || n == label + "_Sketch2" || n == label + "_Sketch3") old.Add(sk);
+        }
+        dynamic plane = IsNothing(constructionSet) ? null : FindIn(constructionSet, label + "_Plane");
+        if (old.Count == 0 && plane == null) return;
+        int k = 1;
+        while (SketchNamed(sketches, label + "_Old" + k + "_Sketch1")
+            || (!IsNothing(constructionSet) && FindIn(constructionSet, label + "_Old" + k + "_Plane") != null)) k++;
+        string prefix = label + "_Old" + k;
+        foreach (dynamic sk in old)
+        {
+            sk.Name = prefix + Convert.ToString(sk.Name).Substring(label.Length);
+            HideQuietly(part, sk);
+        }
+        if (plane != null) plane.Name = prefix + "_Plane";
+        Log("同名前缀的旧框线草图已改名为 " + prefix + "_... 并隐藏（不删除）");
     }
 
     static bool SketchNamed(dynamic sketches, string name)

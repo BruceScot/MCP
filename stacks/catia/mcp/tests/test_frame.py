@@ -121,6 +121,17 @@ def test_frame_sketch_defaults_to_5mm_and_adds_a_third_sketch_only_when_offset2_
         )  # fmt: skip
 
 
+def test_a_frame_sketch_rerun_keeps_the_earlier_frame(tools, s, app, scene):
+    """Designer 12-23: nothing is deleted; the earlier sketches and plane are renamed Logo_Old1_... and hidden."""
+    args = {"solids": ["LetterA", "LetterB"], "panel": "Panel", "reference": "CharLine", "name": "Logo"}
+    first = call(tools, s, "catia_frame_sketch", **args)
+    again = call(tools, s, "catia_frame_sketch", **args)
+    assert "kept_old" not in first and again["kept_old"] == "Logo_Old1"
+    assert again["sketch"] == "Logo_Sketch1" and again["plane"] == "Logo_Plane"
+    names = {sk.Name for sk in app.ActiveDocument.Part.MainBody.Sketches._items}
+    assert {"Logo_Sketch1", "Logo_Sketch2", "Logo_Old1_Sketch1", "Logo_Old1_Sketch2"} <= names
+
+
 def test_a_feature_of_a_body_stands_for_the_body(tools, s, app):
     call(tools, s, "catia_new_part")
     rect = {"type": "rectangle", "id": "r", "x": 0, "y": 0, "width": 10, "height": 5}
