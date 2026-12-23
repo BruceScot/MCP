@@ -240,7 +240,8 @@ const specVersionLabel = (v: any) =>
 const unappliedReplies = computed(() => {
   const vs = specVersions.value;
   const since = vs.length ? vs[vs.length - 1].created_at ?? "" : "";
-  return (ctx.value.task_chat ?? []).filter((m: any) => m.stage === "spec_review" && m.role === "user" && (m.at ?? "") >= since).length;
+  // m.applied: the text typed before "提交" went into that version (server: task_chat.revise_spec)
+  return (ctx.value.task_chat ?? []).filter((m: any) => m.stage === "spec_review" && m.role === "user" && !m.applied && (m.at ?? "") >= since).length;
 });
 // The spec in the editor (with unsaved edits) for the discussion; throws on invalid JSON.
 const editorSpec = () => (specText.value !== null ? JSON.parse(specText.value) : ctx.value.spec);
