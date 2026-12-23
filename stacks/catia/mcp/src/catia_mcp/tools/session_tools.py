@@ -312,8 +312,47 @@ def catia_update(s: Session, document: DocName = None) -> dict:
     try:
         target.Update()
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": describe_exception(exc)}
+        out: dict[str, Any] = {"ok": False, "error": describe_exception(exc)}
+        if kind == "part":
+            out["problems"] = tree_problems(doc.Part)
+        return out
     return {"ok": True}
+
+
+def tree_problems(part: Any, max_items: int = 40) -> list[str]:
+    """Elements of the part that are deactivated or not up to date, as 'set/name: state' (like Kbe.TreeProblems)."""
+    found: list[str] = []
+
+    def check(x: Any, path: str) -> None:
+        state = None
+        try:
+            if part.IsInactive(x):
+                state = "inactive"
+        except Exception:  # noqa: BLE001 - not a feature
+            pass
+        try:
+            if state is None and not part.IsUpToDate(x):
+                state = "not up to date"
+        except Exception:  # noqa: BLE001
+            pass
+        if state:
+            found.append(f"{path}{safe_get(x, 'Name', '?')}: {state}")
+
+    def visit(owner: Any, path: str, body: bool) -> None:
+        here = f"{path}{safe_get(owner, 'Name', '?')}/"
+        for coll in ("Shapes", "HybridShapes") if body else ("HybridShapes",):
+            for x in iter_collection(safe_get(owner, coll)):
+                if len(found) >= max_items:
+                    return
+                check(x, here)
+        for sub in iter_collection(safe_get(owner, "HybridBodies")):
+            visit(sub, here, False)
+
+    for b in iter_collection(safe_get(part, "Bodies")):
+        visit(b, "", True)
+    for g in iter_collection(safe_get(part, "HybridBodies")):
+        visit(g, "", False)
+    return found[:max_items]
 
 
 @tool("session", tier="write")

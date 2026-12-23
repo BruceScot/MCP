@@ -752,14 +752,17 @@ public class Doc { public string Name = "Fixture.CATPart"; }
 public class Set { public System.Collections.Generic.List<object> Items = new System.Collections.Generic.List<object>();
   public void AppendHybridShape(object s) { Items.Add(s); } }
 public class Part { public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc();
-  public System.Collections.Generic.List<object> Deleted = new System.Collections.Generic.List<object>();
+  public System.Collections.Generic.List<object> Inactive = new System.Collections.Generic.List<object>();
   public object CreateReferenceFromObject(object o) { return o; }
   public object FindObjectByName(string n) { return new Line(); }
+  public void Inactivate(object o) { Inactive.Add(o); }
   public void UpdateObject(object o) { throw new Exception("The method UpdateObject failed"); } }
 public static class T { public static int Main() {
   dynamic part = new Part(); Set set = new Set();
   try { Kbe.AddPointOnCurve(part, set, new Line(), 0.5, "P"); return 1; }
-  catch (KbeException e) { if (!e.Message.Contains("“P”建不出来")) return 2; }
+  catch (KbeException e) { if (!e.Message.Contains("“P”建不出来，已保留并停用")) return 2; }
+  // 12-23: kept in the tree (deactivated) for the designer to see why
+  if (set.Items.Count != 1 || part.Inactive.Count != 1 || part.Inactive[0] != set.Items[0]) return 3;
   return 0; } }
 """
 
@@ -767,7 +770,8 @@ public static class T { public static int Main() {
 @pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
 def test_an_element_catia_cannot_build_is_reported_at_once(tmp_path):
     """12-23: elements with a missing input stayed in the tree and the part failed to update later; the library
-    builds each element when it is made and stops with its name."""
+    builds each element when it is made and stops with its name. The element is kept, deactivated (designer 12-23:
+    process data is not deleted)."""
     import subprocess
 
     from kbe_platform.codecheck.dotnet import asset

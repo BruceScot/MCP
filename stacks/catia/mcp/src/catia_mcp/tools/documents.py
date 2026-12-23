@@ -15,11 +15,25 @@ from ._types import DocName
 
 def _new(s: Session, kind: str, part_number: str | None) -> dict:
     doc = s.app.Documents.Add(kind)
+    out: dict[str, Any] = {"ok": True, "kind": kind.lower()}
     if part_number:
         prod = safe_get(doc, "Product")
         if prod is not None:
-            prod.PartNumber = part_number
-    return {"ok": True, "document": str(doc.Name), "kind": kind.lower()}
+            # task 50: the test model of an earlier run was still open and CATIA refuses a part number twice
+            # ("The method PartNumber failed"); the next free one with a suffix instead
+            for i in range(1, 21):
+                wanted = part_number if i == 1 else f"{part_number}_{i}"
+                try:
+                    prod.PartNumber = wanted
+                    break
+                except Exception as exc:  # noqa: BLE001 - taken: the next suffix
+                    if i == 20:
+                        raise DocumentError(f"Part number {part_number!r} cannot be set: {exc}") from exc
+            if wanted != part_number:
+                out["warnings"] = [f"{part_number!r} is open already; the new document's part number is {wanted!r}."]
+            out["part_number"] = wanted
+    out["document"] = str(doc.Name)
+    return out
 
 
 @tool("documents", tier="write")

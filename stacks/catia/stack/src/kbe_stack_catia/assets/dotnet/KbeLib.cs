@@ -907,13 +907,93 @@ public static partial class Kbe
         try { part.UpdateObject(shape); }
         catch (Exception e)
         {
-            string label = "";
-            try { label = Convert.ToString(shape.Name); } catch (Exception) { }
-            try { DeleteObject(part, shape); } catch (Exception) { }
-            throw new KbeException("“" + label + "”建不出来，已删除：CATIA 不接受它的输入（输入为空、类型不对，或是别的零件里的元素）："
-                + e.Message);
+            string label = KeepFailed(part, shape);
+            throw new KbeException("“" + label + "”建不出来，已保留并停用（可在树中查看它的输入）：CATIA 不接受它的输入"
+                + "（输入为空、类型不对，或是别的零件里的元素）：" + e.Message);
         }
         return shape;
+    }
+
+    // Designer 12-23: an element CATIA cannot build stays in the tree for the designer to see why, deactivated so the
+    // part's later updates do not stop on it; the tree's problem elements go to the log.
+    static string KeepFailed(dynamic part, dynamic shape)
+    {
+        string label = "";
+        try { label = Convert.ToString(shape.Name); } catch (Exception) { }
+        try { part.Inactivate(shape); } catch (Exception) { }
+        LogTree(part, "“" + label + "”建不出来");
+        return label;
+    }
+
+    /// <summary>查询：零件树中已停用或没有更新成功的元素（几何图形集、实体中的特征），每项“位置/名称：状态”，最多 max 项。
+    /// 程序出错、给出提示时运行时自动把它记到日志。</summary>
+    public static string[] TreeProblems(dynamic part, int max)
+    {
+        var found = new System.Collections.Generic.List<string>();
+        try
+        {
+            dynamic bodies = part.Bodies;
+            for (int i = 1; i <= (int)bodies.Count && found.Count < max; i++) TreeVisit(part, bodies.Item(i), "", found, max, true);
+        }
+        catch (Exception) { }
+        try
+        {
+            dynamic sets = part.HybridBodies;
+            for (int i = 1; i <= (int)sets.Count && found.Count < max; i++) TreeVisit(part, sets.Item(i), "", found, max, false);
+        }
+        catch (Exception) { }
+        return found.ToArray();
+    }
+
+    static void TreeVisit(dynamic part, dynamic owner, string path, System.Collections.Generic.List<string> found, int max, bool body)
+    {
+        string here = path;
+        try { here = path + Convert.ToString(owner.Name) + "/"; } catch (Exception) { }
+        foreach (string coll in body ? new[] { "Shapes", "HybridShapes" } : new[] { "HybridShapes" })
+        {
+            try
+            {
+                dynamic items = coll == "Shapes" ? owner.Shapes : owner.HybridShapes;
+                for (int i = 1; i <= (int)items.Count && found.Count < max; i++)
+                {
+                    dynamic x = items.Item(i);
+                    string state = null;
+                    try { if ((bool)part.IsInactive(x)) state = "已停用"; } catch (Exception) { }
+                    try { if (state == null && !(bool)part.IsUpToDate(x)) state = "没有更新成功"; } catch (Exception) { }
+                    if (state == null) continue;
+                    string name = "?";
+                    try { name = Convert.ToString(x.Name); } catch (Exception) { }
+                    found.Add(here + name + "：" + state);
+                }
+            }
+            catch (Exception) { }
+        }
+        try
+        {
+            dynamic sub = owner.HybridBodies;
+            for (int i = 1; i <= (int)sub.Count && found.Count < max; i++) TreeVisit(part, sub.Item(i), here, found, max, false);
+        }
+        catch (Exception) { }
+    }
+
+    static string _lastTree;
+
+    // The tree's problem elements in the log (on errors and messages); the same list again is logged as "同上".
+    internal static void LogTree(dynamic part, string why)
+    {
+        try
+        {
+            if (part == null) part = ActivePart();
+            string[] p = TreeProblems(part, 40);
+            string text = p.Length == 0 ? "没有停用或未更新的元素" : "停用或未更新的元素 " + p.Length + " 个：\n  " + string.Join("\n  ", p);
+            if (text == _lastTree) { Log("TREE（" + why + "）同上"); return; }
+            _lastTree = text;
+            Log("TREE（" + why + "）零件 " + Convert.ToString(part.Name) + " " + text);
+        }
+        catch (Exception e)
+        {
+            Log("TREE（" + why + "）读不出零件树：" + e.Message);
+        }
     }
 
     static dynamic Append(dynamic geoSet, dynamic shape, string name)
@@ -1434,6 +1514,19 @@ public static partial class Kbe
         return Finish(part, geoSet, pr, name);
     }
 
+    /// <summary>把点、曲线或整个草图沿方向 direction（直线、平面的法向或 double[3]）投影到支持面上（direction 为 null 时沿法向）。
+    /// 文字框：草图 2 / 3 沿草图平面的法向投影到后盖。查询：读投影结果的端点 / 长度（GetCurveEnds、MeasureLength）。</summary>
+    public static dynamic ProjectAlong(dynamic part, dynamic geoSet, object element, object support, object direction, string name)
+    {
+        if (direction == null) return Project(part, geoSet, element, support, name);
+        double[] d = DirectionOf(part, direction);
+        dynamic f = part.HybridShapeFactory;
+        dynamic pr = f.AddNewProject(Ref(part, element), Ref(part, support));
+        pr.Normal = false;
+        pr.Direction = f.AddNewDirectionByCoord(d[0], d[1], d[2]);  // a HybridShapeDirection, not a Reference (task 49)
+        return Finish(part, geoSet, pr, name);
+    }
+
     /// <summary>两个元素的相交（面与面得曲线，线与面得点）。</summary>
     public static dynamic Intersect(dynamic part, dynamic geoSet, object element1, object element2, string name)
     {
@@ -1551,7 +1644,11 @@ public static partial class Kbe
     static dynamic Built(dynamic part, dynamic shape, string what)
     {
         try { part.UpdateObject(shape); }
-        catch (Exception e) { throw new KbeException(what + "建不出来：" + e.Message); }
+        catch (Exception e)
+        {
+            string label = KeepFailed(part, shape);
+            throw new KbeException(what + "建不出来（“" + label + "”已保留并停用）：" + e.Message);
+        }
         return shape;
     }
 
@@ -2809,6 +2906,7 @@ public static partial class Kbe
     {
         solids = SolidBodies(part, solids);
         var temp = new System.Collections.Generic.List<object>();
+        bool ok = false;
         try
         {
             double[] r = FrameAxes(part, geoSet, solids, panel, reference, temp, normal);
@@ -2817,11 +2915,17 @@ public static partial class Kbe
             double[] all = new double[16];
             Array.Copy(r, all, 12);
             Array.Copy(e, 0, all, 12, 4);
+            ok = true;
             return all;
         }
         finally
         {
-            for (int i = temp.Count - 1; i >= 0; i--) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }
+            // a query: its temporary elements go when it succeeds; after a failure they stay, hidden, for the designer
+            for (int i = temp.Count - 1; i >= 0; i--)
+            {
+                if (ok) { try { DeleteObject(part, temp[i]); } catch (Exception) { } }
+                else HideQuietly(part, temp[i]);
+            }
         }
     }
 
@@ -2977,11 +3081,42 @@ public static partial class Kbe
         made.Add(raw);
         dynamic centre;
         double[] n, t;
-        if (normalDir != null)  // the plane first (tasks 43/44): no projection onto the panel
+        double[] hit = null;
+        if (normalDir != null)  // the plane first (tasks 43/44): no projection of the centre onto the panel
         {
             n = DirectionOf(part, normalDir);
-            made.Add(Built(part, AddPlaneEquation(part, geoSet, n[0], n[1], n[2], Dot3(n, c0), null), "经过字母重心、垂直于文字法向的平面"));
             centre = raw;
+            if (panel != null)
+            {
+                // designer 12-23: the text normal through the letters' centre meets the panel; the panel's tangent plane
+                // there is the plane of the three sketches, and its normal the projection direction
+                try
+                {
+                    dynamic f = part.HybridShapeFactory;
+                    dynamic axis = Finish(part, geoSet, f.AddNewLinePtDir(Ref(part, raw), f.AddNewDirectionByCoord(n[0], n[1], n[2]),
+                        -FrameFar, FrameFar, false), "TextNormalAxis");
+                    made.Add(axis);
+                    dynamic p = Intersect(part, geoSet, axis, panel, "TextNormalOnPanel");
+                    made.Add(p);
+                    dynamic tp = AddPlaneTangent(part, geoSet, panel, p, "TextTangentPlane");
+                    made.Add(tp);
+                    double[] pn = Unit3(GetPlaneNormal(part, tp));
+                    if (Dot3(pn, n) < 0) pn = new double[] { -pn[0], -pn[1], -pn[2] };
+                    hit = GetPointCoords(part, p);
+                    Log("文字框平面：文字法线与后盖交于 (" + Math.Round(hit[0], 3) + ", " + Math.Round(hit[1], 3) + ", "
+                        + Math.Round(hit[2], 3) + ")，取该处后盖切平面；法向与给定文字法向夹角 "
+                        + Math.Round(Math.Acos(Math.Max(-1.0, Math.Min(1.0, Dot3(pn, n)))) * 180 / Math.PI, 2) + "°");
+                    n = pn;
+                    centre = p;
+                }
+                catch (Exception e)
+                {
+                    hit = null;
+                    Log("文字框平面：文字法线与后盖的交点或切平面做不出来（" + e.Message + "），改用经过字母重心、垂直于文字法向的平面");
+                }
+            }
+            if (hit == null)
+                made.Add(Built(part, AddPlaneEquation(part, geoSet, n[0], n[1], n[2], Dot3(n, c0), null), "经过字母重心、垂直于文字法向的平面"));
         }
         else
         {
@@ -3002,7 +3137,7 @@ public static partial class Kbe
         double k0 = Dot3(t, n);
         double[] u = Unit3(new double[] { t[0] - k0 * n[0], t[1] - k0 * n[1], t[2] - k0 * n[2] });
         double[] v = Unit3(Cross(n, u));
-        double[] c = normalDir != null ? c0 : GetPointCoords(part, centre);
+        double[] c = hit ?? (normalDir != null ? c0 : GetPointCoords(part, centre));
         return new double[] { c[0], c[1], c[2], n[0], n[1], n[2], u[0], u[1], u[2], v[0], v[1], v[2] };
     }
 
@@ -3054,8 +3189,8 @@ public static partial class Kbe
             catch (Exception e)
             {
                 why += (how == 0 ? "直接投影：" : "提取后投影：") + e.Message + "；";
-                foreach (object x in new object[] { tan, near })
-                    if (x != null) { made.Remove(x); try { DeleteObject(part, x); } catch (Exception) { } }
+                foreach (object x in new object[] { tan, near })  // kept (deactivated) for the designer to see why
+                    if (x != null) made.Remove(x);
             }
         }
         try

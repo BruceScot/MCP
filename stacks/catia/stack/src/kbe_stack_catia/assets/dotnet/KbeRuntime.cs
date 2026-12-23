@@ -321,6 +321,7 @@ public static partial class Kbe
     public static void Message(string message)
     {
         Log("MESSAGE " + message);
+        LogTree(null, "提示");  // designer 12-23: warnings come with the tree's state for the analysis
         if (_status != null) _status.Append(_status.Length > 0 ? "；" : "").Append(message);  // shown in the tool dialog
         else if (_interactive) NativeUi.MessageBox(message, 0x40);
     }
@@ -604,6 +605,7 @@ public static partial class Kbe
                 Exception inner = e;
                 while (inner is TargetInvocationException && inner.InnerException != null) inner = inner.InnerException;
                 Log("ERROR step=[" + _step + "] " + inner.GetType().Name + ": " + inner.Message);
+                LogTree(null, "出错");
                 status = "出错：" + inner.Message;
             }
             finally
@@ -736,6 +738,7 @@ public static class KbeHost
                     while (inner is TargetInvocationException && inner.InnerException != null) inner = inner.InnerException;
                     string msg = "ERROR step=[" + Kbe.CurrentStep + "] " + inner.GetType().Name + ": " + inner.Message;
                     Kbe.Log(msg);
+                    Kbe.LogTree(null, "出错");
                     if (!interactive) return 1;
                     if (!Kbe.FormAccepted) { NativeUi.MessageBox(msg, 0x10); return 1; }
                     // MB_YESNO | MB_ICONERROR: IDYES = 6
@@ -751,6 +754,7 @@ public static class KbeHost
             while (inner is TargetInvocationException && inner.InnerException != null) inner = inner.InnerException;
             string msg = "ERROR step=[" + Kbe.CurrentStep + "] " + inner.GetType().Name + ": " + inner.Message;
             Kbe.Log(msg);
+            Kbe.LogTree(null, "出错");
             if (interactive) NativeUi.MessageBox(msg, 0x10);
             return 1;
         }

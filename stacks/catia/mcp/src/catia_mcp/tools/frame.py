@@ -17,6 +17,7 @@ catia_copy_to_component).
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any, Optional, Union
@@ -29,12 +30,20 @@ from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get
 from ..core.sketcher import PolylineEl
 from ..registry import tool
 from ._types import Ref
-from .gsd import GeoSet, catia_gsd_line, catia_gsd_point, catia_gsd_project
+from .gsd import (
+    GeoSet,
+    catia_gsd_intersection,
+    catia_gsd_line,
+    catia_gsd_line_pt_dir,
+    catia_gsd_point,
+    catia_gsd_project,
+)
 from .gsd_toolbars import (
     catia_gsd_extract,
     catia_gsd_line_normal,
     catia_gsd_line_tangent,
     catia_gsd_plane_equation,
+    catia_gsd_plane_tangent,
 )
 from .sketch import catia_create_sketch, catia_sketch_add
 from .support import _cross, _delete, _dist, _hide, _line_dir, _plane_normal, _unit, _xyz
@@ -61,6 +70,8 @@ Reference = Annotated[
         "letters is used), a line, or a vector [dx,dy,dz]. Made perpendicular to the panel normal."
     ),
 ]
+
+_log = logging.getLogger(__name__)
 
 
 def _cog(s: Session, name: str) -> list[float]:
@@ -144,15 +155,28 @@ def _axes(
     """Centre, normal n, frame directions u, v (unit vectors) and the construction names.
 
     Without 'normal': the letters' centre projected onto the panel and the panel normal there. With it (the
-    direction normal to the letters, task 43/44): the plane through the letters' centre normal to it is built first
-    and everything stays in that plane; the panel is not used (a panel joined from picked faces may miss some)."""
+    direction normal to the letters, task 43/44): the line through the letters' centre along it meets the panel, and
+    the panel's tangent plane there is the frame's plane (designer 12-23); without a panel, or when the line misses
+    it, the plane through the letters' centre normal to the given direction."""
     cogs = [_cog(s, x) for x in solids]
     c0 = [sum(p[i] for p in cogs) / len(cogs) for i in range(3)]
     raw = catia_gsd_point(s, *c0, name=f"{tag}_Cog", geo_set=geo_set)["name"]
+    hit = None
     if normal is not None:
         n = _direction(s, normal)
-        plane = catia_gsd_plane_equation(s, *n, _dot(n, c0), name=f"{tag}_Plane0", geo_set=geo_set)["name"]
-        centre, normal_line = raw, plane
+        if panel:
+            try:
+                axis = catia_gsd_line_pt_dir(s, raw, n, 1000.0, 1000.0, name=f"{tag}_N", geo_set=geo_set)["name"]
+                hit = catia_gsd_intersection(s, axis, panel, name=f"{tag}_Center", geo_set=geo_set)["name"]
+                plane = catia_gsd_plane_tangent(s, panel, hit, name=f"{tag}_Plane0", geo_set=geo_set)["name"]
+                pn = _plane_normal(s, plane)
+                n = pn if _dot(pn, n) >= 0 else [-x for x in pn]
+            except Exception as exc:  # noqa: BLE001 - kept in the tree for the designer; the plane through the centre
+                _log.info("tangent plane at the text normal failed: %s", exc)
+                hit = None
+        if hit is None:
+            plane = catia_gsd_plane_equation(s, *n, _dot(n, c0), name=f"{tag}_PlaneC", geo_set=geo_set)["name"]
+        centre, normal_line = hit or raw, plane
     else:
         centre = catia_gsd_project(s, raw, panel, name=f"{tag}_Center", geo_set=geo_set)["name"]
         normal_line = catia_gsd_line_normal(s, panel, centre, 50.0, name=f"{tag}_N", geo_set=geo_set)["name"]
@@ -168,7 +192,7 @@ def _axes(
         raise FeatureError(
             "The reference direction is along the panel normal: choose a curve or line running along the letters."
         ) from exc
-    c = c0 if normal is not None else _xyz(s, centre)
+    c = c0 if normal is not None and hit is None else _xyz(s, centre)
     return {"centre": centre, "c": c, "n": n, "u": u, "v": _unit(_cross(n, u)), "normal_line": normal_line}
 
 
