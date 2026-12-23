@@ -21,6 +21,8 @@
 - 几何元素作为输入时，通常先用 `part.CreateReferenceFromObject(obj)` 转成 Reference。
 - 自己用 HybridShapeFactory 建的线框/曲面元素要 `geoSet.AppendHybridShape(elem)`，再 `part.UpdateObject(elem)` 只更新这个元素。Kbe 库函数建的元素已经逐个更新过，调用后不要再整体 `Kbe.Update(part)`：整体更新会重算零件里所有元素，只要有一个旧的或别处的元素更新失败，这一步和后面所有步骤都会报错（任务 44）。检查结果用 `Kbe.InspectShape` / `Kbe.MeasureInPart`。
 - Kbe 库函数建的元素建好就更新；CATIA 建不出来（输入为空、类型不对、在别的零件里）时元素会被删除并抛出 `KbeException`，说明是哪个元素。不要用 try/catch 吞掉这个异常后继续往下建：后面的元素会缺少输入。自己建的元素 `part.UpdateObject` 失败时同样删除（`Kbe.DeleteObject`）并报错，不要留在树里。
+- 读回与核对（面积、长度、距离、数量）只用来报告：结果用 `Kbe.Result` 显示，不符合预期时用 `Kbe.Log` 写警告并在结果里说明，不要因为核对没通过或测量失败（如 `The method Area failed`）就中断或删除已经建好的结果；只有需求明确写了“必须满足、否则不生成”的条件才中断。比较数值要留容差（面积、长度用相对 1%，距离用 0.01 mm 这一级），接合、修复后的面积本来就会和各面之和略有差别。
+- 不要自己写“按几何集前后差集删除新元素”的清理：Kbe 函数的过程数据放在别的几何集（如 name + "Construction"），只删结果几何集里的元素会让过程元素缺少输入（任务 45：删掉引导线后 Point.78 “没有选择曲线”）。Kbe 函数失败时已自己清理；要撤销整步时用 `Kbe.DeleteObject` 删这一步返回的结果元素，并把它的过程数据一起删掉，或者干脆保留并隐藏。
 - 装配中设计师在别的零件上选的元素（如后盖上的边、面）不能直接传给在另一个零件里建模的 Kbe 函数（会报“选中的元素在 X 中”）：先用 `Kbe.CopyToComponent` 把它们带链接复制到建模的零件，再用复制出的元素。
 - 对象参数要传“空”（如 `loft.AddSectionToLoft(r, 1, Nothing)`）时传 `Kbe.Nothing`：后期绑定会把 `Nothing` 传成空变体，CATIA 报“类型不匹配”（DISP_E_TYPEMISMATCH）。
 - 活动文档用 `Kbe.ActivePart()`（零件）或 `Kbe.ActiveProduct()`（产品 / 装配）取得。

@@ -1240,7 +1240,20 @@ public static partial class Kbe
     /// <summary>曲面 / 面的面积（mm²）。</summary>
     public static double GetArea(dynamic part, object element)
     {
-        return Convert.ToDouble(Measurable(part, element).Area) * 1e6;  // Area 是 m²
+        try { return Convert.ToDouble(Measurable(part, element).Area) * 1e6; }  // Area 是 m²
+        catch (Exception e)
+        {
+            // task 45: "The method Area failed" on a joined support surface that had been built; the faces of the
+            // element are measured one by one instead
+            object obj = element is string && !IsBRepName((string)element) ? FindElement(part, (string)element) : element;
+            System.Collections.Generic.List<object> faces = null;
+            try { faces = Topology(part, obj, "Face"); } catch (Exception) { }
+            if (faces == null || faces.Count == 0) throw new KbeException("测不了面积：" + Describe(element) + "：" + e.Message);
+            double sum = 0;
+            foreach (object f in faces) sum += Convert.ToDouble(Measurable(part, f).Area) * 1e6;
+            Log("GetArea: " + Describe(element) + " 整体测面积失败，按 " + faces.Count + " 个面逐个测");
+            return sum;
+        }
     }
 
     /// <summary>平面（或平的面）的单位法向 {nx, ny, nz}；不是平面时报错。</summary>
