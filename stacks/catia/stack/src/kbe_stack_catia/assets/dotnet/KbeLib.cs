@@ -2064,13 +2064,30 @@ public static partial class Kbe
     {
         dynamic split = Split(part, geoSet, element, cutter, false, name);
         part.UpdateObject(split);
-        if (MeasureInPart(part, split, touching) <= 0.001) return split;
+        if (DistanceToAny(part, split, touching) <= 0.001) return split;
         FlipSide(part, split);
-        if (MeasureInPart(part, split, touching) > 0.001)
+        if (DistanceToAny(part, split, touching) > 0.001)
             throw new KbeException("分割的两侧都不与 " + Convert.ToString(touching is string ? touching : "所给元素")
                 + " 相接，请检查分割元素");
         Log("分割 " + Convert.ToString(split.Name) + " 已翻转为与给定元素相接的一侧");
         return split;
+    }
+
+    // touching may be several elements (task 75 passed the picked letter solids, a string[]: CATIA refused the array
+    // as one reference); the side touching any of them is kept.
+    static double DistanceToAny(dynamic part, object e, object touching)
+    {
+        var many = touching as System.Collections.IEnumerable;
+        if (touching is string || many == null) return MeasureInPart(part, e, touching);
+        double best = double.PositiveInfinity;
+        foreach (object t in many)
+        {
+            if (t == null) continue;
+            best = Math.Min(best, MeasureInPart(part, e, t));
+            if (best <= 0.001) break;
+        }
+        if (double.IsPositiveInfinity(best)) throw new KbeException("分割保留侧的参照元素为空");
+        return best;
     }
 
     /// <summary>编辑已建元素：翻转分割保留的一侧、修剪第一个元素保留的一侧，或反转拉伸方向；后面依赖它的元素随更新改变，
@@ -4577,12 +4594,20 @@ public static partial class Kbe
         return c;
     }
 
-    /// <summary>草图中几何元素的名称。</summary>
+    /// <summary>草图中几何元素的名称（不含草图自带的绝对轴：矩形草图返回 4 条线，一个圆的草图返回 1 个圆）。</summary>
     public static System.Collections.Generic.List<string> ListSketchGeometry(dynamic sketch)
     {
+        // task 74: GeometricElements also holds the sketch's AbsoluteAxis, so a rectangle read as 5 elements and a
+        // circle sketch as 2, and the generated checks warned on every sketch
         var r = new System.Collections.Generic.List<string>();
         dynamic g = sketch.GeometricElements;
-        for (int i = 1; i <= (int)g.Count; i++) r.Add(Convert.ToString(g.Item(i).Name));
+        for (int i = 1; i <= (int)g.Count; i++)
+        {
+            dynamic e = g.Item(i);
+            bool axis = false;
+            try { object h = e.HorizontalReference; axis = h != null; } catch (Exception) { }
+            if (!axis) r.Add(Convert.ToString(e.Name));
+        }
         return r;
     }
 

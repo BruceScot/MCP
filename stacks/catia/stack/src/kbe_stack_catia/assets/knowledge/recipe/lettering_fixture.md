@@ -1,0 +1,18 @@
+配方：后盖文字检具（组合：翻边支撑 → 文字实体最小外框 → 曲面自动分布圆）
+标题：后盖文字检具
+适用：CATIA V5 零件；检测后盖文字位置的检具：在后盖翻边处做支撑曲面，在后盖上给文字做最小外框，再在后盖上避开文字框自动分布圆。三个配方按顺序组合，每一步只用上一步的返回值，不按名称去模型里找
+调用链：
+1. 读取输入（一个对话框）：Kbe.MultiPickField("Guides", "引导线 G0（一段或首尾相连的几段）")；Kbe.PickField("CutZ", "Z 向截断点 Z0（可选）", "AnyObject")、Kbe.PickField("CutY", "Y 向截断点 Y0（可选）", "AnyObject")；Kbe.MultiPickField("PanelFaces", "后盖曲面 S0（可多选面）")；Kbe.MultiPickField("TextSolids", "文字实体 T0（可多选）")；Kbe.PickField("Normal", "文字法向 F0（直线或平面）", "AnyObject")；Kbe.PickField("Reference", "文字走向 D0", "AnyObject")；Kbe.Field 外插延伸长度 lengthMm、外扩距离 offset（默认 5 mm）、第二个外扩距离 D（默认 15 mm）、圆直径、圆间距、圆到边缘的建议距离和最小距离（默认 1 mm）、名称前缀 name
+2. 翻边支撑（配方《翻边支撑》）：var r = Kbe.FlangeSupport(part, body, geoSet, guides, lengthMm, 0.5, name + "_Support", cutZ 或 null, cutY 或 null)。不给截断点时 r.Result 是 R1，给了时是截断后的 R2；r.CutPlanes 是本次用到的截断平面（先 Z 后 Y，只含给了的方向），下一步原样使用
+3. 后盖曲面 S1 / S2：var panel = Kbe.Join(part, geoSet, Kbe.ArgList("PanelFaces"), name + "_S1")（实体上的面先提取；一个曲面直接用；多个接合）；然后对 r.CutPlanes 中的每个平面 cp 依次：panel = Kbe.SplitKeeping(part, geoSet, panel, cp, textSolids, name + "_S2")（保留文字所在一侧；textSolids 可以直接传所选的多个文字实体）。没有截断平面时 panel 就是 S1
+4. 文字最小外框（配方《文字实体最小外框》）：var sketches = Kbe.FrameSketch(part, constructionSet, body, textSolids, panel, reference, normal, 0, offset, D, name + "_Frame") → 草图 1/2/3，在同一个草图平面上
+5. 内轮廓 TY0：var curve = Kbe.SketchToCurve(part, geoSet, sketches[2], name + "_Frame_Sketch3_Curve")；var ty0 = Kbe.ProjectAlong(part, geoSet, curve, panel, normal, name + "_TY0")。投影到 panel（S2，没有截断时 S1），不是翻边支撑曲面 R1 / R2（文字不在支撑曲面上，投影是空的，任务 74）
+6. 布圆（配方《曲面自动分布圆》）：在 panel 上布圆，内部边界 inner = new object[] { ty0 }：先 Kbe.CircleCentres(part, Kbe.GetOrCreateGeoSet(part, name + "_Circle_Construction"), panel, 圆直径, 圆间距, edgeMin, edgePreferred, null, null, maxCount, spacingTolerance, inner)，再 Kbe.CircleSketches(part, body, panel, 圆直径 / 2, 圆间距, spacingTolerance, edgeMin, edgePreferred, 草图法向, null, null, maxCount, false, name + "_Circle", inner)。草图法向：需求另给方向线时用 Kbe.GetLineDirection 取它的方向，否则用文字法向 F0 的方向
+7. 读回检查（只做这些，不另加检查，运行要快）：r.Result 用 Kbe.InspectShape 确认建出来；Kbe.ListSketchGeometry 草图 1/2/3 各 4 条线、每个圆草图 1 个圆；TY0 建出来；把截断平面、S1 / S2、草图、TY0、圆草图数量写进日志
+8. 输出：翻边支撑曲面 R1 / R2、截断平面、后盖曲面 S1 / S2、草图 1/2/3、TY0、圆草图 name_Circle_Sketch1..N
+要点：
+- 数据流：截断平面只来自 r.CutPlanes；后盖截断只用这些平面；框线、TY0、布圆都在 panel（S2，没有截断时 S1）上。翻边支撑曲面 R1 / R2 只是翻边支撑的结果，不用于框线、投影和布圆
+- 不要用 TY0 去截取（分割）后盖曲面：TY0 只作为布圆的内部边界传入，由布圆函数挖孔并按最小 / 建议距离校验
+- 后盖截断的保留侧参照用文字实体（与任一文字实体相接的一侧）；分割两侧都不相接时函数报错，程序原样报告
+- 三个函数各自的要点见对应的配方；这里不要把它们拆成逐步的 CATIA 调用
+- 过程数据保留并隐藏，不删除；建不出来的元素保留并停用
