@@ -1,6 +1,19 @@
 配方：文字实体最小外框（平面框线草图 1 + 外扩草图 2/3，默认投影到后盖）
 标题：文字实体最小外框
 适用：文字（字母）实体的最小外框，如检测文字位置的检具；CATIA V5 零件（后盖外板曲面、后盖上沿字母排列方向的参考曲线、字母实体在同一零件中）；检具设计中定位字母的检测框
+输入：
+- 后盖曲面 panel｜曲面，可多选（实体上的面、一个曲面或多个曲面）｜必选｜先整理成一个曲面（Kbe.Join）
+- 文字实体 textSolids｜实体（Body 或 Body 中的特征），可多选｜必选
+- 文字法向 normal｜直线或平面｜必选｜决定草图平面朝向和投影方向；有限长的直线也可以
+- 文字走向 reference｜曲线或直边｜必选｜起点、终点投影到草图平面后的连线为框的长边方向；不能与文字法向平行
+- 截断平面 cutPlanes｜平面列表｜可选｜通常是上一步翻边支撑的 r.CutPlanes；给了才截断后盖曲面
+- 外扩距离 offset｜数值 mm｜可选，默认 5｜草图 2 相对草图 1 外扩
+- 第二个外扩距离 D｜数值 mm｜可选，0 为不建草图 3｜草图 3 相对草图 2 外扩
+- 名称前缀 name｜文字｜可选，默认 FrameSketch
+输出：
+- 后盖曲面 panel（截断后为 S2，否则 S1）｜一个曲面｜框线投影、后续布圆都用它
+- 草图 1/2/3（name_Sketch1..3）｜草图，同在一个平面 name_Plane 上｜各为 4 条线的矩形
+- 投影曲线 name_SketchN_Projected｜曲线（每个草图一条，在后盖曲面上）｜草图 3 的投影曲线可作为曲面分布圆的内部边界 TY0
 调用链：
 1. 读取输入：Kbe.MultiPickField("PanelFaces", "后盖曲面（可多选）")、Kbe.MultiPickField("TextSolids", "文字实体（可多选）")、Kbe.PickField("Normal", "垂直于文字的方向（直线或平面）", "AnyObject")、Kbe.PickField("Reference", "文字走向参考曲线", "AnyObject")；可选 Kbe.MultiPickField("CutPlanes", "截断平面（可选）")；Kbe.Field 外扩距离 offset（默认 5 mm）、第二个外扩距离 D（可选，0 为不建草图 3）、名称前缀 name（默认 FrameSketch）
 2. 后盖曲面：var panel = Kbe.Join(part, geoSet, panelFaces, "Panel")（实体上的面自动逐个提取再接合；只选 1 个面时直接用它）

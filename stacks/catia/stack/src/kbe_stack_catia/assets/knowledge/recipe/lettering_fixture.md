@@ -1,6 +1,18 @@
 配方：后盖文字检具（组合：翻边支撑 → 文字实体最小外框 → 曲面自动分布圆）
 标题：后盖文字检具
 适用：CATIA V5 零件；检测后盖文字位置的检具：在后盖翻边处做支撑曲面，在后盖上给文字做最小外框，再在后盖上避开文字框自动分布圆。三个配方按顺序组合，每一步只用上一步的返回值，不按名称去模型里找
+输入：
+- 引导线 G0、Z 向截断点 Z0（可选）、Y 向截断点 Y0（可选）、外插延伸长度｜同配方《翻边支撑》的输入
+- 后盖曲面 S0、文字实体 T0、文字法向 F0、文字走向 D0、外扩距离 offset / D｜同配方《文字实体最小外框》的输入
+- 圆直径、圆间距、圆到边缘的建议距离和最小距离｜同配方《曲面自动分布圆》的输入；方向线默认用文字法向 F0
+- 名称前缀 name｜文字
+输出（以及在三个配方之间的传递）：
+- 支撑曲面 R1 / R2｜《翻边支撑》的 r.Result｜只作翻边支撑，不往下传
+- 截断平面｜《翻边支撑》的 r.CutPlanes →《文字实体最小外框》的 cutPlanes
+- 后盖曲面 S1 / S2｜《文字实体最小外框》截断后的 panel →《曲面自动分布圆》的 surface
+- 草图 1/2/3｜《文字实体最小外框》的输出
+- TY0｜草图 3 投影到 S2（没有截断时 S1）的曲线 →《曲面自动分布圆》的 inner
+- 圆草图 name_Circle_Sketch1..N｜《曲面自动分布圆》的输出
 调用链：
 1. 读取输入（一个对话框）：Kbe.MultiPickField("Guides", "引导线 G0（一段或首尾相连的几段）")；Kbe.PickField("CutZ", "Z 向截断点 Z0（可选）", "AnyObject")、Kbe.PickField("CutY", "Y 向截断点 Y0（可选）", "AnyObject")；Kbe.MultiPickField("PanelFaces", "后盖曲面 S0（可多选面）")；Kbe.MultiPickField("TextSolids", "文字实体 T0（可多选）")；Kbe.PickField("Normal", "文字法向 F0（直线或平面）", "AnyObject")；Kbe.PickField("Reference", "文字走向 D0", "AnyObject")；Kbe.Field 外插延伸长度 lengthMm、外扩距离 offset（默认 5 mm）、第二个外扩距离 D（默认 15 mm）、圆直径、圆间距、圆到边缘的建议距离和最小距离（默认 1 mm）、名称前缀 name
 2. 翻边支撑（配方《翻边支撑》）：var r = Kbe.FlangeSupport(part, body, geoSet, guides, lengthMm, 0.5, name + "_Support", cutZ 或 null, cutY 或 null)。不给截断点时 r.Result 是 R1，给了时是截断后的 R2；r.CutPlanes 是本次用到的截断平面（先 Z 后 Y，只含给了的方向），下一步原样使用

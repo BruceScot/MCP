@@ -1,6 +1,19 @@
 配方：曲面自动分布圆（每个圆心一个草图）
 标题：曲面自动分布圆
 适用：CATIA V5 零件；在曲面 s 上沿外轮廓布多个圆，每个圆单独一个草图；每个草图平面经过对应圆心、垂直于用户指定的方向线 dir
+输入：
+- 曲面 surface｜曲面（实体上的面先提取；一个曲面直接用；多个接合）｜必选｜圆沿它的外轮廓排
+- 方向线 direction｜直线（或方向向量）｜必选｜只取方向，作为每个圆草图的法向；不需要与曲面相交
+- 内部边界 inner｜封闭曲线，可多条｜可选｜已在曲面上（如文字框投影曲线 TY0）；不再投影；没有时不校验到内部边界的距离
+- 圆半径 r（或直径）｜数值 mm｜必选
+- 相邻圆的建议间距 spacing（圆边到圆边）｜数值 mm｜必选
+- 圆到边界的建议距离 edgePreferred、最小距离 edgeMin｜数值 mm｜edgeMin 默认 1（严格下限）
+- 间距容差 spacingTolerance｜数值 mm｜可选，默认 10
+- 最大数量 maxCount｜整数｜可选，0 为不限
+- 名称前缀 name｜文字｜可选，默认 Circle
+输出：
+- 圆草图 name_Sketch1..N｜草图，每个一个半径 r 的圆，平面过圆心、法向为方向线｜下游做 Pocket 等特征时使用
+- 圆心｜每 5 个数一组 {x, y, z, 到边界距离, 状态}（Kbe.CircleCentres）｜写进日志；被剔除的圆心及原因也在其中
 调用链：
 1. 读取输入：Kbe.MultiPickField("Surface", "曲面（可多选面）")、Kbe.PickField("Direction", "方向线", "AnyObject")；Kbe.Field 半径 r、相邻圆的建议间距 spacing（圆边到圆边）、建议边距 edgePreferred、最小边距 edgeMin（默认 1 mm）、间距容差 spacingTolerance（默认 10 mm）、最大数量 maxCount（0 为不限）、名称前缀 name（默认 Circle）；可选 Kbe.MultiPickField("Inner", "内部边界（可选，曲面上的封闭曲线）")
    曲面整理成一个曲面 surface，分三种情况（不要只取选中的第一个）：
