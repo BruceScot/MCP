@@ -863,9 +863,9 @@ public class Line2D { public double[] E; public bool Construction = false;
   public void GetEndPoints(object[] o) { for (int i = 0; i < 4; i++) o[i] = E[i]; } }
 public class Elements { public List<object> L = new List<object>(); public int Count { get { return L.Count; } }
   public object Item(int i) { return L[i - 1]; } }
-public class Sketch { public string Name = "Frame"; public Elements GeometricElements = new Elements();
+public class Sketch { public string Name = "Frame"; public Elements GeometricElements = new Elements(); public bool Empty;
   public void GetAbsoluteAxisData(object[] a) {
-    double[] v = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }; for (int i = 0; i < 9; i++) a[i] = v[i]; } }
+    double[] v = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }; for (int i = 0; i < 9; i++) a[i] = Empty ? 0.0 : v[i]; } }
 public class Join : Shape { public int N = 2; public void AddElement(object r) { N++; } }
 public class Line : Shape { }
 public class Factory { public int Points, Lines;
@@ -906,6 +906,10 @@ public static class T { public static int Main() {
   dynamic part2 = new Part(); part2.RefuseLines = true; Set set2 = part2.HybridBodies.Add(); set2.Name = "Out";
   try { Kbe.SketchToCurve(part2, set2, sk, "Frame_Curve"); return 3; }
   catch (KbeException e) { if (!e.Message.Contains("空间直线")) return 4; }
+  // task 66: the axis read back as all zeros put every corner at the origin; it now stops and says so
+  Sketch zero = new Sketch(); zero.Empty = true; zero.GeometricElements = sk.GeometricElements;
+  try { Kbe.SketchToCurve(new Part(), set, zero, "Z_Curve"); return 5; }
+  catch (KbeException e) { if (!e.Message.Contains("读不到草图")) return 6; }
   return 0; } }
 """
 

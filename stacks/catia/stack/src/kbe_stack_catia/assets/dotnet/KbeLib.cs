@@ -1592,9 +1592,7 @@ public static partial class Kbe
         dynamic sk = AsSketch(part, sketch);
         if (sk == null) throw new KbeException("不是草图：" + Describe(sketch));
         string label = string.IsNullOrEmpty(name) ? Convert.ToString(sk.Name) + "_Curve" : name;
-        object[] axis = new object[9];
-        sk.GetAbsoluteAxisData(axis);
-        double[] a = Doubles(axis);
+        double[] a = SketchAxis(sk);
         var segs = new System.Collections.Generic.List<double[]>();
         var segNames = new System.Collections.Generic.List<string>();
         bool other = false;
@@ -1613,6 +1611,7 @@ public static partial class Kbe
             try { object r = e.MajorRadius; curved = curved || r != null; } catch (Exception) { }
             if (curved) { other = true; continue; }
             double[] xy = Doubles(ends);
+            if (AllZero(xy)) xy = FilledByScript(e, "GetEndPoints", 4) ?? xy;  // task 66: the out-array came back empty
             var seg = new double[6];
             for (int k = 0; k < 3; k++)
             {
@@ -4409,12 +4408,8 @@ public static partial class Kbe
             a = null;
         }
         _sketchFactories[(object)sk] = sk.OpenEdition();
-        if (a == null)
-        {
-            object[] axis = new object[9];
-            sk.GetAbsoluteAxisData(axis);
-            a = Doubles(axis);
-        }
+        if (a == null) a = SketchAxis(sk);
+        else _sketchAxes[(object)sk] = a;
         return sk;
     }
 
@@ -4424,9 +4419,8 @@ public static partial class Kbe
     {
         try
         {
-            object[] axis = new object[9];
-            sk.GetAbsoluteAxisData(axis);
-            double[] b = Doubles(axis);
+            double[] b = FilledByScript(sk, "GetAbsoluteAxisData", 9);
+            if (!ValidAxis(b)) { Log("草图 " + Convert.ToString(sk.Name) + " 的轴读不回来，未核对"); return; }
             double off = Math.Sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
             double turn = Math.Max(1 - Dot3(new[] { b[3], b[4], b[5] }, new[] { a[3], a[4], a[5] }),
                 1 - Dot3(new[] { b[6], b[7], b[8] }, new[] { a[6], a[7], a[8] }));
@@ -4435,6 +4429,56 @@ public static partial class Kbe
                     + "读回 (" + string.Join(", ", Array.ConvertAll(b, x => x.ToString("0.###"))) + ")，草图中的几何可能偏离预定位置");
         }
         catch (Exception e) { Log("草图 " + Convert.ToString(sk.Name) + " 的轴读不回来（" + e.Message + "）"); }
+    }
+
+    // Task 66: sk.GetAbsoluteAxisData(arr) called through the dynamic wrapper came back all zeros on R34, so every
+    // corner of a frame sketch mapped to the origin and its 3D lines could not be built (zero length); the frame
+    // sketches themselves were right (their axis is set, not read). The axis is now taken from what was set in this
+    // run, else read through CATIA's VBScript (as catia-mcp does), else the direct call; all zeros stops the step.
+    static readonly System.Collections.Generic.Dictionary<object, double[]> _sketchAxes =
+        new System.Collections.Generic.Dictionary<object, double[]>();
+
+    static double[] SketchAxis(dynamic sk)
+    {
+        double[] a;
+        if (_sketchAxes.TryGetValue((object)sk, out a)) return a;
+        a = FilledByScript(sk, "GetAbsoluteAxisData", 9);
+        if (!ValidAxis(a))
+        {
+            try { object[] o = new object[9]; sk.GetAbsoluteAxisData(o); a = Doubles(o); } catch (Exception) { a = null; }
+        }
+        if (!ValidAxis(a))
+            throw new KbeException("读不到草图 " + Convert.ToString(sk.Name) + " 的轴（GetAbsoluteAxisData 返回全 0），无法把草图中的几何换算到空间");
+        _sketchAxes[(object)sk] = a;
+        return a;
+    }
+
+    static bool ValidAxis(double[] a)
+    {
+        return a != null && a.Length == 9 && Math.Abs(Dot3(new[] { a[3], a[4], a[5] }, new[] { a[3], a[4], a[5] }) - 1) < 1e-3
+            && Math.Abs(Dot3(new[] { a[6], a[7], a[8] }, new[] { a[6], a[7], a[8] }) - 1) < 1e-3;
+    }
+
+    static bool AllZero(double[] v)
+    {
+        foreach (double x in v) if (x != 0) return false;
+        return true;
+    }
+
+    // obj.method(arr), CATIA filling arr (size values), run as VBScript inside CATIA (SystemService.Evaluate); null when
+    // that fails.
+    static double[] FilledByScript(object obj, string method, int size)
+    {
+        try
+        {
+            string code = "Function CATMain(obj)\r\n  Dim c(" + (size - 1) + ")\r\n  obj." + method + " c\r\n  CATMain = c\r\nEnd Function\r\n";
+            Array r = Catia.SystemService.Evaluate(code, 0, "CATMain", new object[] { obj }) as Array;
+            if (r == null || r.Length != size) return null;
+            var v = new double[size];
+            for (int i = 0; i < size; i++) v[i] = Convert.ToDouble(r.GetValue(r.GetLowerBound(0) + i), System.Globalization.CultureInfo.InvariantCulture);
+            return v;
+        }
+        catch (Exception) { return null; }
     }
 
     public static dynamic SketchBegin(dynamic part, dynamic body, object plane)
