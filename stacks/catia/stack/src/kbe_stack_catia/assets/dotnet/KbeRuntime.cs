@@ -484,6 +484,8 @@ public static partial class Kbe
         if (names.Count > 0)
         {
             if (!poll) Log("PICK selected " + string.Join(" | ", names.ToArray()));
+            if (!multi && names.Count > 1 && !poll)  // task 72: 8 faces were picked for a one-object field; 7 were dropped silently
+                Log("PICK 警告：“" + fd[1] + "”只接受一个对象，CATIA 中选中了 " + names.Count + " 个，只用第 1 个：" + names[0]);
             return multi ? string.Join(" | ", names.ToArray()) : names[0];
         }
         if (poll) return "";

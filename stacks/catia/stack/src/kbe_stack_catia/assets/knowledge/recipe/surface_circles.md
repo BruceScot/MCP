@@ -2,7 +2,9 @@
 标题：曲面自动分布圆
 适用：CATIA V5 零件；在曲面 s 上沿外轮廓布多个圆，每个圆单独一个草图；每个草图平面经过对应圆心、垂直于用户指定的方向线 dir
 调用链：
-1. 读取输入：Kbe.PickField("Surface", "曲面", "AnyObject")、Kbe.PickField("Direction", "方向线", "AnyObject")；Kbe.Field 半径 r、相邻圆的建议间距 spacing（圆边到圆边）、建议边距 edgePreferred、最小边距 edgeMin（默认 1 mm）、间距容差 spacingTolerance（默认 10 mm）、最大数量 maxCount（0 为不限）、名称前缀 name（默认 Circle）；可选 Kbe.MultiPickField("Inner", "内部边界（可选，曲面上的封闭曲线）")
+1. 读取输入：Kbe.MultiPickField("Surface", "曲面（可多选面）")、Kbe.PickField("Direction", "方向线", "AnyObject")；Kbe.Field 半径 r、相邻圆的建议间距 spacing（圆边到圆边）、建议边距 edgePreferred、最小边距 edgeMin（默认 1 mm）、间距容差 spacingTolerance（默认 10 mm）、最大数量 maxCount（0 为不限）、名称前缀 name（默认 Circle）；可选 Kbe.MultiPickField("Inner", "内部边界（可选，曲面上的封闭曲线）")
+   曲面一律先整理成一个曲面：var surface = Kbe.Join(part, Kbe.GetOrCreateGeoSet(part, name + "_Construction"), Kbe.ArgList("Surface"), name + "_Surface")（实体上选的面先逐个提取再接合；只选了一个曲面特征时直接使用它）。不要只取选中的第一个面。
+   内部边界：把选中的曲线直接传给函数（多段时 Kbe.Join 成一条；是草图时先 Kbe.SketchToCurve），不要再投影到曲面上。
 2. 先看圆心（推荐）：var c = Kbe.CircleCentres(part, Kbe.GetOrCreateGeoSet(part, name + "_Construction"), surface, 2 * r, spacing, edgeMin, edgePreferred, null, null, maxCount, spacingTolerance, inner 或 null) → 每 5 个数一组 {x, y, z, 到边界距离（已减半径）, 状态}，写进日志
 3. 生成草图，一次调用：var sketches = Kbe.CircleSketches(part, body, surface, r, spacing, spacingTolerance, edgeMin, edgePreferred, Kbe.GetLineDirection(part, direction), null, null, maxCount, false, name, inner 或 null) → name_Sketch1..N，每个草图一个圆
 4. 读回检查：每个草图 Kbe.ListSketchGeometry(sk) 只有一个半径 r 的圆；把草图数量、被剔除的圆心和原因写进日志
@@ -12,7 +14,7 @@
 - 一个圆心一个草图，不是把所有圆放进同一个草图；圆的平面经过圆心且法向为 dir，圆不在曲面 s 上。
 - 曲面上的点由中心查询 / 布圆算法产生；edgeMin（默认 1 mm）是严格下限，其他间距用圆心近似计算。
 - 建议间距允许少量不足（spacingTolerance，默认 10 mm）；不要因为边距建议而牺牲间距，但任何圆都不得小于 edgeMin。
-- 曲面不中空、要避开的区域用一条投影到曲面上的封闭曲线给出时：把它作为内部边界传入（catia-mcp 的 inner_boundaries / Kbe 函数最后一个参数 innerBoundaries）。函数先用它在曲面上挖孔，圆仍沿外轮廓排；最小、建议边距对这条曲线同样有效，圆心落在曲线内的剔除（状态 inside_inner_boundary）。曲线要先投影到曲面上，并且封闭、不碰外边界。
+- 曲面不中空、要避开的区域用一条投影到曲面上的封闭曲线给出时：把它作为内部边界传入（catia-mcp 的 inner_boundaries / Kbe 函数最后一个参数 innerBoundaries）。函数先用它在曲面上挖孔，圆仍沿外轮廓排；最小、建议边距对这条曲线同样有效，圆心落在曲线内的剔除（状态 inside_inner_boundary）。这条曲线由设计师事先投影到曲面上，并且封闭、不碰外边界；程序不再投影它（任务 72：程序把它再投影到选中的第一个面上，曲线不在那个面上，投影建不出来）。
 - 方向线只取方向，不需要与曲面相交（方向线是有限长的、延长后碰不到曲面也可以）；草图平面过圆心。曲面中心取曲面重心在曲面上的投影，投影不到时（曲面中空或弯得厉害）函数自动改用曲面边界上离重心最近的点和该处法向。圆心在曲面上的位置由 (x, y, z) 决定。
 - 过程中的点、元素和错误都保留（隐藏），不删除、不替换；调整后重建时旧结果改名保留，下游特征仍引用旧草图，需要时由设计师改引用。
 - 查询用 catia_circle_centres / Kbe.CircleCentres；生成用 catia_circle_sketches / Kbe.CircleSketches；过程数据保留并隐藏。
