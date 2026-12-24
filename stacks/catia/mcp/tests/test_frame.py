@@ -195,7 +195,7 @@ def test_a_sketch_is_projected_as_a_3d_curve_and_the_text_normal_line_is_infinit
     made = {x.Name: x for h in app.ActiveDocument.Part.HybridBodies._items for x in h.HybridShapes._items}
     assert "Tf_Sketch2_Curve" in made and "Tf_Sketch2_Curve_L4" in made  # 4 sides rebuilt in space, then joined
     assert made["Tf_O2"].elem.Name == "Tf_Sketch2_Curve"  # the projection takes the curve, not the sketch
-    assert "Tf_Sketch2_Curve_P1a" in made
+    assert "Tf_Sketch2_Curve_P1" in made
 
 
 def test_with_the_letter_normal_the_run_is_its_ends_projected_onto_the_frame_plane(tools, s, app, scene, monkeypatch):

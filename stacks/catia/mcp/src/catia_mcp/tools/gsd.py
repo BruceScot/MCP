@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
@@ -498,8 +499,10 @@ def catia_gsd_sketch_to_curve(
     geo_set: GeoSet = None,
 ) -> dict:
     """A sketch as a 3D curve (space element) for projecting, splitting or joining: a sketch of lines (e.g. the
-    lettering frames) is rebuilt as 3D lines joined into one curve (the points and lines kept hidden in
-    <name>_Pieces); other sketches become an isolated copy (datum). Read back with catia_measure_length."""
+    lettering frames) is rebuilt as 3D lines joined into one curve, the lines meeting at a corner sharing one point
+    (the points and lines kept hidden in <name>_Pieces); a line touching no other is left out. A failure stops with
+    the piece named: no datum copy of the sketch instead (designer 12-24: it projected to nothing or one open piece).
+    A sketch with arcs becomes an isolated copy (datum). Read back with catia_measure_length."""
     doc, part = s.part_doc()
     sk = s.find(part, sketch)
     a = list(s.vbs_array(sk, "GetAbsoluteAxisData", 9))
@@ -512,27 +515,62 @@ def catia_gsd_sketch_to_curve(
             other = True
             continue
         x1, y1, x2, y2 = s.vbs_array(e, "GetEndPoints", 4)
-        segs.append([[a[i] + x * a[3 + i] + y * a[6 + i] for i in range(3)] for x, y in ((x1, y1), (x2, y2))])
+        seg = [[a[i] + x * a[3 + i] + y * a[6 + i] for i in range(3)] for x, y in ((x1, y1), (x2, y2))]
+        if math.dist(*seg) > 1e-6:
+            segs.append((safe_get(e, "Name") or "", seg))
     out_name = name or f"{sketch}_Curve"
-    if segs and not other:
-        pieces = f"{out_name}_Pieces"  # process data: kept, hidden
-        lines = []
-        for k, (p1, p2) in enumerate(segs, start=1):
-            a1 = catia_gsd_point(s, *p1, name=f"{out_name}_P{k}a", geo_set=pieces)["name"]
-            a2 = catia_gsd_point(s, *p2, name=f"{out_name}_P{k}b", geo_set=pieces)["name"]
-            if len(segs) == 1:
-                out = catia_gsd_line(s, a1, a2, name=out_name, geo_set=geo_set)
+    if other:
+        out = _build(s, "Curve", out_name, geo_set, lambda d, p, f: f.AddNewCurveDatum(refs.resolve(s, d, p, sketch)))
+        return {**out, "how": "datum"}
+    if not segs:
+        raise ValidationError_(f"Sketch {sketch} has no line to turn into a 3D curve.")
+    corners: list[list[float]] = []
+
+    def corner(p: list[float]) -> int:
+        for k, c in enumerate(corners):
+            if math.dist(c, p) < 1e-4:
+                return k
+        corners.append(p)
+        return len(corners) - 1
+
+    ends = [(corner(p1), corner(p2)) for _, (p1, p2) in segs]
+    degree = [0] * len(corners)
+    for c1, c2 in ends:
+        degree[c1] += 1
+        degree[c2] += 1
+    keep = [k for k, (c1, c2) in enumerate(ends) if len(segs) == 1 or degree[c1] > 1 or degree[c2] > 1]
+    left_out = [segs[k][0] for k in range(len(segs)) if k not in keep]
+    pieces = f"{out_name}_Pieces"  # process data: kept, hidden
+    points: dict[int, str] = {}
+
+    def point(c: int) -> str:
+        if c not in points:
+            points[c] = catia_gsd_point(s, *corners[c], name=f"{out_name}_P{c + 1}", geo_set=pieces)["name"]
+        return points[c]
+
+    lines = []
+    try:
+        for n, k in enumerate(keep, start=1):
+            c1, c2 = ends[k]
+            if len(keep) == 1:
+                out = catia_gsd_line(s, point(c1), point(c2), name=out_name, geo_set=geo_set)
             else:
-                lines.append(catia_gsd_line(s, a1, a2, name=f"{out_name}_L{k}", geo_set=pieces)["name"])
-        if lines:
-            out = catia_gsd_join(s, lines, name=out_name, geo_set=geo_set)
+                lines.append(catia_gsd_line(s, point(c1), point(c2), name=f"{out_name}_L{n}", geo_set=pieces)["name"])
+    finally:
         try:
             s.hide(doc, s.find(part, pieces))
         except Exception:  # noqa: BLE001 - hiding is cosmetic
             pass
-        return {**out, "how": "lines", "segments": len(segs)}
-    out = _build(s, "Curve", out_name, geo_set, lambda d, p, f: f.AddNewCurveDatum(refs.resolve(s, d, p, sketch)))
-    return {**out, "how": "datum"}
+    if lines:
+        out = catia_gsd_join(s, lines, name=out_name, geo_set=geo_set)
+    used = [0] * len(corners)
+    for k in keep:
+        used[ends[k][0]] += 1
+        used[ends[k][1]] += 1
+    result = {**out, "how": "lines", "segments": len(keep), "corners": len(points), "closed": 1 not in used}
+    if left_out:
+        result["left_out"] = left_out  # lines touching no other one (e.g. a reference line of the sketch)
+    return result
 
 
 @tool("gsd", tier="write")

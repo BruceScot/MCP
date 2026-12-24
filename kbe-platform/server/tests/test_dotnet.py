@@ -866,10 +866,11 @@ public class Elements { public List<object> L = new List<object>(); public int C
 public class Sketch { public string Name = "Frame"; public Elements GeometricElements = new Elements();
   public void GetAbsoluteAxisData(object[] a) {
     double[] v = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }; for (int i = 0; i < 9; i++) a[i] = v[i]; } }
-public class Join : Shape { public void AddElement(object r) { } }
-public class Factory {
-  public Shape AddNewPointCoord(double x, double y, double z) { return new Shape(); }
-  public Shape AddNewLinePtPt(object a, object b) { Shape s = new Shape(); s.Inputs = new object[] { a, b }; return s; }
+public class Join : Shape { public int N = 2; public void AddElement(object r) { N++; } }
+public class Line : Shape { }
+public class Factory { public int Points, Lines;
+  public Shape AddNewPointCoord(double x, double y, double z) { Points++; return new Shape(); }
+  public Shape AddNewLinePtPt(object a, object b) { Lines++; Line s = new Line(); s.Inputs = new object[] { a, b }; return s; }
   public Join AddNewJoin(object a, object b) { Join j = new Join(); j.Inputs = new object[] { a, b }; return j; } }
 public class Doc { public string Name = "Fixture.CATPart"; }
 public class Shapes { public List<object> L = new List<object>(); public int Count { get { return L.Count; } }
@@ -880,12 +881,13 @@ public class Sets { public List<Set> L = new List<Set>(); public int Count { get
   public Set Item(object i) { if (i is int) return L[(int)i - 1]; foreach (Set s in L) if (s.Name == (string)i) return s;
     throw new Exception("no set"); }
   public Set Add() { Set s = new Set(); L.Add(s); return s; } }
-public class Part { public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc();
+public class Part { public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc(); public bool RefuseLines;
   public Sets HybridBodies = new Sets();
   public object CreateReferenceFromObject(object o) { return o; }
   public void Inactivate(object o) { }
   // CATIA refuses to build a shape whose inputs were never built (task 64)
   public void UpdateObject(object o) { Shape s = (Shape)o;
+    if (RefuseLines && s is Line) throw new Exception("The method UpdateObject failed");
     if (s.Inputs != null) foreach (object i in s.Inputs)
       if (!((Shape)i).Updated) throw new Exception("The method UpdateObject failed");
     s.Updated = true; } }
@@ -895,15 +897,23 @@ public static class T { public static int Main() {
   double[][] r = { new double[] { 0, 0, 10, 0 }, new double[] { 10, 0, 10, 5 },
     new double[] { 10, 5, 0, 5 }, new double[] { 0, 5, 0, 0 } };
   foreach (double[] e in r) { Line2D l = new Line2D(); l.E = e; sk.GeometricElements.L.Add(l); }
+  Line2D stray = new Line2D(); stray.E = new double[] { 50, 50, 60, 50 }; sk.GeometricElements.L.Add(stray);
   Shape c = (Shape)Kbe.SketchToCurve(part, set, sk, "Frame_Curve");
   if (!(c is Join) || !c.Updated || c.Name != "Frame_Curve") return 1;
+  // designer 12-24: the corners are shared (4 points, not 8); the stray line touching no other is left out
+  if (part.HybridShapeFactory.Points != 4 || part.HybridShapeFactory.Lines != 4 || ((Join)c).N != 4) return 2;
+  // a refused line stops with the piece named; no datum copy of the sketch instead
+  dynamic part2 = new Part(); part2.RefuseLines = true; Set set2 = part2.HybridBodies.Add(); set2.Name = "Out";
+  try { Kbe.SketchToCurve(part2, set2, sk, "Frame_Curve"); return 3; }
+  catch (KbeException e) { if (!e.Message.Contains("空间直线")) return 4; }
   return 0; } }
 """
 
 
 @pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
 def test_a_sketch_is_copied_as_built_lines_joined(tmp_path):
-    """Task 64: the sketch's points and lines were never built, and the join over them failed."""
+    """Task 64: the sketch's points and lines were never built, and the join over them failed. Designer 12-24: the
+    corners are shared, a stray line is left out, and a failure stops instead of falling back to a datum copy."""
     import subprocess
 
     from kbe_platform.codecheck.dotnet import asset

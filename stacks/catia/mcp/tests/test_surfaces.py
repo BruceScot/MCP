@@ -288,3 +288,21 @@ def test_edit_flips_a_split_and_changes_extrude_limits(tools, s, app, wire):
         call(tools, s, "catia_gsd_edit", target="Half", length1=5)
     with pytest.raises(ValidationError_, match="Nothing to change"):
         call(tools, s, "catia_gsd_edit", target="Ext")
+
+
+def test_a_line_sketch_becomes_lines_sharing_their_corners_and_stray_lines_are_left_out(tools, s, app):
+    """Designer 12-24: the datum copy of a frame sketch projected to nothing or to one open piece; a sketch of lines is
+    rebuilt as 3D lines sharing their corner points (4 for a rectangle), with no datum fallback."""
+    from catia_mcp.tools import gsd
+
+    rect = {"type": "rectangle", "x": 0, "y": 0, "width": 80, "height": 50, "centered": True}
+    stray = {"type": "line", "x1": 200, "y1": 200, "x2": 210, "y2": 200}
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_create_sketch", support="xy", elements=[rect, stray], name="Frame")
+    r = gsd.catia_gsd_sketch_to_curve(s, "Frame")
+    assert r["how"] == "lines" and r["segments"] == 4 and r["corners"] == 4 and r["closed"]
+    assert len(r["left_out"]) == 1
+    hb = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == "Frame_Curve_Pieces")
+    names = [x.Name for x in hb.HybridShapes._items]
+    assert sorted(n for n in names if "_P" in n) == [f"Frame_Curve_P{k}" for k in (1, 2, 3, 4)]
+    assert hb._hidden

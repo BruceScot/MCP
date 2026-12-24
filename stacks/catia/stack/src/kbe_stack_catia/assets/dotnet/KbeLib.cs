@@ -1584,7 +1584,8 @@ public static partial class Kbe
     }
 
     /// <summary>把草图变成空间曲线（投影、分割、接合用：CATIA 不直接投影草图，任务 51）：只有直线的草图（如文字框）按草图中各直线的
-    /// 端点在空间重建直线再接合成一条曲线（点和直线隐藏保留在 name_Pieces）；含圆弧等时做成隔离副本（Datum）。name 为空时用 草图名_Curve。
+    /// 端点在空间重建直线再接合成一条曲线（相邻直线共用角点；点和直线隐藏保留在 name_Pieces）；建不出来时停止并报告是哪一段，
+    /// 不再改用草图的基准曲线（设计师 12-24：那样的副本投影后为空或只剩一段）。含圆弧等时做成隔离副本（Datum）。name 为空时用 草图名_Curve。
     /// 查询：MeasureLength / GetCurveEnds。</summary>
     public static dynamic SketchToCurve(dynamic part, dynamic geoSet, object sketch, string name)
     {
@@ -1595,6 +1596,7 @@ public static partial class Kbe
         sk.GetAbsoluteAxisData(axis);
         double[] a = Doubles(axis);
         var segs = new System.Collections.Generic.List<double[]>();
+        var segNames = new System.Collections.Generic.List<string>();
         bool other = false;
         dynamic els = sk.GeometricElements;
         for (int i = 1; i <= (int)els.Count; i++)
@@ -1617,40 +1619,81 @@ public static partial class Kbe
                 seg[k] = a[k] + xy[0] * a[3 + k] + xy[1] * a[6 + k];
                 seg[3 + k] = a[k] + xy[2] * a[3 + k] + xy[3] * a[6 + k];
             }
+            if (Dist3(seg, 0, seg, 3) < 1e-6) continue;  // a zero-length line
             segs.Add(seg);
+            string en = "";
+            try { en = Convert.ToString(e.Name); } catch (Exception) { }
+            segNames.Add(en);
         }
-        if (segs.Count == 0 || other)
+        string what = "草图 " + Convert.ToString(sk.Name);
+        if (other)  // arcs / splines: only CATIA's own copy keeps them (not used for the lettering frames)
         {
+            Log(what + " 含圆弧或样条，做成草图的基准曲线副本 " + label);
             dynamic datum = part.HybridShapeFactory.AddNewCurveDatum(part.CreateReferenceFromObject(sk));
-            return Built(part, Finish(part, geoSet, datum, label), "草图 " + Convert.ToString(sk.Name) + " 的空间副本");
+            return Built(part, Finish(part, geoSet, datum, label), what + " 的空间副本");
         }
-        // task 64: the points and lines were appended without being built, and the join over them failed
-        // ("UpdateObject failed", every piece "not updated"); each piece is now built as it is made, so a refused
-        // one is named, and the sketch's datum curve is tried when the pieces do not join
+        if (segs.Count == 0) throw new KbeException(what + " 中没有直线，无法转成空间曲线");
+        // Designer 12-24: the datum copy of the sketch projected to nothing or to one open piece, and is no longer used
+        // as a fallback: a failure here stops with the piece that failed. The lines meeting at a corner share one
+        // point (a rectangle: 4 points, 4 lines), so the join is connected by construction; a line touching no other
+        // one (e.g. a reference line of the sketch) is left out and logged.
+        var corners = new System.Collections.Generic.List<double[]>();
+        var ends2 = new int[segs.Count, 2];
+        for (int k = 0; k < segs.Count; k++)
+            for (int t = 0; t < 2; t++)
+            {
+                int at = -1;
+                for (int c = 0; c < corners.Count && at < 0; c++) if (Dist3(corners[c], 0, segs[k], 3 * t) < 1e-4) at = c;
+                if (at < 0) { corners.Add(new[] { segs[k][3 * t], segs[k][3 * t + 1], segs[k][3 * t + 2] }); at = corners.Count - 1; }
+                ends2[k, t] = at;
+            }
+        var degree = new int[corners.Count];
+        for (int k = 0; k < segs.Count; k++) { degree[ends2[k, 0]]++; degree[ends2[k, 1]]++; }
+        var keep = new System.Collections.Generic.List<int>();
+        for (int k = 0; k < segs.Count; k++)
+        {
+            if (segs.Count > 1 && degree[ends2[k, 0]] == 1 && degree[ends2[k, 1]] == 1)
+            {
+                Log(what + " 的直线“" + segNames[k] + "”与其他直线都不相连，不放进空间曲线");
+                continue;
+            }
+            keep.Add(k);
+        }
+        var kept = new int[corners.Count];
+        foreach (int k in keep) { kept[ends2[k, 0]]++; kept[ends2[k, 1]]++; }
+        int open = 0;
+        foreach (int d in kept) if (d == 1) open++;
         dynamic pieces = GetOrCreateGeoSet(part, label + "_Pieces");
-        var lines = new object[segs.Count];
+        var made = new dynamic[corners.Count];
+        var lines = new object[keep.Count];
         try
         {
-            for (int k = 0; k < segs.Count; k++)
+            for (int n = 0; n < keep.Count; n++)
             {
-                double[] g = segs[k];
-                string at = "草图 " + Convert.ToString(sk.Name) + " 第 " + (k + 1) + " 条直线的";
-                dynamic p1 = Built(part, AddPoint(part, pieces, g[0], g[1], g[2], label + "_P" + (k + 1) + "a"), at + "起点");
-                dynamic p2 = Built(part, AddPoint(part, pieces, g[3], g[4], g[5], label + "_P" + (k + 1) + "b"), at + "终点");
-                lines[k] = Built(part, AddLine(part, segs.Count == 1 ? geoSet : pieces, p1, p2,
-                    segs.Count == 1 ? label : label + "_L" + (k + 1)), at + "空间副本");
+                int k = keep[n];
+                string at = what + " 第 " + (k + 1) + " 条直线（" + segNames[k] + "）的";
+                for (int t = 0; t < 2; t++)
+                {
+                    int c = ends2[k, t];
+                    if (made[c] == null)
+                        made[c] = Built(part, AddPoint(part, pieces, corners[c][0], corners[c][1], corners[c][2], label + "_P" + (c + 1)),
+                            at + (t == 0 ? "起点" : "终点"));
+                }
+                lines[n] = Built(part, AddLine(part, keep.Count == 1 ? geoSet : pieces, made[ends2[k, 0]], made[ends2[k, 1]],
+                    keep.Count == 1 ? label : label + "_L" + (n + 1)), at + "空间直线");
             }
-            HideQuietly(part, pieces);
-            if (segs.Count == 1) return lines[0];
-            return Join(part, geoSet, lines, label);
         }
-        catch (KbeException e)
-        {
-            HideQuietly(part, pieces);
-            Log("草图 " + Convert.ToString(sk.Name) + " 按直线逐段复制失败（" + e.Message + "），改用草图的基准曲线");
-            dynamic datum = part.HybridShapeFactory.AddNewCurveDatum(part.CreateReferenceFromObject(sk));
-            return Built(part, Finish(part, geoSet, datum, label + "_Datum"), "草图 " + Convert.ToString(sk.Name) + " 的空间副本");
-        }
+        finally { HideQuietly(part, pieces); }
+        Log(what + " 转空间曲线：" + keep.Count + " 条直线、" + corners.Count + " 个角点" + (open > 0 ? "（不封闭）" : "（封闭）")
+            + " → " + label);
+        if (keep.Count == 1) return lines[0];
+        return Join(part, geoSet, lines, label);
+    }
+
+    static double Dist3(double[] p, int i, double[] q, int j)
+    {
+        double dx = p[i] - q[j], dy = p[i + 1] - q[j + 1], dz = p[i + 2] - q[j + 2];
+        return Math.Sqrt(dx * dx + dy * dy + dz * dz);
     }
 
     /// <summary>把点、曲线或整个草图沿方向 direction（直线、平面的法向或 double[3]）投影到支持面上（direction 为 null 时沿法向）。

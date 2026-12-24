@@ -30,6 +30,6 @@
 2. 只读测量：catia_letters_extent(solids, panel, reference, normal) / Kbe.LettersExtent(part, geoSet, solids, panel, reference, normal) → 框中心（给了 normal 时为文字法线与后盖的交点，否则为字母重心在后盖上的投影）、平面法向 n（给了 normal 时就是 normal，否则为后盖法向）、长边方向 u、短边方向 v = n × u、四个方向的范围和框尺寸
 3. 框线草图：catia_frame_sketch(solids, panel, reference, margin=0, offset=5, offset2=D, name, normal) / Kbe.FrameSketch(part, constructionSet, body, solids, panel, reference, normal, 0, offset, D, name) → 过框中心、垂直于 n 的同一平面上的闭合矩形草图：草图 1 name_Sketch1（框本身）、草图 2 name_Sketch2（四边各外扩 offset，默认 5 mm）；给了第二个外扩距离 D（> 0）时再建草图 3 name_Sketch3（在草图 2 的基础上四边各再外扩 D）；草图平面 name_Plane 放在构造几何集并隐藏。body 为 null 时建在主几何体
 4. 投影到后盖（默认做，需求明确说不要投影时才跳过）。CATIA 不能直接投影草图，每个草图（1、2，有草图 3 时也做）分两步：
-   4a. 先把草图转成空间曲线：Kbe.SketchToCurve(part, geoSet, 草图, 草图名_Curve) / catia_gsd_sketch_to_curve → 草图名_Curve（四条边逐条建成空间直线再接合）
+   4a. 先把草图转成空间曲线：Kbe.SketchToCurve(part, geoSet, 草图, 草图名_Curve) / catia_gsd_sketch_to_curve → 草图名_Curve（四个角点、四条空间直线再接合；建不出来时停止报告，不用草图的基准曲线副本 草图名_Curve_Datum：它投影后为空或只剩一段）
    4b. 再把这条空间曲线整体投影到后盖：Kbe.ProjectAlong(part, geoSet, 草图名_Curve, 后盖曲面, 草图平面 name_Plane（沿它的法向，即 normal）, 草图名_Projected) / catia_gsd_project(element=草图名_Curve, support=后盖, direction=n)；不要逐条边投影。投影结果不闭合或建不出来时保留（停用）供设计师检查，不要删除。只用这一种投影方法（不用 ProjectedFrame 的四条边投影）
 5. 读回：catia_sketch_info / Kbe.ListSketchGeometry 检查每个草图是 4 条线的闭合矩形；投影结果用 InspectShape / MeasureInPart 检查是否建出来、是否闭合；输出草图名称、投影曲线名称和框尺寸
