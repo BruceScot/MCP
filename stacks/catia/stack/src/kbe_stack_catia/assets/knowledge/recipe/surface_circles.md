@@ -3,7 +3,11 @@
 适用：CATIA V5 零件；在曲面 s 上沿外轮廓布多个圆，每个圆单独一个草图；每个草图平面经过对应圆心、垂直于用户指定的方向线 dir
 调用链：
 1. 读取输入：Kbe.MultiPickField("Surface", "曲面（可多选面）")、Kbe.PickField("Direction", "方向线", "AnyObject")；Kbe.Field 半径 r、相邻圆的建议间距 spacing（圆边到圆边）、建议边距 edgePreferred、最小边距 edgeMin（默认 1 mm）、间距容差 spacingTolerance（默认 10 mm）、最大数量 maxCount（0 为不限）、名称前缀 name（默认 Circle）；可选 Kbe.MultiPickField("Inner", "内部边界（可选，曲面上的封闭曲线）")
-   曲面一律先整理成一个曲面：var surface = Kbe.Join(part, Kbe.GetOrCreateGeoSet(part, name + "_Construction"), Kbe.ArgList("Surface"), name + "_Surface")（实体上选的面先逐个提取再接合；只选了一个曲面特征时直接使用它）。不要只取选中的第一个面。
+   曲面整理成一个曲面 surface，分三种情况（不要只取选中的第一个）：
+   - 选的是实体上的面（名称含 Selection_RSur / Brp:）：先提取；
+   - 选的是一个曲面：直接使用；
+   - 选的是多个曲面（或多个面）：接合后使用（面先逐个提取再接合）。
+   C# 一次调用覆盖三种情况：var surface = Kbe.Join(part, Kbe.GetOrCreateGeoSet(part, name + "_Construction"), Kbe.ArgList("Surface"), name + "_Surface")；catia-mcp：一个面用 catia_gsd_extract，一个曲面直接用，多个用 catia_gsd_join。
    内部边界：把选中的曲线直接传给函数（多段时 Kbe.Join 成一条；是草图时先 Kbe.SketchToCurve），不要再投影到曲面上。
 2. 先看圆心（推荐）：var c = Kbe.CircleCentres(part, Kbe.GetOrCreateGeoSet(part, name + "_Construction"), surface, 2 * r, spacing, edgeMin, edgePreferred, null, null, maxCount, spacingTolerance, inner 或 null) → 每 5 个数一组 {x, y, z, 到边界距离（已减半径）, 状态}，写进日志
 3. 生成草图，一次调用：var sketches = Kbe.CircleSketches(part, body, surface, r, spacing, spacingTolerance, edgeMin, edgePreferred, Kbe.GetLineDirection(part, direction), null, null, maxCount, false, name, inner 或 null) → name_Sketch1..N，每个草图一个圆
