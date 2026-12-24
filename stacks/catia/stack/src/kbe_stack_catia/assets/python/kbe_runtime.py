@@ -374,15 +374,19 @@ class CatiaPopups:
             if not user32.GetWindow(hwnd, 4) and not dialog:  # GW_OWNER: the main window has none
                 return True
             parts = []
+            toolbar = []
 
             def child(h, _):
-                t = text(h) if user32.IsWindowVisible(h) else ""
-                if t and t not in parts:
+                t = text(h)
+                if t == "DockBarFloat":  # a floating toolbar (LTA, VALIDAT ...), not a popup
+                    toolbar.append(1)
+                    return False
+                if t and user32.IsWindowVisible(h) and t not in parts:
                     parts.append(t)
                 return True
 
             user32.EnumChildWindows(hwnd, proc(child), 0)
-            if parts or dialog:  # a toolbar shows no text: skipped
+            if not toolbar and (parts or dialog):  # a toolbar shows no text: skipped
                 found.append((int(hwnd), text(hwnd), " | ".join(parts)[:600]))
             return True
 

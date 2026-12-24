@@ -113,15 +113,19 @@ def _read_windows() -> list[dict[str, Any]]:  # pragma: no cover - Windows only
         if not user32.GetWindow(hwnd, 4) and cls.value != "#32770":  # GW_OWNER: the main window has none
             return True
         parts: list[str] = []
+        toolbar: list[int] = []
 
         def child(h: int, _: int) -> bool:
-            t = text(h) if user32.IsWindowVisible(h) else ""
-            if t and t not in parts:
+            t = text(h)
+            if t == "DockBarFloat":  # a floating toolbar (LTA, VALIDAT ...), not a popup
+                toolbar.append(1)
+                return False
+            if t and user32.IsWindowVisible(h) and t not in parts:
                 parts.append(t)
             return True
 
         user32.EnumChildWindows(hwnd, proc(child), 0)
-        if parts or cls.value == "#32770":  # a toolbar shows no text: skipped
+        if not toolbar and (parts or cls.value == "#32770"):  # a toolbar shows no text: skipped
             body = " | ".join(parts)
             found.append({"title": text(hwnd), "text": body[:_MAX_TEXT], "class": cls.value, "hwnd": int(hwnd)})
         return True

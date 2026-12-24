@@ -834,13 +834,16 @@ static class CatiaPopups
             bool dialog = cls.ToString() == "#32770";
             if (GetWindow(hwnd, 4) == IntPtr.Zero && !dialog) return true;  // GW_OWNER: the main window has none
             var parts = new List<string>();
+            bool toolbar = false;
             EnumChildWindows(hwnd, delegate(IntPtr h, IntPtr l2)
             {
-                string t = IsWindowVisible(h) ? Text(h) : "";
-                if (t.Length > 0 && !parts.Contains(t)) parts.Add(t);
+                string t = Text(h);
+                if (t == "DockBarFloat") { toolbar = true; return false; }
+                if (t.Length > 0 && IsWindowVisible(h) && !parts.Contains(t)) parts.Add(t);
                 return true;
             }, IntPtr.Zero);
-            if (parts.Count > 0 || dialog)  // a toolbar shows no text: skipped
+            // task 74/75: floating (third-party) toolbars such as LTA / VALIDAT were logged as popups dozens of times
+            if (!toolbar && (parts.Count > 0 || dialog))  // a toolbar shows no text: skipped
             {
                 string body = string.Join(" | ", parts.ToArray());
                 if (body.Length > 600) body = body.Substring(0, 600);
