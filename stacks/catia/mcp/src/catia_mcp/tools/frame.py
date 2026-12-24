@@ -45,7 +45,7 @@ from .gsd_toolbars import (
     catia_gsd_plane_equation,
 )
 from .sketch import catia_create_sketch, catia_sketch_add
-from .support import _cross, _delete, _dist, _hide, _line_dir, _plane_normal, _unit, _xyz
+from .support import _cross, _delete, _dist, _hide, _line_dir, _plane_normal, _set_sketch_axis, _unit, _xyz
 
 CONSTRUCTION = "FrameConstruction"
 _FAR = 5000.0  # mm beyond the centre: the measuring planes are outside any lettering
@@ -456,7 +456,7 @@ def catia_frame_sketch(
         pts3 = [[c[i] + a * u[i] + b * v[i] for i in range(3)] for a, b in
                 ((lo_u, lo_v), (hi_u, lo_v), (hi_u, hi_v), (lo_u, hi_v))]  # fmt: skip
         sk = catia_create_sketch(s, support=plane, name=f"{name}_Sketch{k}")["name"]
-        a = list(s.vbs_array(s.find(part, sk), "GetAbsoluteAxisData", 9))
+        a = _set_sketch_axis(s, sk, c, n, u)
         pts = [[_dot(rel, a[3:6]), _dot(rel, a[6:9])] for rel in ([p[i] - a[i] for i in range(3)] for p in pts3)]
         catia_sketch_add(s, sk, elements=[PolylineEl(type="polyline", id="frame", points=pts, closed=True)])
         sketches.append({"sketch": sk, "margin_mm": m, "corners": [[round(x, 4) for x in p] for p in pts3]})

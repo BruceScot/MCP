@@ -3185,11 +3185,9 @@ public static partial class Kbe
             double m = margins[k];
             double[][] uv = { new[] { e[0] - m, e[2] - m }, new[] { e[1] + m, e[2] - m },
                 new[] { e[1] + m, e[3] + m }, new[] { e[0] - m, e[3] + m } };
-            dynamic sk = SketchBegin(part, body, pl);
+            double[] a;
+            dynamic sk = SketchBeginAt(part, body, pl, c, n, u, out a);
             sk.Name = label + "_Sketch" + (k + 1);
-            object[] axis = new object[9];
-            sk.GetAbsoluteAxisData(axis);
-            double[] a = Doubles(axis);
             var xy = new double[4][];
             for (int i = 0; i < 4; i++)
             {
@@ -3200,6 +3198,7 @@ public static partial class Kbe
             }
             for (int i = 0; i < 4; i++) SketchLine(sk, xy[i][0], xy[i][1], xy[(i + 1) % 4][0], xy[(i + 1) % 4][1]);
             SketchEnd(part, sk);
+            CheckSketchAxis(sk, a);
             result[k] = sk;
         }
         HideQuietly(part, constructionSet);
@@ -3694,11 +3693,9 @@ public static partial class Kbe
         double[] d = direction != null ? Unit3(direction) : new double[] { ax[3], ax[4], ax[5] };
         string label = string.IsNullOrEmpty(name) ? "Circle" : name;
         dynamic pl = Built(part, AddPlaneEquation(part, constructionSet, d[0], d[1], d[2], Dot3(d, c), label + "_Plane"));
-        dynamic sk = SketchBegin(part, body, pl);
+        double[] a;
+        dynamic sk = SketchBeginAt(part, body, pl, c, d, null, out a);
         sk.Name = label + "_Sketch";
-        object[] axis = new object[9];
-        sk.GetAbsoluteAxisData(axis);
-        double[] a = Doubles(axis);
         foreach (object[] x in rows)
         {
             double[] p = (double[])x[1], rel = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
@@ -3773,14 +3770,13 @@ public static partial class Kbe
         {
             double[] p = (double[])rows[k][1];
             dynamic pl = Built(part, AddPlaneEquation(part, geoSet, d[0], d[1], d[2], Dot3(d, p), tag + "_Plane" + (k + 1)));
-            dynamic sk = SketchBegin(part, body, pl);
+            double[] a;
+            dynamic sk = SketchBeginAt(part, body, pl, p, d, null, out a);  // the sketch origin is the centre itself
             sk.Name = label + "_Sketch" + (k + 1);
-            object[] axis = new object[9];
-            sk.GetAbsoluteAxisData(axis);
-            double[] a = Doubles(axis);
             double[] rel = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
             SketchCircle(sk, Dot3(rel, new double[] { a[3], a[4], a[5] }), Dot3(rel, new double[] { a[6], a[7], a[8] }), radius);
             SketchEnd(part, sk);
+            CheckSketchAxis(sk, a);
             result[k] = sk;
         }
         HideQuietly(part, geoSet);
@@ -4343,6 +4339,61 @@ public static partial class Kbe
 
     /// <summary>在平面 plane（"xy plane" 等名称或平面对象）上新建草图并打开编辑，建在工作几何体 body 中（null 为主几何体）。
     /// 之后用 SketchLine / SketchRectangle / SketchCircle ... 画图（坐标为草图 H/V 方向的 mm），最后 SketchEnd。</summary>
+    // Designer 12-24: circles were drawn away from their centres. The sketch's axis was read (GetAbsoluteAxisData) right
+    // after Sketches.Add, before CATIA had computed it. Like a recorded macro, the axis is now set first: origin on
+    // the plane, H (or any direction) in the plane, V = normal x H; a = { origin, H, V } as set.
+    static dynamic SketchBeginAt(dynamic part, dynamic body, object plane, double[] origin, double[] normal, double[] h,
+        out double[] a)
+    {
+        double[] n = Unit3(normal);
+        if (h == null) h = Math.Abs(n[2]) < 0.9 ? new double[] { 0, 0, 1 } : new double[] { 1, 0, 0 };
+        double k = Dot3(h, n);
+        h = Unit3(new double[] { h[0] - k * n[0], h[1] - k * n[1], h[2] - k * n[2] });
+        double[] v = Cross(n, h);
+        a = new double[] { origin[0], origin[1], origin[2], h[0], h[1], h[2], v[0], v[1], v[2] };
+        if (IsNothing(body)) body = part.MainBody;
+        part.InWorkObject = body;
+        dynamic sk = body.Sketches.Add(Ref(part, plane));
+        try
+        {
+            object[] data = new object[9];
+            for (int i = 0; i < 9; i++) data[i] = a[i];
+            sk.SetAbsoluteAxisData(data);
+        }
+        catch (Exception e)
+        {
+            Log("草图轴设不上（" + e.Message + "），改读草图自己的轴");
+            a = null;
+        }
+        _sketchFactories[(object)sk] = sk.OpenEdition();
+        if (a == null)
+        {
+            object[] axis = new object[9];
+            sk.GetAbsoluteAxisData(axis);
+            a = Doubles(axis);
+        }
+        return sk;
+    }
+
+    // After the sketch is closed: its axis as CATIA reports it should be the one set; a difference is logged (the
+    // geometry would then be off by that much).
+    static void CheckSketchAxis(dynamic sk, double[] a)
+    {
+        try
+        {
+            object[] axis = new object[9];
+            sk.GetAbsoluteAxisData(axis);
+            double[] b = Doubles(axis);
+            double off = Math.Sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+            double turn = Math.Max(1 - Dot3(new[] { b[3], b[4], b[5] }, new[] { a[3], a[4], a[5] }),
+                1 - Dot3(new[] { b[6], b[7], b[8] }, new[] { a[6], a[7], a[8] }));
+            if (off > 1e-3 || turn > 1e-6)
+                Log("草图 " + Convert.ToString(sk.Name) + " 的轴与设定的不一致：原点差 " + off.ToString("0.###") + " mm，"
+                    + "读回 (" + string.Join(", ", Array.ConvertAll(b, x => x.ToString("0.###"))) + ")，草图中的几何可能偏离预定位置");
+        }
+        catch (Exception e) { Log("草图 " + Convert.ToString(sk.Name) + " 的轴读不回来（" + e.Message + "）"); }
+    }
+
     public static dynamic SketchBegin(dynamic part, dynamic body, object plane)
     {
         if (IsNothing(body)) body = part.MainBody;

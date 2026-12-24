@@ -64,6 +64,27 @@ def _line_dir(s: Session, name: str) -> list[float]:
     return _unit([p[6] - p[0], p[7] - p[1], p[8] - p[2]])
 
 
+def _set_sketch_axis(s: Session, sketch: str, origin: Any, normal: Any, h: Any = None) -> list[float]:
+    """Designer 12-24: circles were drawn away from their centres when the new sketch's axis was read before CATIA had
+    computed it. Like a recorded macro, the axis is set: origin on the plane, H (or any direction) in it, V = n x H.
+    Returns {origin, H, V} as set; if CATIA refuses, the axis it reports."""
+    n = _unit(list(normal))
+    if h is None:
+        h = [0.0, 0.0, 1.0] if abs(n[2]) < 0.9 else [1.0, 0.0, 0.0]
+    k = sum(h[i] * n[i] for i in range(3))
+    h = _unit([h[i] - k * n[i] for i in range(3)])
+    a = [*map(float, origin), *h, *_cross(n, h)]
+    _, part = s.part_doc()
+    sk = s.find(part, sketch)
+    try:
+        sk.SetAbsoluteAxisData(a)
+        part.UpdateObject(sk)
+    except Exception as exc:  # noqa: BLE001 - keep the sketch's own axis
+        log.info("sketch axis not set on %s: %s", sketch, exc)
+        return list(s.vbs_array(sk, "GetAbsoluteAxisData", 9))
+    return a
+
+
 def _dist(s: Session, a: str, b: str) -> float:
     doc, _ = s.part_doc()
     return float(s.spa(doc).GetMeasurable(_ref(s, a)).GetMinimumDistance(_ref(s, b)))

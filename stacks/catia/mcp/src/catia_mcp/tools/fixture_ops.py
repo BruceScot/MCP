@@ -61,6 +61,7 @@ from .support import (
     _line_dir,
     _parallel_through,
     _plane_normal,
+    _set_sketch_axis,
     _tag,
     _tangent_point,
     _xyz,
@@ -1168,7 +1169,7 @@ def catia_circles_on_surface(
     d = ax["n"] if direction is None else _direction_of(s, direction)
     plane = catia_gsd_plane_equation(s, *d, _dot(d, ax["c"]), name=f"{name}_Plane", geo_set=g)["name"]
     sk = catia_create_sketch(s, support=plane, name=f"{name}_Sketch")["name"]
-    a = _sketch_axis(s, sk)
+    a = _set_sketch_axis(s, sk, ax["c"], d)
     elements = []
     for i, row in enumerate(acc, 1):
         rel = _sub(row["xyz"], a[0:3])
@@ -1281,7 +1282,7 @@ def catia_circle_sketches(
     for i, row in enumerate(acc, 1):
         plane = catia_gsd_plane_equation(s, *d, _dot(d, row["xyz"]), name=f"{tag}_Plane{i}", geo_set=g)["name"]
         sk = catia_create_sketch(s, support=plane, name=f"{label}_Sketch{i}")["name"]
-        a = _sketch_axis(s, sk)
+        a = _set_sketch_axis(s, sk, row["xyz"], d)  # the sketch origin is the centre itself
         rel = _sub(row["xyz"], a[0:3])
         catia_sketch_add(
             s, sk,

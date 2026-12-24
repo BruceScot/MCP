@@ -286,7 +286,10 @@ def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tool
         for g in sk.GeometricElements._items
         if hasattr(g, "circle")
     ]
-    assert circles == [(0.0, 0.0, 1.0), (4.0, 0.0, 1.0)]
+    # designer 12-24: each sketch's axis is set with its origin at the centre, so each circle is at (0, 0) there
+    assert circles == [(0.0, 0.0, 1.0), (0.0, 0.0, 1.0)]
+    origins = [sk.axis_data[:3] for sk in sketches if sk.Name.startswith("Dot_")]
+    assert origins == [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]
 
     r = call(tools, s, "catia_circle_sketches", **dict(args, centres=[[0, 0, 3]], replace=True))
     assert r["count"] == 1 and [x["sketch"] for x in r["sketches"]] == ["Dot_Sketch1"]
