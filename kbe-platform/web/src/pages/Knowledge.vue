@@ -457,20 +457,13 @@ const refs = reactive({ list: [] as any[], code: null as any, language: "csharp"
 async function viewRef(language: string) {
   refs.code = await api(`/api/kb/docs/${viewer.doc.id}/reference-programs/${language}`);
 }
+// designer 12-24: the draft opens on the 提交需求 page, where published tools to reuse can be chosen before submitting
 async function startRef() {
-  try {
-    await ElMessageBox.confirm(
-      `按配方《${viewer.doc.title}》新建一个 ${REF_LANGS[refs.language]} 需求并运行流水线。测试通过并发布后，程序保存为这个配方的参考程序（已有的同语言参考程序会被替换）。`,
-      "生成参考程序", { confirmButtonText: "新建需求", cancelButtonText: "取消" },
-    );
-  } catch {
-    return;
-  }
   refs.starting = true;
   try {
-    const r = await post(`/api/kb/docs/${viewer.doc.id}/reference-programs`, { language: refs.language });
-    ElMessage.success(`已新建需求，任务 #${r.task.id}`);
-    router.push(`/tasks/${r.task.id}`);
+    const d = await api<any>(`/api/kb/docs/${viewer.doc.id}/reference-draft`);
+    const recipe = { doc_id: viewer.doc.id, title: viewer.doc.title };
+    router.push({ path: "/new", state: { draft: { ...d, language: refs.language, recipe } } });
   } catch (e: any) {
     ElMessage.error(e.message);
   } finally {

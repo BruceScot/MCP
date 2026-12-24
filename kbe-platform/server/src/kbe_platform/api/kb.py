@@ -142,6 +142,11 @@ async def get_doc(did: int, s: AsyncSession = Depends(get_session)):
 
 class RecipeRefIn(BaseModel):
     language: Literal["csharp", "vbnet", "pyauto"] = "csharp"
+    # designer 12-24: the draft is reviewed on the 提交需求 page first (published tools to reuse can be chosen there)
+    title: str | None = Field(None, min_length=1, max_length=300)
+    description: str | None = Field(None, min_length=1, max_length=50000)
+    manual_ops: bool = False
+    ref_tools: list[int] = Field(default_factory=list, max_length=5)
 
 
 @router.get("/docs/{did}/reference-programs")
@@ -162,6 +167,20 @@ async def reference_program(did: int, language: str, s: AsyncSession = Depends(g
     return {"code": ref["code"], "stale": ref["stale"], **ref["info"]}
 
 
+@router.get("/docs/{did}/reference-draft")
+async def reference_program_draft(did: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
+    """The requirement drafted from the recipe, for the 提交需求 page."""
+    d = await s.get(KnowledgeDoc, did)
+    if d is None or d.kind != "recipe":
+        raise HTTPException(404, "不是操作配方")
+    name = d.title.removeprefix("配方：")
+    text = await svc.kb.document_text(s, did)
+    return {
+        "title": f"参考程序：{name}"[:300],
+        "description": prompts.render("recipe_reference", stack=d.stack, title=name, recipe=text),
+    }
+
+
 @router.post("/docs/{did}/reference-programs")
 async def start_reference_program(
     did: int,
@@ -176,8 +195,16 @@ async def start_reference_program(
         raise HTTPException(404, "不是操作配方")
     text = await svc.kb.document_text(s, did)
     name = d.title.removeprefix("配方：")
-    desc = prompts.render("recipe_reference", stack=d.stack, title=name, recipe=text)
-    req, task = await actions.create_requirement(s, user, f"参考程序：{name}"[:300], desc, body.language)
+    desc = body.description or prompts.render("recipe_reference", stack=d.stack, title=name, recipe=text)
+    req, task = await actions.create_requirement(
+        s,
+        user,
+        body.title or f"参考程序：{name}"[:300],
+        desc,
+        body.language,
+        manual_ops=body.manual_ops,
+        ref_tools=body.ref_tools,
+    )
     task.context = {**(task.context or {}), "recipe_ref": {"doc_id": d.id, "title": d.title}}
     await s.commit()
     svc.extras["engine"].wake()

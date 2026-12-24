@@ -744,6 +744,13 @@ async def test_a_recipe_run_through_the_pipeline_keeps_its_published_program_as_
         req = await s.get(Requirement, ref_task.requirement_id)
         assert req.title == "参考程序：翻边支撑" and "Kbe.FlangeSupport" in req.description
         assert ref_task.context["recipe_ref"]["doc_id"] == doc.id
+        # designer 12-24: the draft is opened on the 提交需求 page; what is submitted from there is used
+        draft = await kb_api.reference_program_draft(doc.id, s, svc)
+        assert draft["title"] == "参考程序：翻边支撑" and "Kbe.FlangeSupport" in draft["description"]
+        body = kb_api.RecipeRefIn(title=draft["title"], description=draft["description"] + "\n补充：X+ 加厚", ref_tools=[7])
+        edited = await s.get(Task, (await kb_api.start_reference_program(doc.id, body, s, user, svc))["task"]["id"])
+        assert (await s.get(Requirement, edited.requirement_id)).description.endswith("补充：X+ 加厚")
+        assert edited.context["recipe_ref"]["doc_id"] == doc.id and edited.context.get("ref_tools") == [7]
         code = (
             "public static class KbeTool { public static void Run() {\n"
             '  var r = Kbe.FlangeSupport(part, null, g, gs, 20, 0.5, "F", null, null);\n'

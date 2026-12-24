@@ -27,7 +27,12 @@ const EXAMPLES: Record<string, { title: string; text: string; hint: string }> = 
   },
 };
 // a draft from the design assistant ("生成 KBE 工具") arrives in history.state
-const draft = (history.state?.draft ?? null) as { title: string; description: string; language: string; notes?: string } | null;
+// …or from a recipe's 生成参考程序 (recipe set): the published program becomes the recipe's reference program
+const draft = (history.state?.draft ?? null) as {
+  title: string; description: string; language: string; notes?: string; recipe?: { doc_id: number; title: string };
+} | null;
+const recipe = draft?.recipe ?? null;
+const REF_LANGS = ["csharp", "vbnet", "pyauto"];  // the languages a reference program is kept in
 const form = reactive({
   title: draft?.title ?? "",
   description: draft?.description ?? "",
@@ -44,7 +49,7 @@ onMounted(() =>
 );
 const stackTools = computed(() => tools.value.filter((t) => (t.stack || "catia") === stack.value));
 const stack = ref(languageStack(form.language));
-const languages = computed(() => LANGUAGES.filter((l) => l.stack === stack.value));
+const languages = computed(() => LANGUAGES.filter((l) => l.stack === stack.value && (!recipe || REF_LANGS.includes(l.value))));
 const example = computed(() => EXAMPLES[form.language === "mcppy" ? "mcppy" : stack.value]);
 watch(stack, (v) => {
   if (languageStack(form.language) !== v) form.language = languages.value[0].value;
@@ -54,7 +59,7 @@ const router = useRouter();
 async function submit() {
   if (!form.title.trim() || !form.description.trim()) return ElMessage.warning("请填写标题和描述");
   try {
-    const r = await post("/api/requirements", form);
+    const r = await post(recipe ? `/api/kb/docs/${recipe.doc_id}/reference-programs` : "/api/requirements", form);
     ElMessage.success("已提交，平台开始整理需求规格");
     router.push(`/tasks/${r.task.id}`);
   } catch (e: any) {
@@ -67,7 +72,8 @@ async function submit() {
   <div class="page" style="max-width: 900px">
   <PageHeader title="提交需求" subtitle="描述你想要的 KBE 工具，平台会整理成需求规格请你确认，再生成代码并在目标系统中自动验证" />
   <el-card>
-    <el-alert v-if="draft" type="info" :closable="false" show-icon title="根据设计助手中的对话生成，请核对后提交" :description="draft.notes || undefined" style="margin-bottom: 12px" />
+    <el-alert v-if="recipe" type="info" :closable="false" show-icon :title="`按配方《${recipe.title}》生成参考程序`" description="测试通过并发布后，程序保存为这个配方的参考程序（已有的同语言参考程序会被替换）。可以先选择要参考的已发布工具，核对后提交。" style="margin-bottom: 12px" />
+    <el-alert v-else-if="draft" type="info" :closable="false" show-icon title="根据设计助手中的对话生成，请核对后提交" :description="draft.notes || undefined" style="margin-bottom: 12px" />
     <el-form label-position="top">
       <el-form-item label="技术栈">
         <div class="stacks">
