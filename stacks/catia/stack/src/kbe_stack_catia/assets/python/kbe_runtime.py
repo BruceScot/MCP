@@ -5,6 +5,7 @@ _KBE_USER = (0, 0)
 #   python KbeTool.py                       interactive (attaches to the CATIA the designer opened)
 #   python KbeTool.py <logPath> <argText>   automatic test by the platform
 import sys
+import threading
 import time
 import traceback
 
@@ -29,14 +30,17 @@ class Kbe:
     _fields = []
 
     # ------------------------------------------------------------------ log, steps, results
+    _log_lock = threading.Lock()  # the CATIA popup watcher writes from its own thread
+
     @classmethod
     def log(cls, message):
         line = str(message)
-        if cls._log_path:
-            with open(cls._log_path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
-        else:
-            print(line)
+        with cls._log_lock:
+            if cls._log_path:
+                with open(cls._log_path, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            else:
+                print(line)
 
     @classmethod
     def step(cls, name):
@@ -278,6 +282,114 @@ def _form(title, fields):
     return out or None
 
 
+# ---------------------------------------------------------------------- CATIA popups
+class CatiaPopups:
+    """CATIA's own popups (error boxes, licence messages), read from the windows of the CATIA process (CNEXT.exe), not
+    through COM (a modal box blocks COM calls): a visible window of CNEXT owned by a CATIA window, or a standard dialog
+    box (#32770) without owner, that shows text. Each one is logged once. Windows only; never breaks the program."""
+
+    _seen = set()
+    _catia = {}
+    _lock = threading.Lock()
+
+    @classmethod
+    def watch(cls):
+        stop = threading.Event()
+
+        def loop():
+            while not stop.wait(1.0):
+                cls.log_new()
+
+        threading.Thread(target=loop, daemon=True).start()
+        return stop
+
+    @classmethod
+    def log_new(cls):
+        if sys.platform != "win32":
+            return
+        try:
+            with cls._lock:
+                for hwnd, title, body in cls._read():
+                    if (hwnd, title, body) in cls._seen:
+                        continue
+                    cls._seen.add((hwnd, title, body))
+                    Kbe.log("CATIA 弹窗 step=[%s] 「%s」 %s" % (Kbe._step, title, body))
+        except Exception:  # noqa: BLE001
+            pass
+
+    @classmethod
+    def _read(cls):
+        import ctypes
+        from ctypes import wintypes
+
+        user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+        proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        user32.GetWindow.restype = wintypes.HWND
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+
+        def text(hwnd):
+            n = ctypes.c_size_t(0)  # WM_GETTEXT across processes; a hung window times out
+            if not user32.SendMessageTimeoutW(hwnd, 0x000E, 0, 0, 0x0002, 200, ctypes.byref(n)) or not n.value:
+                return ""
+            size = min(int(n.value), 4000) + 1
+            buf = ctypes.create_unicode_buffer(size)
+            got = ctypes.c_size_t(0)
+            user32.SendMessageTimeoutW(hwnd, 0x000D, size, ctypes.addressof(buf), 0x0002, 200, ctypes.byref(got))
+            return buf.value.strip()
+
+        def is_catia(pid):
+            if pid not in cls._catia:
+                name = ""
+                h = kernel32.OpenProcess(0x1000, False, pid)
+                if h:
+                    buf = ctypes.create_unicode_buffer(520)
+                    size = wintypes.DWORD(520)
+                    if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                        name = buf.value
+                    kernel32.CloseHandle(h)
+                cls._catia[pid] = name.lower().endswith("cnext.exe")
+            return cls._catia[pid]
+
+        found = []
+
+        def top(hwnd, _):
+            if len(found) >= 10 or not user32.IsWindowVisible(hwnd):
+                return True
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if not is_catia(pid.value):
+                return True
+            cls_name = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(hwnd, cls_name, 128)
+            dialog = cls_name.value == "#32770"
+            if not user32.GetWindow(hwnd, 4) and not dialog:  # GW_OWNER: the main window has none
+                return True
+            parts = []
+
+            def child(h, _):
+                t = text(h) if user32.IsWindowVisible(h) else ""
+                if t and t not in parts:
+                    parts.append(t)
+                return True
+
+            user32.EnumChildWindows(hwnd, proc(child), 0)
+            if parts or dialog:  # a toolbar shows no text: skipped
+                found.append((int(hwnd), text(hwnd), " | ".join(parts)[:600]))
+            return True
+
+        user32.EnumWindows(proc(top), 0)
+        return found
+
+
 # ---------------------------------------------------------------------- host
 class KbeHost:
     @staticmethod
@@ -291,6 +403,7 @@ class KbeHost:
                 k, v = pair.split("=", 1)
                 Kbe._args[k.strip().lower()] = v
         Kbe.log("START")
+        popups = CatiaPopups.watch()  # designer 12-24: every CATIA popup (errors, licence) goes to the log
         try:
             Kbe.catia()
             body()
@@ -300,7 +413,10 @@ class KbeHost:
             first, last = _KBE_USER  # lines of the tool's code in this file (set by the platform)
             lines = [f.lineno for f in traceback.extract_tb(exc.__traceback__) if first <= f.lineno <= last]
             where = " (KbeTool line %d)" % (lines[-1] - first + 1) if lines else ""
+            CatiaPopups.log_new()  # a popup shown with the error is logged before it
             Kbe.log("ERROR step=[%s] %s: %s%s" % (Kbe._step, type(exc).__name__, exc, where))
             if Kbe._interactive and not Kbe._log_path:
                 _dialog().showerror("KBE", "%s 失败：%s" % (Kbe._step, exc))
             return 1
+        finally:
+            popups.set()

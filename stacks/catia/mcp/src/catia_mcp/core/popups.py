@@ -1,8 +1,9 @@
 """CATIA's own message boxes (e.g. "Error Copying Data: Selected element(s) not allowed for this operation.").
 
 Read from the windows of the CATIA process (CNEXT.exe), not through COM: a modal box blocks COM calls. Every visible
-window owned by a CATIA window (its main window has no owner) that shows some text is reported with its title, the
-texts of its controls and its class. Windows only; elsewhere nothing is found.
+window owned by a CATIA window (its main window has no owner), or standard dialog box (#32770) without owner, such as a
+licence message, that shows some text is reported with its title, the texts of its controls and its class. Windows
+only; elsewhere nothing is found.
 """
 
 from __future__ import annotations
@@ -101,11 +102,15 @@ def _read_windows() -> list[dict[str, Any]]:  # pragma: no cover - Windows only
     found: list[dict[str, Any]] = []
 
     def top(hwnd: int, _: int) -> bool:
-        if len(found) >= _MAX or not user32.IsWindowVisible(hwnd) or not user32.GetWindow(hwnd, 4):  # GW_OWNER
+        if len(found) >= _MAX or not user32.IsWindowVisible(hwnd):
             return True
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if not is_catia(pid.value):
+            return True
+        cls = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(hwnd, cls, 128)
+        if not user32.GetWindow(hwnd, 4) and cls.value != "#32770":  # GW_OWNER: the main window has none
             return True
         parts: list[str] = []
 
@@ -116,8 +121,6 @@ def _read_windows() -> list[dict[str, Any]]:  # pragma: no cover - Windows only
             return True
 
         user32.EnumChildWindows(hwnd, proc(child), 0)
-        cls = ctypes.create_unicode_buffer(128)
-        user32.GetClassNameW(hwnd, cls, 128)
         if parts or cls.value == "#32770":  # a toolbar shows no text: skipped
             body = " | ".join(parts)
             found.append({"title": text(hwnd), "text": body[:_MAX_TEXT], "class": cls.value, "hwnd": int(hwnd)})

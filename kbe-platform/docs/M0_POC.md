@@ -275,7 +275,7 @@ End Sub
 - [ ] FlangeSupport 失败时不再删除本次生成的元素（任务 44 曾因残留元素导致后续整体更新失败）：建不出来的元素已停用，需确认后续 `Part.Update` 不再因它们失败。
 - [ ] 文字框线（任务 51/56）：文字法线改为无限长直线。任务 56 现场没有 `LengthType` 属性（“System.__ComObject 未包含 LengthType 的定义”），现在先调用 `SetLengthType(1)`，再试属性，都不行时用两侧各 50 m 的直线（日志中会说明）。需确认哪种方式生效，且与后盖求交得到一个点。
 - [ ] 草图轴先设定再画（12-24，任务 61：草图圆没有落在空间圆心上，只用模拟器验证过）：原来在 `Sketches.Add` 之后立即读 `GetAbsoluteAxisData` 换算坐标，怀疑 CATIA 此时还没算出草图轴（读到默认值），圆因此偏离。现在 `CircleSketches` / `CirclesOnSurface` / `FrameSketch`（C#）和 `catia_circle_sketches` / `catia_circles_on_surface` / `catia_frame_sketch`（catia-mcp）都像录制宏一样，先 `SetAbsoluteAxisData`（原点 = 圆心或框中心，H 在平面内，V = 法向 × H）再画，每个圆在自己草图的 (0, 0)；C# 关闭草图后读回轴，与设定不一致时写日志。待确认：R34 上 `SetAbsoluteAxisData` 在 `OpenEdition` 之前调用有效、读回的轴与设定一致、圆心与空间点重合。
-- [ ] 测试时 CATIA 弹出许可证报错“license file does not support this version Feature: CV5_RPS”（12-24，任务 61，日志里没有记录到）：不清楚是哪一步、哪个命令触发的，CV5_RPS 对应的产品模块也待确认；需要现场记下弹出时 CATIA 正在执行的步骤（运行日志最后一个 STEP）。
+- [ ] 测试时 CATIA 弹出许可证报错“license file does not support this version Feature: CV5_RPS”（12-24，任务 61）：设计师确认与 FlexLM 4.8.3（基于 FlexNET 11.19.6.0）有关。当时日志里没有记录到；现在 C# 和 Python 运行时每秒读一次 CATIA 进程（CNEXT.exe）的弹窗并写进 run.log（“CATIA 弹窗 step=[…] 「标题」 内容”，出错时再读一次），catia-mcp 也读无所属窗口的标准对话框。待确认：R34 上这个许可证弹窗属于 CNEXT.exe 进程（不是许可证管理器的独立进程）、能读到文字；它在哪一步、哪个命令时弹出，CV5_RPS 对应的产品模块。
 - [ ] 草图投影前先转成空间曲线（`SketchToCurve`）：直线草图按 `Line2D.GetEndPoints` 和 `GetAbsoluteAxisData` 重建空间直线再接合，需确认坐标与草图重合；含圆弧的草图用 `AddNewCurveDatum`，需确认 CATIA 接受草图作为输入。
 - [ ] 走向参考是直线或直边时直接取其方向，不再向它投影（任务 51 中“投影到走向参考失败”）。
 - [ ] 任务 51 中后盖接合面积只有所选面面积和的约 19%（77560 / 399909 mm²，与任务 40/43/44 相同）：需确认所选面是否包含厚曲面两侧的面，或接合只保留了其中一部分。

@@ -297,10 +297,13 @@ public static partial class Kbe
     public static bool Interactive { get { return _interactive; } }
     public static string CurrentStep { get { return _step; } }
 
+    static readonly object _logLock = new object();
+
     public static void Log(object message)
     {
         if (_logPath.Length == 0) return;
-        File.AppendAllText(_logPath, Convert.ToString(message, CultureInfo.InvariantCulture) + "\r\n", new UTF8Encoding(false));
+        lock (_logLock)  // the CATIA popup watcher writes from a timer thread
+            File.AppendAllText(_logPath, Convert.ToString(message, CultureInfo.InvariantCulture) + "\r\n", new UTF8Encoding(false));
     }
 
     public static void Step(string name)
@@ -721,6 +724,7 @@ public static class KbeHost
         Kbe.Init(n > 0 ? argv[0] : "", n > 1 ? argv[1] : "", interactive);
         Kbe.Log("START");
         IDisposable filter = RetryFilter.Register();
+        IDisposable popups = CatiaPopups.Watch();  // designer 12-24: every CATIA popup (errors, licence) goes to the log
         try
         {
             object connect = Kbe.Catia;  // 先连接并自检：连不上是环境问题，不进入工具代码
@@ -737,6 +741,7 @@ public static class KbeHost
                     Exception inner = e;
                     while (inner is TargetInvocationException && inner.InnerException != null) inner = inner.InnerException;
                     string msg = "ERROR step=[" + Kbe.CurrentStep + "] " + inner.GetType().Name + ": " + inner.Message;
+                    CatiaPopups.LogNew();  // a popup shown with the error is logged before it
                     Kbe.Log(msg);
                     Kbe.LogTree(null, "出错");
                     if (!interactive) return 1;
@@ -753,6 +758,7 @@ public static class KbeHost
             Exception inner = e;
             while (inner is TargetInvocationException && inner.InnerException != null) inner = inner.InnerException;
             string msg = "ERROR step=[" + Kbe.CurrentStep + "] " + inner.GetType().Name + ": " + inner.Message;
+            CatiaPopups.LogNew();
             Kbe.Log(msg);
             Kbe.LogTree(null, "出错");
             if (interactive) NativeUi.MessageBox(msg, 0x10);
@@ -760,8 +766,110 @@ public static class KbeHost
         }
         finally
         {
+            popups.Dispose();
             filter.Dispose();
         }
+    }
+}
+
+// CATIA's own popups (error boxes, licence messages) read from the windows of the CATIA process (CNEXT.exe), not
+// through COM (a modal box blocks COM calls), as catia-mcp does: a visible window of CNEXT that is owned by a CATIA
+// window, or a standard dialog box (#32770) without owner, and shows text. Each one is logged once:
+// "CATIA 弹窗 step=[...] 「title」 texts". Windows only; reading never breaks the program.
+static class CatiaPopups
+{
+    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, StringBuilder lParam, uint flags, uint ms, out IntPtr result);
+
+    static readonly object _lock = new object();
+    static readonly HashSet<string> _seen = new HashSet<string>();
+    static readonly Dictionary<uint, bool> _catia = new Dictionary<uint, bool>();
+
+    public static IDisposable Watch()
+    {
+        return new System.Threading.Timer(delegate(object state) { LogNew(); }, null, 500, 1000);
+    }
+
+    public static void LogNew()
+    {
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
+        try
+        {
+            lock (_lock)
+            {
+                foreach (string[] box in Read())
+                {
+                    string key = box[0] + "\u0001" + box[1] + "\u0001" + box[2];
+                    if (!_seen.Add(key)) continue;
+                    Kbe.Log("CATIA 弹窗 step=[" + Kbe.CurrentStep + "] 「" + box[1] + "」 " + box[2]);
+                }
+            }
+        }
+        catch (Exception) { }
+    }
+
+    // [hwnd, title, texts of the controls]
+    static List<string[]> Read()
+    {
+        var found = new List<string[]>();
+        EnumWindows(delegate(IntPtr hwnd, IntPtr l)
+        {
+            if (found.Count >= 10 || !IsWindowVisible(hwnd)) return true;
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (!IsCatia(pid)) return true;
+            var cls = new StringBuilder(128);
+            GetClassName(hwnd, cls, 128);
+            bool dialog = cls.ToString() == "#32770";
+            if (GetWindow(hwnd, 4) == IntPtr.Zero && !dialog) return true;  // GW_OWNER: the main window has none
+            var parts = new List<string>();
+            EnumChildWindows(hwnd, delegate(IntPtr h, IntPtr l2)
+            {
+                string t = IsWindowVisible(h) ? Text(h) : "";
+                if (t.Length > 0 && !parts.Contains(t)) parts.Add(t);
+                return true;
+            }, IntPtr.Zero);
+            if (parts.Count > 0 || dialog)  // a toolbar shows no text: skipped
+            {
+                string body = string.Join(" | ", parts.ToArray());
+                if (body.Length > 600) body = body.Substring(0, 600);
+                found.Add(new[] { hwnd.ToString(), Text(hwnd), body });
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    static bool IsCatia(uint pid)
+    {
+        bool yes;
+        if (_catia.TryGetValue(pid, out yes)) return yes;
+        try { yes = string.Equals(System.Diagnostics.Process.GetProcessById((int)pid).ProcessName, "CNEXT", StringComparison.OrdinalIgnoreCase); }
+        catch (Exception) { yes = false; }
+        _catia[pid] = yes;
+        return yes;
+    }
+
+    // WM_GETTEXT is marshalled across processes; a hung window times out (SMTO_ABORTIFHUNG, 200 ms)
+    static string Text(IntPtr hwnd)
+    {
+        IntPtr n;
+        if (SendMessageTimeout(hwnd, 0x000E, IntPtr.Zero, IntPtr.Zero, 0x0002, 200, out n) == IntPtr.Zero) return "";
+        int size = Math.Min(n.ToInt32(), 4000) + 1;
+        if (size <= 1) return "";
+        var buf = new StringBuilder(size);
+        IntPtr got;
+        SendMessageTimeout(hwnd, 0x000D, (IntPtr)size, buf, 0x0002, 200, out got);
+        return buf.ToString().Trim();
     }
 }
 
