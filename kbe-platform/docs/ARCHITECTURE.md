@@ -203,7 +203,7 @@ spec ──► spec_review(人工) ──► approach(选型) ──► plan ─
 
 ### 输入和结果在同一个对话框（`Kbe.ShowTool`）
 
-需求要求结果显示在对话框中（任务 6：“只弹一次对话框，用户输入和运行结果都放到这个对话框中”）时，C# / VB.NET 用 `Kbe.Field` / `Kbe.PickField` 声明输入、`Kbe.OutputField` 声明结果项，再 `Kbe.ShowTool("标题", Calculate)`：对话框按钮为“确定”“运行”“关闭”（“确定”：输入和上次成功运行时相同就直接关闭，否则先运行、成功后关闭，出错时对话框保留；设计师 12-24）；点“运行”后在主线程执行计算（可以使用 CATIA），`Kbe.Result(同名, 值)` 显示在结果项中，`Kbe.Message` 和错误显示在对话框底部，对话框在原位置重新显示，可以改输入再算。自动测试时不弹框，用测试输入运行一次。以前模型只能循环调用 `ShowForm` 并用消息框显示结果。
+需求要求结果显示在对话框中（任务 6：“只弹一次对话框，用户输入和运行结果都放到这个对话框中”）时，C# / VB.NET 用 `Kbe.Field` / `Kbe.PickField` 声明输入、`Kbe.OutputField` 声明结果项，再 `Kbe.ShowTool("标题", Calculate)`：对话框按钮为“运行”“确定”（“确定”直接关闭对话框，不另设“关闭”；设计师 12-24）；点“运行”后在主线程执行计算（可以使用 CATIA），`Kbe.Result(同名, 值)` 显示在结果项中，`Kbe.Message` 和错误显示在对话框底部，对话框在原位置重新显示，可以改输入再算。自动测试时不弹框，用测试输入运行一次。以前模型只能循环调用 `ShowForm` 并用消息框显示结果。
 
 ### 程序运行中使用 AI（`Kbe.Ask` / `Kbe.Look` / `Kbe.Agent`，`runtime_ai.py`、`api/runtime.py`）
 

@@ -193,7 +193,6 @@ public static partial class Kbe
     }
     static KbeChartData _chart;  // null: the tool dialog has no chart
     internal const string ActionKey = "\u0001action";
-    internal const int ConfirmPressed = -2;  // ParameterForm: 确定 rather than 运行 or a tool button
 
     /// <summary>运行中的 CATIA.Application（后期绑定）。第一次使用时连接并自检，见 Connect。</summary>
     public static dynamic Catia
@@ -537,10 +536,9 @@ public static partial class Kbe
         if (_chart != null) _chart.Points.Clear();
     }
 
-    /// <summary>输入和结果在同一个对话框中：显示全部 Field / PickField 输入项和 OutputField 结果项，按钮“确定”“运行”“关闭”。
-    /// 点“确定”：输入和上次成功运行时相同就直接关闭，否则先运行，成功后关闭（出错时对话框保留并显示错误）。
+    /// <summary>输入和结果在同一个对话框中：显示全部 Field / PickField 输入项和 OutputField 结果项，按钮“运行”“确定”（确定直接关闭）。
     /// 点“运行”执行 run（在主线程上，可以使用 CATIA），之后对话框带着结果重新显示在原位置，可以改输入再运行；
-    /// Kbe.Message 和出错信息显示在对话框底部，不另外弹框。点“关闭”结束，返回是否运行过。
+    /// Kbe.Message 和出错信息显示在对话框底部，不另外弹框。点“确定”结束，返回是否运行过。
     /// 自动测试时不弹框：用测试给的输入运行一次（KBE_Cancel=1 时不运行，返回 false），出错照常报告。</summary>
     public static bool ShowTool(string title, Action run)
     {
@@ -572,12 +570,11 @@ public static partial class Kbe
         }
         bool ran = false;
         string status = "";
-        string lastRun = null;  // the inputs of the last run that succeeded: 确定 with the same inputs only closes
         while (true)
         {
             List<string> labels = new List<string>();
             foreach (KeyValuePair<string, Action> a in _actions) labels.Add(a.Key);
-            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, Pick, _outputs, _shown, status, "运行", "关闭", labels, _chart, "确定");
+            Dictionary<string, string> values = NativeUi.ParameterForm(title, _fields, _args, Pick, _outputs, _shown, status, "运行", "确定", labels, _chart);  // 确定 closes (designer 12-24)
             if (values == null)
             {
                 Log(ran ? "FORM CLOSED" : "CANCELLED");
@@ -591,13 +588,6 @@ public static partial class Kbe
                 values.Remove(ActionKey);
             }
             foreach (KeyValuePair<string, string> kv in values) _args[kv.Key] = kv.Value;
-            bool confirm = action == ConfirmPressed;
-            string inputs = InputsKey(values);
-            if (confirm && inputs == lastRun)
-            {
-                Log("FORM OK");
-                return true;
-            }
             if (action < 0)
             {
                 Log("FORM " + title);
@@ -612,12 +602,6 @@ public static partial class Kbe
                 else _actions[action].Value();
                 ran = true;
                 status = _status.Length > 0 ? _status.ToString() : "完成";
-                if (action < 0) lastRun = inputs;
-                if (confirm)
-                {
-                    Log("FORM OK");
-                    return true;
-                }
             }
             catch (Exception e)
             {
@@ -632,15 +616,6 @@ public static partial class Kbe
                 _status = null;
             }
         }
-    }
-
-    static string InputsKey(Dictionary<string, string> values)
-    {
-        var keys = new List<string>(values.Keys);
-        keys.Sort(StringComparer.Ordinal);
-        var b = new System.Text.StringBuilder();
-        foreach (string k in keys) b.Append(k).Append('\u0001').Append(values[k]).Append('\u0002');
-        return b.ToString();
     }
 
     // Selection.SelectElement2 in the active document: waits until the user picks one object (Esc cancels).
@@ -1452,7 +1427,7 @@ internal static class NativeUi
     internal static Dictionary<string, string> ParameterForm(
         string title, List<string[]> fields, Dictionary<string, string> current, Func<string, string> pick,
         List<string[]> outputs, Dictionary<string, string> shown, string status, string okText, string cancelText,
-        List<string> actions, KbeChartData chart, string confirmText = null)
+        List<string> actions, KbeChartData chart)
     {
         Busy.Pause();  // this dialog is the designer's now
         System.Drawing.Bitmap shot = null;
@@ -1586,16 +1561,6 @@ internal static class NativeUi
                 ok.DialogResult = DialogResult.OK;
                 main.Controls.Add(cancel);
                 main.Controls.Add(ok);
-                if (confirmText != null)  // designer 12-24: 确定 runs (if needed) and closes, as in CATIA
-                {
-                    Button confirm = Style.Button(confirmText, 88);
-                    confirm.Click += delegate
-                    {
-                        pressed = Kbe.ConfirmPressed;
-                        form.DialogResult = DialogResult.OK;
-                    };
-                    main.Controls.Add(confirm);
-                }
                 if (actions != null && actions.Count > 0) buttons.Controls.Add(steps);
                 buttons.Controls.Add(main);
                 if (actions != null)
@@ -1659,7 +1624,7 @@ internal static class NativeUi
                 {
                     result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     for (int i = 0; i < fields.Count; i++) result[fields[i][0]] = readers[i]();
-                    if (pressed != -1) result[Kbe.ActionKey] = pressed.ToString(CultureInfo.InvariantCulture);
+                    if (pressed >= 0) result[Kbe.ActionKey] = pressed.ToString(CultureInfo.InvariantCulture);
                 }
             }
             closed = true;
