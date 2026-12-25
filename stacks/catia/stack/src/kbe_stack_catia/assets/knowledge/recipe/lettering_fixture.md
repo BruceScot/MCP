@@ -4,7 +4,7 @@
 输入：
 - 引导线 G0、Z 向截断点 Z0（可选）、Y 向截断点 Y0（可选）、外插延伸长度｜同配方《翻边支撑》的输入
 - 后盖曲面 S0、文字实体 T0、文字法向 F0、文字走向 D0、外扩距离 offset / D｜同配方《文字实体最小外框》的输入
-- 圆直径、圆间距、圆到边缘的建议距离和最小距离｜同配方《曲面自动分布圆》的输入；方向线默认用文字法向 F0
+- 圆直径、圆间距、圆到边缘的建议距离和最小距离｜同配方《曲面自动分布圆》的输入；圆心偏离距离 offset 默认 0；外侧方向默认用文字法向 F0
 - 名称前缀 name｜文字
 输出（以及在三个配方之间的传递）：
 - 支撑曲面 R1 / R2｜《翻边支撑》的 r.Result｜只作翻边支撑，不往下传
@@ -19,7 +19,7 @@
 3. 后盖曲面 S1 / S2：var panel = Kbe.Join(part, geoSet, Kbe.ArgList("PanelFaces"), name + "_S1")（实体上的面先提取；一个曲面直接用；多个接合）；然后 panel = Kbe.CutLikeSupport(part, geoSet, panel, r, name + "_S2")：用 r.CutPlanes 依次截断，保留与翻边支撑相同的一侧（截断后引导线所在的一侧，设计师 12-25）。不要用 SplitKeeping 按文字实体判断保留侧（文字不与后盖相接时两侧都判不出，run.log 12-25）。没有截断平面时 panel 就是 S1
 4. 文字最小外框（配方《文字实体最小外框》）：var sketches = Kbe.FrameSketch(part, constructionSet, body, textSolids, panel, reference, normal, 0, offset, D, name + "_Frame") → 草图 1/2/3，在同一个草图平面上
 5. 内轮廓 TY0：var curve = Kbe.SketchToCurve(part, geoSet, sketches[2], name + "_Frame_Sketch3_Curve")；var ty0 = Kbe.ProjectAlong(part, geoSet, curve, panel, normal, name + "_TY0")。投影到 panel（S2，没有截断时 S1），不是翻边支撑曲面 R1 / R2（文字不在支撑曲面上，投影是空的，任务 74）
-6. 布圆（配方《曲面自动分布圆》）：在 panel 上布圆，内部边界 inner = new object[] { ty0 }：先 Kbe.CircleCentres(part, Kbe.GetOrCreateGeoSet(part, name + "_Circle_Construction"), panel, 圆直径, 圆间距, edgeMin, edgePreferred, null, null, maxCount, spacingTolerance, inner)，再 Kbe.CircleSketches(part, body, panel, 圆直径 / 2, 圆间距, spacingTolerance, edgeMin, edgePreferred, 草图法向, null, null, maxCount, false, name + "_Circle", inner)。草图法向默认用文字法向 F0：F0 是直线时 Kbe.GetLineDirection(part, normal)，是平面时 Kbe.GetPlaneNormal(part, normal)（需求另给了方向线时才改用它）
+6. 布圆（配方《曲面自动分布圆》）：在 panel 上布圆，内部边界 inner = new object[] { ty0 }：先 Kbe.CircleCentres(part, Kbe.GetOrCreateGeoSet(part, name + "_Circle_Construction"), panel, 圆直径, 圆间距, edgeMin, edgePreferred, null, null, maxCount, spacingTolerance, inner)，再 Kbe.CircleSketches(part, body, panel, 圆直径 / 2, 圆间距, spacingTolerance, edgeMin, edgePreferred, 外侧方向, null, null, maxCount, false, name + "_Circle", inner, offset)。每个圆的草图平面垂直于圆心处的后盖法向（函数内部用切平面求，设计师 12-25），圆心沿法向向外偏离 offset。外侧方向只定哪一侧是“外”，默认用文字法向 F0：F0 是直线时 Kbe.GetLineDirection(part, normal)，是平面时 Kbe.GetPlaneNormal(part, normal)
 7. 读回检查（只做这些，不另加检查，运行要快）：r.Result 用 Kbe.InspectShape 确认建出来；Kbe.ListSketchGeometry 草图 1/2/3 各 4 条线、每个圆草图 1 个圆；TY0 建出来；把截断平面、S1 / S2、草图、TY0、圆草图数量写进日志
 8. 输出：翻边支撑曲面 R1 / R2、截断平面、后盖曲面 S1 / S2、草图 1/2/3、TY0、圆草图 name_Circle_Sketch1..N
 要点：

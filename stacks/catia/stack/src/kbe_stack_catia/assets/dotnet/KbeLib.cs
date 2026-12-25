@@ -3836,21 +3836,23 @@ public static partial class Kbe
         return sk;
     }
 
-    /// <summary>在曲面 surface 上按 CircleCentres 的规则取圆心，每个圆心单独一个草图：每个草图平面过圆心、垂直于 direction，
-    /// 草图内以该圆心在草图平面上的投影为圆心画半径 radius 的圆。spacing 是圆边到边的建议间距，允许少 spacingTolerance（mm）；
-    /// edgeMin 是严格最小边距。返回草图数组，名字 name_Sketch1..N；平面为 name_Plane1..N，过程数据都在 name_Construction
+    /// <summary>在曲面 surface 上按 CircleCentres 的规则取圆心，每个圆心单独一个草图：圆心沿该处曲面法向向外偏离 offset（mm，
+    /// 默认 0 即在曲面上；负值为反方向），草图平面过偏离后的圆心、垂直于该处的曲面法向（offset 为 0 时就是该处的切平面）。
+    /// direction 只用来确定哪一侧是“外”（法向取与 direction 同侧；传 null 时用 CATIA 切平面的法向，日志中写出每个法向）。
+    /// 草图内以圆心为原点画半径 radius 的圆。spacing 是圆边到边的建议间距，允许少 spacingTolerance（mm）；
+    /// edgeMin 是严格最小边距。返回草图数组，名字 name_Sketch1..N；平面为 name_Plane1..N（偏离时另有切平面 name_TangentN、圆心点 name_CentreN），过程数据都在 name_Construction
     /// 并隐藏，被剔除的圆心和 CATIA 建不出来的元素也保留。replace=true 时同名前缀的旧草图和 name_Construction 改名为
     /// name_Old&lt;k&gt;_... 并隐藏（不删除），再建新的一组。草图建在 body（null 为主几何体）中。
     /// 圆心和间距按圆心距离近似检查（不精确到两圆的真实最近点）。查询用 CircleCentres。</summary>
     public static dynamic[] CircleSketches(dynamic part, dynamic body, object surface, double radius, double spacing,
         double spacingTolerance, double edgeMin, double edgePreferred, double[] direction, double[] centres,
-        object contour, int maxCount, bool replace, string name, object[] innerBoundaries = null)
+        object contour, int maxCount, bool replace, string name, object[] innerBoundaries = null, double offset = 0)
     {
         if (radius <= 0) throw new KbeException("圆半径必须大于 0");
         if (spacing < 0 || spacingTolerance < 0) throw new KbeException("间距和间距容差不能为负");
-        if (direction == null || direction.Length != 3) throw new KbeException("需要一个方向向量（3 个数）");
-        double dn = Math.Sqrt(Dot3(direction, direction));
-        if (dn < 1e-12) throw new KbeException("方向向量为零");
+        if (direction != null && direction.Length != 3) throw new KbeException("方向向量要 3 个数（或传 null）");
+        double dn = direction == null ? 0 : Math.Sqrt(Dot3(direction, direction));
+        if (direction != null && dn < 1e-12) throw new KbeException("方向向量为零");
         string label = string.IsNullOrEmpty(name) ? "Circle" : name;
         if (IsNothing(body)) body = part.MainBody;
         string setName = label + "_Construction";
@@ -3894,12 +3896,23 @@ public static partial class Kbe
             HideQuietly(part, geoSet);
             throw new KbeException("曲面上一个圆都放不下：减小边距 / 间距，加大间距容差，或给出圆心（CircleCentres 可先查看）");
         }
-        double[] d = { direction[0] / dn, direction[1] / dn, direction[2] / dn };
+        // designer 12-25: each sketch plane is normal to the surface normal at its centre, and the centre is moved off
+        // the surface along that normal by 'offset' (0 = on the surface); 'direction' only says which side is outward
+        double[] side = direction == null ? null : new double[] { direction[0] / dn, direction[1] / dn, direction[2] / dn };
         var result = new dynamic[rows.Count];
         for (int k = 0; k < rows.Count; k++)
         {
-            double[] p = (double[])rows[k][1];
-            dynamic pl = Built(part, AddPlaneEquation(part, geoSet, d[0], d[1], d[2], Dot3(d, p), tag + "_Plane" + (k + 1)));
+            double[] q = (double[])rows[k][1];
+            dynamic tangent = Built(part, AddPlaneTangent(part, geoSet, surface, rows[k][0],
+                tag + (offset == 0 ? "_Plane" : "_Tangent") + (k + 1)));
+            double[] d = GetPlaneNormal(part, tangent);
+            if (side != null && Dot3(d, side) < 0) d = new double[] { -d[0], -d[1], -d[2] };
+            double[] p = { q[0] + offset * d[0], q[1] + offset * d[1], q[2] + offset * d[2] };
+            dynamic pl = offset == 0 ? tangent
+                : Built(part, AddPlaneEquation(part, geoSet, d[0], d[1], d[2], Dot3(d, p), tag + "_Plane" + (k + 1)));
+            if (offset != 0) AddPoint(part, geoSet, p[0], p[1], p[2], tag + "_Centre" + (k + 1));
+            Log("圆 " + (k + 1) + "：曲面法向 (" + d[0].ToString("0.###") + ", " + d[1].ToString("0.###") + ", "
+                + d[2].ToString("0.###") + ")，圆心沿法向偏离 " + offset.ToString("0.###") + " mm");
             double[] a;
             dynamic sk = SketchBeginAt(part, body, pl, p, d, null, out a);  // the sketch origin is the centre itself
             sk.Name = label + "_Sketch" + (k + 1);

@@ -264,7 +264,10 @@ def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_directi
     assert r["direction"] == [0, 0, -1]
 
 
-def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tools, s, app, part, panel):
+def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tools, s, app, part, panel, monkeypatch):
+    # designer 12-25: each plane is tangent to the surface at its centre; the fake's tangent plane faces -Z and the
+    # direction [0, 0, 1] only says which side is outward
+    monkeypatch.setattr(fixture_ops, "_plane_normal", lambda s, name: [0.0, 0.0, -1.0])
     args = {
         "surface": "Panel", "radius": 1, "spacing": 0, "direction": [0, 0, 1], "edge_min": 2,
         "centres": [[0, 0, 3], [4, 0, 3]], "name": "Dot",
@@ -273,8 +276,8 @@ def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tool
     assert [x["sketch"] for x in r["sketches"]] == ["Dot_Sketch1", "Dot_Sketch2"]
     assert [x["plane"] for x in r["sketches"]] == ["Dot_Plane1", "Dot_Plane2"]
     planes = _shapes(app, "Dot_Construction")
-    assert planes["Dot_Plane1"].args == (0.0, 0.0, 1.0, 0.0)
-    assert planes["Dot_Plane2"].args == (0.0, 0.0, 1.0, 0.0)
+    assert [planes[f"Dot_Plane{i}"]._type_name for i in (1, 2)] == ["PlaneTangent", "PlaneTangent"]
+    assert [x["normal"] for x in r["sketches"]] == [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]
     construction = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == "Dot_Construction")
     assert construction._hidden
     sketches = list(app.ActiveDocument.Part.MainBody.Sketches._items)
@@ -304,9 +307,10 @@ def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tool
         call(tools, s, "catia_circle_sketches", **args)
 
 
-def test_circle_sketches_reuse_the_set_the_query_filled(tools, s, app, part, panel):
+def test_circle_sketches_reuse_the_set_the_query_filled(tools, s, app, part, panel, monkeypatch):
     """Tasks 61 / 62: the recipe queries centres into <name>_Construction first; the sketches step then refused
     ('already exist'). A set without sketches is reused; a geometrical set given as the surface is refused."""
+    monkeypatch.setattr(fixture_ops, "_plane_normal", lambda s, name: [0.0, 0.0, 1.0])  # the fake has no tangent plane
     call(tools, s, "catia_new_geometrical_set", name="Dot_Construction")
     call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="Dot_K0", geo_set="Dot_Construction")
     args = {
@@ -342,3 +346,16 @@ def test_a_face_of_a_solid_is_extracted_before_it_is_cut(tools, s, app, part, mo
     monkeypatch.setattr(fixture_ops, "_cog", lambda s, n: [0, 0, -1.0])
     r = call(tools, s, "catia_cut_by_axis", element="face#159@PartBody", axis="Z", name="Low", geo_set="Out")
     assert extracted == [("face#159@PartBody", "none", fixture_ops.CUT_CONSTRUCTION)] and r["kept"] == "negative"
+
+
+def test_circle_centres_move_off_the_surface_along_its_normal(tools, s, app, part, panel, monkeypatch):
+    """Designer 12-25: the centre moves 'offset' outward along the surface normal; the sketch plane goes through it,
+    normal to the surface normal; the tangent plane and the moved centre are kept."""
+    monkeypatch.setattr(fixture_ops, "_plane_normal", lambda s, name: [0.0, 0.0, 1.0])
+    r = call(
+        tools, s, "catia_circle_sketches",
+        surface="Panel", radius=1, spacing=0, edge_min=2, centres=[[0, 0, 3]], name="Dot", offset=2,
+    )  # fmt: skip
+    shapes = _shapes(app, "Dot_Construction")
+    assert shapes["Dot_Plane1"].args == (0.0, 0.0, 1.0, 2.0) and "Dot_Tangent1" in shapes and "Dot_Centre1" in shapes
+    assert r["sketches"][0]["centre"] == [0.0, 0.0, 2.0] and r["sketches"][0]["on_surface"] == [0.0, 0.0, 0.0]

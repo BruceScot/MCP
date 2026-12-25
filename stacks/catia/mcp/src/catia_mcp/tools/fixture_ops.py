@@ -32,7 +32,6 @@ from ..registry import tool
 from ._types import NewName, Ref
 from .frame import _FAR, _axes, _cog, _dot, _scratch
 from .gsd import (
-    Direction,
     GeoSet,
     _build,
     catia_gsd_join,
@@ -50,6 +49,7 @@ from .gsd_toolbars import (
     catia_gsd_near,
     catia_gsd_parallel_curve,
     catia_gsd_plane_equation,
+    catia_gsd_plane_tangent,
 )
 from .sketch import catia_create_sketch, catia_sketch_add
 from .support import CONSTRUCTION as TANGENT_CONSTRUCTION
@@ -1228,7 +1228,20 @@ def catia_circle_sketches(
     surface: Surface,
     radius: Annotated[float, Field(gt=0, description="Circle radius (mm).")],
     spacing: Annotated[float, Field(ge=0, description="Suggested clear spacing between circles (edge to edge, mm).")],
-    direction: Direction,
+    direction: Annotated[
+        Optional[Union[Annotated[list[float], Field(min_length=3, max_length=3)], str]],
+        Field(
+            description="Only says which side is outward ([dx,dy,dz], a line, or a plane's normal): the surface "
+            "normal at each centre is taken on its side. Not given: the normal of CATIA's tangent plane (reported)."
+        ),
+    ] = None,
+    offset: Annotated[
+        float,
+        Field(
+            description="Move each centre off the surface along the surface normal there (mm, outward; 0 = on "
+            "the surface; negative = inward)."
+        ),
+    ] = 0.0,
     edge_min: EdgeMin = 1.0,
     edge_preferred: EdgePreferred = None,
     spacing_tolerance: Annotated[
@@ -1244,11 +1257,13 @@ def catia_circle_sketches(
     ] = False,
     inner_boundaries: InnerBoundaries = None,
 ) -> dict:
-    """Circles on a surface, each in its own sketch on a plane through its centre normal to 'direction'.
+    """Circles on a surface, each in its own sketch; the centre is moved 'offset' mm outward along the surface normal
+    there (0 = on the surface) and the sketch plane through it is normal to that surface normal (designer 12-25).
 
     Centres come from the same check as catia_circle_centres (row along the outer contour, or 'centres' you
     give). 'spacing' is a suggested edge-to-edge distance; a shortfall up to 'spacing_tolerance' is accepted.
-    Each accepted centre Pi gets plane <name>_PlaneN through Pi normal to 'direction' and sketch <name>_SketchN
+    Each accepted centre Pi gets plane <name>_PlaneN (the tangent plane at Pi; with an offset a parallel plane
+    through the moved centre <name>_CentreN, the tangent plane kept as <name>_TangentN) and sketch <name>_SketchN
     with a circle of 'radius' at the projection of Pi (no projected construction point is needed because Pi lies
     on the plane). All process data stays hidden in '<name>_Construction', rejected centres and any element CATIA
     refused (deactivated) included. 'replace' keeps the earlier result: its sketches and construction set are
@@ -1282,13 +1297,23 @@ def catia_circle_sketches(
             hint="Lower edge_min / spacing, increase spacing_tolerance, or give centres; catia_circle_centres lists "
             "the reasons.",
         )
-    d = _direction_of(s, direction)
+    side = None if direction is None else _direction_of(s, direction)
     made = []
     for i, row in enumerate(acc, 1):
-        plane = catia_gsd_plane_equation(s, *d, _dot(d, row["xyz"]), name=f"{tag}_Plane{i}", geo_set=g)["name"]
+        # designer 12-25: the sketch plane is normal to the surface normal at the centre; the centre moves along it
+        tangent = f"{tag}_Plane{i}" if offset == 0 else f"{tag}_Tangent{i}"
+        catia_gsd_plane_tangent(s, surface, row["point"], name=tangent, geo_set=g)
+        d = _plane_normal(s, tangent)
+        if side is not None and _dot(d, side) < 0:
+            d = [-x for x in d]
+        c = [row["xyz"][k] + offset * d[k] for k in range(3)]
+        plane = tangent
+        if offset != 0:
+            catia_gsd_point(s, *c, name=f"{tag}_Centre{i}", geo_set=g)
+            plane = catia_gsd_plane_equation(s, *d, _dot(d, c), name=f"{tag}_Plane{i}", geo_set=g)["name"]
         sk = catia_create_sketch(s, support=plane, name=f"{label}_Sketch{i}")["name"]
-        a = _set_sketch_axis(s, sk, row["xyz"], d)  # the sketch origin is the centre itself
-        rel = _sub(row["xyz"], a[0:3])
+        a = _set_sketch_axis(s, sk, c, d)  # the sketch origin is the centre itself
+        rel = _sub(c, a[0:3])
         catia_sketch_add(
             s, sk,
             elements=[CircleEl(type="circle", id="circle", cx=_dot(rel, a[3:6]), cy=_dot(rel, a[6:9]), r=radius)],
@@ -1297,7 +1322,9 @@ def catia_circle_sketches(
             {
                 "sketch": sk,
                 "plane": plane,
-                "centre": [round(x, 4) for x in row["xyz"]],
+                "centre": [round(x, 4) for x in c],
+                "on_surface": [round(x, 4) for x in row["xyz"]],
+                "normal": [round(x, 6) for x in d],
                 "edge_gap_mm": row["edge_gap_mm"],
             }
         )
@@ -1307,7 +1334,8 @@ def catia_circle_sketches(
         "count": len(made),
         "sketches": made,
         "sketch": made[0]["sketch"],
-        "direction": [round(x, 6) for x in d],
+        "outward": None if side is None else [round(x, 6) for x in side],
+        "offset_mm": offset,
         "radius_mm": radius,
         "spacing_mm": spacing,
         "spacing_tolerance_mm": spacing_tolerance,
