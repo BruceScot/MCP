@@ -634,12 +634,22 @@ def catia_thick_surface(
             "in an assembly (the part's own axes when it is opened alone)."
         ),
     ] = "part",
+    new_body: Annotated[
+        bool,
+        Field(
+            description="Build it in a new body <name or Thick>_Body (default): no Boolean with the solids already "
+            "in the in-work body (task 82: thickened in PartBody against the panel solid it failed to update with "
+            "'Tangent configurations'), and the side is checked on the built solid. False: in the in-work body."
+        ),
+    ] = True,
     name: NewName = None,
 ) -> dict:
-    """Thick surface: turn a surface into a solid of the given thickness (in the in-work body).
+    """Thick surface: turn a surface into a solid of the given thickness (in a new body by default).
 
     With direction and point, the side is chosen from the surface normal at the point (no need to know which way
-    the surface is oriented); the result reports the normal and whether the side was reversed."""
+    the surface is oriented); the result reports the normal and whether the side was reversed. In a new body the
+    built solid is then measured (its centre of gravity against the surface's) and a wrong side is swapped in place
+    ('side_checked', 'swapped')."""
     doc, part = s.part_doc()
     side, info = 0, {}
     if direction is not None:
@@ -660,10 +670,59 @@ def catia_thick_surface(
             raise ValidationError_("direction lies in the surface at point: give a direction across the surface.")
         side = 0 if dot > 0 else 1
         info |= {"surface_normal": [round(x, 4) for x in normal], "reversed": side == 1}
+    body = None
+    if new_body:
+        body = part.Bodies.Add()
+        body.Name = f"{name or 'Thick'}_Body"
+        part.InWorkObject = body
+        info["body"] = str(body.Name)
     r = refs.resolve(s, doc, part, surface)
     with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add") as fb:
-        fb.track(part.ShapeFactory.AddNewThickSurface(r, side, thickness, thickness2))
-        return fb.commit(surface=surface, **info)
+        thick = fb.track(part.ShapeFactory.AddNewThickSurface(r, side, thickness, thickness2))
+        out = fb.commit(surface=surface, **info)
+    if body is not None and direction is not None and thickness != thickness2:
+        out |= _check_thick_side(s, doc, part, body, thick, r, direction, thickness > thickness2)
+    return out
+
+
+def _check_thick_side(
+    s: Session, doc: Any, part: Any, body: Any, thick: Any, surface: Any, direction: list[float], first: bool
+) -> dict:
+    """Task 82: the normal line's direction need not match the side CATIA thickens to; the solid's centre of gravity
+    minus the surface's must lie on the side of the thicker offset, else the side is swapped."""
+    spa = s.spa(doc)
+    sign = 1 if first else -1
+
+    def h() -> float:
+        a = s.vbs_array(spa.GetMeasurable(part.CreateReferenceFromObject(body)), "GetCOG", 3)
+        b = s.vbs_array(spa.GetMeasurable(surface), "GetCOG", 3)
+        return sign * sum((x - y) * d for x, y, d in zip(a, b, direction, strict=True))
+
+    try:
+        before = h()
+    except Exception as e:  # noqa: BLE001 - not measurable: reported, not fatal
+        return {"side_checked": False, "warning": f"The side could not be checked: {e}"}
+    if before > 0:
+        return {"side_checked": True, "swapped": False}
+    try:
+        thick.swap_OffsetSide()
+    except Exception:  # noqa: BLE001 - older releases: swap the two offsets instead
+        try:
+            t = float(thick.TopOffset.Value)
+            thick.TopOffset.Value = float(thick.BotOffset.Value)
+            thick.BotOffset.Value = t
+        except Exception as e:  # noqa: BLE001 - reported: the designer reverses it by hand
+            return {
+                "side_checked": True,
+                "swapped": False,
+                "warning": f"The side is wrong but could not be swapped ({e}): use Reverse Direction in CATIA.",
+            }
+    part.UpdateObject(thick)
+    after = h()
+    out = {"side_checked": True, "swapped": True}
+    if after <= 0:
+        out["warning"] = "The side is still wrong after swapping: check it in CATIA (Reverse Direction)."
+    return out
 
 
 @tool("part", tier="write")

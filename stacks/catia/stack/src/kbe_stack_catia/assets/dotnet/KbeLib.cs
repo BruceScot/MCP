@@ -1432,6 +1432,14 @@ public static partial class Kbe
         return Doubles(p);
     }
 
+    /// <summary>元素的重心 {x, y, z}（mm）：实体（Body 或其中的特征）为体积重心，曲面为面积重心，曲线为长度重心。
+    /// 例如求文字实体所在一侧：Kbe.AddPoint 在文字重心建点，再用 SurfaceNormalToward(曲面, 该点) 取指向文字一侧的法向。</summary>
+    public static double[] GetCog(dynamic part, object element)
+    {
+        try { return Cog(Measurable(part, element)); }
+        catch (Exception e) { throw new KbeException("读不到 " + Describe(element) + " 的重心：" + e.Message); }
+    }
+
     /// <summary>曲面 / 面的面积（mm²）。</summary>
     public static double GetArea(dynamic part, object element)
     {
@@ -4478,8 +4486,11 @@ public static partial class Kbe
     }
 
     /// <summary>曲面加厚成实体，第一厚度朝方向 (dx, dy, dz) 一侧（如 1, 0, 0 为 X+）：在曲面上的点 point 处取法线与方向比较，
-    /// 不用关心曲面自身朝向。临时法线建在 geoSet 后删除。方向与曲面相切时报错。</summary>
-    public static dynamic ThickSurfaceToward(dynamic part, dynamic geoSet, object surface, object point, double dx, double dy, double dz, double thickness1, double thickness2, string name)
+    /// 不用关心曲面自身朝向。临时法线建在 geoSet 后删除。方向与曲面相切时报错。
+    /// newBody=true（默认）时加厚建在新几何体 name_Body 中，不与已有实体做布尔运算（task 82：建在 PartBody 里与后盖实体相切，
+    /// 更新失败并弹出 “Tangent configurations” 警告）；建成后用实体重心相对曲面重心的位置核对实际朝向，反了就翻转并写日志。
+    /// newBody=false 时建在当前工作几何体中，不核对朝向。</summary>
+    public static dynamic ThickSurfaceToward(dynamic part, dynamic geoSet, object surface, object point, double dx, double dy, double dz, double thickness1, double thickness2, string name, bool newBody = true)
     {
         dynamic n = Built(part, AddLineNormal(part, geoSet, surface, point, 10.0, null));
         double[] d;
@@ -4488,7 +4499,55 @@ public static partial class Kbe
         double dot = d[0] * dx + d[1] * dy + d[2] * dz;
         if (Math.Abs(dot) < 1e-6) throw new KbeException("加厚方向在点 " + Describe(point) + " 处与曲面相切，请给一个穿过曲面的方向");
         Kbe.Log("ThickSurfaceToward: 曲面法线 (" + d[0].ToString("0.###") + ", " + d[1].ToString("0.###") + ", " + d[2].ToString("0.###") + ")" + (dot < 0 ? "，已反向" : ""));
-        return Solid(part, part.ShapeFactory.AddNewThickSurface(Ref(part, surface), dot > 0 ? 0 : 1, thickness1, thickness2), name);
+        dynamic body = null;
+        if (newBody)
+        {
+            body = NewBody(part, (string.IsNullOrEmpty(name) ? "Thick" : name) + "_Body");
+            Log("ThickSurfaceToward: 加厚建在新几何体 " + Convert.ToString(body.Name) + " 中（不与已有实体做布尔运算）");
+        }
+        dynamic thick = Solid(part, part.ShapeFactory.AddNewThickSurface(Ref(part, surface), dot > 0 ? 0 : 1, thickness1, thickness2), name);
+        try { part.UpdateObject(thick); }
+        catch (Exception e)
+        {
+            Log("警告：加厚 " + Convert.ToString(thick.Name) + " 没有更新成功（" + e.Message + "）；在 CATIA 中双击它点确定可看到原因");
+            return thick;
+        }
+        if (body != null && thickness1 != thickness2)
+            CheckThickSide(part, body, thick, surface, new double[] { dx, dy, dz }, thickness1 > thickness2);
+        return thick;
+    }
+
+    // Task 82 (designer: "the thick goes the wrong way", twice): the normal line's direction need not match the side
+    // CATIA thickens to, so the built solid is measured: its centre of gravity minus the surface's lies on the side
+    // of the thicker offset. A wrong side is swapped in place.
+    static void CheckThickSide(dynamic part, dynamic body, dynamic thick, object surface, double[] dir, bool firstThicker)
+    {
+        Func<double> side = () =>
+        {
+            double[] a = Cog(Measurable(part, body)), b = Cog(Measurable(part, surface));
+            return ((a[0] - b[0]) * dir[0] + (a[1] - b[1]) * dir[1] + (a[2] - b[2]) * dir[2]) * (firstThicker ? 1 : -1);
+        };
+        double h;
+        try { h = side(); }
+        catch (Exception e) { Log("警告：未能核对加厚方向（读不到重心：" + e.Message + "），请在 CATIA 中查看"); return; }
+        if (h > 0) { Log("加厚方向已核对：实体在给定方向一侧（重心偏离 " + h.ToString("0.###") + " mm）"); return; }
+        string how;
+        try { thick.swap_OffsetSide(); how = "swap_OffsetSide"; }
+        catch (Exception)
+        {
+            try
+            {
+                double t = Convert.ToDouble(thick.TopOffset.Value);
+                thick.TopOffset.Value = Convert.ToDouble(thick.BotOffset.Value);
+                thick.BotOffset.Value = t;
+                how = "交换两侧厚度";
+            }
+            catch (Exception e) { Log("警告：加厚方向反了（重心偏离 " + h.ToString("0.###") + " mm），但翻转失败：" + e.Message + "；请在 CATIA 中点 Reverse Direction"); return; }
+        }
+        part.UpdateObject(thick);
+        double h2 = side();
+        Log(h2 > 0 ? "加厚方向反了，已翻转（" + how + "），实体现在在给定方向一侧"
+            : "警告：加厚方向翻转（" + how + "）后仍不在给定方向一侧（重心偏离 " + h2.ToString("0.###") + " mm），请在 CATIA 中检查");
     }
 
     /// <summary>缝合曲面：把搭在实体上的曲面 surface 缝到当前几何体，增 / 减材料到曲面；flip 换保留侧。</summary>
