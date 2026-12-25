@@ -81,7 +81,7 @@
     "AdjacentFacesToward": {"params": ["dynamic part", "dynamic body", "object face", "double dx", "double dy", "double dz"], "returns": "List<object>", "doc": "相接面中位于方向 (dx, dy, dz) 一侧的（中心连线夹角 60° 内），最对齐的在前。例：(0,0,1) 取选中面上方的相邻面。", "module": "part"},
     "Highlight": {"params": ["dynamic part", "IEnumerable<object> elements"], "returns": "void", "doc": "在 CATIA 中选中这些元素（高亮给设计师确认）。", "module": "part"},
     "Pad": {"params": ["dynamic part", "dynamic sketch", "double lengthMm", "string name"], "returns": "dynamic", "doc": "草图凸台，长度 lengthMm（建在当前工作几何体中）。", "module": "part"},
-    "Pocket": {"params": ["dynamic part", "dynamic sketch", "double depthMm", "string name"], "returns": "dynamic", "doc": "草图凹槽，深度 depthMm。", "module": "part"},
+    "Pocket": {"params": ["dynamic part", "dynamic sketch", "double depthMm", "string name", "double secondDepthMm"], "returns": "dynamic", "doc": "草图凹槽，深度 depthMm（First Limit）。secondDepthMm（可选最后一个参数，默认 0）为 Second Limit 长度，可以为负（凹槽从草图平面往第一方向退后这么多才开始）；两者之和必须大于 0。对应 catia-mcp catia_pocket 的 second_depth。", "module": "part"},
     "Shaft": {"params": ["dynamic part", "dynamic sketch", "object axis", "double angleDeg", "string name"], "returns": "dynamic", "doc": "旋转体：草图轮廓绕 axis（直线对象或名称）转 angleDeg 度。", "module": "part"},
     "Groove": {"params": ["dynamic part", "dynamic sketch", "object axis", "double angleDeg", "string name"], "returns": "dynamic", "doc": "旋转槽：草图轮廓绕 axis 转 angleDeg 度去除材料。", "module": "part"},
     "Fillet": {"params": ["dynamic part", "object[] edges", "double radiusMm", "string name"], "returns": "dynamic", "doc": "等半径倒圆角：edges 为 Edges() 中选出的边（Reference）。", "module": "part"},

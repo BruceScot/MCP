@@ -4429,10 +4429,21 @@ public static partial class Kbe
         return Solid(part, part.ShapeFactory.AddNewPad(sketch, lengthMm), name);
     }
 
-    /// <summary>草图凹槽，深度 depthMm。</summary>
-    public static dynamic Pocket(dynamic part, dynamic sketch, double depthMm, string name)
+    /// <summary>草图凹槽，深度 depthMm（First Limit）。secondDepthMm（可选，默认 0）为 Second Limit 的长度，可以为负：
+    /// 负值表示凹槽从草图平面往第一方向退后这么多才开始（设计师 12-25）；两者之和必须大于 0。</summary>
+    public static dynamic Pocket(dynamic part, dynamic sketch, double depthMm, string name, double secondDepthMm = 0)
     {
-        return Solid(part, part.ShapeFactory.AddNewPocket(sketch, depthMm), name);
+        if (depthMm + secondDepthMm <= 0)
+            throw new KbeException("凹槽的 First Limit（" + depthMm + " mm）与 Second Limit（" + secondDepthMm
+                + " mm）之和必须大于 0，否则没有要切的材料");
+        dynamic pocket = part.ShapeFactory.AddNewPocket(sketch, depthMm);
+        if (secondDepthMm != 0)
+        {
+            pocket.SecondLimit.LimitMode = 0;  // catOffsetLimit: a length
+            pocket.SecondLimit.Dimension.Value = secondDepthMm;
+            Log("凹槽 Second Limit = " + secondDepthMm.ToString("0.###") + " mm");
+        }
+        return Solid(part, pocket, name);
     }
 
     /// <summary>旋转体：草图轮廓绕 axis（直线对象或名称）转 angleDeg 度。</summary>

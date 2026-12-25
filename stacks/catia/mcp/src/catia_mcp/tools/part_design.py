@@ -83,6 +83,11 @@ def _prism(
         if symmetric:
             feat.IsSymmetric = True
         elif second_depth is not None:
+            if mode == "dimension" and depth + second_depth <= 0:
+                raise ValidationError_(
+                    f"depth ({depth}) + second_depth ({second_depth}) must be > 0: nothing would be cut / added."
+                )
+            feat.SecondLimit.LimitMode = enums.LIMIT_MODES["dimension"]
             feat.SecondLimit.Dimension.Value = second_depth
         if reverse:
             feat.DirectionOrientation = enums.PRISM_INVERSE
@@ -122,7 +127,13 @@ def catia_pocket(
     sketch: SketchName,
     depth: PositiveLength,
     mode: LimitMode = "dimension",
-    second_depth: Annotated[Optional[float], Field(description="Depth on the other side (mm).")] = None,
+    second_depth: Annotated[
+        Optional[float],
+        Field(
+            description="Second Limit (mm), on the other side of the sketch plane. May be negative: the cut then "
+            "starts that far past the sketch plane (designer 12-25); depth + second_depth must be > 0."
+        ),
+    ] = None,
     symmetric: bool = False,
     reverse: Annotated[bool, Field(description="Cut in the opposite direction.")] = False,
     up_to: UpTo = None,

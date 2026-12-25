@@ -318,3 +318,14 @@ def test_picked_elements_are_measured_on_request(tools, s, app):
     assert "measure" not in plain
     item = call(tools, s, "catia_get_selection", details=True)["items"][0]
     assert item["measure"]["length_mm"] == 80.0 and app.ActiveDocument.Selection.Count == 1
+
+
+def test_pocket_second_limit_may_be_negative(tools, s, app):
+    """Designer 12-25: some pockets need a negative Second Limit; depth + second_depth must stay > 0."""
+    _block(tools, s)
+    call(tools, s, "catia_create_sketch", elements=[{"type": "circle", "cx": 0, "cy": 0, "r": 10}], name="HoleSk")
+    call(tools, s, "catia_pocket", sketch="HoleSk", depth=20, second_depth=-5, name="Bore")
+    pocket = next(f for f in app.ActiveDocument.Part.MainBody.Shapes._items if f.Name == "Bore")
+    assert pocket.SecondLimit.Dimension.Value == -5 and pocket.SecondLimit.LimitMode == 0
+    with pytest.raises(Exception, match="must be > 0"):
+        call(tools, s, "catia_pocket", sketch="HoleSk", depth=5, second_depth=-5, name="Bore2")
