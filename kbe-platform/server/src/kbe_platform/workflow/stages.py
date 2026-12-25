@@ -1462,12 +1462,13 @@ async def stage_testspec(ctx: StageContext) -> Transition:
     if earlier:
         feedback.append(earlier)
     mode = designer_test.mode_of(ctx)
-    if mode == "manual":  # the designer prepares CATIA, runs the program and judges: nothing to design
-        ctx.update(test_spec=designer_test.MANUAL_SPEC)
-        harness.record(ctx.task, ctx.stage, "action", "手动测试：跳过测试设计，测试环境由设计师在 CATIA 中准备")
+    if mode != "auto":  # semi / manual: the designer runs the program on their own model and judges (12-25)
+        ctx.update(test_spec=designer_test.DESIGNER_SPEC)
+        how = "运行后平台读取日志分析" if mode == "semi" else "不做自动分析"
+        harness.record(
+            ctx.task, ctx.stage, "action", f"{designer_test.MODES[mode]}测试：跳过测试设计，在设计师准备的数模上运行，{how}"
+        )
         return Transition("execute", "queued")
-    if mode != "auto":
-        feedback.append(prompts.render(f"testspec_{mode}"))
     query = "\n".join([ctx.spec.get("summary", ""), *acceptance])
     names = code_names(cv.code) if cv and not ctx.lang.is_mcp else None  # a catia-mcp tool returns its own fields
     user = prompts.render(
@@ -1552,12 +1553,6 @@ async def stage_testspec(ctx: StageContext) -> Transition:
         if not ctx.lang.is_mcp:
             sc.tool = None  # the program under test runs in every scenario
     ts.reopen = ts.reopen and ctx.stack.key == "catia" and mode == "auto"
-    if mode != "auto":  # the designer operates every run: one run on the test model
-        ts.scenarios = []
-    if mode == "manual":  # the designer's verdict decides: only the test model and the dialog's inputs are used
-        ts.assertions = [Assertion(type="macro_ok")]
-        ts.manual_checks = []
-        uncovered = []
     if ctx.stack.key == "catia":
         target = ctx.spec.get("target_document", "part")
         if target == "product":  # a part made before the product is not part of the test assembly

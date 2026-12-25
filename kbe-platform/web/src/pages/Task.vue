@@ -6,6 +6,7 @@ import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import CodeEditor from "../components/CodeEditor.vue";
 import TaskChat from "../components/TaskChat.vue";
+import LogReviewView from "../components/LogReviewView.vue";
 import SpecView from "../components/SpecView.vue";
 import TestSpecView from "../components/TestSpecView.vue";
 import { KINDS, kindRank } from "../kinds";
@@ -150,6 +151,8 @@ async function discussApproach() {
 }
 const verdictRun = computed(() => (pendingVerdict.value ? lastRun.value : null));
 const verdictFailed = computed(() => (verdictRun.value?.assertions ?? []).filter((r: any) => !r.ok));
+const verdictReview = computed(() => verdictRun.value?.macro?.log_review ?? null);
+const LOG_STATUS: Record<string, string> = { ok: "正常", partial: "部分完成 / 有警告", error: "出错" };
 const manualOpsOpen = ref<string[]>([]);
 const manualOpsText = ref<string | null>(null);
 watch(approach, (a) => { if (a) manualOpsOpen.value = ["m"]; }, { immediate: true });
@@ -528,13 +531,15 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
       <el-card v-if="pendingVerdict" shadow="never" class="gap verdict">
         <div class="verdict-head">
           <b>请给出测试结论</b>
-          <span class="muted">{{ TEST_MODES[pendingVerdict.mode] }}测试 · 第 {{ pendingVerdict.version }} 版 · 测试模型仍在 CATIA 中打开，给出结论后关闭</span>
+          <span class="muted">{{ TEST_MODES[pendingVerdict.mode] }}测试 · 第 {{ pendingVerdict.version }} 版 · 在您准备的数模上运行</span>
         </div>
         <div v-if="verdictRun" class="verdict-facts">
           <span>程序：<b :class="verdictRun.macro?.ok === false ? 'bad' : 'ok'">{{ verdictRun.macro?.ok === false ? "运行出错" : "正常结束" }}</b></span>
           <span v-if="verdictRun.assertions?.length">自动检查：<b :class="verdictFailed.length ? 'bad' : 'ok'">{{ verdictRun.assertions.length - verdictFailed.length }}/{{ verdictRun.assertions.length }} 通过</b></span>
-          <span v-else>自动检查：无（手动测试）</span>
+          <span v-else-if="verdictReview">日志分析：<b :class="verdictReview.status === 'ok' ? 'ok' : 'bad'">{{ LOG_STATUS[verdictReview.status] ?? verdictReview.status }}</b></span>
+          <span v-else>日志分析：无（手动测试）</span>
         </div>
+        <LogReviewView v-if="verdictReview" :review="verdictReview" />
         <ul v-if="verdictFailed.length" class="verdict-failed">
           <li v-for="(r, i) in verdictFailed" :key="i">{{ r.error ? "（检查写法有误，不算代码问题）" : "" }}{{ r.assertion?.type }}：{{ r.detail }}</li>
         </ul>
@@ -742,7 +747,8 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                   <span class="muted" style="margin-left: 8px">{{ fmtTime(r.created_at) }} · {{ r.duration_s.toFixed(1) }}s{{ r.node_name ? ` · ${r.node_name}` : "" }}</span>
                 </template>
                 <div class="muted run-dir">目录：{{ r.run_dir }}</div>
-                <el-table :data="r.assertions" size="small" table-layout="fixed">
+                <LogReviewView v-if="r.macro?.log_review && !(pendingVerdict && r.id === verdictRun?.id)" :review="r.macro.log_review" />
+                <el-table v-if="r.assertions?.length" :data="r.assertions" size="small" table-layout="fixed">
                   <el-table-column label="检查"><template #default="{ row }"><el-tag v-if="row.scenario" size="small" type="info" style="margin-right: 6px">{{ row.scenario }}</el-tag>{{ assertionText(row.assertion) }}</template></el-table-column>
                   <el-table-column label="结果" width="84"><template #default="{ row }"><el-tag :type="row.ok ? 'success' : row.error ? 'warning' : 'danger'" size="small">{{ row.ok ? "通过" : row.error ? "无法验证" : "失败" }}</el-tag></template></el-table-column>
                   <el-table-column prop="detail" label="说明" />

@@ -1,14 +1,16 @@
 """Tests with the designer: semi-automatic and manual test modes (C# / VB.NET programs on CATIA).
 
-Dialogs and picking parts in CATIA cannot be judged by assertions alone. In these modes the platform still builds
-the test model (the test design's setup), then starts the program interactively on it: its dialog shows in front of
-CATIA, prefilled with the test inputs, and the designer operates it. Afterwards
+Dialogs and picking parts in CATIA cannot be judged by assertions. In these modes there is no test design and no
+test model (designer 12-25: AI-written assertions failed far more often than the code): the designer prepares their
+own model in CATIA, the platform starts the program interactively on it (its dialog in front of CATIA) and the
+designer operates it. Afterwards
 
-* ``semi``: the automatic checks of the test design run as usual and are shown to the designer;
-* ``manual``: nothing is checked automatically;
+* ``semi``: the model reads the run log once (prompts/testlog.md): how the run went, each function of the spec, the
+  problems with their evidence; shown to the designer and handed to the repair;
+* ``manual``: nothing is analysed;
 
-and the designer gives one verdict (pass / fail + a note) on the task page. The test documents stay open until then,
-so the designer can look at the result in CATIA. A failed verdict goes to repair with the note.
+and the designer gives one verdict (pass / fail + a note) on the task page. A failed verdict goes to repair with the
+note. The platform closes no document: they are the designer's.
 """
 
 from __future__ import annotations
@@ -21,8 +23,8 @@ from ..models import TestRun
 from ..nodes.hub import NodeError
 from ..nodes.mcp_client import McpError
 from . import harness
-from .schemas import TestSpec
-from .verify import MacroLog, Verifier
+from .schemas import LogReview, TestSpec
+from .verify import MacroLog
 
 MODES = {"auto": "自动", "semi": "半自动", "manual": "手动"}
 # the designer operates the dialog and picks parts: give them time (catia_run_program allows up to an hour)
@@ -42,8 +44,13 @@ def mode_of(ctx) -> str:
     return mode if mode in MODES and supported(ctx.lang, ctx.stack.key) else "auto"
 
 
-# manual: no test design, no test model; the designer prepares CATIA and starts from the program's dialog
-MANUAL_SPEC = {"description": "手动测试：测试环境由设计师在 CATIA 中准备", "assertions": [{"type": "macro_ok"}]}
+# semi / manual: no test design, no test model; the designer prepares CATIA and starts from the program's dialog
+DESIGNER_SPEC = {
+    "description": "设计师测试：在设计师自己准备的数模上运行，测试环境由设计师在 CATIA 中准备",
+    "assertions": [{"type": "macro_ok"}],
+}
+# the log given to the review: head and tail (a long run logs thousands of lines)
+LOG_HEAD, LOG_TAIL = 6000, 18000
 
 
 def default_mode(spec_text: str, lang, stack: str) -> str:
@@ -51,49 +58,59 @@ def default_mode(spec_text: str, lang, stack: str) -> str:
     return "semi" if supported(lang, stack) else "auto"
 
 
+def _log_excerpt(text: str) -> str:
+    if len(text) <= LOG_HEAD + LOG_TAIL:
+        return text
+    return text[:LOG_HEAD] + f"\n……（中间省略 {len(text) - LOG_HEAD - LOG_TAIL} 个字符）……\n" + text[-LOG_TAIL:]
+
+
+async def review_log(ctx, out: dict[str, Any], log: MacroLog) -> dict[str, Any] | None:
+    """Read the run log once: status, each function of the spec, problems (semi-automatic test)."""
+    from ..prompts import render
+    from .stages import dumps
+
+    status = [
+        "程序正常结束" if out.get("ok") and not log.errors else "程序报错或没有正常结束",
+        f"报错：{'；'.join(log.errors)[:1500]}" if log.errors else "",
+        f"程序输出的结果：{dumps(log.results)[:1500]}" if log.results else "",
+        f"运行工具的错误：{str(out.get('error'))[:500]}" if out.get("error") else "",
+    ]
+    user = render("testlog", spec=dumps(ctx.spec), status="\n".join(x for x in status if x), log=_log_excerpt(log.text))
+    try:
+        review = await ctx.svc.llm.structured(
+            [ctx.system(), {"role": "user", "content": user}], LogReview, purpose="testlog", tracer=ctx.trace
+        )
+    except Exception as exc:  # noqa: BLE001 - the designer still sees the log and gives the verdict
+        await ctx.trace({"kind": "error", "name": "testlog", "ok": False, "output": str(exc)})
+        return None
+    return review.model_dump()
+
+
 async def run(ctx, conn) -> Any:
-    """Build the test model, start the program interactively on it, wait for it to end; then ask for a verdict."""
-    from .stages import (
-        Transition,
-        _activate_test_model,
-        _before,
-        _build,
-        _call,
-        _close_test_documents,
-        _open_documents,
-        arg_text,
-        compile_failure,
-        setup_failure,
-    )
+    """Start the program interactively on the designer's model, wait for it to end, read the log; ask for a verdict."""
+    from .stages import Transition, _build, _call, arg_text, compile_failure
 
     mode = mode_of(ctx)
     st = ctx.svc.settings
     cv = await ctx.latest_code()
-    ts = TestSpec.model_validate(ctx.get("test_spec"))
+    ts = TestSpec.model_validate(ctx.get("test_spec") or DESIGNER_SPEC)
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     run_dir = f"{st.run_dir}/task{ctx.task.id}_v{cv.version}_{mode}_{stamp}"
     exe = f"{run_dir}/bin/{ctx.lang.toolkit.ASSEMBLY}.exe"
     started = datetime.now(UTC)
     label = f"等待设计师在 CATIA 中测试任务 #{ctx.task.id}（第 {cv.version} 版）"
     run: TestRun | None = None
-    opened: set[str] | None = None
     async with conn.use(label, "task", ctx.task.id):
         conn.busy_task = ctx.task.id
         try:
             mcp = await conn.wait_mcp()
             summary = (
-                f"任务 #{ctx.task.id} 第 {cv.version} 版将在您的 CATIA 中进行{MODES[mode]}测试：\n"
-                f"- 新建测试模型（{len(ts.setup)} 步准备）\n- 以交互方式启动程序，对话框已按测试输入预填，请您操作\n"
-                "- 程序结束后请回到任务页给出测试结论；测试模型保持打开，给出结论后关闭\n"
-                "不会修改您已打开的文档。是否允许？"
+                f"任务 #{ctx.task.id} 第 {cv.version} 版将在您的 CATIA 中{MODES[mode]}测试：\n"
+                "- 请先在 CATIA 中打开您准备好的数模（零件或装配），再点允许\n"
+                "- 平台以交互方式启动程序，由您操作对话框\n"
+                + ("- 程序结束后平台读取运行日志，分析运行情况和问题\n" if mode == "semi" else "")
+                + "- 请回到任务页给出测试结论；平台不关闭任何文档\n是否允许？"
             )
-            if mode == "manual":
-                summary = (
-                    f"任务 #{ctx.task.id} 第 {cv.version} 版将在您的 CATIA 中手动测试：\n"
-                    "- 请先在 CATIA 中准备好测试环境（打开零件或装配），再点允许\n"
-                    "- 平台以交互方式启动程序，由您操作对话框\n"
-                    "- 程序结束后请回到任务页给出测试结论；平台不关闭任何文档\n是否允许？"
-                )
             # the designer may be away from the CATIA computer: 10 minutes to answer (2 minutes timed out, tasks 43/44)
             if not await conn.consent(f"KBE {MODES[mode]}测试", summary, timeout=600):
                 return Transition("execute", "needs_human", conn.refused())
@@ -103,42 +120,35 @@ async def run(ctx, conn) -> Any:
             if not build.get("ok"):
                 run.macro = {"build": {k: v for k, v in build.items() if k != "files"}}
                 return await compile_failure(ctx, cv, build)
-            opened = await _open_documents(mcp)
-            if ts.setup:
-                setup = await _call(ctx, mcp, "catia_batch", {"steps": [s.model_dump() for s in ts.setup]}, timeout=300)
-                if not setup.get("ok"):
-                    run.macro = {"setup": setup}
-                    await _close_test_documents(ctx, mcp, opened, run_dir)
-                    return await setup_failure(ctx, mcp, ts, setup)
-                await _activate_test_model(ctx, mcp, setup)
-            before = await _before(mcp, ts.assertions) if mode == "semi" else None
             args = {"path": exe, "args": ["{log}", arg_text(ts.inputs), "--interactive"], "log_path": f"{run_dir}/run.log"}
             args |= build.get("run") or {}
             out = await _call(
                 ctx, mcp, ctx.stack.run_program_tool, args | {"timeout_s": RUN_TIMEOUT_S}, timeout=RUN_TIMEOUT_S + 30
             )
             log = MacroLog.parse(out.get("log"))
-            results = [await Verifier(mcp, out, log, before).check(a) for a in ts.assertions] if mode == "semi" else []
         except (NodeError, McpError) as exc:
             if run is not None:
                 run.macro = {"error": str(exc)}
-            if opened is not None and conn.mcp.ready.is_set():
-                await _close_test_documents(ctx, conn.mcp, opened, run_dir)
             return Transition("execute", "needs_human", f"执行出错：{exc}")
         finally:
             conn.busy_task = None
-    run.macro = {k: v for k, v in out.items() if k != "log"} | {"mode": mode}
+    review = await review_log(ctx, out, log) if mode == "semi" else None  # CATIA is free again meanwhile
+    run.macro = {k: v for k, v in out.items() if k != "log"} | {"mode": mode} | ({"log_review": review} if review else {})
     run.log = log.text
-    run.assertions = results
+    run.assertions = []
     run.ok = False  # until the designer's verdict
     run.duration_s = (datetime.now(UTC) - started).total_seconds()
     await ctx.s.flush()
-    keep = {"opened": sorted(opened)} if mode != "manual" else {}  # manual: the designer's documents stay
-    ctx.update(pending_verdict={"run_id": run.id, "version": cv.version, "mode": mode, "run_dir": run_dir} | keep)
-    passed = sum(1 for r in results if r["ok"])
+    ctx.update(pending_verdict={"run_id": run.id, "version": cv.version, "mode": mode, "run_dir": run_dir})
     ran = "程序运行出错" if not out.get("ok") or log.errors else "程序正常结束"
-    checks = f"，自动检查 {passed}/{len(results)} 条通过" if results else ""
-    harness.record(ctx.task, ctx.stage, "result", f"第 {cv.version} 版{MODES[mode]}测试：{ran}{checks}，等待设计师给出结论")
+    seen = f"；日志分析：{review['summary']}" if review else ""
+    harness.record(
+        ctx.task,
+        ctx.stage,
+        "result",
+        f"第 {cv.version} 版{MODES[mode]}测试：{ran}{seen[:300]}，等待设计师给出结论",
+        "\n".join(f"- {p}" for p in (review or {}).get("problems") or []),
+    )
     return Transition("execute", "waiting_human", "请在 CATIA 中查看测试模型，然后在本页给出测试结论（通过 / 不通过 + 说明）")
 
 
@@ -166,23 +176,21 @@ async def apply_verdict(ctx, conn, verdict: dict[str, Any]) -> Any:
         if ctx.svc.settings.require_review:
             return Transition("review", "waiting_human", "设计师测试通过，请评审代码")
         return Transition("publish", "queued")
-    results = run.assertions if run else []
-    failed = [r for r in results if not r.get("ok") and not r.get("error")]
-    # checks that could not be carried out (task 6: a wrong result path) say nothing about the code: kept apart,
-    # so the repair does not chase them
-    broken = [r for r in results if r.get("error")]
     log = MacroLog.parse(run.log) if run else None
+    review = (run.macro or {}).get("log_review") if run else None
     detail = [f"设计师在 CATIA 中测试第 {version} 版后判定不通过。", f"设计师的说明：{note}"]
     if log and log.errors:
         detail.append("程序报错：" + "；".join(log.errors)[:800])
-    if failed:
-        detail.append("未通过的自动检查：\n" + "\n".join(f"- {r.get('detail', '')[:300]}" for r in failed[:8]))
-    if broken:
-        detail.append(
-            "（以下自动检查本身写错了、无法判断，与代码无关，不要为它们修改代码："
-            + "；".join(r.get("detail", "")[:200] for r in broken[:5])
-            + "）"
-        )
+    if review:
+        missed = [f for f in review.get("findings") or [] if f.get("ok") is False]
+        detail.append(f"日志分析：{review.get('summary', '')}")
+        if missed:
+            detail.append(
+                "日志显示没做到的功能：\n"
+                + "\n".join(f"- {f['item']}（依据：{f.get('evidence', '')[:200]}）" for f in missed[:8])
+            )
+        if review.get("problems"):
+            detail.append("日志分析出的问题：\n" + "\n".join(f"- {p[:400]}" for p in review["problems"][:8]))
     if log and log.results:
         detail.append(f"程序输出的结果：{log.results}")
     failure = {"kind": "designer", "version": version, "summary": f"设计师测试不通过：{note[:300]}", "detail": "\n".join(detail)}

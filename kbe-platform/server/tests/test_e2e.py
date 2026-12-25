@@ -995,7 +995,8 @@ async def test_review_rejection_goes_where_the_reviewer_says(server):
 
 
 async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(server):
-    """The platform builds the test model and starts the program interactively; the designer gives the verdict."""
+    """No test design, no test model: the program runs interactively on the designer's own model; semi reads the log
+    afterwards (no assertions); the designer gives the verdict."""
     base, tmp = server
     async with httpx.AsyncClient(base_url=base, headers={"X-KBE-User": "hana"}, timeout=30) as c:
         token = (await c.post("/api/bridge-tokens", json={"name": "pc"})).json()["token"]
@@ -1020,10 +1021,20 @@ async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(se
             pending = t["context"]["pending_verdict"]
             run = t["test_runs"][-1]
             assert pending["mode"] == "semi" and run["macro"]["mode"] == "semi" and not run["ok"]
-            assert run["assertions"] and all(r["ok"] for r in run["assertions"])  # the checks ran on the test model
+            assert run["assertions"] == [] and not t["context"]["test_spec"].get("setup")  # no assertions, no model
+            assert "opened" not in pending and await _trace_input(c, tid, "catia_batch") is None
+            # the log is read once after the run: the designer had no part open, so the program stopped with an error
+            review = run["macro"]["log_review"]
+            assert review["status"] == "error" and review["problems"], review
+            assert "ERROR" in json.dumps(await _trace_input(c, tid, "testlog"), ensure_ascii=False)
+            assert any("跳过测试设计" in e["title"] for e in t["context"]["journal"])
             assert "--interactive" in json.dumps(await _trace_input(c, tid, "catia_run_program"))
-            assert t["context"]["test_spec"]["scenarios"] == []  # the designer operates one run
-            # retry: the same version runs again, no verdict on the code and no repair
+            # the designer opens their part and retries: the same version runs again, no verdict and no repair
+            new_part = {
+                "messages": [{"role": "user", "content": "新建零件"}],
+                "confirmed": {"tool": "catia_new_part", "args": {}},
+            }
+            assert (await c.post("/api/assistant/chat", json=new_part)).json()["steps"][0]["ok"]
             runs, rounds = len(t["test_runs"]), t["repair_round"]
             r = await c.post(f"/api/tasks/{tid}/verdict", json={"retry": True, "comment": "忘了先选曲面"})
             assert r.status_code == 200
@@ -1031,6 +1042,7 @@ async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(se
             assert t["stage"] == "execute" and t["context"]["pending_verdict"]["version"] == pending["version"]
             assert len(t["test_runs"]) == runs + 1 and t["test_runs"][-2]["macro"]["verdict"]["retry"]
             assert t["repair_round"] == rounds  # no repair round
+            assert t["test_runs"][-1]["macro"]["log_review"]["status"] == "ok"  # on the designer's part it ran through
             # the designer's inputs and decisions are in the task record (过程与讨论)
             mine = [e for e in t["context"]["journal"] if e["kind"] == "designer"]
             assert any("测试方式改为" in e["title"] for e in mine) and any("规格已确认" in e["title"] for e in mine)
@@ -1043,18 +1055,16 @@ async def test_semi_automatic_and_manual_tests_end_with_the_designers_verdict(se
             assert t["context"]["last_failure"]["kind"] == "designer" and note in t["context"]["last_failure"]["detail"]
             assert t["test_runs"][-1]["macro"]["verdict"]["comment"] == note
             assert note in json.dumps(await _trace_input(c, tid, "repair"), ensure_ascii=False)  # repair got the note
+            assert "日志分析" in t["context"]["last_failure"]["detail"]  # and what the log review said
             # (the simulated model cannot change the code: the repair stops; go on with the code as it is)
             assert t["stage"] == "repair" and t["status"] == "needs_human", t["message"]
-            closed = await _trace_input(c, tid, "catia_close_document")  # the kept test model was closed
-            assert closed is not None
+            assert await _trace_input(c, tid, "catia_close_document") is None  # the designer's documents stay
             # manual: no test design and no test model (the designer prepares CATIA), nothing checked automatically
             assert (await c.post(f"/api/tasks/{tid}/test-mode", json={"mode": "manual"})).status_code == 200
             assert (await c.post(f"/api/tasks/{tid}/skip", json={}, headers=ADMIN)).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)
             assert t["stage"] == "execute" and t["context"]["pending_verdict"]["mode"] == "manual", t["message"]
-            assert t["test_runs"][-1]["assertions"] == [] and not t["context"]["test_spec"].get("setup")
-            assert "opened" not in t["context"]["pending_verdict"]
-            assert any("跳过测试设计" in e["title"] for e in t["context"]["journal"])
+            assert t["test_runs"][-1]["assertions"] == [] and "log_review" not in t["test_runs"][-1]["macro"]
             closes = len(await _trace_all(c, tid, "catia_close_document"))
             assert (await c.post(f"/api/tasks/{tid}/verdict", json={"ok": True})).status_code == 200
             t = await wait_status(c, tid, {"waiting_human", "needs_human", "failed"}, timeout=60)

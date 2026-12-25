@@ -45,3 +45,17 @@ def test_a_new_part_takes_a_suffix_when_its_part_number_is_open_already():
     r = _new(s, "Part", "FlangeSupportTest")
     assert r["part_number"] == "FlangeSupportTest_2" and doc.Product.PartNumber == "FlangeSupportTest_2"
     assert "open already" in r["warnings"][0]
+
+
+def test_new_elements_lists_what_a_run_added_with_its_state(tools, s):
+    """Marked before a run, listed after it: only the added elements, with their set and whether they built."""
+    from .conftest import call
+
+    call(tools, s, "catia_new_part")
+    assert call(tools, s, "catia_new_elements", mark=True)["marked"] >= 1
+    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P0")
+    call(tools, s, "catia_gsd_point", x=10, y=0, z=0, name="P1")
+    out = call(tools, s, "catia_new_elements")
+    names = [e["element"].rsplit("/", 1)[-1] for e in out["elements"]]
+    assert out["count"] == len(names) and {"P0", "P1"} <= set(names), out
+    assert out["problems"] == 0 and all(e["type"] for e in out["elements"])

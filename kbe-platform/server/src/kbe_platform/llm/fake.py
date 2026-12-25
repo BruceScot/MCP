@@ -526,6 +526,16 @@ def _answer(purpose: str, body: dict[str, Any]) -> dict[str, Any]:
         how = "catia_measure target=点名，取结果 point（[x, y, z]）" if covered else ""
         tools = ["catia_measure"] if covered else []
         return {"content": json.dumps({"covered": covered, "tools": tools, "how": how}, ensure_ascii=False)}
+    if purpose == "testlog":  # the run log: an ERROR line makes it an error, else all fine
+        log = user.split("## 程序日志\n```", 1)[-1].split("```", 1)[0]
+        bad = "\nERROR" in "\n" + log
+        review = {
+            "status": "error" if bad else "ok",
+            "summary": "程序在中途报错停止" if bad else "程序正常结束，按输入建出了元素",
+            "findings": [{"item": "按输入创建元素", "ok": not bad, "evidence": "END OK" if not bad else "ERROR"}],
+            "problems": ["程序报错（日志中的 ERROR 行），请看出错的步骤"] if bad else [],
+        }
+        return {"content": json.dumps(review, ensure_ascii=False)}
     if purpose == "testspec":
         return {"content": json.dumps(MCP_TESTSPEC if mcp else TC_TESTSPEC if tc else TESTSPEC, ensure_ascii=False)}
     if purpose == "expand":

@@ -355,6 +355,78 @@ def tree_problems(part: Any, max_items: int = 40) -> list[str]:
     return found[:max_items]
 
 
+def part_elements(part: Any) -> list[dict[str, Any]]:
+    """Every body, geometrical set, sketch, feature and wireframe / surface element of the part, with its path."""
+    found: list[dict[str, Any]] = []
+
+    def add(x: Any, path: str) -> None:
+        item = {"element": f"{path}{safe_get(x, 'Name', '?')}", "type": type_name(x)}
+        checks = ((lambda: part.IsInactive(x), "inactive"), (lambda: not part.IsUpToDate(x), "not up to date"))
+        for check, state in checks:
+            try:
+                if check():
+                    item["state"] = state
+                    break
+            except Exception:  # noqa: BLE001 - not a feature
+                pass
+        found.append(item)
+
+    def visit(owner: Any, path: str, body: bool) -> None:
+        add(owner, path)
+        here = f"{path}{safe_get(owner, 'Name', '?')}/"
+        for coll in ("Sketches", "Shapes", "HybridShapes") if body else ("HybridSketches", "HybridShapes"):
+            for x in items(owner, coll):
+                add(x, here)
+        for sub in items(owner, "HybridBodies"):
+            visit(sub, here, False)
+
+    def items(owner: Any, coll: str) -> list[Any]:
+        c = safe_get(owner, coll)
+        return list(iter_collection(c)) if c is not None else []
+
+    for b in items(part, "Bodies"):
+        visit(b, "", True)
+    for g in items(part, "HybridBodies"):
+        visit(g, "", False)
+    return found
+
+
+@tool("session", tier="read")
+def catia_new_elements(
+    s: Session,
+    mark: Annotated[
+        bool, Field(description="true: remember the elements now (before a run); false: list those added since.")
+    ] = False,
+    document: DocName = None,
+    max_items: Annotated[int, Field(ge=1, le=5000)] = 500,
+) -> dict:
+    """Elements a run added to the part: call with mark=true before the run, then with mark=false after it.
+
+    Each new element comes with its path in the tree (body / geometrical set), type and state ('inactive' or
+    'not up to date' when it did not build). Elements renamed or deleted meanwhile are not tracked.
+    """
+    doc = s.find_document(document) if document else s.active_document()
+    if s.doc_kind(doc) != "part":
+        raise DocumentError(f"{doc.Name} is not a part; open the part (or edit the component) first.")
+    elements = part_elements(doc.Part)
+    name = str(doc.Name)
+    if mark:
+        s.marks[name] = {e["element"] for e in elements}
+        return {"ok": True, "document": name, "marked": len(elements)}
+    if name not in s.marks:
+        raise DocumentError(f"{name} was not marked: call catia_new_elements with mark=true before the run.")
+    new = [e for e in elements if e["element"] not in s.marks[name]]
+    out: dict[str, Any] = {
+        "document": name,
+        "count": len(new),
+        "problems": sum(1 for e in new if "state" in e),
+        "elements": new[:max_items],
+    }
+    if len(new) > max_items:
+        out["truncated"] = f"{len(new) - max_items} more; raise max_items"
+    return out
+
+
 @tool("session", tier="write")
 def catia_rename(
     s: Session,

@@ -223,6 +223,28 @@ class TestSpec(BaseModel):
     )
 
 
+class LogFinding(BaseModel):
+    """One function of the spec, judged from the run log."""
+
+    item: str = Field(description="规格中的功能（behaviour）或验收标准，原文或简述")
+    ok: bool | None = Field(None, description="日志显示做到了 true；显示没做到 false；日志看不出来 null")
+    evidence: str = Field("", description="依据：日志中的相关行（原样摘录，可截短）")
+
+
+class LogReview(BaseModel):
+    """What the run log says: how the run went and what went wrong (semi-automatic test, task 75 on)."""
+
+    status: Literal["ok", "partial", "error"] = Field(
+        description="ok 正常结束且日志没有问题；partial 正常结束但有警告、停用元素或没做到的功能；error 程序报错停止"
+    )
+    summary: str = Field(description="一两句话：运行到哪一步、结果怎样")
+    findings: list[LogFinding] = Field(default_factory=list, description="规格中的每条功能各一条")
+    problems: list[str] = Field(
+        default_factory=list,
+        description="问题及可能的原因，每条写清出现在哪一步、日志依据和怀疑的原因（输入、CATIA 拒绝、代码逻辑）",
+    )
+
+
 class QueryExpansion(BaseModel):
     keywords: list[str] = Field(default_factory=list, description="检索关键词（中英文）")
     apis: list[str] = Field(default_factory=list, description="可能用到的 CATIA API（接口.成员 或 成员名）")

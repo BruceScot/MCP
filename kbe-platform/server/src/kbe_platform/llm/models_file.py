@@ -59,7 +59,8 @@ PURPOSES: dict[str, tuple[str, str]] = {
     "repair": ("自动修复代码（12-23 起默认用高端模型；没有配置高端模型时用推理模型）", "premium"),
     "code_review": ("代码复查：生成和修复后、运行前再读一遍代码", "reasoning"),
     "recipe": ("整理操作配方：录制宏 / 教材 / 已发布工具 → 与语言无关的调用链（知识库管理，默认用高端模型）", "premium"),
-    "testspec": ("测试设计：把验收标准变成 CATIA 中的检查", "reasoning"),
+    "testspec": ("测试设计：把验收标准变成 CATIA 中的检查（自动测试）", "reasoning"),
+    "testlog": ("测试日志分析：半自动测试运行后读日志，判断运行情况、分析问题", "reasoning"),
     "investigate": ("断言失败时查看实际模型：判断是代码还是断言的问题", "reasoning"),
     "model_knowledge": ("从设计数模整理知识：数模分析和截图 → 案例、设计规则、配方草稿（知识库管理，默认用高端模型）", "premium"),
     "learn_fix": ("发布时总结人工修复：从代码改动写出修复经验（知识库管理，默认用高端模型）", "premium"),
@@ -80,7 +81,7 @@ DEFAULT_ROUTES: dict[str, str] = {p: r for p, (_, r) in PURPOSES.items() if r !=
 PIPELINE = frozenset(
     {
         "spec", "spec_chat", "spec_revise", "manual_ops", "approach", "approach_check", "plan", "generate", "repair",
-        "code_review", "testspec", "investigate", "capability_check", "task_chat",
+        "code_review", "testspec", "testlog", "investigate", "capability_check", "task_chat",
     }
 )  # fmt: skip
 # what a route can move: retrieval helpers, knowledge-base management, pictures and the pipeline's stages. The design

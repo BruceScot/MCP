@@ -72,6 +72,8 @@ class Session:
         # (product document name, part document): the component part that part tools work on while that product is
         # the active document - CATIA's "edit a component in its assembly" (catia_add_new_part, catia_edit_component)
         self.editing: tuple[str, Any] | None = None
+        # document name -> elements of its part when marked (catia_new_elements): what a run added is listed later
+        self.marks: dict[str, set[str]] = {}
 
     # ------------------------------------------------------------------ connect
     @classmethod
