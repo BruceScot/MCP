@@ -57,7 +57,26 @@ def without_code(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def export_task(s: AsyncSession, task: Task) -> dict[str, Any]:
+async def live_run_logs(hub, task_id: int) -> list[dict[str, Any]]:
+    """run.log of a program of this task that is still running (a test waiting for the designer, a manual run):
+    read from the node, since the server gets the log only when the program ends (12-25: task 76 was exported
+    during its run and the log had to be sent separately)."""
+    found = []
+    for conn in list(getattr(hub, "conns", {}).values()):
+        holder = conn.holder or {}
+        if holder.get("task_id") != task_id or not holder.get("log_path"):
+            continue
+        item = {"node": conn.hostname, "path": holder["log_path"], "since": holder.get("since"), "label": holder.get("label")}
+        try:
+            data = await conn.get_file(holder["log_path"])
+            item["log"] = data.decode("utf-8-sig", errors="replace") if data is not None else None
+        except Exception as exc:  # noqa: BLE001 - the export goes on without it
+            item["error"] = str(exc)
+        found.append(item)
+    return found
+
+
+async def export_task(s: AsyncSession, task: Task, hub=None) -> dict[str, Any]:
     req = await s.get(Requirement, task.requirement_id)
     tid = task.id
     codes = list((await s.execute(select(CodeVersion).where(CodeVersion.task_id == tid).order_by(CodeVersion.version))).scalars())
@@ -77,4 +96,6 @@ async def export_task(s: AsyncSession, task: Task) -> dict[str, Any]:
             for a in approvals
         ],
         "trace": [ser.trace(e, True) for e in events],
+        # finished runs carry their log in test_runs[].log and task.context.manual_runs[].log
+        "running_logs": await live_run_logs(hub, tid) if hub is not None else [],
     }

@@ -51,7 +51,11 @@ STUCK = "needs_human,waiting_human,failed"
 
 @router.get("/export")
 async def export_tasks(
-    s: AsyncSession = Depends(get_session), status: str = STUCK, limit: int = 50, _: User = Depends(require_admin)
+    s: AsyncSession = Depends(get_session),
+    status: str = STUCK,
+    limit: int = 50,
+    _: User = Depends(require_admin),
+    svc: Services = Depends(get_svc),
 ):
     """Several tasks (by default the ones that stopped) as a zip of exports, plus an index to sort them by.
     Admins only: the export holds every code version."""
@@ -64,7 +68,7 @@ async def export_tasks(
     index = []
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for t in rows:
-            data = await export_task(s, t)
+            data = await export_task(s, t, svc.hub)
             z.writestr(f"task_{t.id}.json", json.dumps(data, ensure_ascii=False, indent=1, default=str))
             index.append({"task": t.id, "title": data["requirement"]["title"]} | data["summary"])
         z.writestr("index.json", json.dumps(index, ensure_ascii=False, indent=1))
@@ -79,7 +83,7 @@ async def export_one(
 ):
     """One task as a JSON file (for analysing where and why it stopped): every record, prompts and model answers
     included. Non-admins get it without program code."""
-    data = await export_task(s, await _task(s, tid))
+    data = await export_task(s, await _task(s, tid), svc.hub)
     if not is_admin(user, svc):
         data = without_code(data)
     body = json.dumps(data, ensure_ascii=False, indent=1, default=str)

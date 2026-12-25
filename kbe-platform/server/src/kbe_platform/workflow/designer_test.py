@@ -121,6 +121,7 @@ async def run(ctx, conn) -> Any:
                 run.macro = {"build": {k: v for k, v in build.items() if k != "files"}}
                 return await compile_failure(ctx, cv, build)
             args = {"path": exe, "args": ["{log}", arg_text(ts.inputs), "--interactive"], "log_path": f"{run_dir}/run.log"}
+            conn.holder["log_path"] = args["log_path"]  # the export reads it while the program runs (12-25)
             args |= build.get("run") or {}
             out = await _call(
                 ctx, mcp, ctx.stack.run_program_tool, args | {"timeout_s": RUN_TIMEOUT_S}, timeout=RUN_TIMEOUT_S + 30
@@ -129,6 +130,11 @@ async def run(ctx, conn) -> Any:
         except (NodeError, McpError) as exc:
             if run is not None:
                 run.macro = {"error": str(exc)}
+                try:  # what the program logged before the connection broke
+                    data = await conn.get_file(f"{run_dir}/run.log")
+                    run.log = data.decode("utf-8-sig", errors="replace") if data else None
+                except Exception:  # noqa: BLE001 - the node may be gone
+                    pass
             return Transition("execute", "needs_human", f"执行出错：{exc}")
         finally:
             conn.busy_task = None

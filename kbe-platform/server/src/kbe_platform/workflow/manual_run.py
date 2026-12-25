@@ -74,6 +74,7 @@ async def _run_interactive(ctx, conn, code: str, run_dir: str, label: str, conse
             if not build.get("ok"):
                 raise ManualRunError("编译失败：" + str(build.get("error") or build.get("output") or "")[:800])
             args = {"path": exe, "args": ["{log}", "", "--interactive"], "log_path": f"{run_dir}/run.log"}
+            conn.holder["log_path"] = args["log_path"]  # the export reads it while the program runs (12-25)
             args |= build.get("run") or {}
             out = await _call(
                 ctx,
