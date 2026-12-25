@@ -180,6 +180,7 @@ End Sub
 - [ ] 代码页的“运行”按钮（手动运行）：Bridge 在设计师电脑上启动 `KbeTool.exe 日志 "" --interactive`，确认对话框显示在 CATIA 前面、1 小时内完成即可，日志与结果回到任务页；用户关闭对话框（取消）时显示 CANCELLED。
 - [ ] **半自动 / 手动测试**（12-25 改版，只用模拟 CATIA 和替身模型验证过）：设计师先在 CATIA 中打开自己的数模，任务页测试方式为半自动时，确认平台不建测试模型、直接以 `--interactive` 启动程序，设计师操作对话框、关闭程序后，任务页显示日志分析（运行情况、每条功能 ✓/✗/?、问题）；确认分析与实际一致、日志信息足够判断（不够时调整 `generate.md` 的日志要求）。手动方式同样走一遍（不做日志分析）。另：`catia_new_elements` 在真实 CATIA 中 mark / 列出新增元素是否完整（草图、几何集中的几何集）。
 - [ ] **run.log 12-25 两处修正**（只用编译检查和模拟器验证过）：① 对话框中点选的文字实体名称是 `Body.3` / `Solid.1`，`SplitKeeping` 判断保留侧时按名称找不到（`FindElement` 只查几何图形集和草图），现在也查几何体及其中的特征；待确认 SPA 测量对整个几何体（Body）求最小距离可用。② LTA / VALIDAT 的浮动工具栏仍被记成“CATIA 弹窗”（没有 DockBarFloat 子窗口）：现在窗口类或子窗口类含 toolbar / dockbar / rebar 的都跳过，日志的弹窗行带上窗口类；若仍出现，按日志中的窗口类再补规则。
+- [ ] **接合曲面默认 Check tangency**（12-25，只用替身验证过）：`Kbe.Join` / `catia_gsd_join` 对有面积的元素调用 `HybridShapeAssemble.SetTangencyContinuity(True)`。待确认：方法名与录制宏一致；后盖、翻边各片在真实模型上是否相切（不相切时接合会更新失败，需要再决定是否对这类接合关掉）。
 - [ ] **后盖截断保留侧与翻边支撑一致**（12-25，只用编译检查验证过）：`FlangeSupport` 有截断时在截断后的引导线中点建 `name_Keep`（`r.KeepPoint`，catia-mcp 结果的 `keep_point`），`Kbe.CutLikeSupport` 用 `r.CutPlanes` 依次截断后盖并保留与它相接的一侧。待确认：后盖所选面在引导线中点处与引导线相接（测距为 0），另一侧不为 0；引导线中点恰在两个面的接缝上时是否仍可判断。
 - [ ] **`Kbe.ShowTool`（输入和结果在同一个对话框，只用 Mono 验证过测试模式）**：在设计师电脑上确认点“运行”后对话框短暂关闭、计算完成后在原位置带着结果重新出现；结果项只读可复制；出错信息显示在底部；“选择…”与 ShowForm 相同；VB.NET 用 `AddressOf` 传计算过程可以编译。
 - [x] R34 的 `SaveAs` 把文档名改为文件名的大写（任务 6 日志：`TestAsm.CATProduct` 另存后为 `TESTASM.CATProduct`）。平台关闭测试模型时已按此处理。

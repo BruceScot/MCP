@@ -2047,7 +2047,19 @@ public static partial class Kbe
         }
         dynamic j = part.HybridShapeFactory.AddNewJoin(Ref(part, elements[0]), Ref(part, elements[1]));
         for (int i = 2; i < elements.Length; i++) j.AddElement(Ref(part, elements[i]));
+        if (HasArea(part, elements[0]))  // designer 12-25: surfaces are joined with "Check tangency" on
+        {
+            try { j.SetTangencyContinuity(true); }
+            catch (Exception e) { Log("接合 " + (name ?? "") + " 无法打开 Check tangency（" + e.Message + "），按不检查相切接合"); }
+        }
         return Finish(part, geoSet, j, name);
+    }
+
+    // a surface or a face (has an area), not a curve or an edge
+    static bool HasArea(dynamic part, object element)
+    {
+        try { return Convert.ToDouble(Measurable(part, element).Area) > 0; }
+        catch { return false; }
     }
 
     // Faces / edges picked on a solid (Selection_RSur:..., Selection_REdge:...) or found by Faces / Edges are extracted

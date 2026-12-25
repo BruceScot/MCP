@@ -239,20 +239,37 @@ def catia_gsd_join(
     elements: Annotated[RefList, Field(min_length=2, description="Curves or surfaces to join.")],
     name: NewName = None,
     geo_set: GeoSet = None,
+    check_tangency: Annotated[
+        bool | None,
+        Field(description="'Check tangency' of the join. Default: on for surfaces, off for curves."),
+    ] = None,
 ) -> dict:
     """Join curves or surfaces into one element. Faces / edges of a solid (Selection_RSur:..., face#3...) are extracted
     one by one first (no propagation, in a hidden set <name>_Pieces): joined directly, the join kept only part of
-    the picked faces (tasks 40/43/44)."""
+    the picked faces (tasks 40/43/44). Surfaces are joined with 'Check tangency' on (designer 12-25): pieces that
+    are not tangent make the join fail to update instead of joining a crease."""
     elements = _extracted(s, elements, name)
+    tangency: list[bool] = []
 
     def make(d: Any, p: Any, f: Any) -> Any:
         r = refs.resolve_many(s, d, p, elements)
         j = f.AddNewJoin(r[0], r[1])
         for extra in r[2:]:
             j.AddElement(extra)
+        on = check_tangency
+        if on is None:
+            try:
+                on = float(s.spa(d).GetMeasurable(r[0]).Area) > 0
+            except Exception:  # noqa: BLE001 - a curve has no area
+                on = False
+        if on:
+            j.SetTangencyContinuity(True)
+        tangency.append(bool(on))
         return j
 
-    return _build(s, "Join", name, geo_set, make, count=len(elements))
+    out = _build(s, "Join", name, geo_set, make, count=len(elements))
+    out["check_tangency"] = tangency[0] if tangency else False
+    return out
 
 
 @tool("gsd", tier="write")
