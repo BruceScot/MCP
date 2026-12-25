@@ -812,14 +812,21 @@ static class CatiaPopups
                 {
                     string key = box[0] + "\u0001" + box[1] + "\u0001" + box[2];
                     if (!_seen.Add(key)) continue;
-                    Kbe.Log("CATIA 弹窗 step=[" + Kbe.CurrentStep + "] 「" + box[1] + "」 " + box[2]);
+                    Kbe.Log("CATIA 弹窗 step=[" + Kbe.CurrentStep + "] 「" + box[1] + "」 " + box[2] + "  [窗口类 " + box[3] + "]");
                 }
             }
         }
         catch (Exception) { }
     }
 
-    // [hwnd, title, texts of the controls]
+    // tool bars: Windows toolbars and rebars, CATIA's dock bars (floating toolbars of add-ins such as LTA / VALIDAT)
+    static bool IsBarClass(string c)
+    {
+        string k = (c ?? "").ToLowerInvariant();
+        return k.Contains("toolbar") || k.Contains("dockbar") || k.Contains("rebar");
+    }
+
+    // [hwnd, title, texts of the controls, window class / child classes]
     static List<string[]> Read()
     {
         var found = new List<string[]>();
@@ -834,11 +841,15 @@ static class CatiaPopups
             bool dialog = cls.ToString() == "#32770";
             if (GetWindow(hwnd, 4) == IntPtr.Zero && !dialog) return true;  // GW_OWNER: the main window has none
             var parts = new List<string>();
-            bool toolbar = false;
-            EnumChildWindows(hwnd, delegate(IntPtr h, IntPtr l2)
+            bool toolbar = IsBarClass(cls.ToString());
+            var kinds = new List<string>();
+            if (!toolbar) EnumChildWindows(hwnd, delegate(IntPtr h, IntPtr l2)
             {
                 string t = Text(h);
-                if (t == "DockBarFloat") { toolbar = true; return false; }
+                var ccls = new StringBuilder(128);
+                GetClassName(h, ccls, 128);
+                if (t == "DockBarFloat" || IsBarClass(ccls.ToString())) { toolbar = true; return false; }
+                if (kinds.Count < 4 && !kinds.Contains(ccls.ToString())) kinds.Add(ccls.ToString());
                 if (t.Length > 0 && IsWindowVisible(h) && !parts.Contains(t)) parts.Add(t);
                 return true;
             }, IntPtr.Zero);
@@ -847,7 +858,9 @@ static class CatiaPopups
             {
                 string body = string.Join(" | ", parts.ToArray());
                 if (body.Length > 600) body = body.Substring(0, 600);
-                found.Add(new[] { hwnd.ToString(), Text(hwnd), body });
+                // the window classes go into the log (run.log of tasks 76: add-in toolbars "LTA Version 11.0.2" were
+                // logged as popups); they tell a real message box from a bar that slipped through
+                found.Add(new[] { hwnd.ToString(), Text(hwnd), body, cls + (kinds.Count > 0 ? " / " + string.Join(",", kinds.ToArray()) : "") });
             }
             return true;
         }, IntPtr.Zero);

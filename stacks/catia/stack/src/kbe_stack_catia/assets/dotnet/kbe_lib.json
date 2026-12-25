@@ -59,7 +59,7 @@
     "ActivePart": {"params": [], "returns": "dynamic (Part)", "doc": "当前激活 CATPart 的 Part 对象；装配中双击进入编辑的零件也返回该零件；都不是时报错。", "module": "part"},
     "FindGeoSet": {"params": ["dynamic part", "string name"], "returns": "dynamic (HybridBody)", "doc": "按名称查找顶层几何集，找不到返回 null。", "module": "part"},
     "GetOrCreateGeoSet": {"params": ["dynamic part", "string name"], "returns": "dynamic (HybridBody)", "doc": "按名称查找顶层几何集，没有就新建。", "module": "part"},
-    "FindElement": {"params": ["dynamic part", "string name"], "returns": "dynamic", "doc": "按名称找零件中的几何元素：\"xy plane\" / \"yz plane\" / \"zx plane\" 或几何图形集（含子集）中的元素；找不到时报错。PickField / MultiPickField 选中的面、边（名称含 Selection_ / Brp:）不是特征，不要用它查找，直接把名称传给 Kbe 函数。", "module": "part"},
+    "FindElement": {"params": ["dynamic part", "string name"], "returns": "dynamic", "doc": "按名称找零件中的几何元素：\"xy plane\" / \"yz plane\" / \"zx plane\"、几何图形集（含子集）中的元素、草图，或几何体及其中的特征（\"Body.3\"、\"Solid.1\"）；找不到时报错。PickField / MultiPickField 选中的面、边（名称含 Selection_ / Brp:）不是特征，不要用它查找，直接把名称传给 Kbe 函数。", "module": "part"},
     "Update": {"params": ["dynamic part"], "returns": "void", "doc": "更新零件（失败时抛出异常，错误会带上当前步骤名和没能更新的元素名）。 只在自己用 HybridShapeFactory 建了元素、确实需要整体更新时用；Kbe 库函数建的元素已逐个更新，调用后不要再整体更新（零件中任何一个旧元素失败都会让它报错）。", "module": "part"},
     "NewBody": {"params": ["dynamic part", "string name"], "returns": "dynamic", "doc": "新建几何体并设为工作对象（之后的草图和特征建在其中）。", "module": "part"},
     "SetInWork": {"params": ["dynamic part", "dynamic obj"], "returns": "void", "doc": "设定工作对象（几何体、几何图形集或特征）：之后的特征插在它后面 / 建在它里面。", "module": "part"},

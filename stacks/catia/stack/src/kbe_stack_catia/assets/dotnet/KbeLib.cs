@@ -644,7 +644,8 @@ public static partial class Kbe
 
     // ---------- 几何 ----------
 
-    /// <summary>按名称找零件中的几何元素：基准面 "xy plane" / "yz plane" / "zx plane"，或几何图形集（含子集）中的元素。找不到时报错。</summary>
+    /// <summary>按名称找零件中的几何元素：基准面 "xy plane" / "yz plane" / "zx plane"、几何图形集（含子集）中的元素、草图，
+    /// 或几何体及其中的特征（如 "Body.3"、"Solid.1"）。找不到时报错。</summary>
     public static dynamic FindElement(dynamic part, string name)
     {
         string key = (name ?? "").Trim();
@@ -668,7 +669,24 @@ public static partial class Kbe
         }
         dynamic sk = FindSketch(part, key);  // task 51: showing / projecting TextFrame_Sketch1 found nothing
         if (sk != null) return sk;
-        throw new KbeException("零件中找不到几何元素：" + name + "（查基准面、几何图形集和草图；名称要和特征树一致）");
+        // run.log 12-25: the letters picked in the dialog came as "Body.3" / "Solid.1" (a body, a solid in a body):
+        // the distance check of SplitKeeping could not find them
+        dynamic bodies = null;
+        try { bodies = part.Bodies; } catch (Exception) { }
+        for (int i = 1; bodies != null && i <= (int)bodies.Count; i++)
+        {
+            dynamic b = bodies.Item(i);
+            if (Convert.ToString(b.Name) == key) return b;
+            foreach (string coll in new[] { "Shapes", "HybridShapes" })
+            {
+                dynamic items = null;
+                try { items = coll == "Shapes" ? b.Shapes : b.HybridShapes; } catch (Exception) { }
+                if (items == null) continue;
+                for (int k = 1; k <= (int)items.Count; k++)
+                    if (Convert.ToString(items.Item(k).Name) == key) return items.Item(k);
+            }
+        }
+        throw new KbeException("零件中找不到几何元素：" + name + "（查基准面、几何图形集、草图和几何体；名称要和特征树一致）");
     }
 
     // A sketch by name: in the bodies, then in the geometrical sets (sketches made there).

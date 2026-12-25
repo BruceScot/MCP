@@ -18,6 +18,12 @@ _MAX = 10  # windows reported
 _MAX_TEXT = 600  # characters per window
 
 
+def _is_bar(cls: str) -> bool:
+    """Windows toolbars and rebars, CATIA's dock bars (floating toolbars of add-ins such as LTA / VALIDAT)."""
+    k = (cls or "").lower()
+    return "toolbar" in k or "dockbar" in k or "rebar" in k
+
+
 def read() -> list[dict[str, Any]]:
     """The CATIA dialog boxes open now: [{'title', 'text', 'class', 'hwnd'}]; [] when none (or not on Windows)."""
     if sys.platform != "win32":
@@ -112,12 +118,16 @@ def _read_windows() -> list[dict[str, Any]]:  # pragma: no cover - Windows only
         user32.GetClassNameW(hwnd, cls, 128)
         if not user32.GetWindow(hwnd, 4) and cls.value != "#32770":  # GW_OWNER: the main window has none
             return True
+        if _is_bar(cls.value):  # run.log 12-25: add-in toolbars were logged as popups
+            return True
         parts: list[str] = []
         toolbar: list[int] = []
 
         def child(h: int, _: int) -> bool:
             t = text(h)
-            if t == "DockBarFloat":  # a floating toolbar (LTA, VALIDAT ...), not a popup
+            ccls = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(h, ccls, 128)
+            if t == "DockBarFloat" or _is_bar(ccls.value):  # a floating toolbar (LTA, VALIDAT ...), not a popup
                 toolbar.append(1)
                 return False
             if t and user32.IsWindowVisible(h) and t not in parts:

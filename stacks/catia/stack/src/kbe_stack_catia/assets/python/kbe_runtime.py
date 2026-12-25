@@ -228,6 +228,12 @@ class Kbe:
 
 
 # ---------------------------------------------------------------------- dialogs (interactive runs only)
+def _is_bar(cls: str) -> bool:
+    """Windows toolbars and rebars, CATIA's dock bars (floating toolbars of add-ins such as LTA / VALIDAT)."""
+    k = (cls or "").lower()
+    return "toolbar" in k or "dockbar" in k or "rebar" in k
+
+
 def _to_front(root):
     """In front when it opens, but not always on top (the designer can switch to CATIA)."""
     root.attributes("-topmost", True)
@@ -373,12 +379,16 @@ class CatiaPopups:
             dialog = cls_name.value == "#32770"
             if not user32.GetWindow(hwnd, 4) and not dialog:  # GW_OWNER: the main window has none
                 return True
+            if _is_bar(cls_name.value):  # run.log 12-25: add-in toolbars were logged as popups
+                return True
             parts = []
             toolbar = []
 
             def child(h, _):
                 t = text(h)
-                if t == "DockBarFloat":  # a floating toolbar (LTA, VALIDAT ...), not a popup
+                ccls = ctypes.create_unicode_buffer(128)
+                user32.GetClassNameW(h, ccls, 128)
+                if t == "DockBarFloat" or _is_bar(ccls.value):  # a floating toolbar (LTA, VALIDAT ...), not a popup
                     toolbar.append(1)
                     return False
                 if t and user32.IsWindowVisible(h) and t not in parts:
