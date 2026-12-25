@@ -37,6 +37,15 @@
 - 程序运行中遇到代码无法判断的事（需要推理或看图），或现有 Kbe 函数和 CATIA API 都做不到的操作：分别用 `Kbe.Ask("问题", 数据)`、`Kbe.Look("问题")`、`Kbe.Agent("要做的事和结果要求", 数据)`。AI 的回答和每一步修改都会先弹框给设计师确认；返回 null 表示设计师取消，必须处理（例如 `If answer Is Nothing Then Kbe.Fail("设计师取消了 AI 判断")`）。回答第一行是结论。能用代码算出或用 Kbe 函数完成的，不要交给 AI。
 - 长度单位 mm，角度单位 度。只使用知识库中给出的 CATIA 接口和成员，**不要编造 API**。
 
+## 组合步骤与几何（多次测试总结，适用于所有需求）
+- 曲面类输入（后盖面、布圆曲面等）一律用 `Kbe.MultiPickField` 读取，再 `Kbe.Join(part, geoSet, Kbe.ArgList("名称"), 结果名)`：实体上的面先提取、一个曲面直接用、多个接合；不要用单选框只取选中的第一个（任务 72）。
+- 草图不能直接投影到曲面：先转成空间曲线（`Kbe.SketchToCurve`，再 `Kbe.ProjectAlong`），再投影（任务 51、64）。
+- 投影前确认目标曲面在投影方向上覆盖被投影的元素（文字框投影到后盖曲面，不是投影到翻边支撑那样只在边上的窄带）；已经在曲面上的曲线不要再投影，投影到它不在上面的面结果为空（任务 72、74）。
+- 前一步建出的元素直接用返回的对象传给下一步，不要按名称去模型里找（例如截断平面用函数返回值）；名称可能被改、重复或带后缀（任务 64、75）。
+- 分割后保留哪一侧用 `Kbe.SplitKeeping(part, geoSet, 元素, 切割元素, 参照, 名称)`，按“与参照相接”自动判断，不要自己猜方向；参照可以是多个元素（如所选的全部文字实体），与任一个相接即可（任务 50、75）。
+- Kbe 函数返回的记录类（如 `FlangeSupportResult`）只用函数库中列出的字段，不要猜字段名（任务 74、75）。
+- 需要 CATIA 往数组里写值的方法（`GetAbsoluteAxisData`、`GetEndPoints`、`GetCoordinates` 等）不要在程序里直接调用：通过 dynamic 调用时数组读回全是 0（任务 66）。改用 Kbe 的查询函数（如 `Kbe.GetCurveEnds`、`Kbe.GetLineDirection`、`Kbe.GetPlaneNormal`、`Kbe.ListSketchGeometry`）。
+
 ## 安全
 禁止：Process.Start、删除文件或目录、注册表、网络访问、Declare、End 语句。
 不要自己连接 CATIA（GetObject / CreateObject / GetActiveObject）或调用 ReleaseComObject：运行时在工具开始前已连接并自检 CATIA，用 `Kbe.Catia`。
