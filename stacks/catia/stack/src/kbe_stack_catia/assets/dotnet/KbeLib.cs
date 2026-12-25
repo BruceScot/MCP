@@ -2629,7 +2629,70 @@ public static partial class Kbe
         dynamic b = part.Bodies.Add();
         if (!string.IsNullOrEmpty(name)) b.Name = name;
         part.InWorkObject = b;
+        _ownBodies.Add(Convert.ToString(b.Name));
         return b;
+    }
+
+    // Designer 12-25: every solid, solid operation and sketch a KBE program builds goes into a new body made once per
+    // run (<program>_Body, numbered when taken); the designer's PartBody (MainBody) is only read, never changed.
+    static dynamic _runBody;
+    static string _runBodyPart;
+    static readonly System.Collections.Generic.HashSet<string> _ownBodies = new System.Collections.Generic.HashSet<string>();
+
+    /// <summary>本次运行的几何体：第一次调用时新建（名称为 程序名_Body，重名时加序号）并设为工作对象，之后一直返回同一个。
+    /// KBE 函数建的实体、实体操作（Pad、Pocket、加厚、圆角等）和草图都放在这里，设计师模型的 PartBody 只读不改。</summary>
+    public static dynamic RunBody(dynamic part)
+    {
+        string partName = Convert.ToString(part.Name);
+        if (_runBody != null && _runBodyPart == partName)
+        {
+            try { if (Convert.ToString(_runBody.Name) != null) return _runBody; }
+            catch (Exception) { _runBody = null; }  // removed by the designer: make a new one
+        }
+        string stem = "KBE";
+        try { stem = System.Reflection.Assembly.GetEntryAssembly().GetName().Name; } catch (Exception) { }
+        string bodyName = stem + "_Body";
+        for (int k = 2; BodyNamed(part, bodyName); k++) bodyName = stem + "_Body" + k;
+        _runBody = NewBody(part, bodyName);
+        _runBodyPart = partName;
+        Log("本次运行的实体、实体操作和草图建在新几何体 " + bodyName + " 中（PartBody 只读不改）");
+        return _runBody;
+    }
+
+    static bool BodyNamed(dynamic part, string name)
+    {
+        dynamic bodies = part.Bodies;
+        for (int i = 1; i <= (int)bodies.Count; i++)
+            if (Convert.ToString(bodies.Item(i).Name) == name) return true;
+        return false;
+    }
+
+    static bool IsMainBody(dynamic part, dynamic body)
+    {
+        try { return Convert.ToString(body.Name) == Convert.ToString(part.MainBody.Name); }
+        catch (Exception) { return false; }
+    }
+
+    // where a sketch goes: the given body unless it is missing or the designer's PartBody
+    static dynamic TargetBody(dynamic part, dynamic body)
+    {
+        if (IsNothing(body) || IsMainBody(part, body)) return RunBody(part);
+        return body;
+    }
+
+    // the shape factory with the in-work object in a body of this run (the run body unless a body this run made is
+    // already in work): solid features land there, never in PartBody
+    static dynamic RunShapes(dynamic part)
+    {
+        bool own = false;
+        try
+        {
+            dynamic w = part.InWorkObject;
+            own = w.Shapes != null && _ownBodies.Contains(Convert.ToString(w.Name));
+        }
+        catch (Exception) { own = false; }
+        if (!own) part.InWorkObject = RunBody(part);
+        return part.ShapeFactory;
     }
 
     /// <summary>设定工作对象（几何体、几何图形集或特征）：之后的特征插在它后面 / 建在它里面。</summary>
@@ -3990,7 +4053,7 @@ public static partial class Kbe
         double dn = direction == null ? 0 : Math.Sqrt(Dot3(direction, direction));
         if (direction != null && dn < 1e-12) throw new KbeException("方向向量为零");
         string label = string.IsNullOrEmpty(name) ? "Circle" : name;
-        if (IsNothing(body)) body = part.MainBody;
+        body = TargetBody(part, body);
         string setName = label + "_Construction";
         dynamic cons = FindGeoSet(part, setName);
         var old = new System.Collections.Generic.List<dynamic>();
@@ -4066,7 +4129,7 @@ public static partial class Kbe
     // label_Old<k>_... and hidden (nothing is deleted), then the new frame takes the plain names.
     static void KeepOldFrame(dynamic part, dynamic constructionSet, dynamic body, string label)
     {
-        dynamic sketches = (IsNothing(body) ? part.MainBody : body).Sketches;
+        dynamic sketches = TargetBody(part, body).Sketches;
         var old = new System.Collections.Generic.List<dynamic>();
         for (int i = 1; i <= (int)sketches.Count; i++)
         {
@@ -4426,7 +4489,7 @@ public static partial class Kbe
     /// <summary>草图凸台，长度 lengthMm（建在当前工作几何体中）。</summary>
     public static dynamic Pad(dynamic part, dynamic sketch, double lengthMm, string name)
     {
-        return Solid(part, part.ShapeFactory.AddNewPad(sketch, lengthMm), name);
+        return Solid(part, RunShapes(part).AddNewPad(sketch, lengthMm), name);
     }
 
     /// <summary>草图凹槽，深度 depthMm（First Limit）。secondDepthMm（可选，默认 0）为 Second Limit 的长度，可以为负：
@@ -4436,7 +4499,7 @@ public static partial class Kbe
         if (depthMm + secondDepthMm <= 0)
             throw new KbeException("凹槽的 First Limit（" + depthMm + " mm）与 Second Limit（" + secondDepthMm
                 + " mm）之和必须大于 0，否则没有要切的材料");
-        dynamic pocket = part.ShapeFactory.AddNewPocket(sketch, depthMm);
+        dynamic pocket = RunShapes(part).AddNewPocket(sketch, depthMm);
         if (secondDepthMm != 0)
         {
             pocket.SecondLimit.LimitMode = 0;  // catOffsetLimit: a length
@@ -4449,7 +4512,7 @@ public static partial class Kbe
     /// <summary>旋转体：草图轮廓绕 axis（直线对象或名称）转 angleDeg 度。</summary>
     public static dynamic Shaft(dynamic part, dynamic sketch, object axis, double angleDeg, string name)
     {
-        dynamic s = part.ShapeFactory.AddNewShaft(sketch);
+        dynamic s = RunShapes(part).AddNewShaft(sketch);
         s.RevoluteAxis = Ref(part, axis);
         s.FirstAngle.Value = angleDeg;
         return Solid(part, s, name);
@@ -4458,7 +4521,7 @@ public static partial class Kbe
     /// <summary>旋转槽：草图轮廓绕 axis 转 angleDeg 度去除材料。</summary>
     public static dynamic Groove(dynamic part, dynamic sketch, object axis, double angleDeg, string name)
     {
-        dynamic g = part.ShapeFactory.AddNewGroove(sketch);
+        dynamic g = RunShapes(part).AddNewGroove(sketch);
         g.RevoluteAxis = Ref(part, axis);
         g.FirstAngle.Value = angleDeg;
         return Solid(part, g, name);
@@ -4468,7 +4531,7 @@ public static partial class Kbe
     public static dynamic Fillet(dynamic part, object[] edges, double radiusMm, string name)
     {
         if (edges == null || edges.Length == 0) throw new KbeException("倒圆角至少要一条边（用 Kbe.Edges 取边）");
-        dynamic f = part.ShapeFactory.AddNewSolidEdgeFilletWithConstantRadius(edges[0], 1, radiusMm);
+        dynamic f = RunShapes(part).AddNewSolidEdgeFilletWithConstantRadius(edges[0], 1, radiusMm);
         for (int i = 1; i < edges.Length; i++) f.AddObjectToFillet(edges[i]);
         return Solid(part, f, name);
     }
@@ -4477,7 +4540,7 @@ public static partial class Kbe
     public static dynamic Chamfer(dynamic part, object[] edges, double lengthMm, double angleDeg, string name)
     {
         if (edges == null || edges.Length == 0) throw new KbeException("倒角至少要一条边（用 Kbe.Edges 取边）");
-        dynamic c = part.ShapeFactory.AddNewChamfer(edges[0], 0, 1, 0, lengthMm, angleDeg);
+        dynamic c = RunShapes(part).AddNewChamfer(edges[0], 0, 1, 0, lengthMm, angleDeg);
         for (int i = 1; i < edges.Length; i++) c.AddElementToChamfer(edges[i]);
         return Solid(part, c, name);
     }
@@ -4485,7 +4548,7 @@ public static partial class Kbe
     /// <summary>在平面 face（Faces() 中的面）上点 (x, y, z) 处打孔：直径 diameterMm、深度 depthMm，垂直于面。</summary>
     public static dynamic Hole(dynamic part, object face, double x, double y, double z, double diameterMm, double depthMm, string name)
     {
-        dynamic h = part.ShapeFactory.AddNewHoleFromPoint(x, y, z, face, depthMm);
+        dynamic h = RunShapes(part).AddNewHoleFromPoint(x, y, z, face, depthMm);
         h.Diameter.Value = diameterMm;
         return Solid(part, h, name);
     }
@@ -4493,7 +4556,7 @@ public static partial class Kbe
     /// <summary>矩形阵列：特征 feature 沿 dir1 / dir2（直线、边或平面，对象或名称）各 n1 / n2 个（含原特征），间距 step1 / step2 mm。</summary>
     public static dynamic RectPattern(dynamic part, dynamic feature, int n1, double step1, object dir1, int n2, double step2, object dir2, string name)
     {
-        dynamic p = part.ShapeFactory.AddNewRectPattern(feature, n1, n2, step1, step2, 1, 1,
+        dynamic p = RunShapes(part).AddNewRectPattern(feature, n1, n2, step1, step2, 1, 1,
             Ref(part, dir1), dir2 == null ? Ref(part, dir1) : Ref(part, dir2), false, false, 0.0);
         return Solid(part, p, name);
     }
@@ -4502,14 +4565,14 @@ public static partial class Kbe
     public static dynamic CircPattern(dynamic part, dynamic feature, object axis, int count, double stepDeg, string name)
     {
         dynamic r = Ref(part, axis);
-        dynamic p = part.ShapeFactory.AddNewCircPattern(feature, 1, count, 0.0, stepDeg, 1, 1, r, r, false, 0.0, true);
+        dynamic p = RunShapes(part).AddNewCircPattern(feature, 1, count, 0.0, stepDeg, 1, 1, r, r, false, 0.0, true);
         return Solid(part, p, name);
     }
 
     /// <summary>用户阵列：特征复制到草图 pointsSketch 中的每个点上（孔位、螺栓布置）。</summary>
     public static dynamic UserPattern(dynamic part, dynamic feature, dynamic pointsSketch, string name)
     {
-        dynamic p = part.ShapeFactory.AddNewUserPattern(feature, 1);
+        dynamic p = RunShapes(part).AddNewUserPattern(feature, 1);
         p.AddFeatureToLocatePositions(pointsSketch);
         return Solid(part, p, name);
     }
@@ -4517,14 +4580,14 @@ public static partial class Kbe
     /// <summary>以平面为镜像面镜像当前工作几何体（保留原几何）。</summary>
     public static dynamic Mirror(dynamic part, object plane, string name)
     {
-        return Solid(part, part.ShapeFactory.AddNewMirror(Ref(part, plane)), name);
+        return Solid(part, RunShapes(part).AddNewMirror(Ref(part, plane)), name);
     }
 
     /// <summary>抽壳：去掉面 removeFaces，壁厚 insideMm（向内）/ outsideMm（向外）。</summary>
     public static dynamic Shell(dynamic part, object[] removeFaces, double insideMm, double outsideMm, string name)
     {
         if (removeFaces == null || removeFaces.Length == 0) throw new KbeException("抽壳至少要去掉一个面（用 Kbe.Faces 取面）");
-        dynamic s = part.ShapeFactory.AddNewShell(removeFaces[0], insideMm, outsideMm);
+        dynamic s = RunShapes(part).AddNewShell(removeFaces[0], insideMm, outsideMm);
         for (int i = 1; i < removeFaces.Length; i++) s.AddFaceToRemove(removeFaces[i]);
         return Solid(part, s, name);
     }
@@ -4533,7 +4596,7 @@ public static partial class Kbe
     public static dynamic Draft(dynamic part, object[] faces, object neutral, double dx, double dy, double dz, double angleDeg, string name)
     {
         if (faces == null || faces.Length == 0) throw new KbeException("拔模至少要一个面（用 Kbe.Faces 取面）");
-        dynamic d = part.ShapeFactory.AddNewDraft(faces[0], Ref(part, neutral), 0, Nothing, dx, dy, dz, 0, angleDeg, 0);
+        dynamic d = RunShapes(part).AddNewDraft(faces[0], Ref(part, neutral), 0, Nothing, dx, dy, dz, 0, angleDeg, 0);
         for (int i = 1; i < faces.Length; i++) d.DraftDomains.Item(1).AddFaceToDraft(faces[i]);
         return Solid(part, d, name);
     }
@@ -4541,27 +4604,26 @@ public static partial class Kbe
     /// <summary>加厚（offsetMm 为正）或减薄（为负）实体的面。</summary>
     public static dynamic Thickness(dynamic part, object face, double offsetMm, string name)
     {
-        return Solid(part, part.ShapeFactory.AddNewThickness(face, offsetMm), name);
+        return Solid(part, RunShapes(part).AddNewThickness(face, offsetMm), name);
     }
 
     /// <summary>用平面或曲面 cutter 分割当前实体，keepPositiveSide 决定保留哪一侧（不对时取反）。</summary>
     public static dynamic SplitSolid(dynamic part, object cutter, bool keepPositiveSide, string name)
     {
-        return Solid(part, part.ShapeFactory.AddNewSplit(Ref(part, cutter), keepPositiveSide ? 0 : 1), name);
+        return Solid(part, RunShapes(part).AddNewSplit(Ref(part, cutter), keepPositiveSide ? 0 : 1), name);
     }
 
     /// <summary>曲面加厚成实体（第一 / 第二方向厚度 mm）。</summary>
     public static dynamic ThickSurface(dynamic part, object surface, double thickness1, double thickness2, string name)
     {
-        return Solid(part, part.ShapeFactory.AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
+        return Solid(part, RunShapes(part).AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
     }
 
     /// <summary>曲面加厚成实体，第一厚度朝方向 (dx, dy, dz) 一侧（如 1, 0, 0 为 X+）：在曲面上的点 point 处取法线与方向比较，
     /// 不用关心曲面自身朝向。临时法线建在 geoSet 后删除。方向与曲面相切时报错。
-    /// newBody=true（默认）时加厚建在新几何体 name_Body 中，不与已有实体做布尔运算（task 82：建在 PartBody 里与后盖实体相切，
-    /// 更新失败并弹出 “Tangent configurations” 警告）；建成后用实体重心相对曲面重心的位置核对实际朝向，反了就翻转并写日志。
-    /// newBody=false 时建在当前工作几何体中，不核对朝向。</summary>
-    public static dynamic ThickSurfaceToward(dynamic part, dynamic geoSet, object surface, object point, double dx, double dy, double dz, double thickness1, double thickness2, string name, bool newBody = true)
+    /// 和其他实体一样建在本次运行的几何体中（RunBody），不与 PartBody 中的后盖实体做布尔运算（task 82：建在 PartBody 里与后盖实体
+    /// 相切，更新失败并弹出 “Tangent configurations” 警告）；建成后用新增实体的重心相对曲面重心的位置核对实际朝向，反了就翻转并写日志。</summary>
+    public static dynamic ThickSurfaceToward(dynamic part, dynamic geoSet, object surface, object point, double dx, double dy, double dz, double thickness1, double thickness2, string name)
     {
         dynamic n = Built(part, AddLineNormal(part, geoSet, surface, point, 10.0, null));
         double[] d;
@@ -4570,32 +4632,49 @@ public static partial class Kbe
         double dot = d[0] * dx + d[1] * dy + d[2] * dz;
         if (Math.Abs(dot) < 1e-6) throw new KbeException("加厚方向在点 " + Describe(point) + " 处与曲面相切，请给一个穿过曲面的方向");
         Kbe.Log("ThickSurfaceToward: 曲面法线 (" + d[0].ToString("0.###") + ", " + d[1].ToString("0.###") + ", " + d[2].ToString("0.###") + ")" + (dot < 0 ? "，已反向" : ""));
-        dynamic body = null;
-        if (newBody)
-        {
-            body = NewBody(part, (string.IsNullOrEmpty(name) ? "Thick" : name) + "_Body");
-            Log("ThickSurfaceToward: 加厚建在新几何体 " + Convert.ToString(body.Name) + " 中（不与已有实体做布尔运算）");
-        }
-        dynamic thick = Solid(part, part.ShapeFactory.AddNewThickSurface(Ref(part, surface), dot > 0 ? 0 : 1, thickness1, thickness2), name);
+        dynamic sf = RunShapes(part);
+        dynamic body = part.InWorkObject;
+        double[] before = VolumeCog(part, body);  // the body may already hold solids of this run
+        dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), dot > 0 ? 0 : 1, thickness1, thickness2), name);
         try { part.UpdateObject(thick); }
         catch (Exception e)
         {
             Log("警告：加厚 " + Convert.ToString(thick.Name) + " 没有更新成功（" + e.Message + "）；在 CATIA 中双击它点确定可看到原因");
             return thick;
         }
-        if (body != null && thickness1 != thickness2)
-            CheckThickSide(part, body, thick, surface, new double[] { dx, dy, dz }, thickness1 > thickness2);
+        if (thickness1 != thickness2)
+            CheckThickSide(part, body, before, thick, surface, new double[] { dx, dy, dz }, thickness1 > thickness2);
         return thick;
+    }
+
+    // {volume, cog x, y, z} of a body; {0, 0, 0, 0} for an empty one
+    static double[] VolumeCog(dynamic part, dynamic body)
+    {
+        try
+        {
+            dynamic m = Measurable(part, body);
+            double v = Convert.ToDouble(m.Volume);
+            if (v <= 0) return new double[4];
+            double[] c = Cog(m);
+            return new double[] { v, c[0], c[1], c[2] };
+        }
+        catch (Exception) { return new double[4]; }
     }
 
     // Task 82 (designer: "the thick goes the wrong way", twice): the normal line's direction need not match the side
     // CATIA thickens to, so the built solid is measured: its centre of gravity minus the surface's lies on the side
     // of the thicker offset. A wrong side is swapped in place.
-    static void CheckThickSide(dynamic part, dynamic body, dynamic thick, object surface, double[] dir, bool firstThicker)
+    static void CheckThickSide(dynamic part, dynamic body, double[] before, dynamic thick, object surface, double[] dir, bool firstThicker)
     {
         Func<double> side = () =>
         {
-            double[] a = Cog(Measurable(part, body)), b = Cog(Measurable(part, surface));
+            // centre of the solid the thick added: (V1 C1 - V0 C0) / (V1 - V0)
+            double[] v1 = VolumeCog(part, body);
+            double dv = v1[0] - before[0];
+            if (dv <= 0) throw new KbeException("加厚没有增加体积");
+            double[] a = new double[3];
+            for (int i = 0; i < 3; i++) a[i] = (v1[0] * v1[i + 1] - before[0] * before[i + 1]) / dv;
+            double[] b = Cog(Measurable(part, surface));
             return ((a[0] - b[0]) * dir[0] + (a[1] - b[1]) * dir[1] + (a[2] - b[2]) * dir[2]) * (firstThicker ? 1 : -1);
         };
         double h;
@@ -4624,13 +4703,13 @@ public static partial class Kbe
     /// <summary>缝合曲面：把搭在实体上的曲面 surface 缝到当前几何体，增 / 减材料到曲面；flip 换保留侧。</summary>
     public static dynamic SewSurface(dynamic part, object surface, bool flip, string name)
     {
-        return Solid(part, part.ShapeFactory.AddNewSewSurface(Ref(part, surface), flip ? 1 : 0), name);
+        return Solid(part, RunShapes(part).AddNewSewSurface(Ref(part, surface), flip ? 1 : 0), name);
     }
 
     /// <summary>面与面圆角：两个不共边的面 face1、face2 之间半径 radiusMm 的圆角（方法名各版本不同，依次尝试）。</summary>
     public static dynamic FaceFillet(dynamic part, object face1, object face2, double radiusMm, string name)
     {
-        dynamic sf = part.ShapeFactory;
+        dynamic sf = RunShapes(part);
         dynamic a = Ref(part, face1), b = Ref(part, face2);
         try { return Solid(part, sf.AddNewSolidFaceFillet(a, b, radiusMm), name); }
         catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { }
@@ -4646,12 +4725,14 @@ public static partial class Kbe
     /// <summary>封闭曲面（无缝隙）转为实体。</summary>
     public static dynamic CloseSurface(dynamic part, object surface, string name)
     {
-        return Solid(part, part.ShapeFactory.AddNewCloseSurface(Ref(part, surface)), name);
+        return Solid(part, RunShapes(part).AddNewCloseSurface(Ref(part, surface)), name);
     }
 
     /// <summary>几何体之间的布尔运算：tool 并入 target。operation：add / remove / intersect / assemble / union_trim。</summary>
     public static dynamic Boolean(dynamic part, dynamic target, dynamic tool, string operation)
     {
+        if (IsMainBody(part, target))
+            throw new KbeException("PartBody 是设计师的模型，只读不改：布尔运算的目标请用本次运行的几何体（Kbe.RunBody）或 Kbe.NewBody 建的几何体");
         part.InWorkObject = target;
         dynamic f = part.ShapeFactory;
         switch ((operation ?? "").ToLowerInvariant())
@@ -4692,7 +4773,7 @@ public static partial class Kbe
         h = Unit3(new double[] { h[0] - k * n[0], h[1] - k * n[1], h[2] - k * n[2] });
         double[] v = Cross(n, h);
         a = new double[] { origin[0], origin[1], origin[2], h[0], h[1], h[2], v[0], v[1], v[2] };
-        if (IsNothing(body)) body = part.MainBody;
+        body = TargetBody(part, body);
         part.InWorkObject = body;
         dynamic sk = body.Sketches.Add(Ref(part, plane));
         try
@@ -4782,7 +4863,7 @@ public static partial class Kbe
 
     public static dynamic SketchBegin(dynamic part, dynamic body, object plane)
     {
-        if (IsNothing(body)) body = part.MainBody;
+        body = TargetBody(part, body);
         part.InWorkObject = body;
         dynamic sk = body.Sketches.Add(Ref(part, plane));
         _sketchFactories[(object)sk] = sk.OpenEdition();

@@ -15,7 +15,7 @@
 - TY0｜草图 3 投影到 S2（没有截断时 S1）的曲线 →《曲面自动分布圆》的 inner
 - 圆草图 name_Circle_Sketch1..N｜《曲面自动分布圆》的输出
 - 曲面 T（name_T）｜r.Result 与 panel 接合｜加厚的输入
-- 加厚实体 name_Thick（在新几何体 name_Thick_Body 中）｜厚度 h，朝文字一侧
+- 加厚实体 name_Thick（在本次运行的几何体 程序名_Body 中）｜厚度 h，朝文字一侧
 调用链：
 1. 读取输入（一个对话框）：Kbe.MultiPickField("Guides", "引导线 G0（一段或首尾相连的几段）")；Kbe.PickField("CutZ", "Z 向截断点 Z0（可选）", "AnyObject")、Kbe.PickField("CutY", "Y 向截断点 Y0（可选）", "AnyObject")；Kbe.MultiPickField("PanelFaces", "后盖曲面 S0（可多选面）")；Kbe.MultiPickField("TextSolids", "文字实体 T0（可多选）")；Kbe.PickField("Normal", "文字法向 F0（直线或平面）", "AnyObject")；Kbe.PickField("Reference", "文字走向 D0", "AnyObject")；Kbe.Field 外插延伸长度 lengthMm、外扩距离 offset（默认 5 mm）、第二个外扩距离 D（默认 15 mm）、圆直径、圆间距、圆到边缘的建议距离和最小距离（默认 1 mm）、名称前缀 name
 2. 翻边支撑（配方《翻边支撑》）：var r = Kbe.FlangeSupport(part, body, geoSet, guides, lengthMm, 0.5, name + "_Support", cutZ 或 null, cutY 或 null)。不给截断点时 r.Result 是 R1，给了时是截断后的 R2；r.CutPlanes 是本次用到的截断平面（先 Z 后 Y，只含给了的方向），下一步原样使用
@@ -26,7 +26,7 @@
 7. 曲面 T 加厚（设计师 12-25，任务 82）：
    - var t = Kbe.Join(part, geoSet, new object[] { r.Result, panel }, name + "_T")：支撑曲面和后盖曲面（S2，没有截断时 S1）接合成曲面 T
    - 文字一侧：所选文字实体的重心取平均（每个 Kbe.GetCog(part, 文字实体)），var textPt = Kbe.AddPoint(part, geoSet, x, y, z, name + "_TextCog")（过程点，隐藏）；var side = Kbe.SurfaceNormalToward(part, geoSet, t, textPt, name + "_TextSide") → 前 3 个数是曲面 T 指向文字一侧的法向，后 3 个数是文字重心在 T 上的垂足
-   - var foot = Kbe.AddPoint(part, geoSet, side[3], side[4], side[5], name + "_T_Point")（过程点，隐藏）；var thick = Kbe.ThickSurfaceToward(part, geoSet, t, foot, side[0], side[1], side[2], h, 0, name + "_Thick")：第一厚度 h 朝文字一侧，第二厚度 0；函数默认建在新几何体 name_Thick_Body 中（不与后盖实体做布尔运算），建成后自己核对朝向，反了会翻转并写日志
+   - var foot = Kbe.AddPoint(part, geoSet, side[3], side[4], side[5], name + "_T_Point")（过程点，隐藏）；var thick = Kbe.ThickSurfaceToward(part, geoSet, t, foot, side[0], side[1], side[2], h, 0, name + "_Thick")：第一厚度 h 朝文字一侧，第二厚度 0；函数和其他实体一样建在本次运行的几何体中（PartBody 只读不改，不与后盖实体做布尔运算），建成后自己核对朝向，反了会翻转并写日志
    - 不要用文字法向 F0、文字走向 D0 的符号或到文字实体的距离去猜朝向；只用上面的 SurfaceNormalToward
 8. 读回检查（只做这些，不另加检查，运行要快）：r.Result 用 Kbe.InspectShape 确认建出来；Kbe.ListSketchGeometry 草图 1/2/3 各 4 条线、每个圆草图 1 个圆；TY0 建出来；Kbe.InspectShape 确认曲面 T 建出来；把截断平面、S1 / S2、草图、TY0、圆草图数量、曲面 T、加厚实体和加厚方向写进日志
 9. 输出：翻边支撑曲面 R1 / R2、截断平面、后盖曲面 S1 / S2、草图 1/2/3、TY0、圆草图 name_Circle_Sketch1..N、曲面 T、加厚实体 name_Thick

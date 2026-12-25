@@ -25,6 +25,7 @@
 - 几何元素作为输入时，通常先用 `part.CreateReferenceFromObject(obj)` 转成 Reference。
 - 自己用 HybridShapeFactory 建的线框/曲面元素要 `geoSet.AppendHybridShape(elem)`，再 `part.UpdateObject(elem)` 只更新这个元素。Kbe 库函数建的元素已经逐个更新过，调用后不要再整体 `Kbe.Update(part)`：整体更新会重算零件里所有元素，只要有一个旧的或别处的元素更新失败，这一步和后面所有步骤都会报错（任务 44）。检查结果用 `Kbe.InspectShape` / `Kbe.MeasureInPart`。
 - Kbe 库函数建的元素建好就更新；CATIA 建不出来（输入为空、类型不对、在别的零件里）时元素**保留在树中并停用**（设计师要看它的输入找原因），并抛出 `KbeException`，说明是哪个元素；运行时会把树中停用或未更新的元素记到日志。不要用 try/catch 吞掉这个异常后继续往下建：后面的元素会缺少输入。自己建的元素 `part.UpdateObject` 失败时同样保留：`part.Inactivate(元素)` 后报错，**不要删除**（过程数据不删除，只隐藏）。
+- KBE 函数建的实体、实体操作（Pad、Pocket、加厚、圆角、阵列、分割等）和草图都自动放在**本次运行的几何体**（`Kbe.RunBody(part)`，名称为 程序名_Body，每次运行新建一个）中；设计师模型的 PartBody **只读不改**：可以从中选面、选边、测量，但不要往 PartBody 里加特征，不要 `part.InWorkObject = part.MainBody`，草图函数的 body 传 `null` 即可，布尔运算的目标不能是 PartBody（设计师 12-25）。要切掉的材料（Pocket）必须和被切的实体在同一个几何体中：先在本次运行的几何体里建实体再 Pocket。
 - Kbe 函数的可选对象参数（如 FlangeSupport 的 body）不给时传 `null`；`Kbe.Nothing` 只用于直接调用 CATIA 的 COM 方法（任务 50）。
 - 沿某个方向投影用 `Kbe.ProjectAlong(part, geoSet, 元素或草图, 支持面, 方向, 名称)`（方向可以是直线、平面或 double[3]）；不要自己给 `HybridShapeProject.Direction` 赋 Reference，它只接受 `HybridShapeDirection`（`AddNewDirection` / `AddNewDirectionByCoord`）。
 - 设计师选的方向线（如文字法向）是有限长的：要与曲面求交时先用 `Kbe.AddLineInfinite(part, geoSet, 点, 方向, 名称)` 做无限长直线再 `Kbe.Intersect`，不要用 `AddLinePtDir` 的有限长直线（任务 51）。草图不能直接投影：`Kbe.Project` / `Kbe.ProjectAlong` 遇到草图会自动先用 `Kbe.SketchToCurve` 变成空间曲线，也可以自己先调它。
