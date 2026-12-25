@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -130,9 +131,12 @@ def run(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) -> 
     cfg = Config.from_env()
     setup_logging(cfg)
     server, apartment = build_server(cfg)
+    # a package installed by the KBE Bridge: its version (e.g. 0.1.34) is the one the platform shows; the source
+    # version stays as written in __init__.py (designer 12-25: "0.1.3" after installing 0.1.34 looked wrong)
+    package = os.environ.get("KBE_MCP_PACKAGE_VERSION")
     log.info(
         "catia-mcp %s (mcp SDK %s) safety=%s toolsets=%s tools=%d",
-        __version__,
+        f"{package} (source {__version__})" if package else __version__,
         SDK_MAJOR,
         cfg.safety,
         ",".join(cfg.toolsets),

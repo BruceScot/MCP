@@ -72,7 +72,11 @@ class Bridge:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=self.cfg.mcp_env((self.package() or {}).get("dir"), str(self.dev_dir) if self.dev_tools else None),
+            env=self.cfg.mcp_env(
+                (self.package() or {}).get("dir"),
+                str(self.dev_dir) if self.dev_tools else None,
+                (self.package() or {}).get("version"),
+            ),
             cwd=str(self.cfg.workdir),
             limit=LINE_LIMIT,
         )

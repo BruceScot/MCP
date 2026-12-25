@@ -157,3 +157,11 @@ def test_exe_bundles_everything_catia_mcp_imports():
     needed = {m for m in needed if not m.startswith(("catia_mcp", "__future__", "mcp."))}
     missing = sorted(needed - bundled)
     assert not missing, f"add to pyinstaller_entry._bundled_for_catia_mcp: {missing}"
+
+
+def test_catia_mcp_is_told_its_package_version(tmp_path):
+    """Designer 12-25: after installing 0.1.34 catia-mcp printed its source version 0.1.3."""
+    cfg = BridgeConfig(workdir=tmp_path / "work")
+    env = cfg.mcp_env(str(tmp_path / "pkg"), None, "0.1.34")
+    assert env["KBE_MCP_PACKAGE"] == str(tmp_path / "pkg") and env["KBE_MCP_PACKAGE_VERSION"] == "0.1.34"
+    assert "KBE_MCP_PACKAGE_VERSION" not in cfg.mcp_env()  # no package: nothing to tell

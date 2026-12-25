@@ -124,12 +124,17 @@ class BridgeConfig:
         sub = "fake-mcp" if self.fake_catia else "mcp"
         return [sys.executable, sub] if frozen else [sys.executable, "-m", "kbe_bridge", sub]
 
-    def mcp_env(self, package_dir: str | None = None, extra_tools: str | None = None) -> dict[str, str]:
+    def mcp_env(
+        self, package_dir: str | None = None, extra_tools: str | None = None, package_version: str | None = None
+    ) -> dict[str, str]:
         env = dict(os.environ)
         env.pop("KBE_MCP_PACKAGE", None)
+        env.pop("KBE_MCP_PACKAGE_VERSION", None)
         env.pop("CATIA_MCP_EXTRA_TOOLS", None)
         if package_dir:
             env["KBE_MCP_PACKAGE"] = package_dir
+        if package_version:  # catia-mcp prints it at start instead of its source version (designer 12-25)
+            env["KBE_MCP_PACKAGE_VERSION"] = package_version
         if self.stack == "teamcenter":
             for k in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"):  # their banner would land on stderr of every run
                 env.pop(k, None)
