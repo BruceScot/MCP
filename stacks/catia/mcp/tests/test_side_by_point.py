@@ -1,0 +1,54 @@
+"""Side of a surface / of a split from a point off it (designer 12-25)."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from catia_mcp.tools import fixture_ops as fo
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    st = SimpleNamespace(flips=0, hidden=[], cog={True: [0, 0, -5], False: [0, 0, 5]}, dist={False: 3.0, True: 9.0})
+    monkeypatch.setattr(fo, "catia_gsd_project", lambda s, e, sup, name, geo_set: {"name": name})
+    monkeypatch.setattr(fo, "catia_gsd_plane_tangent", lambda s, sup, pt, name, geo_set: {"name": name})
+    monkeypatch.setattr(fo, "catia_gsd_split", lambda s, e, c, name, geo_set: {"name": name or "Split.1"})
+    monkeypatch.setattr(fo, "_hide", lambda s, n: st.hidden.append(n))
+
+    def flip(s, target, flip):
+        st.flips += 1
+
+    monkeypatch.setattr(fo, "catia_gsd_edit", flip)
+    monkeypatch.setattr(fo, "_cog", lambda s, n: st.cog[st.flips % 2 == 1])
+    monkeypatch.setattr(fo, "_touch_mm", lambda s, n, o: st.dist[st.flips % 2 == 1])
+    return st
+
+
+def test_the_normal_is_turned_to_the_point(fake, monkeypatch):
+    monkeypatch.setattr(fo, "_plane_normal", lambda s, n: [0.0, 0.0, 1.0])
+    monkeypatch.setattr(fo, "_xyz", lambda s, n: {"Out": [1, 2, -4], "N_Foot": [1, 2, 0]}[n])
+    r = fo.catia_surface_normal_toward(None, "Panel", "Out", name="N")
+    assert r["normal"] == [0.0, 0.0, -1.0] and r["foot"] == [1, 2, 0] and r["distance_mm"] == 4
+    assert fake.hidden == ["N_Foot", "N_Tangent"]
+
+
+def test_a_point_on_the_surface_is_refused(fake, monkeypatch):
+    monkeypatch.setattr(fo, "_plane_normal", lambda s, n: [0.0, 0.0, 1.0])
+    monkeypatch.setattr(fo, "_xyz", lambda s, n: [1, 2, 0])
+    with pytest.raises(Exception, match="lies on"):
+        fo.catia_surface_normal_toward(None, "Panel", "Out", name="N")
+
+
+def test_a_plane_keeps_the_side_of_the_point(fake, monkeypatch):
+    monkeypatch.setattr(fo, "_plane_of", lambda s, n: [0, 0, 0, 0, 0, 1])
+    monkeypatch.setattr(fo, "_xyz", lambda s, n: [0, 0, -2])  # below the plane: the first kept part is above
+    r = fo.catia_gsd_split_keep_side(None, "Panel", "CP", "Out", name="S")
+    assert r["basis"] == "plane" and r["flipped"] is True and fake.flips == 1
+
+
+def test_another_cutter_keeps_the_nearer_side(fake, monkeypatch):
+    monkeypatch.setattr(fo, "_plane_of", lambda s, n: None)
+    monkeypatch.setattr(fo, "_xyz", lambda s, n: [0, 0, 0])
+    r = fo.catia_gsd_split_keep_side(None, "Panel", "Curve", "Out", name="S")
+    assert r["basis"] == "distance" and r["flipped"] is False and r["distance_mm"] == 3.0
+    assert fake.flips == 2  # measured the other side, then back to the nearer one

@@ -34,6 +34,8 @@ from .frame import _FAR, _axes, _cog, _dot, _scratch
 from .gsd import (
     GeoSet,
     _build,
+    _touch_mm,
+    catia_gsd_edit,
     catia_gsd_join,
     catia_gsd_point,
     catia_gsd_point_on_curve,
@@ -1344,3 +1346,99 @@ def catia_circle_sketches(
         "construction": g,
         "kept_old": kept_old,
     }
+
+
+OutsidePoint = Annotated[Ref, Field(description="A point off the surface / off the cutting element (e.g. 'Point.5').")]
+
+
+@tool("gsd", tier="write")
+def catia_surface_normal_toward(
+    s: Session,
+    surface: Annotated[Ref, Field(description="The surface whose side is asked.")],
+    outside_point: OutsidePoint,
+    name: Annotated[str, Field(min_length=1, max_length=30, description="Name prefix.")] = "NormalToward",
+    geo_set: GeoSet = None,
+) -> dict:
+    """Which way a surface faces, from a point off it (designer 12-25): the point is projected onto the surface
+    (<name>_Foot), the tangent plane there (<name>_Tangent) gives the normal, turned to the point's side. Both
+    elements stay, hidden. Use the normal as the 'outward' direction of later steps (e.g. catia_circle_sketches).
+    Fails when the point lies on the surface or does not project onto it."""
+    foot = catia_gsd_project(s, outside_point, surface, name=f"{name}_Foot", geo_set=geo_set)["name"]
+    tangent = catia_gsd_plane_tangent(s, surface, foot, name=f"{name}_Tangent", geo_set=geo_set)["name"]
+    n = _plane_normal(s, tangent)
+    o, f = _xyz(s, outside_point), _xyz(s, foot)
+    h = _dot(n, _sub(o, f))
+    _hide(s, foot)
+    _hide(s, tangent)
+    if abs(h) < 1e-3:
+        raise FeatureError(
+            f"{outside_point} lies on {surface} ({abs(h):.4f} mm): no side to tell.", hint="Give a point off it."
+        )
+    if h < 0:
+        n = [-x for x in n]
+    return {
+        "ok": True,
+        "normal": [round(x, 6) for x in n],
+        "foot": [round(x, 4) for x in f],
+        "distance_mm": round(abs(h), 4),
+        "foot_point": foot,
+        "tangent_plane": tangent,
+    }
+
+
+def _plane_of(s: Session, name: str) -> list[float] | None:
+    """Origin and unit normal of a plane, or None when the element is not planar."""
+    doc, part = s.part_doc()
+    try:
+        v = s.vbs_array(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, name)), "GetPlane", 9)
+    except Exception:  # noqa: BLE001 - not a plane
+        return None
+    return list(v[0:3]) + _plane_normal(s, name)
+
+
+@tool("gsd", tier="write")
+def catia_gsd_split_keep_side(
+    s: Session,
+    element: Annotated[Ref, Field(description="Curve or surface to split.")],
+    cutting: Annotated[Ref, Field(description="Cutting element (a plane, curve or surface).")],
+    outside_point: OutsidePoint,
+    name: NewName = None,
+    geo_set: GeoSet = None,
+) -> dict:
+    """Split and keep the side where a point off the element lies (designer 12-25), touching or not. A planar
+    cutting element: the kept part's centre of gravity must be on the point's side of the plane. Otherwise the
+    side nearer to the point is kept (equally near: error). A wrong side is flipped in place (catia_gsd_edit),
+    not rebuilt. 'basis' says which rule decided."""
+    out = catia_gsd_split(s, element, cutting, name=name, geo_set=geo_set)
+    sn = out["name"]
+    o = _xyz(s, outside_point)
+    plane = _plane_of(s, cutting)
+    if plane is not None:
+
+        def side(q: list[float]) -> float:
+            return _dot(_sub(q, plane[0:3]), plane[3:6])
+
+        ho = side(o)
+        if abs(ho) < 1e-3:
+            raise FeatureError(f"{outside_point} lies on the plane {cutting}.", hint="Give a point off the plane.")
+        flipped = side(_cog(s, sn)) * ho < 0
+        if flipped:
+            catia_gsd_edit(s, sn, flip=True)
+            if side(_cog(s, sn)) * ho <= 0:
+                raise FeatureError(
+                    f"Neither side of {sn} is on the side of {outside_point}.",
+                    hint="Check the cutting plane and the point.",
+                )
+        return dict(out, basis="plane", flipped=flipped)
+    first = _touch_mm(s, sn, outside_point)
+    catia_gsd_edit(s, sn, flip=True)
+    second = _touch_mm(s, sn, outside_point)
+    if abs(first - second) <= 0.01:
+        raise FeatureError(
+            f"Both sides of {sn} are {first:.3f} mm from {outside_point}.",
+            hint="The cutter is not a plane: give a point clearly nearer to one side.",
+        )
+    flipped = second < first
+    if not flipped:
+        catia_gsd_edit(s, sn, flip=True)
+    return dict(out, basis="distance", flipped=flipped, distance_mm=round(min(first, second), 4))

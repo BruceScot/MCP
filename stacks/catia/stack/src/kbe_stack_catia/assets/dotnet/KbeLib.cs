@@ -2952,6 +2952,74 @@ public static partial class Kbe
         }
     }
 
+    /// <summary>根据曲面外的一个点判断曲面方向：把外部点 outside 投影到曲面 surface 上得到垂足 name_Foot，在垂足处做切平面
+    /// name_Tangent，取其法向并翻到外部点所在的一侧。返回 6 个数 {nx, ny, nz, 垂足 x, y, z}：前 3 个是指向外部点一侧的单位法向。
+    /// 过程元素保留并隐藏。外部点在曲面上（距离小于 0.001 mm）时报错；外部点投影不到曲面上（垂足落在曲面边界外）时投影会失败。</summary>
+    public static double[] SurfaceNormalToward(dynamic part, dynamic geoSet, object surface, object outside, string name)
+    {
+        string label = string.IsNullOrEmpty(name) ? "NormalToward" : name;
+        dynamic foot = Built(part, Project(part, geoSet, outside, surface, label + "_Foot"));
+        dynamic tangent = Built(part, AddPlaneTangent(part, geoSet, surface, foot, label + "_Tangent"));
+        double[] n = GetPlaneNormal(part, tangent);
+        double[] o = GetPointCoords(part, outside), f = GetPointCoords(part, foot);
+        double h = (o[0] - f[0]) * n[0] + (o[1] - f[1]) * n[1] + (o[2] - f[2]) * n[2];
+        HideQuietly(part, foot);
+        HideQuietly(part, tangent);
+        if (Math.Abs(h) < 0.001)
+            throw new KbeException("外部点 " + Describe(outside) + " 在曲面上（距离 " + Math.Abs(h).ToString("0.####") + " mm），判断不了方向：请给曲面外的点");
+        if (h < 0) n = new double[] { -n[0], -n[1], -n[2] };
+        Log("曲面方向：垂足 (" + f[0].ToString("0.###") + ", " + f[1].ToString("0.###") + ", " + f[2].ToString("0.###")
+            + ") 处指向 " + Describe(outside) + " 一侧的法向为 (" + n[0].ToString("0.###") + ", " + n[1].ToString("0.###")
+            + ", " + n[2].ToString("0.###") + ")，外部点距曲面 " + Math.Abs(h).ToString("0.###") + " mm");
+        return new double[] { n[0], n[1], n[2], f[0], f[1], f[2] };
+    }
+
+    /// <summary>根据曲面外的一个点判断截断后保留哪一侧：用 cutter 分割 element，保留外部点 outside 所在的一侧（不要求相接）。
+    /// cutter 是平面时按平面判断：外部点和保留部分的重心必须在平面同侧；不是平面时保留离外部点较近的一侧（两侧一样近时报错）。
+    /// 保留错了就翻转（不删除重建）。日志写明判断依据。外部点在截断平面上时报错。</summary>
+    public static dynamic SplitKeepingSideOf(dynamic part, dynamic geoSet, object element, object cutter, object outside, string name)
+    {
+        dynamic split = Split(part, geoSet, element, cutter, false, name);
+        part.UpdateObject(split);
+        double[] o = GetPointCoords(part, outside);
+        string sn = Convert.ToString(split.Name);
+        double[] plane = null;  // {origin, normal}
+        try
+        {
+            object[] a = new object[9];
+            Measurable(part, cutter).GetPlane(a);
+            double[] n = GetPlaneNormal(part, cutter), v = Doubles(a);
+            plane = new double[] { v[0], v[1], v[2], n[0], n[1], n[2] };
+        }
+        catch { plane = null; }
+        if (plane != null)
+        {
+            Func<double[], double> side = q => (q[0] - plane[0]) * plane[3] + (q[1] - plane[1]) * plane[4] + (q[2] - plane[2]) * plane[5];
+            double ho = side(o);
+            if (Math.Abs(ho) < 0.001) throw new KbeException("外部点 " + Describe(outside) + " 在截断平面上，判断不了保留哪一侧：请给不在平面上的点");
+            double hk = side(Cog(Measurable(part, split)));
+            if (hk * ho < 0)
+            {
+                FlipSide(part, split);
+                hk = side(Cog(Measurable(part, split)));
+            }
+            if (hk * ho <= 0)
+                throw new KbeException("分割 " + sn + " 的两侧重心都不在外部点 " + Describe(outside) + " 一侧，请检查截断平面和外部点");
+            Log("分割 " + sn + "：按截断平面判断，保留外部点 " + Describe(outside) + " 所在的一侧");
+            return split;
+        }
+        double first = DistanceToAny(part, split, outside);
+        FlipSide(part, split);
+        double second = DistanceToAny(part, split, outside);
+        if (Math.Abs(first - second) <= 0.01)
+            throw new KbeException("分割 " + sn + " 的两侧离外部点 " + Describe(outside) + " 一样近（" + first.ToString("0.###")
+                + " mm），分不出保留哪一侧：截断元素不是平面时请换一个离某一侧明显更近的点");
+        if (first < second) FlipSide(part, split);
+        Log("分割 " + sn + "：截断元素不是平面，按距离判断，保留离外部点 " + Describe(outside) + " 较近的一侧（"
+            + Math.Min(first, second).ToString("0.###") + " / " + Math.Max(first, second).ToString("0.###") + " mm）");
+        return split;
+    }
+
     /// <summary>用翻边支撑的截断平面（r.CutPlanes，先 Z 后 Y）依次截断另一个曲面（如后盖曲面 S1 → S2），保留与翻边支撑
     /// 相同的一侧（与 r.KeepPoint 相接，即截断后引导线所在的一侧）。没有截断平面时原样返回 element。最后的结果名为 name，
     /// 中间结果为 name_1、name_2…（保留，可查）。element 必须与引导线相接（引导线在它的边上），否则报错。</summary>
