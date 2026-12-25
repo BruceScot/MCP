@@ -557,8 +557,10 @@ def catia_flange_support(
     1. catia_flange_sides: the guide pieces are joined into ONE curve <name>_Guide; panel A and flange B beside it;
        cuts (when given): plane <name>_CPZ normal to Z through cut_z_point cuts the guide (the side holding its
        midpoint is kept) -> <name>_GZ and B (the side touching the new guide) -> <name>_FZ; then the same along Y on
-       that result (<name>_CPY, _GY, _FY). The cut planes are outputs (in geo_set, visible; 'cuts'): the next step
-       cuts the panel surface with them too. Everything below uses the cut guide and flange;
+       that result (<name>_CPY, _GY, _FY). The cut planes are outputs (in geo_set, visible; 'cuts'); 'keep_point'
+       (<name>_Keep, the middle of the cut guide) marks the side they kept: the next step cuts the panel surface
+       with them too, catia_gsd_split(keep_touching=keep_point) keeping the same side.
+       Everything below uses the cut guide and flange;
     2. ONE section on the joined guide at 'ratio': point, plane normal to the guide, line normal to A, reflect line
        of B along it (90 deg), its intersection with the plane = the tangent point X;
     3. <name>_Pra: the parallel curve of the joined guide on B through X ('deviation_mm' to X);
@@ -583,6 +585,8 @@ def catia_flange_support(
         if point is not None:
             guide, flange, at, plane = _cut_flange(s, guide, flange, axis, point, name, cons, geo_set)
             cuts.append({"axis": axis, "at": at, "plane": plane, "guide": guide, "flange": flange})
+    # the side every cut kept: the panel is cut the same way later (designer 12-25), keep_touching=keep_point
+    keep = catia_gsd_point_on_curve(s, guide, 0.5, name=f"{name}_Keep", geo_set=cons)["name"] if cuts else None
     tag = _tag(s)
     tp = _tangent_point(s, guide, panel, flange, ratio, tag)
     pra = _parallel_through(s, guide, flange, tp["point"], f"{name}_Pra", cons)
@@ -624,6 +628,7 @@ def catia_flange_support(
     }
     if cuts:
         out["cuts"] = cuts
+        out["keep_point"] = keep
     warnings = [w for w in (tp.get("warning"), c.get("warning")) if w]
     if tp.get("construction") == "extremum":
         warnings.append("The tangent point used the fallback (extremum of the section), not the reflect line.")

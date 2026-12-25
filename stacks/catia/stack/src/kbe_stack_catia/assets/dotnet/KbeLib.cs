@@ -2874,6 +2874,7 @@ public static partial class Kbe
         public dynamic Guide;   // the guide used (joined, then cut by the Z / Y planes when given)
         public dynamic Flange;  // the flange surface used (F0: cut the same way)
         public System.Collections.Generic.List<object> CutPlanes = new System.Collections.Generic.List<object>();  // name_CPZ, name_CPY (results, visible)
+        public dynamic KeepPoint;  // name_Keep: midpoint of the cut guide, on the kept side of every cut plane (null without cuts)
         public dynamic TangentPoint;
         public dynamic Parallel;
         public double DeviationMm;
@@ -2925,6 +2926,29 @@ public static partial class Kbe
         }
     }
 
+    /// <summary>用翻边支撑的截断平面（r.CutPlanes，先 Z 后 Y）依次截断另一个曲面（如后盖曲面 S1 → S2），保留与翻边支撑
+    /// 相同的一侧（与 r.KeepPoint 相接，即截断后引导线所在的一侧）。没有截断平面时原样返回 element。最后的结果名为 name，
+    /// 中间结果为 name_1、name_2…（保留，可查）。element 必须与引导线相接（引导线在它的边上），否则报错。</summary>
+    public static dynamic CutLikeSupport(dynamic part, dynamic geoSet, object element, FlangeSupportResult r, string name)
+    {
+        if (r == null || r.CutPlanes.Count == 0) return element;
+        if (IsNothing(r.KeepPoint)) throw new KbeException("翻边支撑结果没有 KeepPoint（截断前的旧结果？）：请重新执行翻边支撑");
+        object cur = element;
+        for (int i = 0; i < r.CutPlanes.Count; i++)
+        {
+            string n = i == r.CutPlanes.Count - 1 ? name : name + "_" + (i + 1);
+            string plane = Convert.ToString(((dynamic)r.CutPlanes[i]).Name);
+            try { cur = SplitKeeping(part, geoSet, cur, r.CutPlanes[i], r.KeepPoint, n); }
+            catch (Exception e)
+            {
+                throw new KbeException("用截断平面 " + plane + " 截断 " + Describe(cur) + " 失败（要保留与翻边支撑相同的一侧，"
+                    + "即截断后引导线所在的一侧；该曲面要与引导线相接）：" + e.Message);
+            }
+            Log("CutLikeSupport: " + plane + " 截断后保留与翻边支撑相同的一侧 → " + n);
+        }
+        return cur;
+    }
+
     static int ShapeCount(dynamic set)
     {
         try { return set == null ? 0 : (int)set.HybridShapes.Count; }
@@ -2961,6 +2985,9 @@ public static partial class Kbe
         }
         r.Guide = guide;
         r.Flange = flange;
+        // run.log 12-25: the panel cut kept the side of the letters, which touched neither side; the designer wants
+        // the same side as the support's cut. The cut guide lies on the panel's edge, so its midpoint marks that side.
+        if (r.CutPlanes.Count > 0) r.KeepPoint = Built(part, AddPointOnCurve(part, cons, guide, 0.5, name + "_Keep"));
         string method;
         r.TangentPoint = TangentPoint(part, cons, guide, panel, flange, ratio, name + "_X", out method);
         r.TangentMethod = method;

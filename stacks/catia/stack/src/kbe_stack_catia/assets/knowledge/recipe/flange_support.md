@@ -11,6 +11,7 @@
 - 支撑曲面 r.Result（R1，给了截断点时为截断后的 R2）｜一个曲面｜只在翻边处的一条窄带（翻边切线外插 + 切出的翻边），不含外板；不要用于投影文字框、布圆
 - 截断平面 r.CutPlanes｜平面列表（先 Z 后 Y，只含给了截断点的方向；可见）｜给后续步骤截断后盖曲面用；没有截断点时为空
 - 截断后的引导线 r.Guide、翻边 r.Flange｜曲线、曲面｜需要沿同一段引导线继续做时使用
+- 保留侧参考点 r.KeepPoint（name_Keep）｜点（截断后引导线的中点；只在有截断时）｜后续用同样的截断平面截断别的曲面（如后盖）时，保留与它相接的一侧，即与翻边支撑相同的一侧：Kbe.CutLikeSupport(part, geoSet, 曲面, r, 名称) / catia-mcp 结果的 keep_point
 调用链：
 1. 读取输入：Kbe.MultiPickField("Guides", "引导线（一段或首尾相连的几段）")；Kbe.Field 外插延伸长度 lengthMm（mm，用户给定）、结果名称 name（默认 Flange_Support）；可选 Kbe.PickField("CutZ", "Z 向截断点", "AnyObject")、Kbe.PickField("CutY", "Y 向截断点", "AnyObject")（截断方向和截断点都给了才截）
 2. 一次调用完成：var r = Kbe.FlangeSupport(part, body, geoSet, guides, lengthMm, 0.5, name, cutZ 或 null, cutY 或 null)。函数内部完成识别外板 / 翻边、截断、切点、平行曲线、切翻边、外插、接合（步骤见末尾“原理”）；设计师选的几段引导线原样传入，不要先自己接合
