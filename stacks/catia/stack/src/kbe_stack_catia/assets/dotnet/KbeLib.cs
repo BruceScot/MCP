@@ -2077,17 +2077,31 @@ public static partial class Kbe
     }
 
     /// <summary>分割并保留与 touching 相接的一侧（例如必须与引导线、外板连在一起的部分）：分割后测量，保留错了就翻转
-    /// （CATIA 保留哪一侧取决于元素方向，事先猜不准）；两侧都不相接时报错。读回用 InspectShape / MeasureInPart。</summary>
+    /// （CATIA 保留哪一侧取决于元素方向，事先猜不准）。两侧都不相接时保留离 touching 较近的一侧并在日志中警告；
+    /// 两侧一样近（分不出）时才报错。读回用 InspectShape / MeasureInPart。</summary>
     public static dynamic SplitKeeping(dynamic part, dynamic geoSet, object element, object cutter, object touching, string name)
     {
+        const double Touch = 0.01;  // mm
         dynamic split = Split(part, geoSet, element, cutter, false, name);
         part.UpdateObject(split);
-        if (DistanceToAny(part, split, touching) <= 0.001) return split;
+        double first = DistanceToAny(part, split, touching);
+        if (first <= Touch) return split;
         FlipSide(part, split);
-        if (DistanceToAny(part, split, touching) > 0.001)
-            throw new KbeException("分割的两侧都不与 " + Convert.ToString(touching is string ? touching : "所给元素")
-                + " 相接，请检查分割元素");
-        Log("分割 " + Convert.ToString(split.Name) + " 已翻转为与给定元素相接的一侧");
+        double second = DistanceToAny(part, split, touching);
+        string what = Convert.ToString(touching is string ? touching : "给定元素");
+        if (second <= Touch)
+        {
+            Log("分割 " + Convert.ToString(split.Name) + " 已翻转为与" + what + "相接的一侧");
+            return split;
+        }
+        // run.log 12-25 (designer: the rule was too strict): neither side touches, e.g. letters standing off the
+        // panel; the nearer side is the one meant
+        if (Math.Abs(first - second) <= Touch)
+            throw new KbeException("分割 " + Convert.ToString(split.Name) + " 的两侧都不与" + what + "相接，且两侧距离相同（"
+                + first.ToString("0.###") + " mm），分不出保留哪一侧：请检查分割元素，或换一个参照元素");
+        if (first < second) FlipSide(part, split);
+        Log("警告：分割 " + Convert.ToString(split.Name) + " 的两侧都不与" + what + "相接（距离 " + first.ToString("0.###")
+            + " / " + second.ToString("0.###") + " mm），保留较近的一侧（" + Math.Min(first, second).ToString("0.###") + " mm）");
         return split;
     }
 

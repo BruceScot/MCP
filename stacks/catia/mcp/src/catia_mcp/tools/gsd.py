@@ -670,16 +670,22 @@ def catia_gsd_split(
         return build(keep_other_side)
     tol = s.cfg.topo_tolerance
     out = build(False)
-    gap = _touch_mm(s, out["name"], keep_touching)
+    first = gap = _touch_mm(s, out["name"], keep_touching)
     flipped = gap > tol
     if flipped:
         doc, part = s.part_doc()
         s.delete(doc, s.find(part, out["name"]))
         out = build(True)
         gap = _touch_mm(s, out["name"], keep_touching)
+        if gap > tol and first < gap:  # neither side touches (designer 12-25: too strict): keep the nearer side
+            s.delete(doc, s.find(part, out["name"]))
+            out, gap, flipped = build(False), first, False
     out.update(flipped=flipped, touching_mm=round(gap, 6))
     if gap > tol:
-        out["warning"] = f"Neither side of the split touches {keep_touching}: check the cutting element."
+        out["warning"] = (
+            f"Neither side of the split touches {keep_touching}; kept the nearer side ({gap:.3f} mm): "
+            "check the cutting element."
+        )
     return out
 
 
