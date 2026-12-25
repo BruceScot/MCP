@@ -52,7 +52,9 @@ from .gsd_toolbars import (
     catia_gsd_parallel_curve,
     catia_gsd_plane_equation,
     catia_gsd_plane_tangent,
+    catia_gsd_point_on_surface,
 )
+from .measure import catia_list_faces
 from .sketch import catia_create_sketch, catia_sketch_add
 from .support import CONSTRUCTION as TANGENT_CONSTRUCTION
 from .support import (
@@ -1442,3 +1444,59 @@ def catia_gsd_split_keep_side(
     if not flipped:
         catia_gsd_edit(s, sn, flip=True)
     return dict(out, basis="distance", flipped=flipped, distance_mm=round(min(first, second), 4))
+
+
+@tool("gsd", tier="write")
+def catia_point_on_element(
+    s: Session,
+    element: Annotated[
+        Ref, Field(description="A solid (body or a feature in it), surface, face, plane, curve, line or point.")
+    ],
+    name: Annotated[str, Field(min_length=1, max_length=30, description="Name of the new point.")] = "AnyPoint",
+    geo_set: GeoSet = None,
+) -> dict:
+    """A point on any element (designer 12-25), chosen by its kind: a curve or line - its middle; a surface or
+    plane - its middle point; a face of a solid - extracted first (<name>_Face, hidden), then its middle; a solid -
+    its largest face extracted (<name>_Face, hidden), then its middle; a point - a point at the same place. The
+    point is on the element's skin, not inside a solid. 'how' says which rule was used."""
+    doc, part = s.part_doc()
+    m = s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, element))
+
+    def read(attr: str) -> float:
+        try:
+            return float(getattr(m, attr))
+        except Exception:  # noqa: BLE001 - not this kind of element
+            return 0.0
+
+    up = [0.0, 0.0, 1.0]
+    if read("Volume") > 0:
+        obj = s.find(part, element)
+        body = (
+            obj if safe_get(obj, "Shapes", None) is not None else safe_get(safe_get(obj, "Parent", None), "Parent", obj)
+        )
+        faces = catia_list_faces(s, scope=str(body.Name))["faces"]
+        if not faces:
+            raise FeatureError(f"{element} has no face to put a point on.")
+        best = max(faces, key=lambda f: f.get("area_mm2") or 0)
+        face = catia_gsd_extract(s, best["index"], name=f"{name}_Face", geo_set=geo_set)["name"]
+        _hide(s, face)
+        pt = catia_gsd_point_on_surface(s, face, up, 0, name=name, geo_set=geo_set)["name"]
+        how = f"solid: middle of its largest face ({best['index']}, {len(faces)} faces), extracted as {face}"
+    elif read("Area") > 0:
+        surface = element
+        if _is_face(element):
+            surface = catia_gsd_extract(s, element, name=f"{name}_Face", geo_set=geo_set)["name"]
+            _hide(s, surface)
+        pt = catia_gsd_point_on_surface(s, surface, up, 0, name=name, geo_set=geo_set)["name"]
+        how = "surface: its middle point" + (f" (face extracted as {surface})" if surface != element else "")
+    elif read("Length") > 0:
+        pt = catia_gsd_point_on_curve(s, element, 0.5, name=name, geo_set=geo_set)["name"]
+        how = "curve: its middle"
+    else:
+        try:
+            xyz = _xyz(s, element)
+        except Exception as e:  # noqa: BLE001
+            raise ValidationError_(f"{element} is not a solid, surface, curve or point: {e}") from e
+        pt = catia_gsd_point(s, *xyz, name=name, geo_set=geo_set)["name"]
+        how = "point: a point at the same place"
+    return {"ok": True, "name": pt, "how": how, "xyz": [round(x, 4) for x in _xyz(s, pt)]}

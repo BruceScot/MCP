@@ -2282,6 +2282,66 @@ public static partial class Kbe
         return Finish(part, geoSet, pt, name);
     }
 
+    /// <summary>在任意元素上取一点（设计师 12-25），按元素类型自动处理：曲线 / 直线取中点；曲面 / 平面取曲面中点；实体（Body 或其中的
+    /// 特征）先提取面积最大的一个面（name_Face，保留并隐藏）再取该面中点；实体上选中的面先提取再取点；点直接在同一位置复制一个点。
+    /// 返回新建的点 name（默认 AnyPoint），日志写明怎么取的。点在元素表面上，不在实体内部（要内部的重心用 GetCog）。</summary>
+    public static dynamic AnyPointOn(dynamic part, dynamic geoSet, object element, string name)
+    {
+        string label = string.IsNullOrEmpty(name) ? "AnyPoint" : name;
+        dynamic m = Measurable(part, element);
+        Func<Func<double>, double> read = f => { try { return f(); } catch { return 0; } };
+        double volume = read(() => Convert.ToDouble(m.Volume)), area = read(() => Convert.ToDouble(m.Area));
+        double length = read(() => Convert.ToDouble(m.Length));
+        string what = Describe(element);
+        dynamic pt;
+        if (volume > 0)
+        {
+            dynamic obj = element is string ? FindElement(part, (string)element) : element;
+            dynamic body = null;
+            try { if (obj.Shapes != null) body = obj; }  // a Body
+            catch { try { body = obj.Parent.Parent; } catch { body = null; } }  // a feature: Shapes -> Body
+            var faces = Faces(part, body);
+            if (faces.Count == 0) throw new KbeException(what + " 上找不到面，取不了点");
+            object best = faces[0];
+            double bestArea = -1;
+            foreach (object f in faces)
+            {
+                double a = read(() => Convert.ToDouble(Measurable(part, f).Area));
+                if (a > bestArea) { bestArea = a; best = f; }
+            }
+            dynamic face = Built(part, Extract(part, geoSet, best, 3, label + "_Face"), "提取 " + what + " 上面积最大的面");
+            HideQuietly(part, face);
+            pt = AddPointOnSurface(part, geoSet, face, null, 0, 0, 1, 0, label);
+            Log("AnyPointOn: " + what + " 是实体，取其面积最大的面（" + faces.Count + " 个面中，已提取为 " + label + "_Face）的中点 → " + label);
+        }
+        else if (area > 0)
+        {
+            object surface = element;
+            var sname = element as string;
+            if (sname != null ? IsBRepName(sname) : IsReference(element))
+            {
+                surface = Built(part, Extract(part, geoSet, element, 3, label + "_Face"), "提取所选的面 " + what);
+                HideQuietly(part, surface);
+            }
+            pt = AddPointOnSurface(part, geoSet, surface, null, 0, 0, 1, 0, label);
+            Log("AnyPointOn: " + what + " 是曲面，取曲面中点 → " + label);
+        }
+        else if (length > 0)
+        {
+            pt = AddPointOnCurve(part, geoSet, element, 0.5, label);
+            Log("AnyPointOn: " + what + " 是曲线，取中点 → " + label);
+        }
+        else
+        {
+            double[] c;
+            try { c = GetPointCoords(part, element); }
+            catch (Exception e) { throw new KbeException(what + " 不是实体、曲面、曲线或点，取不了点：" + e.Message); }
+            pt = AddPoint(part, geoSet, c[0], c[1], c[2], label);
+            Log("AnyPointOn: " + what + " 是点，在同一位置建点 → " + label);
+        }
+        return pt;
+    }
+
     /// <summary>圆或圆弧的圆心点。</summary>
     public static dynamic AddPointCenter(dynamic part, dynamic geoSet, object circle, string name)
     {
