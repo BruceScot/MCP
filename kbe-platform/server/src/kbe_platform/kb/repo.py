@@ -5,6 +5,10 @@ knowledge base (at start-up and with every scan of the knowledge-base folder). T
 (``recipe/`` = 操作配方, same names as the knowledge-base folder), the stack is the package's. Such documents have
 origin "repo" and source ``repo:<stack>/<path>`` (independent of where the server is installed); on the page they can
 only be read and switched on / off. A file removed from git removes its knowledge.
+
+The code rules of each stack (``rules_*.md``, ``coding_rules.md`` in its assets) are synced the same way as kind
+"rule", source ``repo:<stack>/_prompt/<path>``: shown on the page, never retrieved (the prompts carry the whole file
+of the language; kb/service.py RETRIEVABLE). They replace the copies seeded once as "KBE 代码约定".
 """
 
 from __future__ import annotations
@@ -42,6 +46,19 @@ def folders() -> list[tuple[str, Path]]:
     return out
 
 
+# rule file -> language (None: several or none)
+_RULE_LANG = {"rules_csharp.md": "csharp", "rules_vbnet.md": "vbnet", "rules_python.md": "pyauto", "rules_java.md": "tcjava"}
+
+
+def rule_files(assets: Path) -> list[Path]:
+    """The code rule files of a stack's assets (outside its knowledge folder)."""
+    return sorted(
+        p
+        for p in assets.rglob("*.md")
+        if (p.name.startswith("rules_") or p.name == "coding_rules.md") and "knowledge" not in p.relative_to(assets).parts
+    )
+
+
 def title_of(text: str, fallback: str) -> str:
     """The '标题：...' line (or the first '# ' heading), else the file name."""
     m = _TITLE.search(text)
@@ -62,46 +79,59 @@ async def sync(svc, s) -> dict[str, Any]:
     seen: set[str] = set()
     files = added = updated = skipped = removed = 0
     errors: list[str] = []
+    entries: list[tuple[str, Path, Path, bool]] = []  # (stack, file, folder its path is taken from, code rules)
     for key, folder in folders():
-        for f in documents(folder):
-            files += 1
-            source = f"{PREFIX}{key}/{f.relative_to(folder).as_posix()}"
-            seen.add(source)
-            raw = f.read_bytes()
-            sha = hashlib.sha256(raw).hexdigest()
-            old = have.get(source)
-            if old is not None and (old.meta or {}).get("sha256") == sha:
-                skipped += 1
-                continue
-            try:
-                text, is_code = read_file(f)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"{source}: {exc}")
-                continue
-            kind = classify(f, folder)[0] or ("code" if is_code else "doc")
-            if old is not None:
-                await svc.kb.delete_document(s, old.id)
-            doc = await svc.kb.add_document(
-                s,
-                kind=kind,
-                title=title_of(text, f.stem),
-                content=text,
-                source=source,
-                origin=ORIGIN,
-                meta={"sha256": sha, "size": len(raw)},
-                is_code=is_code,
-                stack=key,
-            )
-            if old is not None and doc is not None:  # what the administrator set on the page stays
-                for field in DB_FIELDS:
-                    setattr(doc, field, getattr(old, field))
-                await s.flush()
-                await svc.kb.sync_docs(s, [doc.id])
-            updated += old is not None
-            added += old is None
+        entries += [(key, f, folder, False) for f in documents(folder)]
+    for st in STACKS.values():
+        if st.assets and st.assets.is_dir():
+            entries += [(st.key, f, st.assets.resolve(), True) for f in rule_files(st.assets.resolve())]
+    for key, f, folder, rule in entries:
+        files += 1
+        source = f"{PREFIX}{key}/{'_prompt/' if rule else ''}{f.relative_to(folder).as_posix()}"
+        seen.add(source)
+        raw = f.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        old = have.get(source)
+        if old is not None and (old.meta or {}).get("sha256") == sha:
+            skipped += 1
+            continue
+        try:
+            text, is_code = read_file(f)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{source}: {exc}")
+            continue
+        kind = "rule" if rule else classify(f, folder)[0] or ("code" if is_code else "doc")
+        if old is not None:
+            await svc.kb.delete_document(s, old.id)
+        doc = await svc.kb.add_document(
+            s,
+            kind=kind,
+            title=title_of(text, f.stem),
+            content=text,
+            source=source,
+            origin=ORIGIN,
+            meta={"sha256": sha, "size": len(raw)},
+            is_code=is_code,
+            stack=key,
+            language=_RULE_LANG.get(f.name) if rule else None,
+        )
+        if old is not None and doc is not None:  # what the administrator set on the page stays
+            for field in DB_FIELDS:
+                setattr(doc, field, getattr(old, field))
+            await s.flush()
+            await svc.kb.sync_docs(s, [doc.id])
+        updated += old is not None
+        added += old is None
     for source, d in have.items():
         if source not in seen:
             await svc.kb.delete_document(s, d.id)
             removed += 1
+    # the rule copies seeded once at the first start (stale: edits of the files never reached them)
+    old_rules = select(KnowledgeDoc).where(
+        KnowledgeDoc.kind == "rule", KnowledgeDoc.source == "builtin", KnowledgeDoc.origin == "import"
+    )
+    for d in (await s.execute(old_rules)).scalars().all():
+        await svc.kb.delete_document(s, d.id)
+        removed += 1
     await s.commit()
     return {"files": files, "added": added, "updated": updated, "skipped": skipped, "removed": removed, "errors": errors}

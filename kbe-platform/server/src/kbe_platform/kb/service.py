@@ -53,8 +53,15 @@ _FAMILY = {"catscript": "vbs", "vba": "vbs", "csharp": "cs", "vbnet": "vbnet", "
 # Without a rerank model the company RAG's scores and ours are not comparable: it gets this share of the slots.
 REMOTE_SHARE = 0.4
 
+# The code rules of the stacks (rules_csharp.md ...) are shown on the knowledge page but not retrieved: the prompts
+# carry the whole file for the language every time (kb/repo.py, source "repo:<stack>/_prompt/<file>").
+PROMPT_RULES = "repo:%/_prompt/%"
 # documents that take part in retrieval
-RETRIEVABLE = and_(KnowledgeDoc.enabled.is_(True), or_(KnowledgeDoc.status.is_(None), KnowledgeDoc.status == "approved"))
+RETRIEVABLE = and_(
+    KnowledgeDoc.enabled.is_(True),
+    or_(KnowledgeDoc.status.is_(None), KnowledgeDoc.status == "approved"),
+    KnowledgeDoc.source.not_like(PROMPT_RULES),
+)
 
 
 def default_authority(kind: str, origin: str, status: str | None) -> int:
@@ -359,14 +366,15 @@ class KnowledgeService:
             return  # the next search rebuilds everything anyway
         rows = (
             await s.execute(
-                select(*self._ROW, KnowledgeDoc.enabled, KnowledgeDoc.id)
+                select(*self._ROW, KnowledgeDoc.enabled, KnowledgeDoc.id, KnowledgeDoc.source)
                 .join(KnowledgeDoc)
                 .where(KnowledgeChunk.doc_id.in_(doc_ids))
             )
         ).all()
         for r in rows:
-            cid, status, enabled = r[0], r[9], r[11]
-            if enabled and status in (None, "approved"):
+            cid, status, enabled, source = r[0], r[9], r[11], r[13] or ""
+            prompt_rules = source.startswith("repo:") and "/_prompt/" in source
+            if enabled and status in (None, "approved") and not prompt_rules:
                 self._index_row(r[:11])
             else:
                 self.index.remove(cid)
@@ -389,7 +397,7 @@ class KnowledgeService:
             sql = text(
                 f"SELECT c.id, 1 - (c.embedding <=> CAST(:q AS vector)) AS score FROM knowledge_chunks c "
                 f"JOIN knowledge_docs d ON d.id = c.doc_id WHERE d.enabled AND c.embedding IS NOT NULL "
-                f"AND (d.status IS NULL OR d.status = 'approved') {kind_sql} "
+                f"AND (d.status IS NULL OR d.status = 'approved') AND d.source NOT LIKE '{PROMPT_RULES}' {kind_sql} "
                 f"ORDER BY c.embedding <=> CAST(:q AS vector) LIMIT :n"
             )
             params: dict[str, Any] = {"q": "[" + ",".join(f"{x:.6f}" for x in qv) + "]", "n": limit}
@@ -991,15 +999,7 @@ class KnowledgeService:
             await self.add_document(
                 s, kind="funclib", title="KBE 函数库与运行时", content="", source="kbe_lib.json", origin="import", chunks=pieces
             )
-            await self.add_document(
-                s,
-                kind="rule",
-                title="KBE 代码约定",
-                source="builtin",
-                origin="import",
-                content=asset("coding_rules.md").read_text(encoding="utf-8"),
-            )
-            done.append("funclib")
+            done.append("funclib")  # the code rules come from the stack files (kb/repo.py)
         has_tc = (
             await s.execute(
                 select(func.count())
@@ -1022,17 +1022,7 @@ class KnowledgeService:
                 stack="teamcenter",
                 language="tcjava",
             )
-            await self.add_document(
-                s,
-                kind="rule",
-                title="KBE Teamcenter Java 代码约定",
-                source="builtin",
-                origin="import",
-                content=java.asset("rules_java.md"),
-                stack="teamcenter",
-                language="tcjava",
-            )
-            done.append("funclib:teamcenter")
+            done.append("funclib:teamcenter")  # the code rules come from the stack files (kb/repo.py)
         has_cards = (
             await s.execute(select(func.count()).select_from(KnowledgeDoc).where(KnowledgeDoc.kind == "module"))
         ).scalar_one()

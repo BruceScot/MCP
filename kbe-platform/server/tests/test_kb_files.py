@@ -229,6 +229,7 @@ def test_knowledge_kept_in_git_is_synced_and_read_only(tmp_path, monkeypatch):
     f = folder / "recipe" / "frame.md"
     f.write_text("配方：字母框\n标题：检具字母外轮廓框\n调用链：\n1. catia_frame_sketch", encoding="utf-8")
     monkeypatch.setattr(repo, "folders", lambda: [("catia", folder.resolve())])
+    monkeypatch.setattr(repo, "rule_files", lambda assets: [])  # the code rules: next test
     with TestClient(_app(tmp_path)) as c:
         assert _sync(c)["repo"]["added"] == 1
         row = next(x for x in c.get("/api/kb/files").json() if x["type"] == "repo")
@@ -263,3 +264,23 @@ def test_the_catia_stack_ships_its_recipes():
     assert {"flange_support.md", "lettering_frame.md", "surface_circles.md"} <= set(names)
     text = (found["catia"] / "recipe" / "flange_support.md").read_text(encoding="utf-8")
     assert repo.title_of(text, "") == "翻边支撑"
+
+
+def test_the_code_rules_are_shown_but_not_retrieved(tmp_path, monkeypatch):
+    """rules_csharp.md ... are on the knowledge page (read only, kept in git) but never retrieved: the prompts carry
+    the whole file of the language every time."""
+    from kbe_platform.kb import repo
+
+    monkeypatch.setattr(repo, "folders", lambda: [])
+    with TestClient(_app(tmp_path)) as c:
+        _sync(c)
+        rows = {x["key"]: x for x in c.get("/api/kb/files").json() if x["type"] == "repo"}
+        key = "repo:catia/_prompt/dotnet/rules_csharp.md"
+        assert key in rows and rows[key]["kinds"] == ["rule"] and rows[key]["can_delete"] is False
+        assert "repo:catia/_prompt/coding_rules.md" in rows and "repo:teamcenter/_prompt/java/rules_java.md" in rows
+        doc = c.get("/api/kb/docs", params={"file": key}).json()[0]
+        assert doc["title"] == "KBE C# 代码约定（必须遵守）" and doc["language"] == "csharp" and doc["origin"] == "repo"
+        assert "组合步骤与几何" in "".join(c.get(f"/api/kb/docs/{doc['id']}").json()["chunks_text"])
+        hits = c.get("/api/kb/search", params={"q": "组合步骤与几何 草图不能直接投影到曲面", "k": 20}).json()
+        assert not [h for h in hits if "代码约定" in h["title"]]
+        assert not [d for d in c.get("/api/kb/docs").json() if d["title"] == "KBE 代码约定"]  # the old seeded copy

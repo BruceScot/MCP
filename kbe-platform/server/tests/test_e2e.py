@@ -595,7 +595,9 @@ async def test_python_automation_pipeline(server):
             cited = (await c.get(f"/api/tasks/{tid}")).json()["context"]["knowledge_used"]
             entry = cited[str(recipe["id"])]
             assert "generate" in entry["stages"] and entry["ref_count"] == 1 and entry["kind"] == "recipe"
-            assert {"recipe", "rule", "api"} <= {e["kind"] for e in cited.values()}  # other knowledge is listed too
+            assert {"recipe", "api"} <= {
+                e["kind"] for e in cited.values()
+            }  # other knowledge is listed too (code rules are not retrieved)
             top = (await c.get("/api/kb/docs", params={"kind": "recipe", "sort": "refs"}, headers=ADMIN)).json()
             counts = [d["ref_count"] for d in top]
             assert counts == sorted(counts, reverse=True) and {d["id"]: d["ref_count"] for d in top}[recipe["id"]] == 1
