@@ -494,6 +494,16 @@ class ShapeFactory:
     def AddNewUnionTrim(self, tool):
         return self._bool("Trim", tool, 1)
 
+    # set by a test: the volume (mm3) the in-work body keeps after an intersect; None = an empty result (fails)
+    intersect_keeps = None
+
+    def AddNewIntersect(self, tool):
+        body = self._body()
+        keep = self.intersect_keeps
+        f = Feature("Intersect", body, self.part, volume_delta=(keep or 0.0) - body.volume(), fail=keep is None)
+        f.tool = tool
+        return self._add(f)
+
     def AddNewUserPattern(self, feat, n):
         f = Feature("UserPattern", self._body(), self.part)
         f.positions = []
@@ -741,7 +751,8 @@ class Part:
             raise ComErr(E_FAIL, "Update failed", "parameter out of range")
 
     def UpdateObject(self, obj):
-        pass
+        if getattr(obj, "_type_name", "") == "Intersect" and getattr(obj, "fail", False):
+            raise ComErr(E_FAIL, "Update failed", f"{obj.Name}: empty result")
 
     def IsUpToDate(self, obj):
         return True

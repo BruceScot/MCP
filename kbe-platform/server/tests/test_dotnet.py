@@ -492,6 +492,7 @@ public static class T {
       Kbe.CircPattern(part, f, p, 6, 60, "CP"); Kbe.UserPattern(part, f, f, "UP"); Kbe.Mirror(part, p, "M");
       Kbe.Shell(part, faces, 1, 0, "Sh"); Kbe.Draft(part, faces, p, 0, 0, 1, 3, "D"); Kbe.Thickness(part, faces[0], 1, "Th");
       Kbe.SplitSolid(part, p, true, "Sp"); Kbe.ThickSurface(part, p, 1, 0, "TS"); Kbe.CloseSurface(part, p, "CS");
+      Kbe.PocketOverlap(part, f, f, "PO");  // designer 12-25
       dynamic own = new ExpandoObject(); own.Name = "Body.2";  // the recorder names everything "P", like PartBody
       foreach (string op in new[] { "add", "remove", "intersect", "assemble", "union_trim" }) Kbe.Boolean(part, own, f, op);
       try { Kbe.Boolean(part, f, f, "add"); throw new Exception("PartBody was changed"); }

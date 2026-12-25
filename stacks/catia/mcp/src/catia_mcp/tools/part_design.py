@@ -784,3 +784,95 @@ def catia_close_surface(
     with FeatureBuilder(s, doc, part, label="CloseSurface", name=name, expect="add") as fb:
         fb.track(part.ShapeFactory.AddNewCloseSurface(r))
         return fb.commit(surface=surface)
+
+
+def _cutter_body(s: Session, part: Any, pocket: Any, name: str) -> Any:
+    """A new body with a pad that has the pocket's sketch and limits: the material the pocket removes."""
+    sketch = safe_get(pocket, "Sketch")
+    if sketch is None:
+        raise ValidationError_(f"'{pocket.Name}' is not a pocket (it has no sketch).")
+    body = part.Bodies.Add()
+    body.Name = name
+    part.InWorkObject = body
+    pad = part.ShapeFactory.AddNewPad(sketch, 1.0)
+    pad.Name = f"{name}_Pad"
+    for src, dst in ((pocket.FirstLimit, pad.FirstLimit), (pocket.SecondLimit, pad.SecondLimit)):
+        mode = int(src.LimitMode)
+        dst.LimitMode = mode
+        if mode == enums.LIMIT_OFFSET:
+            dst.Dimension.Value = float(src.Dimension.Value)
+        elif safe_get(src, "LimitingElement") is not None:
+            dst.LimitingElement = src.LimitingElement
+    pad.IsSymmetric = bool(safe_get(pocket, "IsSymmetric", False))
+    # a pocket goes against the sketch normal where a pad with the same orientation goes along it
+    regular = int(safe_get(pocket, "DirectionOrientation", enums.PRISM_REGULAR)) == enums.PRISM_REGULAR
+    pad.DirectionOrientation = enums.PRISM_INVERSE if regular else enums.PRISM_REGULAR
+    part.UpdateObject(pad)
+    return body
+
+
+@tool("part", tier="write")
+def catia_pocket_overlap(
+    s: Session,
+    pocket1: Annotated[str, Field(description="First pocket (name).")],
+    pocket2: Annotated[str, Field(description="Second pocket (name).")],
+    name: NewName = None,
+) -> dict:
+    """Whether the material two pockets remove overlaps (designer 12-25), by a boolean intersect.
+
+    Each pocket's removed material is rebuilt as a pad with its sketch and limits in a new body (<name>_CutA,
+    <name>_CutB); a copy of A (<name>_Common) is intersected with a copy of B: its volume is the overlap. An
+    empty intersect (CATIA fails to update it) means no overlap; the minimum distance between the two cutters is
+    then reported. Nothing in the pockets' bodies changes; the bodies are kept, hidden except a non-empty common
+    part, and the in-work object is put back.
+    """
+    doc, part = s.part_doc()
+    label = name or "PocketOverlap"
+    p1, p2 = s.find(part, pocket1), s.find(part, pocket2)
+    work = safe_get(part, "InWorkObject")
+    spa = s.spa(doc)
+    warnings: list[str] = []
+    try:
+        cut_a = _cutter_body(s, part, p1, f"{label}_CutA")
+        cut_b = _cutter_body(s, part, p2, f"{label}_CutB")
+        common = _cutter_body(s, part, p1, f"{label}_Common")
+        tool_b = _cutter_body(s, part, p2, f"{label}_CutB_Tool")
+        part.InWorkObject = common
+        inter = part.ShapeFactory.AddNewIntersect(tool_b)
+        inter.Name = f"{label}_Intersect"
+        try:
+            part.UpdateObject(inter)
+            volume = float(spa.GetMeasurable(part.CreateReferenceFromObject(common)).Volume) * 1e9
+        except Exception as e:  # noqa: BLE001 - an empty intersect does not update: no overlap
+            volume = 0.0
+            warnings.append(f"The intersect has no result ({e}): taken as no overlap.")
+            try:
+                part.Inactivate(inter)  # kept for the designer, but it must not break later updates
+            except Exception:  # noqa: BLE001
+                pass
+        overlap = volume > 1e-6
+        distance = 0.0 if overlap else None
+        if not overlap:
+            try:
+                ra, rb = part.CreateReferenceFromObject(cut_a), part.CreateReferenceFromObject(cut_b)
+                distance = round(float(spa.GetMeasurable(ra).GetMinimumDistance(rb)), 6)
+            except Exception as e:  # noqa: BLE001
+                warnings.append(f"The distance between the cutters could not be measured: {e}")
+        for b in [cut_a, cut_b, tool_b] + ([] if overlap else [common]):
+            try:
+                s.hide(doc, b)
+            except Exception:  # noqa: BLE001 - only visibility
+                pass
+    finally:
+        if work is not None:
+            part.InWorkObject = work
+    out = {
+        "overlap": overlap,
+        "volume_mm3": round(volume, 3),
+        "distance_mm": distance,
+        "bodies": {"cut_a": str(cut_a.Name), "cut_b": str(cut_b.Name), "common": str(common.Name)},
+        "note": "The cutters are pads with the pockets' sketches and limits, the direction reversed.",
+    }
+    if warnings:
+        out["warnings"] = warnings
+    return out

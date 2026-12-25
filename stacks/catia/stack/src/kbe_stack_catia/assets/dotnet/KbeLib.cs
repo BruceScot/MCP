@@ -4728,6 +4728,99 @@ public static partial class Kbe
         return Solid(part, RunShapes(part).AddNewCloseSurface(Ref(part, surface)), name);
     }
 
+    public sealed class PocketOverlapResult
+    {
+        public bool Overlap;        // 两个凹槽切掉的材料有重叠
+        public double VolumeMm3;    // 重叠部分的体积（mm³），不重叠为 0
+        public double DistanceMm;   // 不重叠时两块切除材料之间的最小距离（mm，测不出为 NaN）；重叠时为 0
+        public dynamic CutA, CutB, Common;  // 切除材料几何体 name_CutA / name_CutB、相交结果 name_Common
+    }
+
+    /// <summary>判断两个凹槽（Pocket）切掉的材料是否重叠（设计师 12-25）。凹槽本身不能做布尔运算，所以先把每个凹槽切掉的材料
+    /// 用它的草图和限制（First / Second Limit、对称、直到元素）做成凸台，各放在新几何体 name_CutA / name_CutB 中；再把 A 的一份
+    /// （name_Common）与 B 的一份相交，name_Common 的体积就是重叠体积。相交结果为空（CATIA 更新失败）按不重叠处理，相交特征停用保留，
+    /// 并测两块切除材料之间的最小距离。凹槽所在几何体不改动；新几何体保留并隐藏（有重叠时 name_Common 保持显示），工作对象恢复原样。
+    /// 凸台方向取凹槽的反向（同一草图上凹槽默认逆草图法向切、凸台默认顺法向长）。对应 catia-mcp 的 catia_pocket_overlap。</summary>
+    public static PocketOverlapResult PocketOverlap(dynamic part, object pocket1, object pocket2, string name)
+    {
+        string label = string.IsNullOrEmpty(name) ? "PocketOverlap" : name;
+        dynamic p1 = pocket1 is string ? FindElement(part, (string)pocket1) : pocket1;
+        dynamic p2 = pocket2 is string ? FindElement(part, (string)pocket2) : pocket2;
+        dynamic work = null;
+        try { work = part.InWorkObject; } catch (Exception) { }
+        var r = new PocketOverlapResult();
+        try
+        {
+            r.CutA = CutterBody(part, p1, label + "_CutA");
+            r.CutB = CutterBody(part, p2, label + "_CutB");
+            r.Common = CutterBody(part, p1, label + "_Common");
+            dynamic toolB = CutterBody(part, p2, label + "_CutB_Tool");
+            part.InWorkObject = r.Common;
+            dynamic inter = part.ShapeFactory.AddNewIntersect(toolB);
+            inter.Name = label + "_Intersect";
+            try
+            {
+                part.UpdateObject(inter);
+                r.VolumeMm3 = Convert.ToDouble(Measurable(part, r.Common).Volume) * 1e9;
+            }
+            catch (Exception e)
+            {
+                r.VolumeMm3 = 0;
+                Log("PocketOverlap: 相交没有结果（" + e.Message + "），按不重叠处理；相交特征停用保留");
+                try { part.Inactivate(inter); } catch (Exception) { }
+            }
+            r.Overlap = r.VolumeMm3 > 1e-6;
+            r.DistanceMm = 0;
+            if (!r.Overlap)
+            {
+                try { r.DistanceMm = MeasureInPart(part, r.CutA, r.CutB); }
+                catch (Exception e) { r.DistanceMm = double.NaN; Log("PocketOverlap: 测不出两块切除材料的距离：" + e.Message); }
+            }
+            HideQuietly(part, r.CutA);
+            HideQuietly(part, r.CutB);
+            HideQuietly(part, toolB);
+            if (!r.Overlap) HideQuietly(part, r.Common);
+            Log("PocketOverlap: " + Describe(p1) + " 与 " + Describe(p2) + (r.Overlap
+                ? " 有重叠，重叠体积 " + r.VolumeMm3.ToString("0.###") + " mm³（几何体 " + label + "_Common）"
+                : " 不重叠，最小距离 " + r.DistanceMm.ToString("0.###") + " mm"));
+        }
+        finally
+        {
+            if (work != null) { try { part.InWorkObject = work; } catch (Exception) { } }
+        }
+        return r;
+    }
+
+    // a new body with a pad that has the pocket's sketch and limits, the direction reversed: the removed material
+    static dynamic CutterBody(dynamic part, dynamic pocket, string name)
+    {
+        dynamic sketch;
+        try { sketch = pocket.Sketch; }
+        catch (Exception) { throw new KbeException(Describe(pocket) + " 不是凹槽（Pocket），没有草图"); }
+        dynamic body = NewBody(part, name);
+        dynamic pad = part.ShapeFactory.AddNewPad(sketch, 1.0);
+        pad.Name = name + "_Pad";
+        CopyLimit(pocket.FirstLimit, pad.FirstLimit);
+        CopyLimit(pocket.SecondLimit, pad.SecondLimit);
+        try { pad.IsSymmetric = pocket.IsSymmetric; } catch (Exception) { }
+        pad.DirectionOrientation = Convert.ToInt32(pocket.DirectionOrientation) == 0 ? 1 : 0;
+        try { part.UpdateObject(pad); }
+        catch (Exception e)
+        {
+            try { part.Inactivate(pad); } catch (Exception) { }
+            throw new KbeException("按 " + Describe(pocket) + " 做切除材料 " + name + "_Pad 没有更新成功（已停用保留）：" + e.Message);
+        }
+        return body;
+    }
+
+    static void CopyLimit(dynamic from, dynamic to)
+    {
+        int mode = Convert.ToInt32(from.LimitMode);
+        to.LimitMode = mode;
+        if (mode == 0) to.Dimension.Value = Convert.ToDouble(from.Dimension.Value);
+        else { try { to.LimitingElement = from.LimitingElement; } catch (Exception) { } }
+    }
+
     /// <summary>几何体之间的布尔运算：tool 并入 target。operation：add / remove / intersect / assemble / union_trim。</summary>
     public static dynamic Boolean(dynamic part, dynamic target, dynamic tool, string operation)
     {
