@@ -349,7 +349,7 @@ public static partial class Kbe
     }
 
     /// <summary>声明参数对话框中一个“在 CATIA 中选择”的输入项（一个对象）。选择方式和 MultiPickField 一样：
-    /// 先在 CATIA 中选中对象再点“选择…”（选了多个时取第一个）；或者光标停在这个文本框时，在 CATIA 中选中的对象直接填入。
+    /// 先在 CATIA 中选中对象再点“选择…”（选了多个时取第一个）；只有点“选择…”时才读取 CATIA 中的选择（设计师 12-25）。
     /// 点“选择…”时 CATIA 中没有已选对象，则等用户在 CATIA 中点选一个（filter 为 CATIA 选择过滤类型，如 "Product"、"HybridShape"、
     /// "Face"，Esc 取消）。对象名称（产品为实例名，如 "Part2.1"）填入文本框，之后用 Arg 读取。自动测试时取测试给的值。</summary>
     public static void PickField(string name, string label, string filter)
@@ -358,7 +358,7 @@ public static partial class Kbe
     }
 
     /// <summary>声明参数对话框中一个“多选”输入项：用户在 CATIA 中选中一个或多个对象（Ctrl 多选），再点输入项旁的“选择…”；
-    /// 或者光标停在这个文本框时，在 CATIA 中选中的对象直接填入。名称按选择顺序填入（用“ | ”分隔），之后用 Kbe.ArgList(name) 读取。
+    /// 只有点“选择…”时才读取 CATIA 中的选择（设计师 12-25）。名称按选择顺序填入（用“ | ”分隔），之后用 Kbe.ArgList(name) 读取。
     /// 自动测试时取测试给的值（多个名称用 | 分隔）。</summary>
     public static void MultiPickField(string name, string label)
     {
@@ -462,33 +462,27 @@ public static partial class Kbe
         }
     }
 
-    // “选择…” and the watch of a focused pick box: run on the main thread (the one that holds CATIA) while the dialog
-    // stays open. A watch (PollPrefix + field) only reads the current selection ("" = nothing selected, never asks);
-    // the button takes the current selection, or (single field, nothing selected) waits for a pick; null = nothing.
-    internal const string PollPrefix = "\u0001";
-
+    // “选择…”: runs on the main thread (the one that holds CATIA) while the dialog stays open. CATIA's selection is
+    // read only when the button is clicked (designer 12-25: no copying while a box has the focus); the button takes
+    // the current selection, or (single field, nothing selected) waits for a pick; null = nothing.
     static string Pick(string field)
     {
-        bool poll = field.StartsWith(PollPrefix, StringComparison.Ordinal);
-        if (poll) field = field.Substring(PollPrefix.Length);
         string[] fd = _fields.Find(delegate(string[] x) { return x[0] == field; });
         bool multi = fd[3] == MultiPick;
         List<string> names;
         try { names = CurrentSelection(); }
         catch (Exception e)
         {
-            if (poll) return "";
             Log("PICK selection read failed: " + e.Message);
             names = new List<string>();
         }
         if (names.Count > 0)
         {
-            if (!poll) Log("PICK selected " + string.Join(" | ", names.ToArray()));
-            if (!multi && names.Count > 1 && !poll)  // task 72: 8 faces were picked for a one-object field; 7 were dropped silently
+            Log("PICK selected " + string.Join(" | ", names.ToArray()));
+            if (!multi && names.Count > 1)  // task 72: 8 faces were picked for a one-object field; 7 were dropped silently
                 Log("PICK 警告：“" + fd[1] + "”只接受一个对象，CATIA 中选中了 " + names.Count + " 个，只用第 1 个：" + names[0]);
             return multi ? string.Join(" | ", names.ToArray()) : names[0];
         }
-        if (poll) return "";
         if (!multi) return PickInCatia(fd[3], fd[1]);
         NativeUi.MessageBox("CATIA 中没有已选的对象：请先在 CATIA 中选中（Ctrl 多选），再点“选择…”。", 0x40);
         return null;
@@ -1456,9 +1450,6 @@ internal static class NativeUi
         AutoResetEvent signal = new AutoResetEvent(false);
         bool closed = false;
         bool picking = false;
-        TextBox watched = null;  // the pick box that has the focus: CATIA's selection is copied into it
-        string watchedField = null, lastSeen = null;
-        bool polling = false;
         Form form = null;
         List<Control> inputs = null;
         Label hint = null;
@@ -1510,8 +1501,6 @@ internal static class NativeUi
                         string fieldLabel = fd[1];
                         bool multi = fd[3] == Kbe.MultiPick;
                         TextBox target = b;
-                        b.Enter += delegate { watched = target; watchedField = fieldName; lastSeen = null; };
-                        b.Leave += delegate { if (watched == target) watched = null; };
                         choose.Click += delegate
                         {
                             picking = true;
@@ -1625,17 +1614,6 @@ internal static class NativeUi
                     if (picking) { e.Cancel = true; return; }
                     if (f.DialogResult == DialogResult.OK) { shot = Busy.Shot(f); shotBounds = f.Bounds; }  // shown while it runs
                 };
-                System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
-                watch.Interval = 700;
-                watch.Tick += delegate
-                {
-                    if (watched == null || picking || polling) return;
-                    polling = true;
-                    lock (requests) requests.Enqueue(new KeyValuePair<string, TextBox>(Kbe.PollPrefix + watchedField, watched));
-                    signal.Set();
-                };
-                f.Shown += delegate { watch.Start(); };
-                f.FormClosed += delegate { watch.Stop(); };
                 DialogResult answer = f.ShowDialog();
                 if (outputs != null) { _lastLocation = f.Location; _lastBounds = f.Bounds; }
                 if (answer == DialogResult.OK)
@@ -1663,23 +1641,6 @@ internal static class NativeUi
                     request = requests.Dequeue();
                 }
                 string value = null;
-                if (request.Key.StartsWith(Kbe.PollPrefix, StringComparison.Ordinal))
-                {
-                    try { value = pick(request.Key); }
-                    catch (Exception) { value = ""; }
-                    TextBox polled = request.Value;
-                    form.BeginInvoke((MethodInvoker)delegate
-                    {
-                        polling = false;
-                        if (watched != polled) return;
-                        // a new selection is copied in; the selection already there when the box got the focus
-                        // only fills an empty box
-                        bool first = lastSeen == null;
-                        if (value.Length > 0 && value != lastSeen && (!first || polled.Text.Length == 0)) polled.Text = value;
-                        lastSeen = value;
-                    });
-                    continue;
-                }
                 try { value = pick(request.Key); }
                 finally
                 {
