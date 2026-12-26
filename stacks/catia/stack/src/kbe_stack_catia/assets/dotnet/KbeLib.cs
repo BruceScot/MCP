@@ -4738,8 +4738,8 @@ public static partial class Kbe
     /// <summary>把已有的特征转向点 toward 所在的一侧（设计师 12-26：判断方向做成通用功能）。toward 不是点时取重心（放在 geoSet，
     /// 名称 name_Toward，隐藏）。按特征类型：
     /// 加厚（ThickSurface）：实体到该点比曲面到该点更近才对，否则对调第一、第二厚度；
-    /// 凸台 / 凹槽（Pad / Pocket）：增加 / 去除的材料（特征停用前后几何体体积和重心之差）在草图平面上该点一侧才对，否则反转方向；
-    /// 实体分割（Split，平面切割）：去除的材料在平面另一侧（即保留该点一侧）才对，否则换保留侧；
+    /// 凸台 / 凹槽（Pad / Pocket）：把该点投影到草图平面，按方向对照测试得出的规则（SideValue）直接设方向，再用增加 / 去除的材料
+    /// （特征停用前后几何体体积和重心之差）核对一次；实体分割（Split，平面切割）同样设保留侧，保留该点一侧；
     /// 曲面 / 曲线分割（HybridShapeSplit）：与 SplitKeepingSideOf 相同（保留该点一侧）。
     /// 改了之后再测一次，日志写明依据和结果。与 catia-mcp 的 catia_orient_toward 方法相同。</summary>
     public static void OrientToward(dynamic part, dynamic geoSet, object feature, object toward, string name)
@@ -4763,22 +4763,12 @@ public static partial class Kbe
         }
         if (Has(f, "CuttingElem")) { KeepSideOf(part, f, f.CuttingElem, toward); return; }
         double[] xyz = PointOrCog(part, toward);
-        if (Has(f, "DirectionOrientation"))
-        {
-            object[] a = new object[9];
-            f.Sketch.GetAbsoluteAxisData(a);
-            double[] v = Doubles(a);
-            double[] plane = { v[0], v[1], v[2], v[4] * v[8] - v[5] * v[7], v[5] * v[6] - v[3] * v[8], v[3] * v[7] - v[4] * v[6] };
-            Action reverse = () => f.DirectionOrientation = Convert.ToInt32(f.DirectionOrientation) == 0 ? 1 : 0;
-            CheckMaterialSide(part, f, plane, xyz, true, reverse, toward);
-            return;
-        }
+        if (Has(f, "DirectionOrientation")) { SetAndCheck(part, f, true, SketchPlane(f.Sketch), xyz, toward); return; }
         if (Has(f, "SplittingSide"))
         {
             double[] plane = PlaneOf(part, f.Surface);
             if (plane == null) throw new KbeException(fn + " 的切割面不是平面，无法按平面判断保留哪一侧");
-            Action swap = () => f.SplittingSide = 1 - Convert.ToInt32(f.SplittingSide);
-            CheckMaterialSide(part, f, plane, xyz, false, swap, toward);
+            SetAndCheck(part, f, false, plane, xyz, toward);
             return;
         }
         throw new KbeException(fn + " 不是加厚、凸台、凹槽或分割，无法转向");
@@ -4860,9 +4850,85 @@ public static partial class Kbe
         return new double[] { (b2[0] * b2[1] - a[0] * a[1]) / dv, (b2[0] * b2[2] - a[0] * a[2]) / dv, (b2[0] * b2[3] - a[0] * a[3]) / dv };
     }
 
+    static double[] SketchPlane(dynamic sketch)
+    {
+        object[] a = new object[9];
+        sketch.GetAbsoluteAxisData(a);
+        double[] v = Doubles(a);
+        return new double[] { v[0], v[1], v[2], v[4] * v[8] - v[5] * v[7], v[5] * v[6] - v[3] * v[8], v[3] * v[7] - v[4] * v[6] };
+    }
+
+    // The direction value pointing to the side of xyz, by the direction probe (designer 12-26, V5R32 SP6): Pad / Pocket
+    // DirectionOrientation 0 grows / cuts along the sketch normal (H x V), 1 against it; solid Split SplittingSide 0 keeps
+    // the side the plane's normal points to. So 0 when the point projects onto the plane from the normal's side, else 1.
+    // Same rule as catia-mcp _side_value.
+    static int SideValue(double[] plane, double[] xyz, object toward)
+    {
+        double hp = (xyz[0] - plane[0]) * plane[3] + (xyz[1] - plane[1]) * plane[4] + (xyz[2] - plane[2]) * plane[5];
+        if (Math.Abs(hp) < 0.001) throw new KbeException(Describe(toward) + " 在平面上，判断不了方向：请给平面外的点");
+        return hp > 0 ? 0 : 1;
+    }
+
+    // Set the value by the rule, then check it on the built material; a flip there means the rule did not hold. Same as
+    // catia-mcp _set_and_check.
+    static void SetAndCheck(dynamic part, dynamic f, bool prism, double[] plane, double[] xyz, object toward)
+    {
+        int value = SideValue(plane, xyz, toward);
+        int before = prism ? Convert.ToInt32(f.DirectionOrientation) : Convert.ToInt32(f.SplittingSide);
+        string attr = prism ? "DirectionOrientation" : "SplittingSide";
+        if (before != value)
+        {
+            if (prism) f.DirectionOrientation = value; else f.SplittingSide = value;
+            part.UpdateObject(f);
+        }
+        Log(Convert.ToString(f.Name) + "：按 " + Describe(toward) + " 在平面哪一侧设 " + attr + " = " + value + (before != value ? "（原为 " + before + "）" : ""));
+        Action flip = () => { if (prism) f.DirectionOrientation = 1 - Convert.ToInt32(f.DirectionOrientation); else f.SplittingSide = 1 - Convert.ToInt32(f.SplittingSide); };
+        if (CheckMaterialSide(part, f, plane, xyz, prism, flip, toward))
+            Log("警告：按规则设的 " + attr + " = " + value + " 与实测材料方向不符，已反转，请把这条日志反馈给开发者");
+    }
+
+    /// <summary>草图凸台，朝点 toward 所在一侧拉伸（非点取重心）：把该点投影到草图平面，按方向对照测试的规则建之前设好方向，
+    /// 建好后再核对一次（不对就反转并写警告）。与 catia-mcp 的 catia_pad(toward=...) 方法相同。</summary>
+    public static dynamic PadToward(dynamic part, dynamic sketch, double lengthMm, object toward, string name)
+    {
+        double[] plane = SketchPlane(sketch), xyz = PointOrCog(part, toward);
+        dynamic pad = RunShapes(part).AddNewPad(sketch, lengthMm);
+        pad.DirectionOrientation = SideValue(plane, xyz, toward);
+        Solid(part, pad, name);
+        part.UpdateObject(pad);
+        SetAndCheck(part, pad, true, plane, xyz, toward);
+        return pad;
+    }
+
+    /// <summary>草图凹槽，朝点 toward 所在一侧切（非点取重心）：方法同 PadToward。secondDepthMm 同 Pocket。
+    /// 与 catia-mcp 的 catia_pocket(toward=...) 方法相同。</summary>
+    public static dynamic PocketToward(dynamic part, dynamic sketch, double depthMm, object toward, string name, double secondDepthMm = 0)
+    {
+        double[] plane = SketchPlane(sketch), xyz = PointOrCog(part, toward);
+        int value = SideValue(plane, xyz, toward);
+        dynamic pocket = Pocket(part, sketch, depthMm, name, secondDepthMm);
+        pocket.DirectionOrientation = value;
+        part.UpdateObject(pocket);
+        SetAndCheck(part, pocket, true, plane, xyz, toward);
+        return pocket;
+    }
+
+    /// <summary>用平面 cutter 分割当前实体，保留点 toward 所在一侧（非点取重心）：按方向对照测试的规则建之前设保留侧，建好后核对。
+    /// cutter 不是平面时报错（改用 SplitSolid）。与 catia-mcp 的 catia_split_solid(toward=...) 方法相同。</summary>
+    public static dynamic SplitSolidKeepingSideOf(dynamic part, object cutter, object toward, string name)
+    {
+        double[] plane = PlaneOf(part, cutter);
+        if (plane == null) throw new KbeException(Describe(cutter) + " 不是平面，无法按点保留一侧（改用 SplitSolid）");
+        double[] xyz = PointOrCog(part, toward);
+        dynamic split = Solid(part, RunShapes(part).AddNewSplit(Ref(part, cutter), SideValue(plane, xyz, toward)), name);
+        part.UpdateObject(split);
+        SetAndCheck(part, split, false, plane, xyz, toward);
+        return split;
+    }
+
     // same = true: the added / removed material must be on the point's side of the plane (pad grows, pocket cuts toward
     // it); false: on the other side (a split removes the far side, keeping the point's side)
-    static void CheckMaterialSide(dynamic part, dynamic f, double[] plane, double[] xyz, bool same, Action flip, object toward)
+    static bool CheckMaterialSide(dynamic part, dynamic f, double[] plane, double[] xyz, bool same, Action flip, object toward)
     {
         string fn = Convert.ToString(f.Name);
         Func<double[], double> side = q => (q[0] - plane[0]) * plane[3] + (q[1] - plane[1]) * plane[4] + (q[2] - plane[2]) * plane[5];
@@ -4870,12 +4936,13 @@ public static partial class Kbe
         if (Math.Abs(hp) < 0.001) throw new KbeException(Describe(toward) + " 在平面上，判断不了方向");
         int want = same ? 1 : -1;
         double first = side(MaterialCog(part, f));
-        if (Math.Abs(first) < 0.001) { Log("警告：" + fn + " 的材料在平面两侧，没有方向可调"); return; }
-        if (first * hp * want > 0) { Log(fn + "：方向已核对，朝 " + Describe(toward) + (same ? "" : "（保留其所在一侧）")); return; }
+        if (Math.Abs(first) < 0.001) { Log("警告：" + fn + " 的材料在平面两侧，没有方向可调"); return false; }
+        if (first * hp * want > 0) { Log(fn + "：方向已核对，朝 " + Describe(toward) + (same ? "" : "（保留其所在一侧）")); return false; }
         flip();
         part.UpdateObject(f);
         if (side(MaterialCog(part, f)) * hp * want > 0) Log(fn + "：方向已反转，朝 " + Describe(toward) + (same ? "" : "（保留其所在一侧）"));
         else Log("警告：" + fn + " 反转后仍不朝 " + Describe(toward) + "，请在 CATIA 中检查");
+        return true;
     }
 
     // {volume, cog x, y, z} of a body; {0, 0, 0, 0} for an empty one

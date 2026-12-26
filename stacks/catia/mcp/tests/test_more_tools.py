@@ -319,6 +319,36 @@ def test_orient_toward_checks_added_or_removed_material_against_the_plane(monkey
         part_design._check_material(None, None, part, None, plane, [0, 3, 0], True, flip)
 
 
+def test_side_rule_sets_the_value_from_the_projection_then_checks(monkeypatch):
+    """Designer 12-26 probe: value 0 = along the plane normal (pad grows, pocket cuts, split keeps that side)."""
+    from types import SimpleNamespace
+
+    from catia_mcp.tools import part_design
+
+    plane = [0, 0, 0, 0, 0, 1]
+    assert part_design._side_value(plane, [3, 4, 10]) == 0
+    assert part_design._side_value(plane, [3, 4, -10]) == 1
+    feat = SimpleNamespace(DirectionOrientation=0)
+    part = SimpleNamespace(UpdateObject=lambda f: None)
+    # the material follows the value as the probe found: 0 -> +Z, 1 -> -Z
+    monkeypatch.setattr(
+        part_design, "_material_cog", lambda *a: [0, 0, 5.0 if feat.DirectionOrientation == 0 else -5.0]
+    )
+    r = part_design._set_and_check(None, None, part, feat, "DirectionOrientation", plane, [0, 0, -20], True)
+    assert r["DirectionOrientation"] == 1 and r["changed"] is True and r["flipped"] is False and "warning" not in r
+    # a split keeps the point's side: the removed material is on the other side
+    split = SimpleNamespace(SplittingSide=1)
+    monkeypatch.setattr(part_design, "_material_cog", lambda *a: [0, 0, -5.0 if split.SplittingSide == 0 else 5.0])
+    r = part_design._set_and_check(None, None, part, split, "SplittingSide", plane, [0, 0, 20], False)
+    assert r["SplittingSide"] == 0 and "warning" not in r
+    # a rule that does not hold is flipped and reported
+    monkeypatch.setattr(
+        part_design, "_material_cog", lambda *a: [0, 0, -5.0 if feat.DirectionOrientation == 0 else 5.0]
+    )
+    r = part_design._set_and_check(None, None, part, feat, "DirectionOrientation", plane, [0, 0, 20], True)
+    assert r["flipped"] is True and "report" in r["warning"] and feat.DirectionOrientation == 1
+
+
 def test_direction_probe_runs_every_case_in_a_new_part(s):
     """Designer 12-26: the probe works in a new part and records each case (the fake cannot measure every side,
     so a case may hold an error; none may stop the others)."""

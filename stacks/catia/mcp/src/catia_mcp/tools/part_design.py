@@ -64,9 +64,17 @@ def _prism(
     reverse: bool,
     up_to: str | None,
     name: str | None,
+    toward: str | None = None,
 ) -> dict:
     doc, part = s.part_doc()
     sk = s.find(part, sketch)
+    if toward and (reverse or symmetric):
+        raise ValidationError_("'toward' decides the direction: leave out 'reverse' and 'symmetric'.")
+    plane = xyz = None
+    if toward:
+        from .fixture_ops import _point_or_cog
+
+        plane, xyz = _sketch_plane(s, sk), _point_or_cog(s, toward)
     if mode in ("up_to_plane", "up_to_surface") and not up_to:
         raise ValidationError_(f"mode={mode} needs 'up_to'.")
     limit_ref = refs.resolve(s, doc, part, up_to) if up_to else None
@@ -91,7 +99,13 @@ def _prism(
             feat.SecondLimit.Dimension.Value = second_depth
         if reverse:
             feat.DirectionOrientation = enums.PRISM_INVERSE
-        return fb.commit(sketch=sketch, mode=mode)
+        if plane is not None:
+            feat.DirectionOrientation = _side_value(plane, xyz)
+        out = fb.commit(sketch=sketch, mode=mode)
+    if plane is not None:
+        out["toward"] = toward
+        out |= _set_and_check(s, doc, part, feat, "DirectionOrientation", plane, xyz, True)
+    return out
 
 
 @tool("part", tier="write")
@@ -105,6 +119,14 @@ def catia_pad(
     reverse: Annotated[bool, Field(description="Extrude in the opposite direction.")] = False,
     up_to: UpTo = None,
     name: NewName = None,
+    toward: Annotated[
+        Optional[Ref],
+        Field(
+            description="Build toward the side of this point (projected onto the sketch plane; any other element "
+            "stands for its centre of gravity); the direction is set before building and checked after. Same as "
+            "Kbe.PadToward."
+        ),
+    ] = None,
 ) -> dict:
     """Pad (extrude) a closed sketch profile. Reports the body volume change."""
     return _prism(
@@ -118,6 +140,7 @@ def catia_pad(
         reverse=reverse,
         up_to=up_to,
         name=name,
+        toward=toward,
     )
 
 
@@ -138,6 +161,14 @@ def catia_pocket(
     reverse: Annotated[bool, Field(description="Cut in the opposite direction.")] = False,
     up_to: UpTo = None,
     name: NewName = None,
+    toward: Annotated[
+        Optional[Ref],
+        Field(
+            description="Build toward the side of this point (projected onto the sketch plane; any other element "
+            "stands for its centre of gravity); the direction is set before building and checked after. Same as "
+            "Kbe.PocketToward."
+        ),
+    ] = None,
 ) -> dict:
     """Pocket (cut) with a closed sketch profile. Reports the body volume change."""
     return _prism(
@@ -151,6 +182,7 @@ def catia_pocket(
         reverse=reverse,
         up_to=up_to,
         name=name,
+        toward=toward,
     )
 
 
@@ -581,13 +613,34 @@ def catia_split_solid(
         Literal["positive", "negative"], Field(description="Side kept; if the wrong side remains, use the other.")
     ] = "positive",
     name: NewName = None,
+    toward: Annotated[
+        Optional[Ref],
+        Field(
+            description="Keep the side of this point instead of 'keep' (planar cutter only; any other element "
+            "stands for its centre of gravity): set before cutting and checked after. Same as "
+            "Kbe.SplitSolidKeepingSideOf."
+        ),
+    ] = None,
 ) -> dict:
     """Split the solid with a plane or surface and keep one side (removes material)."""
+    from .fixture_ops import _plane_ref, _point_or_cog
+
     doc, part = s.part_doc()
     cut = refs.resolve(s, doc, part, cutter)
+    plane = xyz = None
+    side = 0 if keep == "positive" else 1
+    if toward:
+        plane = _plane_ref(s, cut)
+        if plane is None:
+            raise ValidationError_(f"{cutter} is not planar: 'toward' needs a plane.", hint="Use 'keep'.")
+        xyz = _point_or_cog(s, toward)
+        side = _side_value(plane, xyz)
     with FeatureBuilder(s, doc, part, label="Split", name=name, expect="remove") as fb:
-        fb.track(part.ShapeFactory.AddNewSplit(cut, 0 if keep == "positive" else 1))
-        return fb.commit(keep=keep)
+        feat = fb.track(part.ShapeFactory.AddNewSplit(cut, side))
+        out = fb.commit(keep=keep if not toward else f"side of {toward}")
+    if plane is not None:
+        out |= _set_and_check(s, doc, part, feat, "SplittingSide", plane, xyz, False)
+    return out
 
 
 def _vehicle_to_part(s: Session, d: list[float]) -> tuple[list[float], str]:
@@ -1001,6 +1054,49 @@ def _plane_side(plane: list[float], q: list[float]) -> float:
     return sum((x - y) * z for x, y, z in zip(q, plane[0:3], plane[3:6], strict=True))
 
 
+def _sketch_plane(s: Session, sketch: Any) -> list[float]:
+    """Origin and normal (H x V) of a sketch."""
+    a = list(s.vbs_array(sketch, "GetAbsoluteAxisData", 9))
+    h, v = a[3:6], a[6:9]
+    return a[0:3] + [h[1] * v[2] - h[2] * v[1], h[2] * v[0] - h[0] * v[2], h[0] * v[1] - h[1] * v[0]]
+
+
+def _side_value(plane: list[float], xyz: list[float]) -> int:
+    """The direction value that points to the side of xyz, by the direction probe (designer 12-26, V5R32 SP6):
+    Pad / Pocket DirectionOrientation 0 grows / cuts along the sketch normal (H x V), 1 against it; solid Split
+    SplittingSide 0 keeps the side the plane's normal points to, 1 the other. So: 0 when the point projects onto
+    the plane from the normal's side, else 1. Same rule as Kbe.SideValue."""
+    hp = _plane_side(plane, xyz)
+    if abs(hp) < 1e-3:
+        raise ValidationError_("The point lies on the plane: no side to tell.", hint="Give a point off the plane.")
+    return 0 if hp > 0 else 1
+
+
+def _set_and_check(
+    s: Session, doc: Any, part: Any, feat: Any, attr: str, plane: list[float], xyz: list[float], same: bool
+) -> dict:
+    """Set the direction value by the rule, then check it on the built material (_check_material); a flip there
+    means the rule did not hold for this feature and is reported."""
+    value = _side_value(plane, xyz)
+    before = int(getattr(feat, attr))
+    if before != value:
+        setattr(feat, attr, value)
+        part.UpdateObject(feat)
+
+    def flip() -> None:
+        setattr(feat, attr, 1 - int(getattr(feat, attr)))
+
+    out = {"basis": "projection", attr: value, "changed": before != value}
+    out |= _check_material(s, doc, part, feat, plane, xyz, same, flip)
+    if out.get("flipped"):
+        out["warning"] = (
+            f"The side rule set {attr}={value} but the material was on the wrong side: flipped. Please report this "
+            "(the rule comes from the direction probe)."
+        )
+        out[attr] = int(getattr(feat, attr))
+    return out
+
+
 def _check_material(
     s: Session, doc: Any, part: Any, feat: Any, plane: list[float], xyz: list[float], same: bool, flip: Any
 ) -> dict:
@@ -1041,9 +1137,9 @@ def catia_orient_toward(
     """Turn an existing feature toward the side of a point - one side rule for all (designer 12-26):
     ThickSurface: the measured distance must be the expected one toward the point (see _check_toward), else the
     two thicknesses are swapped; matching neither is an error.
-    Pad / Pocket: the added / removed material must be on the point's side of the sketch plane, else the direction
-    is reversed. Solid Split (planar cutter): the removed material must be on the other side of the plane, i.e. the
-    point's side is kept, else the side is swapped. GSD Split: the kept part on the point's side (same rule as
+    Pad / Pocket: the point projected onto the sketch plane gives its side; the direction value is set by the rule
+    of the direction probe (_side_value), then checked on the added / removed material. Solid Split (planar
+    cutter): the same, keeping the point's side. GSD Split: the kept part on the point's side (same rule as
     catia_gsd_split_keep_side). Measured again after a change; 'warning' when still wrong. Same method as
     Kbe.OrientToward."""
     from .fixture_ops import _keep_side, _plane_ref, _point_or_cog
@@ -1064,27 +1160,15 @@ def catia_orient_toward(
             | _check_toward(s, doc, part, feat, feat.Surface, pt, target, t1, t2)
         )
     if kind in ("Pad", "Pocket"):
-        a = list(s.vbs_array(feat.Sketch, "GetAbsoluteAxisData", 9))
-        h, v = a[3:6], a[6:9]
-        n = [h[1] * v[2] - h[2] * v[1], h[2] * v[0] - h[0] * v[2], h[0] * v[1] - h[1] * v[0]]
-        plane = a[0:3] + n
-
-        def reverse() -> None:
-            regular = int(safe_get(feat, "DirectionOrientation", enums.PRISM_REGULAR)) == enums.PRISM_REGULAR
-            feat.DirectionOrientation = enums.PRISM_INVERSE if regular else enums.PRISM_REGULAR
-
+        plane = _sketch_plane(s, feat.Sketch)
         xyz = _point_or_cog(s, toward)
-        return head | {"basis": "sketch plane"} | _check_material(s, doc, part, feat, plane, xyz, True, reverse)
+        return head | _set_and_check(s, doc, part, feat, "DirectionOrientation", plane, xyz, True)
     if kind == "Split":
         plane = _plane_ref(s, feat.Surface)
         if plane is None:
             raise ValidationError_(f"{feature} is cut by a surface that is not planar: no side rule for it.")
-
-        def swap() -> None:
-            feat.SplittingSide = 1 - int(feat.SplittingSide)
-
         xyz = _point_or_cog(s, toward)
-        return head | {"basis": "plane"} | _check_material(s, doc, part, feat, plane, xyz, False, swap)
+        return head | _set_and_check(s, doc, part, feat, "SplittingSide", plane, xyz, False)
     if kind == "HybridShapeSplit":
         cut = feat.CuttingElem
         return head | _keep_side(

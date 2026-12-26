@@ -497,6 +497,9 @@ public static class T {
       try { Kbe.ThickSurfaceSideOf(part, f, p, f, 3, 0, "TSS"); throw new Exception("no side error"); }
       catch (KbeException e) { if (!e.Message.Contains("预期")) throw; }
       try { Kbe.OrientToward(part, f, f, f, "OT"); } catch (KbeException) { }
+      try { Kbe.PadToward(part, f, 10, f, "PT"); } catch (KbeException) { }  // designer 12-26: side rule
+      try { Kbe.PocketToward(part, f, 5, f, "QT"); } catch (KbeException) { }
+      try { Kbe.SplitSolidKeepingSideOf(part, p, f, "ST"); } catch (KbeException) { }
       dynamic own = new ExpandoObject(); own.Name = "Body.2";  // the recorder names everything "P", like PartBody
       foreach (string op in new[] { "add", "remove", "intersect", "assemble", "union_trim" }) Kbe.Boolean(part, own, f, op);
       try { Kbe.Boolean(part, f, f, "add"); throw new Exception("PartBody was changed"); }
