@@ -160,15 +160,14 @@ def test_thick_surface_side_follows_the_given_direction(tools, s, app, monkeypat
     assert r["reversed"] is False and sides == [1, 0]
 
 
-def test_thick_surface_toward_a_point_is_checked_on_the_built_solid(monkeypatch):
-    """Designer 12-26: no offset probe; the solid must be nearer to the point than the surface, else the two
-    thicknesses are swapped."""
+def test_thick_surface_toward_a_point_matches_the_expected_distance(monkeypatch):
+    """Designer 12-26: d - t toward the point, d away; the second means swap; neither is an error."""
     from types import SimpleNamespace
 
     from catia_mcp.tools import part_design
 
     thick = SimpleNamespace(TopOffset=SimpleNamespace(Value=3.0), BotOffset=SimpleNamespace(Value=0.0))
-    dist = {"S": 50.0}
+    state = {"d": 50.0, "solid": None, "side": "BotOffset"}  # the point lies on the side of the second offset
 
     class Measurable:
         def __init__(self, what):
@@ -176,22 +175,33 @@ def test_thick_surface_toward_a_point_is_checked_on_the_built_solid(monkeypatch)
 
         def GetMinimumDistance(self, other):  # noqa: N802 - CATIA name
             if self.what == "S":
-                return dist["S"]
-            return 47.0 if thick.TopOffset.Value == 0 else 50.0  # wrong side first, right after the swap
+                return state["d"]
+            if state["solid"] is not None:
+                return state["solid"]
+            return max(state["d"] - getattr(thick, state["side"]).Value, 0.0)
 
     part = SimpleNamespace(CreateReferenceFromObject=lambda o: "T", UpdateObject=lambda o: None)
-    s = SimpleNamespace(
-        spa=lambda doc: SimpleNamespace(GetMeasurable=lambda r: r if isinstance(r, Measurable) else Measurable(r))
+    measure = SimpleNamespace(GetMeasurable=lambda r: r if isinstance(r, Measurable) else Measurable(r))
+    s = SimpleNamespace(spa=lambda doc: measure)
+
+    def check(t1, t2):
+        thick.TopOffset.Value, thick.BotOffset.Value = t1, t2  # as built
+        return part_design._check_toward(s, None, part, thick, Measurable("S"), "Q", "Q", t1, t2)
+
+    r = check(3.0, 0.0)
+    assert (
+        r["swapped"] is True and r["measured_mm"] == [50.0, 47.0] and r["expected_mm"] == {"toward": 47.0, "away": 50.0}
     )
-    r = part_design._check_toward(s, None, part, thick, Measurable("S"), "Q", "Q", 3.0, 0.0)
-    assert r["swapped"] is True and "warning" not in r and r["distances_mm"] == [50.0, 50.0, 47.0]
     assert (thick.TopOffset.Value, thick.BotOffset.Value) == (0.0, 3.0)
-    r = part_design._check_toward(
-        s, None, part, thick, Measurable("S"), "Q", "Q", 0.0, 3.0
-    )  # already right: nothing changes
-    assert r["swapped"] is False and thick.TopOffset.Value == 0.0
-    dist["S"] = 0.0
-    assert part_design._check_toward(s, None, part, thick, Measurable("S"), "Q", "Q", 3.0, 0.0)["side_checked"] is False
+    state["side"] = "TopOffset"
+    assert check(3.0, 0.0)["swapped"] is False  # already right
+    state["d"], state["solid"] = 2.0, 0.0  # the point lies inside the thick: on its face when t = d
+    assert check(2.0, 0.0)["swapped"] is False
+    state["d"], state["solid"] = 50.0, 30.0  # matches neither: the point does not project onto the surface
+    with pytest.raises(Exception, match="expected 47.000"):
+        check(3.0, 0.0)
+    state["d"] = 0.0
+    assert check(3.0, 0.0)["side_checked"] is False
 
 
 def test_thick_surface_toward_builds_orientation_0_then_checks(tools, s, app, monkeypatch):

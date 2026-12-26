@@ -4708,8 +4708,9 @@ public static partial class Kbe
     }
 
     /// <summary>曲面加厚成实体，第一厚度朝点 toward 所在的一侧（设计师 12-26）。toward 不是点时取重心（name_Toward，隐藏）；
-    /// 请给文字附近、在文字一侧的点，不要给很大的实体（重心可能落在别处）。先按曲面自身方向建加厚，然后测量：实体到该点比曲面到该点更近
-    /// 才是朝向它；否则把第一、第二厚度对调（加厚移到曲面另一侧），再测一次，日志写明两次距离。不用偏移探针。建在本次运行的几何体中。
+    /// 请给文字附近、在文字一侧的点，不要给很大的实体（重心可能落在别处）。先按曲面自身方向建加厚，然后按预期距离核对：设该点到曲面距离 d，
+    /// 朝向它时实测应为 max(d - 第一厚度, 0)，背向时应为 max(d - 第二厚度, 0)；是后者就对调两个厚度再测，两者都不符时报错并写明距离。
+    /// 不用偏移探针。建在本次运行的几何体中。
     /// 与 catia-mcp 的 catia_thick_surface(toward=...) 方法相同。</summary>
     public static dynamic ThickSurfaceSideOf(dynamic part, dynamic geoSet, object surface, object toward, double thickness1, double thickness2, string name)
     {
@@ -4802,28 +4803,40 @@ public static partial class Kbe
         catch (Exception) { return false; }
     }
 
-    // ThickSurface toward a point: same rule as ThickSurfaceSideOf
+    // ThickSurface toward a point (designer 12-26, expected distances): with d the point's distance to the surface, a
+    // first thickness t1 grown toward it leaves it at max(d - t1, 0) (on the outer face when t1 = d), grown the other
+    // way at max(d - t2, 0). The measured distance must match one of them; the second means swap the two thicknesses,
+    // then it must match the first; matching neither is an error with the distances. Same as catia-mcp _check_toward.
     static void CheckThickToward(dynamic part, dynamic thick, object surface, object target, object toward, double t1, double t2)
     {
-        double ds = MeasureInPart(part, surface, target);
-        if (ds < 0.01) { Log("警告：" + Describe(toward) + " 在曲面上，无法核对加厚方向"); return; }
-        double tol = Math.Min(Math.Max(t1, t2), ds) / 2;
-        double first = MeasureInPart(part, thick, target);
-        if (first < ds - tol)
+        double d = MeasureInPart(part, surface, target);
+        if (d < 0.01) { Log("警告：" + Describe(toward) + " 在曲面上，无法核对加厚方向"); return; }
+        double good = Math.Max(d - t1, 0), bad = Math.Max(d - t2, 0);
+        if (Math.Abs(good - bad) < 0.02)
         {
-            Log("加厚方向已核对：实体朝 " + Describe(toward) + "（曲面到它 " + ds.ToString("0.###") + " mm，实体到它 " + first.ToString("0.###") + " mm）");
+            Log("警告：两个方向加厚后 " + Describe(toward) + " 的距离都是 " + good.ToString("0.###") + " mm（厚度不小于它到曲面的距离 "
+                + d.ToString("0.###") + " mm），无法核对方向：请给离曲面更远的点");
             return;
         }
+        double tol = Math.Abs(good - bad) / 4;
+        string expect = "（曲面到它 " + d.ToString("0.###") + " mm，朝向时应为 " + good.ToString("0.###") + " mm，背向时应为 " + bad.ToString("0.###") + " mm）";
+        double first = MeasureInPart(part, thick, target);
+        if (Math.Abs(first - good) <= tol)
+        {
+            Log("加厚方向已核对：朝 " + Describe(toward) + "，实测 " + first.ToString("0.###") + " mm" + expect);
+            return;
+        }
+        if (Math.Abs(first - bad) > tol)
+            throw new KbeException("加厚 " + Convert.ToString(thick.Name) + " 到 " + Describe(toward) + " 实测 " + first.ToString("0.###")
+                + " mm，与两种方向的预期都不符" + expect + "：参考点可能不在曲面正上方，请给曲面上方、目标位置附近的点");
         thick.TopOffset.Value = t2;
         thick.BotOffset.Value = t1;
         part.UpdateObject(thick);
         double second = MeasureInPart(part, thick, target);
-        if (second < ds - tol)
-            Log("加厚方向已对调为朝 " + Describe(toward) + "（曲面到它 " + ds.ToString("0.###") + " mm，对调前实体 " + first.ToString("0.###")
-                + " mm，对调后 " + second.ToString("0.###") + " mm）");
-        else
-            Log("警告：加厚两侧都没有更靠近 " + Describe(toward) + "（曲面 " + ds.ToString("0.###") + " mm，实体 " + first.ToString("0.###")
-                + " / " + second.ToString("0.###") + " mm），请在 CATIA 中检查");
+        if (Math.Abs(second - good) > tol)
+            throw new KbeException("加厚 " + Convert.ToString(thick.Name) + " 对调厚度后实测 " + second.ToString("0.###") + " mm，仍不符合朝向时的预期"
+                + expect + "：请在 CATIA 中检查（Reverse Direction）");
+        Log("加厚方向已对调为朝 " + Describe(toward) + "，实测 " + first.ToString("0.###") + " → " + second.ToString("0.###") + " mm" + expect);
     }
 
     // Centre of gravity of the material a solid feature adds or removes: its body with the feature inactive and active.

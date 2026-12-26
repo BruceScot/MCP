@@ -26,7 +26,7 @@
 7. 曲面 T 加厚（设计师 12-25，任务 82）：
    - var t = Kbe.Join(part, geoSet, new object[] { r.Result, panel }, name + "_T")：支撑曲面和后盖曲面（S2，没有截断时 S1）接合成曲面 T
    - 文字一侧：所选文字实体的重心取平均（每个 Kbe.GetCog(part, 文字实体)），var textPt = Kbe.AddPoint(part, geoSet, x, y, z, name + "_TextCog")（过程点，隐藏）
-   - var thick = Kbe.ThickSurfaceSideOf(part, geoSet, t, textPt, h, 0, name + "_Thick")：第一厚度 h 朝文字一侧，第二厚度 0；先按曲面自身方向建，再测量实体与文字重心点的距离，比曲面更近才对，否则对调两个厚度（不用偏移探针），建在本次运行的几何体中（PartBody 只读不改，不与后盖实体做布尔运算），建成后再按重心核对；catia-mcp 对应 catia_thick_surface(surface=T, thickness=h, toward=文字重心点)
+   - var thick = Kbe.ThickSurfaceSideOf(part, geoSet, t, textPt, h, 0, name + "_Thick")：第一厚度 h 朝文字一侧，第二厚度 0；先按曲面自身方向建，再按预期距离核对（文字点到曲面距离 d，朝向时实体到它应为 max(d − h, 0)，背向时为 d；背向就对调两个厚度，都不符时报错），建在本次运行的几何体中（PartBody 只读不改，不与后盖实体做布尔运算），建成后再按重心核对；catia-mcp 对应 catia_thick_surface(surface=T, thickness=h, toward=文字重心点)
    - 不要用文字法向 F0、文字走向 D0 的符号或到文字实体的距离去猜朝向；只用上面的 ThickSurfaceSideOf
 8. 读回检查（只做这些，不另加检查，运行要快）：r.Result 用 Kbe.InspectShape 确认建出来；Kbe.ListSketchGeometry 草图 1/2/3 各 4 条线、每个圆草图 1 个圆；TY0 建出来；Kbe.InspectShape 确认曲面 T 建出来；把截断平面、S1 / S2、草图、TY0、圆草图数量、曲面 T、加厚实体和加厚方向写进日志
 9. 输出：翻边支撑曲面 R1 / R2、截断平面、后盖曲面 S1 / S2、草图 1/2/3、TY0、圆草图 name_Circle_Sketch1..N、曲面 T、加厚实体 name_Thick

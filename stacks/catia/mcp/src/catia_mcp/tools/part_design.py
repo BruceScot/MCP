@@ -8,7 +8,7 @@ from pydantic import Field
 
 from ..core import enums, refs
 from ..core.com import unwrap
-from ..core.errors import ValidationError_
+from ..core.errors import FeatureError, ValidationError_
 from ..core.features import FeatureBuilder
 from ..core.session import Session, iter_collection, safe_get, type_name
 from ..registry import tool
@@ -735,32 +735,53 @@ def _toward_point(s: Session, toward: str, label: str | None) -> str:
 def _check_toward(
     s: Session, doc: Any, part: Any, thick: Any, surface: Any, pt: Any, target: str, t1: float, t2: float
 ) -> dict:
-    """Designer 12-26 (no offset probe): the built solid is measured against the point. Grown toward it, the solid
-    is nearer to the point than the surface is (by the thickness, or it contains the point); grown away, both are
-    equally far. A wrong side is fixed by swapping the two thicknesses (First / Second Offset) on the feature, which
-    moves the material to the other side of the surface; then measured again. Same method as Kbe.ThickSurfaceSideOf."""
+    """Designer 12-26 (no offset probe, expected distances): with d the point's distance to the surface, a thick
+    whose first thickness t1 grows toward the point leaves it at max(d - t1, 0) (on the thick's outer face when
+    t1 = d); grown the other way, at max(d - t2, 0). The measured distance must match one of the two: the second
+    means the side is wrong and the two thicknesses (First / Second Offset) are swapped on the feature, then it must
+    match the first. Matching neither (the point does not project onto the surface, or the thick is wrong) is an
+    error with the distances. Same method as Kbe.ThickSurfaceSideOf / Kbe.OrientToward."""
     spa = s.spa(doc)
-    d_s = float(spa.GetMeasurable(surface).GetMinimumDistance(pt))
-    if d_s < 0.01:
+    d = float(spa.GetMeasurable(surface).GetMinimumDistance(pt))
+    if d < 0.01:
         return {"side_checked": False, "warning": f"{target} lies on the surface: the side could not be checked."}
+    good, bad = max(d - t1, 0.0), max(d - t2, 0.0)
+    if abs(good - bad) < 0.02:
+        return {
+            "side_checked": False,
+            "warning": f"Both sides would leave {target} {good:.3f} mm away (thicker than its distance {d:.3f} mm "
+            "on both sides): give a point farther from the surface.",
+        }
+    tol = abs(good - bad) / 4
 
-    def d_t() -> float:
+    def measured() -> float:
         return float(spa.GetMeasurable(part.CreateReferenceFromObject(thick)).GetMinimumDistance(pt))
 
-    tol = min(max(t1, t2), d_s) / 2
-    first = d_t()
-    if first < d_s - tol:
-        return {"side_checked": True, "swapped": False, "distances_mm": [round(d_s, 3), round(first, 3)]}
+    def report(*got: float) -> dict:
+        return {
+            "distance_to_surface_mm": round(d, 3),
+            "expected_mm": {"toward": round(good, 3), "away": round(bad, 3)},
+            "measured_mm": [round(x, 3) for x in got],
+        }
+
+    first = measured()
+    if abs(first - good) <= tol:
+        return {"side_checked": True, "swapped": False} | report(first)
+    if abs(first - bad) > tol:
+        raise FeatureError(
+            f"{target} is {first:.3f} mm from the thick: expected {good:.3f} (toward) or {bad:.3f} (away); "
+            f"surface {d:.3f} mm.",
+            hint="The point may not project onto the surface: give a point above the surface, near the place meant.",
+        )
     thick.TopOffset.Value, thick.BotOffset.Value = float(t2), float(t1)
     part.UpdateObject(thick)
-    second = d_t()
-    out = {"side_checked": True, "swapped": True, "distances_mm": [round(d_s, 3), round(first, 3), round(second, 3)]}
-    if second >= d_s - tol:
-        out["warning"] = (
-            f"Neither side brings the solid nearer to {target} ({first:.3f} / {second:.3f} mm, surface {d_s:.3f} "
-            "mm): check the point and the thick in CATIA."
+    second = measured()
+    if abs(second - good) > tol:
+        raise FeatureError(
+            f"After swapping the thicknesses {target} is {second:.3f} mm from the thick, expected {good:.3f}.",
+            hint="Check the thick in CATIA (Reverse Direction).",
         )
-    return out
+    return {"side_checked": True, "swapped": True} | report(first, second)
 
 
 def _check_thick_side(
