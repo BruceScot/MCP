@@ -88,6 +88,7 @@ For multi-step tasks, state a brief plan:
 - 代码检查：`codecheck/`（VBA 静态检查、.NET 预检查、语言注册表 `languages.py`）。
 - Prompt：`server/src/kbe_platform/prompts/*.md`（可用 `KBE_PROMPT_DIR` 覆盖）；不要把 Prompt 写死在代码里。
 - 新增 KBE 函数和 catia-mcp 工具默认两边一起加；建模类函数 / 工具要同时提供对应的查询（读回参数和几何）函数 / 工具。
+- **设计助手能做到的，KBE 也要能做到，而且方法一致**：设计师先用设计助手（catia-mcp）试通一个做法，再让流水线照它生成 KBE 程序。所以同一件事的 catia-mcp 工具和 Kbe 函数要用相同的输入、相同的算法和判断（例如朝哪一侧、保留哪一侧）、相同的过程元素名称和日志说明；文档字符串互相写明对应关系（“与 catia-mcp 的 xxx 方法相同” / “Same method as Kbe.Xxx”）。改了一边的做法，另一边同一次提交里一起改。
 - 数据库只做“新增可空列”的轻量升级（`db.py: _add_missing_columns`）；改名、改类型、非空列需要 Alembic 迁移，先和用户确认。
 
 ### Windows 与编码（踩过的坑，必须遵守）

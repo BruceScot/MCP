@@ -5,6 +5,7 @@ All methods run on the apartment thread (see ``com.Apartment``).
 
 from __future__ import annotations
 
+import difflib
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -251,10 +252,20 @@ class Session:
                 return obj
         except Exception:  # noqa: BLE001 - fall back to a tree walk
             pass
+        names = []
         for _, obj, _ in self.iter_part_objects(part):
             if str(obj.Name) == name:
                 return obj
-        raise DocumentError(f"No object named {name!r} in {part.Name}.", hint="Use catia_get_tree to list names.")
+            names.append(str(obj.Name))
+        # assistant log 12-26: 'Point.327' was asked for, the part has 'Plane.327'; the model filed a capability
+        # request instead of asking the user
+        close = difflib.get_close_matches(name, names, n=3, cutoff=0.6)
+        hint = (
+            f"Similar names: {', '.join(close)}. Ask the user which one is meant."
+            if close
+            else "Use catia_get_tree to list names, or ask the user."
+        )
+        raise DocumentError(f"No object named {name!r} in {part.Name}.", hint=hint)
 
     def name_taken(self, part: Any, name: str) -> bool:
         try:

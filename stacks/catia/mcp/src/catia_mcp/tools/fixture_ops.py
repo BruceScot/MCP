@@ -1350,7 +1350,28 @@ def catia_circle_sketches(
     }
 
 
-OutsidePoint = Annotated[Ref, Field(description="A point off the surface / off the cutting element (e.g. 'Point.5').")]
+OutsidePoint = Annotated[
+    Ref,
+    Field(
+        description="A point off the surface / off the cutting element (e.g. 'Point.5'); any other element (a body "
+        "such as 'Body.3', a solid, the text solids) stands for its centre of gravity."
+    ),
+]
+
+
+def _point_or_cog(s: Session, name: str) -> list[float]:
+    """Position of a point, else the centre of gravity of the element (a body is measured as a whole; assistant
+    log 12-26: "keep the side where the text solids are"). Same rule as Kbe.PointOrCog."""
+    try:
+        return _xyz(s, name)
+    except Exception:  # noqa: BLE001 - not a point
+        pass
+    doc, part = s.part_doc()
+    try:
+        ref = refs.resolve(s, doc, part, name)
+    except Exception:  # noqa: BLE001 - a body is found by name
+        ref = part.CreateReferenceFromObject(s.find(part, name))
+    return list(s.vbs_array(s.spa(doc).GetMeasurable(ref), "GetCOG", 3))
 
 
 @tool("gsd", tier="write")
@@ -1407,13 +1428,14 @@ def catia_gsd_split_keep_side(
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Split and keep the side where a point off the element lies (designer 12-25), touching or not. A planar
-    cutting element: the kept part's centre of gravity must be on the point's side of the plane. Otherwise the
-    side nearer to the point is kept (equally near: error). A wrong side is flipped in place (catia_gsd_edit),
-    not rebuilt. 'basis' says which rule decided."""
+    """Split and keep the side where a point off the element lies (designer 12-25), touching or not; any other
+    element given as outside_point (e.g. the text solids) stands for its centre of gravity. A planar cutting
+    element: the kept part's centre of gravity must be on the point's side of the plane. Otherwise the side nearer
+    to the point is kept (equally near: error). A wrong side is flipped in place (catia_gsd_edit), not rebuilt.
+    'basis' says which rule decided. Same method as Kbe.SplitKeepingSideOf."""
     out = catia_gsd_split(s, element, cutting, name=name, geo_set=geo_set)
     sn = out["name"]
-    o = _xyz(s, outside_point)
+    o = _point_or_cog(s, outside_point)
     plane = _plane_of(s, cutting)
     if plane is not None:
 

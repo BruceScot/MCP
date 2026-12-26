@@ -25,9 +25,9 @@
 6. 布圆（配方《曲面自动分布圆》）：在 panel 上布圆，内部边界 inner = new object[] { ty0 }：先 Kbe.CircleCentres(part, Kbe.GetOrCreateGeoSet(part, name + "_Circle_Construction"), panel, 圆直径, 圆间距, edgeMin, edgePreferred, null, null, maxCount, spacingTolerance, inner)，再 Kbe.CircleSketches(part, body, panel, 圆直径 / 2, 圆间距, spacingTolerance, edgeMin, edgePreferred, 外侧方向, null, null, maxCount, false, name + "_Circle", inner, offset)。每个圆的草图平面垂直于圆心处的后盖法向（函数内部用切平面求，设计师 12-25），圆心沿法向向外偏离 offset。外侧方向只定哪一侧是“外”，默认用文字法向 F0：F0 是直线时 Kbe.GetLineDirection(part, normal)，是平面时 Kbe.GetPlaneNormal(part, normal)
 7. 曲面 T 加厚（设计师 12-25，任务 82）：
    - var t = Kbe.Join(part, geoSet, new object[] { r.Result, panel }, name + "_T")：支撑曲面和后盖曲面（S2，没有截断时 S1）接合成曲面 T
-   - 文字一侧：所选文字实体的重心取平均（每个 Kbe.GetCog(part, 文字实体)），var textPt = Kbe.AddPoint(part, geoSet, x, y, z, name + "_TextCog")（过程点，隐藏）；var side = Kbe.SurfaceNormalToward(part, geoSet, t, textPt, name + "_TextSide") → 前 3 个数是曲面 T 指向文字一侧的法向，后 3 个数是文字重心在 T 上的垂足
-   - var foot = Kbe.AddPoint(part, geoSet, side[3], side[4], side[5], name + "_T_Point")（过程点，隐藏）；var thick = Kbe.ThickSurfaceToward(part, geoSet, t, foot, side[0], side[1], side[2], h, 0, name + "_Thick")：第一厚度 h 朝文字一侧，第二厚度 0；函数和其他实体一样建在本次运行的几何体中（PartBody 只读不改，不与后盖实体做布尔运算），建成后自己核对朝向，反了会翻转并写日志
-   - 不要用文字法向 F0、文字走向 D0 的符号或到文字实体的距离去猜朝向；只用上面的 SurfaceNormalToward
+   - 文字一侧：所选文字实体的重心取平均（每个 Kbe.GetCog(part, 文字实体)），var textPt = Kbe.AddPoint(part, geoSet, x, y, z, name + "_TextCog")（过程点，隐藏）
+   - var thick = Kbe.ThickSurfaceSideOf(part, geoSet, t, textPt, h, 0, name + "_Thick")：第一厚度 h 朝文字一侧，第二厚度 0；方向在建之前定好（偏移探针），建在本次运行的几何体中（PartBody 只读不改，不与后盖实体做布尔运算），建成后再按重心核对；catia-mcp 对应 catia_thick_surface(surface=T, thickness=h, toward=文字重心点)
+   - 不要用文字法向 F0、文字走向 D0 的符号或到文字实体的距离去猜朝向；只用上面的 ThickSurfaceSideOf
 8. 读回检查（只做这些，不另加检查，运行要快）：r.Result 用 Kbe.InspectShape 确认建出来；Kbe.ListSketchGeometry 草图 1/2/3 各 4 条线、每个圆草图 1 个圆；TY0 建出来；Kbe.InspectShape 确认曲面 T 建出来；把截断平面、S1 / S2、草图、TY0、圆草图数量、曲面 T、加厚实体和加厚方向写进日志
 9. 输出：翻边支撑曲面 R1 / R2、截断平面、后盖曲面 S1 / S2、草图 1/2/3、TY0、圆草图 name_Circle_Sketch1..N、曲面 T、加厚实体 name_Thick
 要点：

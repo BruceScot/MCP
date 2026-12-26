@@ -52,3 +52,26 @@ def test_another_cutter_keeps_the_nearer_side(fake, monkeypatch):
     r = fo.catia_gsd_split_keep_side(None, "Panel", "Curve", "Out", name="S")
     assert r["basis"] == "distance" and r["flipped"] is False and r["distance_mm"] == 3.0
     assert fake.flips == 2  # measured the other side, then back to the nearer one
+
+
+def test_a_solid_stands_for_its_centre_of_gravity(fake, monkeypatch):
+    """Assistant log 12-26: keep the side where the text solids are, given as Body.3."""
+    monkeypatch.setattr(fo, "_plane_of", lambda s, n: [0, 0, 0, 0, 0, 1])
+
+    def not_a_point(s, n):
+        raise RuntimeError("GetPoint failed")
+
+    monkeypatch.setattr(fo, "_xyz", not_a_point)
+    monkeypatch.setattr(fo, "_point_or_cog", lambda s, n: [0, 0, -2] if n == "Body.3" else None)
+    r = fo.catia_gsd_split_keep_side(None, "Panel", "CP", "Body.3", name="S")
+    assert r["basis"] == "plane" and r["flipped"] is True
+
+
+def test_a_missing_name_suggests_similar_ones(tools, s, app):
+    """Assistant log 12-26: 'Point.327' was asked for, the part has 'Plane.327'."""
+    from .conftest import call
+
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=5, name="Plane.327", geo_set="Inputs")
+    with pytest.raises(Exception, match="Similar names: Plane.327"):
+        call(tools, s, "catia_gsd_inspect", target="Point.327")

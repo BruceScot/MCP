@@ -105,7 +105,18 @@ def native_markup_call(text: str) -> tuple[str, dict[str, Any]] | None:
             except json.JSONDecodeError:
                 found = {}
             args = found if isinstance(found, dict) else {}
-        return m.group(1), args
+        name = m.group(1)
+        # assistant log 12-26: <invoke name="json"> with parameters command=<tool> and arguments={...}
+        inner = args.get("command") or args.get("tool") or args.get("name")
+        if name in ("json", "call", "tool") and isinstance(inner, str):
+            inner_args = args.get("arguments") or args.get("args") or {}
+            if isinstance(inner_args, str):
+                try:
+                    inner_args = json.loads(inner_args)
+                except json.JSONDecodeError:
+                    inner_args = {}
+            return inner, inner_args if isinstance(inner_args, dict) else {}
+        return name, args
     m = _DS_CALL.search(text or "")
     if m:
         try:
@@ -130,7 +141,9 @@ class ToolDef:
     description: str
     parameters: dict[str, Any]
     handler: Handler
-    confirm: bool = False  # changes the model: stop and ask the user before running it
+    # changes the model: stop and ask the user before running it; a function decides from the arguments
+    # (catia_batch of read-only steps runs at once, assistant log 12-26)
+    confirm: bool | Callable[[dict[str, Any]], bool] = False
     final: bool = False  # ends the loop once run (unless its result says "final": False); "message" is the answer
     check: Callable[[dict[str, Any]], str | None] | None = None  # extra argument check: a problem, or None
 
@@ -244,7 +257,12 @@ def _final(tools: dict[str, ToolDef], name: str, ok: bool, result: Any, steps: l
 
 
 def _needs_confirm(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> bool:
-    return name in tools and tools[name].confirm and _check_call(tools, name, args) is None
+    if name not in tools:
+        return False
+    confirm = tools[name].confirm
+    if callable(confirm):
+        confirm = confirm(args)
+    return bool(confirm) and _check_call(tools, name, args) is None
 
 
 async def _run_tool(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> tuple[bool, Any]:

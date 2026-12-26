@@ -160,6 +160,32 @@ def test_thick_surface_side_follows_the_given_direction(tools, s, app, monkeypat
     assert r["reversed"] is False and sides == [1, 0]
 
 
+def test_thick_surface_toward_an_element_decides_the_side_before_building(tools, s, app, monkeypatch):
+    """Designer 12-26: thicken toward the side of Body.3; the side is chosen at creation from an offset probe."""
+    from catia_mcp.tools import frame, part_design
+
+    call(tools, s, "catia_new_part")
+    call(tools, s, "catia_gsd_plane_offset", reference="yz", offset=0, name="S", geo_set="Inputs")
+    call(tools, s, "catia_gsd_point", x=50, y=0, z=0, name="Q", geo_set="Inputs")
+    sides = []
+    fake = app.ActiveDocument.Part.ShapeFactory
+    real = type(fake).AddNewThickSurface
+    monkeypatch.setattr(type(fake), "AddNewThickSurface", lambda self, *a: sides.append(a[1]) or real(self, *a))
+    monkeypatch.setattr(frame, "_cog", lambda s, n: [0.0, 0.0, 0.0])
+    checks = []
+    monkeypatch.setattr(part_design, "_check_thick_side", lambda *a: checks.append(a[6]) or {"side_checked": True})
+    # the probe (offset with orientation 0) is farther from Q than the surface: orientation 0 points away
+    dist = {("S", "Q"): 50.0, ("T1_SideProbe", "Q"): 51.0, ("T2_SideProbe", "Q"): 49.0}
+    monkeypatch.setattr(part_design, "_distance", lambda s, a, b: dist[(a, b)])
+    r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", name="T1")
+    assert sides == [1] and r["reversed"] is True and r["toward_point"] == "Q" and r["side_probe"] == "T1_SideProbe"
+    assert checks == [[50.0, 0.0, 0.0]]  # the built solid is checked against the direction to Q
+    assert call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", name="T2")["reversed"] is False
+    assert sides == [1, 0]
+    with pytest.raises(Exception, match="either toward or direction"):
+        call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", direction=[1, 0, 0], point="Q")
+
+
 def test_sketch_spline(tools, s, app):
     call(tools, s, "catia_new_part")
     r = call(

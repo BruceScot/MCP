@@ -70,9 +70,12 @@ def _mcp_tool(t: dict[str, Any], call, confirm: bool = False) -> ToolDef:
     return ToolDef(t["name"], t.get("description") or "", schema, handler, confirm=confirm)
 
 
-def _batch_tool(tool: ToolDef, known: set[str]) -> ToolDef:
+def _batch_tool(tool: ToolDef, known: dict[str, ToolDef]) -> ToolDef:
     """catia_batch, checked before the user is asked: every step names an existing tool (site log 12-17: a made-up
-    catia_gsd_plane_tangent); the "reason" some models add to each step is dropped (catia-mcp rejects extra keys)."""
+    catia_gsd_plane_tangent) and its arguments fit that tool's schema (assistant log 12-26: the user confirmed a
+    batch whose catia_set_visibility step had wrong arguments, it failed, and had to confirm again); the "reason"
+    some models add to each step is dropped (catia-mcp rejects extra keys). A batch of read-only steps runs without
+    asking the user (assistant log 12-26: two catia_gsd_inspect steps waited for confirmation)."""
 
     def check(args: dict[str, Any]) -> str | None:
         steps = args.get("steps") if isinstance(args.get("steps"), list) else []
@@ -82,6 +85,16 @@ def _batch_tool(tool: ToolDef, known: set[str]) -> ToolDef:
                 f"没有这些工具：{'、'.join(unknown)}。请先用 catia_find_tools 查找可用的工具；"
                 "确实没有时用 request_catia_capability 提出需求"
             )
+        problems = []
+        for i, st in enumerate(steps, 1):
+            if not isinstance(st, dict):
+                continue
+            step_args = {k: v for k, v in (st.get("args") or {}).items() if k != "reason"}
+            for p in validate_args(known[st["tool"]].parameters, step_args):
+                problems.append(f"第 {i} 步 {st['tool']}：{p}")
+        if problems:
+            joined = "；".join(problems)
+            return f"catia_batch 的参数不合法（还没有执行，也没有请用户确认）：{joined}。请按工具说明改正后重新提交"
         return None
 
     async def handler(args: dict[str, Any]) -> Any:
@@ -91,7 +104,12 @@ def _batch_tool(tool: ToolDef, known: set[str]) -> ToolDef:
         ]
         return await tool.handler({**args, "steps": steps})
 
-    return ToolDef(tool.name, tool.description, tool.parameters, handler, confirm=tool.confirm, check=check)
+    def confirm(args: dict[str, Any]) -> bool:
+        steps = args.get("steps") if isinstance(args.get("steps"), list) else []
+        tools = [known.get(st.get("tool")) if isinstance(st, dict) else None for st in steps]
+        return not steps or any(t is None or t.confirm for t in tools)
+
+    return ToolDef(tool.name, tool.description, tool.parameters, handler, confirm=confirm, check=check)
 
 
 REQUEST_TOOL = "request_catia_capability"
@@ -401,7 +419,7 @@ async def chat(
             infos[t["name"]] = tool_info(t)
             catia[t["name"]] = _mcp_tool(t, catia_call, confirm=infos[t["name"]]["confirm"])
         if BATCH in catia:
-            catia[BATCH] = _batch_tool(catia[BATCH], set(catia))
+            catia[BATCH] = _batch_tool(catia[BATCH], dict(catia))
     kb_hits: list = []
     tools: list[ToolDef] = kb_tools(svc.kb, s, profile.rag_doc_k, kb_hits)
     hidden: list[ToolDef] = []

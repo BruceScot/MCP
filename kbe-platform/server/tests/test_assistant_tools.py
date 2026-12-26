@@ -145,7 +145,12 @@ async def test_a_copied_plan_line_and_made_up_batch_steps_are_handled():
 
     batch = _batch_tool(
         ToolDef("catia_batch", "d", {"type": "object", "properties": {"steps": {"type": "array"}}}, run_batch, confirm=True),
-        {"catia_batch", "catia_gsd_point"},
+        {
+            "catia_batch": ToolDef("catia_batch", "", {}, None),
+            "catia_gsd_point": ToolDef(
+                "catia_gsd_point", "", {"type": "object", "properties": {"x": {"type": "number"}}}, None, confirm=True
+            ),
+        },
     )
     made_up = {"steps": [{"tool": "catia_gsd_plane_tangent", "args": {}}]}
     good = {"steps": [{"tool": "catia_gsd_point", "args": {"x": 1, "y": 2, "z": 3, "reason": "输入点"}}]}
@@ -170,6 +175,34 @@ async def test_a_copied_plan_line_and_made_up_batch_steps_are_handled():
     assert result.pending == {"tool": "catia_batch", "args": good}  # the corrected call waits for the user
     await batch.handler(good)
     assert sent[0]["steps"][0]["args"] == {"x": 1, "y": 2, "z": 3}
+
+
+async def test_batch_step_arguments_are_checked_before_the_user_is_asked():
+    """Assistant log 12-26: a catia_set_visibility step with wrong arguments was confirmed, then failed."""
+    from kbe_platform.api.assistant import _batch_tool
+
+    vis = {
+        "type": "object",
+        "properties": {"elements": {"type": "array"}, "show": {"type": "boolean"}},
+        "required": ["elements"],
+        "additionalProperties": False,
+    }
+    batch = _batch_tool(
+        ToolDef("catia_batch", "d", {"type": "object", "properties": {"steps": {"type": "array"}}}, None, confirm=True),
+        {
+            "catia_batch": ToolDef("catia_batch", "", {}, None),
+            "catia_set_visibility": ToolDef("catia_set_visibility", "", vis, None, confirm=True),
+            "catia_gsd_inspect": ToolDef("catia_gsd_inspect", "", {}, None),
+        },
+    )
+    assert batch.confirm({"steps": [{"tool": "catia_set_visibility", "args": {}}]}) is True
+    read_only = {"steps": [{"tool": "catia_gsd_inspect", "args": {"target": "A"}}, {"tool": "catia_gsd_inspect"}]}
+    assert batch.confirm(read_only) is False  # assistant log 12-26: inspect steps run without asking
+    bad = {"steps": [{"tool": "catia_set_visibility", "args": {"target": "P", "visible": False, "reason": "隐藏"}}]}
+    problem = batch.check(bad)
+    assert "第 1 步 catia_set_visibility" in problem and "缺少必填参数 elements" in problem and "未知参数 target" in problem
+    good = {"steps": [{"tool": "catia_set_visibility", "args": {"elements": ["P"], "show": False, "reason": "隐藏"}}]}
+    assert batch.check(good) is None
 
 
 async def test_an_empty_reply_is_asked_again_and_tool_search_is_capped():
@@ -259,3 +292,16 @@ def test_assistant_thinking_is_live_and_the_turn_can_be_stopped(tmp_path, monkey
         assert out["stopped"] and "先查知识库" in out["thinking"] and "已停止" in out["answer"]
         assert c.post("/api/assistant/stop").json() == {"stopped": False}
         assert progress.live_of("assistant:1") is None
+
+
+def test_a_dsml_json_wrapper_is_unwrapped():
+    """Assistant log 12-26: the model wrote <invoke name="json"> with command and arguments parameters."""
+    from kbe_platform.llm.tools import native_markup_call
+
+    text = (
+        '<｜DSML｜ calls> <｜DSML｜ invoke name="json"> '
+        '<｜DSML｜ parameter name="command" string="true">catia_find_tools</｜DSML｜ parameter> '
+        '<｜DSML｜ parameter name="arguments" string="false">{"query": "split"}</｜DSML｜ parameter> '
+        "</｜DSML｜ invoke> </｜DSML｜ calls>"
+    )
+    assert native_markup_call(text) == ("catia_find_tools", {"query": "split"})

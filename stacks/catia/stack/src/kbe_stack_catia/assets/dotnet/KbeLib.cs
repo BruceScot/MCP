@@ -3105,14 +3105,22 @@ public static partial class Kbe
         return new double[] { n[0], n[1], n[2], f[0], f[1], f[2] };
     }
 
+    /// <summary>点取其位置，其他元素（几何体如 Body.3、实体、文字实体）取重心。与 catia-mcp 的 _point_or_cog 相同。</summary>
+    public static double[] PointOrCog(dynamic part, object element)
+    {
+        try { return GetPointCoords(part, element); }
+        catch (Exception) { return GetCog(part, element); }
+    }
+
     /// <summary>根据曲面外的一个点判断截断后保留哪一侧：用 cutter 分割 element，保留外部点 outside 所在的一侧（不要求相接）。
+    /// outside 不是点时（如文字实体、Body.3）取其重心（Kbe.PointOrCog）。与 catia-mcp 的 catia_gsd_split_keep_side 方法相同。
     /// cutter 是平面时按平面判断：外部点和保留部分的重心必须在平面同侧；不是平面时保留离外部点较近的一侧（两侧一样近时报错）。
     /// 保留错了就翻转（不删除重建）。日志写明判断依据。外部点在截断平面上时报错。</summary>
     public static dynamic SplitKeepingSideOf(dynamic part, dynamic geoSet, object element, object cutter, object outside, string name)
     {
         dynamic split = Split(part, geoSet, element, cutter, false, name);
         part.UpdateObject(split);
-        double[] o = GetPointCoords(part, outside);
+        double[] o = PointOrCog(part, outside);
         string sn = Convert.ToString(split.Name);
         double[] plane = null;  // {origin, normal}
         try
@@ -4644,6 +4652,47 @@ public static partial class Kbe
         }
         if (thickness1 != thickness2)
             CheckThickSide(part, body, before, thick, surface, new double[] { dx, dy, dz }, thickness1 > thickness2);
+        return thick;
+    }
+
+    /// <summary>曲面加厚成实体，第一厚度朝元素 toward 所在的一侧（设计师 12-26）。toward 可以是点、几何体（如 Body.3）、实体特征或任意元素，
+    /// 点取其位置，其他取重心（name_Toward，隐藏）。朝向在建加厚之前确定，不事后编辑：在 geoSet 中做曲面的偏移探针（name_SideProbe，
+    /// 偏移方向与加厚的方向 0 相同，隐藏），探针比曲面离 toward 更近则方向取 0，否则取 1。建在本次运行的几何体中；建成后用新增实体的重心
+    /// 再核对一次，不一致时翻转并在日志中警告。与 catia-mcp 的 catia_thick_surface(toward=...) 方法相同。</summary>
+    public static dynamic ThickSurfaceSideOf(dynamic part, dynamic geoSet, object surface, object toward, double thickness1, double thickness2, string name)
+    {
+        string label = string.IsNullOrEmpty(name) ? "Thick" : name;
+        double[] at = PointOrCog(part, toward);
+        object target = toward;
+        try { GetPointCoords(part, toward); }
+        catch (Exception)
+        {
+            target = AddPoint(part, geoSet, at[0], at[1], at[2], label + "_Toward");
+            HideQuietly(part, target);
+        }
+        double d0 = MeasureInPart(part, surface, target);
+        if (d0 < 0.01) throw new KbeException(Describe(toward) + " 在曲面 " + Describe(surface) + " 上，分不出朝哪一侧加厚");
+        dynamic probe = OffsetSurface(part, geoSet, surface, Math.Min(1.0, d0 / 2), label + "_SideProbe");
+        HideQuietly(part, probe);
+        double d1 = MeasureInPart(part, probe, target);
+        int side = d1 < d0 ? 0 : 1;
+        Log("ThickSurfaceSideOf: 朝 " + Describe(toward) + " 一侧加厚，建之前定方向 " + side + "（曲面到它 " + d0.ToString("0.###")
+            + " mm，偏移探针到它 " + d1.ToString("0.###") + " mm）");
+        dynamic sf = RunShapes(part);
+        dynamic body = part.InWorkObject;
+        double[] before = VolumeCog(part, body);
+        dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), side, thickness1, thickness2), name);
+        try { part.UpdateObject(thick); }
+        catch (Exception e)
+        {
+            Log("警告：加厚 " + Convert.ToString(thick.Name) + " 没有更新成功（" + e.Message + "）；在 CATIA 中双击它点确定可看到原因");
+            return thick;
+        }
+        if (thickness1 != thickness2)
+        {
+            double[] c = GetCog(part, surface);
+            CheckThickSide(part, body, before, thick, surface, new double[] { at[0] - c[0], at[1] - c[1], at[2] - c[2] }, thickness1 > thickness2);
+        }
         return thick;
     }
 

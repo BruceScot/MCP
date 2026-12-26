@@ -638,6 +638,14 @@ def catia_thick_surface(
     point: Annotated[
         Optional[Ref], Field(description="A point on the surface where its normal is compared with direction.")
     ] = None,
+    toward: Annotated[
+        Optional[Ref],
+        Field(
+            description="Thicken toward the side where this element lies (a point, a body such as 'Body.3', a solid "
+            "or any element; its centre of gravity is used). Preferred over direction + point (designer 12-26). "
+            "Same method as Kbe.ThickSurfaceSideOf."
+        ),
+    ] = None,
     axes: Annotated[
         Literal["part", "vehicle"],
         Field(
@@ -663,7 +671,11 @@ def catia_thick_surface(
     ('side_checked', 'swapped')."""
     doc, part = s.part_doc()
     side, info = 0, {}
-    if direction is not None:
+    if toward is not None:
+        if direction is not None:
+            raise ValidationError_("Give either toward or direction + point, not both.")
+        side, direction, info = _side_toward(s, surface, toward, name)
+    elif direction is not None:
         if point is None:
             raise ValidationError_("direction needs point: a point on the surface where its normal is read.")
         from .frame import _scratch
@@ -694,6 +706,46 @@ def catia_thick_surface(
     if body is not None and direction is not None and thickness != thickness2:
         out |= _check_thick_side(s, doc, part, body, thick, r, direction, thickness > thickness2)
     return out
+
+
+def _distance(s: Session, a: str, b: str) -> float:
+    doc, part = s.part_doc()
+    spa = s.spa(doc)
+    return float(spa.GetMeasurable(refs.resolve(s, doc, part, a)).GetMinimumDistance(refs.resolve(s, doc, part, b)))
+
+
+def _side_toward(s: Session, surface: str, toward: str, label: str | None) -> tuple[int, list[float], dict]:
+    """The thick's orientation (0 / 1) toward an element, decided before the thick is built (designer 12-26: choose
+    the side at creation, do not edit it afterwards): a point at the element (its own position, else its centre of
+    gravity, <label>_Toward) and an offset probe of the surface (<label>_SideProbe, orientation 0 like the thick's;
+    CATIA's default names when no label is given):
+    the probe nearer to the point means orientation 0. Both stay, hidden, in ThickConstruction. Also returns the
+    direction from the surface's centre of gravity to the point, for the check on the built solid. Same method as
+    Kbe.ThickSurfaceSideOf."""
+    from .fixture_ops import _point_or_cog
+    from .frame import _cog
+    from .gsd import catia_gsd_offset, catia_gsd_point
+    from .support import _hide, _xyz
+
+    gs = "ThickConstruction"
+    xyz = _point_or_cog(s, toward)
+    try:
+        _xyz(s, toward)
+        target = toward  # a point
+    except Exception:  # noqa: BLE001 - not a point: a point at its centre of gravity
+        target = catia_gsd_point(s, *xyz, name=f"{label}_Toward" if label else None, geo_set=gs)["name"]
+        _hide(s, target)
+    d0 = _distance(s, surface, target)
+    if d0 < 0.01:
+        raise ValidationError_(f"{toward} lies on {surface} ({d0:.4f} mm): no side to thicken toward.")
+    probe = catia_gsd_offset(s, surface, min(1.0, d0 / 2), name=f"{label}_SideProbe" if label else None, geo_set=gs)[
+        "name"
+    ]
+    _hide(s, probe)
+    d1 = _distance(s, probe, target)
+    side = 0 if d1 < d0 else 1
+    direction = [a - b for a, b in zip(xyz, _cog(s, surface), strict=True)]
+    return side, direction, {"toward": toward, "toward_point": target, "side_probe": probe, "reversed": side == 1}
 
 
 def _check_thick_side(
