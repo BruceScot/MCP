@@ -328,6 +328,9 @@ class HShape(Obj):
         self._type_name = base
         self.__dict__.update(kw)
 
+    def InvertOrientation(self):  # a split's kept side
+        self.orientation = -self.orientation
+
     def AddElement(self, ref):  # a join of more than two elements
         self.__dict__.setdefault("more", []).append(ref)
 

@@ -2098,31 +2098,77 @@ public static partial class Kbe
 
     /// <summary>分割并保留与 touching 相接的一侧（例如必须与引导线、外板连在一起的部分）：分割后测量，保留错了就翻转
     /// （CATIA 保留哪一侧取决于元素方向，事先猜不准）。两侧都不相接时保留离 touching 较近的一侧并在日志中警告；
-    /// 两侧一样近（分不出）时才报错。读回用 InspectShape / MeasureInPart。</summary>
+    /// 两侧一样近（分不出）时才报错。两侧都相接时（例如文字实体跨过截断平面，设计助手日志 12-26）：截断元素是平面则保留 touching
+    /// 重心所在的一侧，否则报错并提示改用 SplitKeepingSideOf。翻转都在原元素上进行，不删除重建。读回用 InspectShape / MeasureInPart。
+    /// 与 catia-mcp 的 catia_gsd_split(keep_touching=...) 方法相同。</summary>
     public static dynamic SplitKeeping(dynamic part, dynamic geoSet, object element, object cutter, object touching, string name)
     {
         const double Touch = 0.01;  // mm
         dynamic split = Split(part, geoSet, element, cutter, false, name);
         part.UpdateObject(split);
+        string sn = Convert.ToString(split.Name);
+        string what = Convert.ToString(touching is string ? touching : "给定元素");
         double first = DistanceToAny(part, split, touching);
-        if (first <= Touch) return split;
         FlipSide(part, split);
         double second = DistanceToAny(part, split, touching);
-        string what = Convert.ToString(touching is string ? touching : "给定元素");
-        if (second <= Touch)
+        bool keepSecond;
+        if (first <= Touch && second <= Touch)
         {
-            Log("分割 " + Convert.ToString(split.Name) + " 已翻转为与" + what + "相接的一侧");
+            // assistant log 12-26: the text solid touched both sides of the cutting plane; the side holding its
+            // centre of gravity is kept (planar cutter only)
+            double[] plane = PlaneOf(part, cutter);
+            if (plane == null)
+            {
+                FlipSide(part, split);
+                throw new KbeException("分割 " + sn + " 的两侧都与" + what + "相接，分不出保留哪一侧：请用 Kbe.SplitKeepingSideOf 给一个保留侧的点");
+            }
+            Func<double[], double> side = q => (q[0] - plane[0]) * plane[3] + (q[1] - plane[1]) * plane[4] + (q[2] - plane[2]) * plane[5];
+            double ho = side(PointOrCog(part, touching is string || !(touching is System.Collections.IEnumerable) ? touching : FirstOf(touching)));
+            if (Math.Abs(ho) < 0.001)
+                throw new KbeException("分割 " + sn + " 的两侧都与" + what + "相接，且它的重心在截断平面上：请用 Kbe.SplitKeepingSideOf 给一个保留侧的点");
+            keepSecond = side(Cog(Measurable(part, split))) * ho > 0;
+            if (!keepSecond) FlipSide(part, split);
+            Log("分割 " + sn + "：两侧都与" + what + "相接，按截断平面判断，保留" + what + "重心所在的一侧");
+            return split;
+        }
+        if (first <= Touch || second <= Touch)
+        {
+            keepSecond = second <= Touch;
+            if (!keepSecond) FlipSide(part, split);
+            else Log("分割 " + sn + " 已翻转为与" + what + "相接的一侧");
             return split;
         }
         // run.log 12-25 (designer: the rule was too strict): neither side touches, e.g. letters standing off the
         // panel; the nearer side is the one meant
         if (Math.Abs(first - second) <= Touch)
-            throw new KbeException("分割 " + Convert.ToString(split.Name) + " 的两侧都不与" + what + "相接，且两侧距离相同（"
+        {
+            FlipSide(part, split);
+            throw new KbeException("分割 " + sn + " 的两侧都不与" + what + "相接，且两侧距离相同（"
                 + first.ToString("0.###") + " mm），分不出保留哪一侧：请检查分割元素，或换一个参照元素");
+        }
         if (first < second) FlipSide(part, split);
-        Log("警告：分割 " + Convert.ToString(split.Name) + " 的两侧都不与" + what + "相接（距离 " + first.ToString("0.###")
+        Log("警告：分割 " + sn + " 的两侧都不与" + what + "相接（距离 " + first.ToString("0.###")
             + " / " + second.ToString("0.###") + " mm），保留较近的一侧（" + Math.Min(first, second).ToString("0.###") + " mm）");
         return split;
+    }
+
+    static object FirstOf(object many)
+    {
+        foreach (object t in (System.Collections.IEnumerable)many) if (t != null) return t;
+        throw new KbeException("分割保留侧的参照元素为空");
+    }
+
+    // {origin, normal} of a planar element, or null
+    static double[] PlaneOf(dynamic part, object element)
+    {
+        try
+        {
+            object[] a = new object[9];
+            Measurable(part, element).GetPlane(a);
+            double[] n = GetPlaneNormal(part, element), v = Doubles(a);
+            return new double[] { v[0], v[1], v[2], n[0], n[1], n[2] };
+        }
+        catch { return null; }
     }
 
     // touching may be several elements (task 75 passed the picked letter solids, a string[]: CATIA refused the array

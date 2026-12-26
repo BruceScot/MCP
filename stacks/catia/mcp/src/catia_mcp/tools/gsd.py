@@ -671,34 +671,63 @@ def catia_gsd_split(
     """Split a curve or surface by a cutting element, keeping one side (keep_other_side flips it).
 
     Which side CATIA keeps depends on the orientation of the elements, so prefer 'keep_touching' when the kept
-    part must touch something (result: 'flipped', 'touching_mm'). A wrong side of an existing split is flipped in
-    place with catia_gsd_edit(target, flip=true) - no need to delete and rebuild.
+    part must touch something (result: 'flipped', 'touching_mm'). Both sides are measured; the split is flipped in
+    place, not rebuilt. Both sides touching (assistant log 12-26: the text solid touched both sides of the cutting
+    plane): with a planar cutter the side holding the element's centre of gravity is kept ('basis': 'plane'),
+    otherwise an error asks for catia_gsd_split_keep_side with a point. Neither side touching: the nearer side,
+    with a warning. A wrong side of an existing split is flipped with catia_gsd_edit(target, flip=true). Same
+    method as Kbe.SplitKeeping.
     """
 
-    def build(other: bool) -> dict:
-        def make(d: Any, p: Any, f: Any) -> Any:
-            return f.AddNewHybridSplit(
-                refs.resolve(s, d, p, element), refs.resolve(s, d, p, cutting), -1 if other else 1
+    def make(d: Any, p: Any, f: Any) -> Any:
+        return f.AddNewHybridSplit(
+            refs.resolve(s, d, p, element), refs.resolve(s, d, p, cutting), -1 if keep_other_side else 1
+        )
+
+    out = _build(s, "Split", name, geo_set, make)
+    if keep_touching is None:
+        return out
+    from .fixture_ops import _plane_of, _point_or_cog
+
+    tol = s.cfg.topo_tolerance
+    sn = out["name"]
+    first = _touch_mm(s, sn, keep_touching)
+    catia_gsd_edit(s, sn, flip=True)
+    second = _touch_mm(s, sn, keep_touching)
+    basis = "touching"
+    if first <= tol and second <= tol:
+        plane = _plane_of(s, cutting)
+        if plane is None:
+            catia_gsd_edit(s, sn, flip=True)
+            raise FeatureError(
+                f"Both sides of {sn} touch {keep_touching}: cannot tell which side to keep.",
+                hint="Use catia_gsd_split_keep_side with a point (or element) on the side to keep.",
             )
 
-        return _build(s, "Split", name, geo_set, make)
+        def side(q: list[float]) -> float:
+            return sum((a - b) * n for a, b, n in zip(q, plane[0:3], plane[3:6], strict=True))
 
-    if keep_touching is None:
-        return build(keep_other_side)
-    tol = s.cfg.topo_tolerance
-    out = build(False)
-    first = gap = _touch_mm(s, out["name"], keep_touching)
-    flipped = gap > tol
-    if flipped:
-        doc, part = s.part_doc()
-        s.delete(doc, s.find(part, out["name"]))
-        out = build(True)
-        gap = _touch_mm(s, out["name"], keep_touching)
-        if gap > tol and first < gap:  # neither side touches (designer 12-25: too strict): keep the nearer side
-            s.delete(doc, s.find(part, out["name"]))
-            out, gap, flipped = build(False), first, False
-    out.update(flipped=flipped, touching_mm=round(gap, 6))
-    if gap > tol:
+        ho = side(_point_or_cog(s, keep_touching))
+        if abs(ho) < 1e-3:
+            raise FeatureError(
+                f"Both sides of {sn} touch {keep_touching} and its centre of gravity lies on {cutting}.",
+                hint="Use catia_gsd_split_keep_side with a point on the side to keep.",
+            )
+        basis, keep_second = "plane", side(_point_or_cog(s, sn)) * ho > 0
+    elif first <= tol or second <= tol:
+        keep_second = second <= tol
+    else:  # neither side touches (designer 12-25: too strict): keep the nearer side
+        if abs(first - second) <= tol:
+            raise FeatureError(
+                f"Neither side of {sn} touches {keep_touching} and both are {first:.3f} mm away.",
+                hint="Check the cutting element, or use catia_gsd_split_keep_side with a point.",
+            )
+        basis, keep_second = "nearer", second < first
+    if not keep_second:
+        catia_gsd_edit(s, sn, flip=True)
+    gap = second if keep_second else first
+    out.update(flipped=keep_second, touching_mm=round(gap, 6), basis=basis)
+    if basis == "nearer":
         out["warning"] = (
             f"Neither side of the split touches {keep_touching}; kept the nearer side ({gap:.3f} mm): "
             "check the cutting element."

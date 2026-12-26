@@ -262,10 +262,26 @@ def test_split_keeps_the_side_touching_an_element(tools, s, app, wire, monkeypat
     monkeypatch.setattr(gsd, "_touch_mm", lambda s, n, o: touching[_shapes(app)[n].orientation])
     r = call(tools, s, "catia_gsd_split", element="Ext", cutting="Mid", keep_touching="L1", name="Kept")
     assert r["flipped"] is True and r["touching_mm"] == 0 and _shapes(app)["Kept"].orientation == -1
-    assert [n for n in _shapes(app) if n.startswith("Kept")] == ["Kept"]  # the wrong side was removed
+    assert [n for n in _shapes(app) if n.startswith("Kept")] == ["Kept"]  # flipped in place, not rebuilt
     touching = {1: 3.0, -1: 2.0}
     r = call(tools, s, "catia_gsd_split", element="Ext", cutting="Mid", keep_touching="L1", name="Kept2")
-    assert "warning" in r
+    assert "warning" in r and r["basis"] == "nearer" and _shapes(app)["Kept2"].orientation == -1
+    # assistant log 12-26: the text solid touches both sides; the plane decides by its centre of gravity
+    from catia_mcp.tools import fixture_ops
+
+    touching = {1: 0.0, -1: 0.0}
+    monkeypatch.setattr(fixture_ops, "_plane_of", lambda s, n: [50, 0, 0, 1, 0, 0])
+    cogs = {"L1": [20, 0, 0], "Kept3": None}
+    monkeypatch.setattr(
+        fixture_ops,
+        "_point_or_cog",
+        lambda s, n: cogs[n] or [80 if _shapes(app)["Kept3"].orientation == 1 else 20, 0, 0],
+    )
+    r = call(tools, s, "catia_gsd_split", element="Ext", cutting="Mid", keep_touching="L1", name="Kept3")
+    assert r["basis"] == "plane" and _shapes(app)["Kept3"].orientation == -1  # the side of L1's centre
+    monkeypatch.setattr(fixture_ops, "_plane_of", lambda s, n: None)
+    with pytest.raises(Exception, match="Both sides"):
+        call(tools, s, "catia_gsd_split", element="Ext", cutting="Mid", keep_touching="L1", name="Kept4")
 
 
 def test_edit_flips_a_split_and_changes_extrude_limits(tools, s, app, wire):

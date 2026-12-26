@@ -107,7 +107,15 @@ def native_markup_call(text: str) -> tuple[str, dict[str, Any]] | None:
             args = found if isinstance(found, dict) else {}
         name = m.group(1)
         # assistant log 12-26: <invoke name="json"> with parameters command=<tool> and arguments={...}
-        inner = args.get("command") or args.get("tool") or args.get("name")
+        inner = args.get("command") or args.get("tool") or args.get("name") or args.get("message")
+        if name in ("json", "call", "tool") and isinstance(inner, str) and inner.lstrip().startswith("{"):
+            # ... or the whole simulated-protocol call as one parameter: {"action": "call", "tool": ..., "arguments": ...}
+            try:
+                call = extract_json(inner)
+            except json.JSONDecodeError:
+                call = {}
+            if isinstance(call, dict) and isinstance(call.get("tool"), str):
+                inner, args = call["tool"], {"arguments": call.get("arguments") or {}}
         if name in ("json", "call", "tool") and isinstance(inner, str):
             inner_args = args.get("arguments") or args.get("args") or {}
             if isinstance(inner_args, str):

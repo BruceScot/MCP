@@ -305,3 +305,9 @@ def test_a_dsml_json_wrapper_is_unwrapped():
         "</｜DSML｜ invoke> </｜DSML｜ calls>"
     )
     assert native_markup_call(text) == ("catia_find_tools", {"query": "split"})
+
+    text = (
+        '<｜DSML｜ invoke name="json"> <｜DSML｜ parameter name="command" string="true">'
+        '{"action": "call", "tool": "catia_get_tree", "arguments": {"depth": 3}}</｜DSML｜ parameter> </｜DSML｜ invoke>'
+    )
+    assert native_markup_call(text) == ("catia_get_tree", {"depth": 3})
