@@ -1409,6 +1409,55 @@ def catia_surface_normal_toward(
     }
 
 
+def _plane_ref(s: Session, ref: Any) -> list[float] | None:
+    """Origin and unit normal of a planar element given as a reference, or None when it is not planar."""
+    doc, _ = s.part_doc()
+    try:
+        v = s.vbs_array(s.spa(doc).GetMeasurable(ref), "GetPlane", 9)
+    except Exception:  # noqa: BLE001 - not a plane
+        return None
+    n = [v[4] * v[8] - v[5] * v[7], v[5] * v[6] - v[3] * v[8], v[3] * v[7] - v[4] * v[6]]
+    length = math.sqrt(sum(x * x for x in n)) or 1.0
+    return list(v[0:3]) + [x / length for x in n]
+
+
+def _keep_side(s: Session, sn: str, cutting: str, plane: list[float] | None, outside: str) -> dict:
+    """Keep the side of split sn where the point (or element's centre of gravity) outside lies: with a planar cutter
+    the kept part's centre of gravity must be on the point's side of the plane, otherwise the side nearer to the
+    point is kept. Flipped in place. Shared by catia_gsd_split_keep_side and catia_orient_toward (designer 12-26:
+    one keep-side rule). Same method as Kbe.SplitKeepingSideOf / Kbe.OrientToward."""
+    o = _point_or_cog(s, outside)
+    if plane is not None:
+
+        def side(q: list[float]) -> float:
+            return _dot(_sub(q, plane[0:3]), plane[3:6])
+
+        ho = side(o)
+        if abs(ho) < 1e-3:
+            raise FeatureError(f"{outside} lies on the plane {cutting}.", hint="Give a point off the plane.")
+        flipped = side(_cog(s, sn)) * ho < 0
+        if flipped:
+            catia_gsd_edit(s, sn, flip=True)
+            if side(_cog(s, sn)) * ho <= 0:
+                raise FeatureError(
+                    f"Neither side of {sn} is on the side of {outside}.",
+                    hint="Check the cutting plane and the point.",
+                )
+        return {"basis": "plane", "flipped": flipped}
+    first = _touch_mm(s, sn, outside)
+    catia_gsd_edit(s, sn, flip=True)
+    second = _touch_mm(s, sn, outside)
+    if abs(first - second) <= 0.01:
+        raise FeatureError(
+            f"Both sides of {sn} are {first:.3f} mm from {outside}.",
+            hint="The cutter is not a plane: give a point clearly nearer to one side.",
+        )
+    flipped = second < first
+    if not flipped:
+        catia_gsd_edit(s, sn, flip=True)
+    return {"basis": "distance", "flipped": flipped, "distance_mm": round(min(first, second), 4)}
+
+
 def _plane_of(s: Session, name: str) -> list[float] | None:
     """Origin and unit normal of a plane, or None when the element is not planar."""
     doc, part = s.part_doc()
@@ -1434,38 +1483,7 @@ def catia_gsd_split_keep_side(
     to the point is kept (equally near: error). A wrong side is flipped in place (catia_gsd_edit), not rebuilt.
     'basis' says which rule decided. Same method as Kbe.SplitKeepingSideOf."""
     out = catia_gsd_split(s, element, cutting, name=name, geo_set=geo_set)
-    sn = out["name"]
-    o = _point_or_cog(s, outside_point)
-    plane = _plane_of(s, cutting)
-    if plane is not None:
-
-        def side(q: list[float]) -> float:
-            return _dot(_sub(q, plane[0:3]), plane[3:6])
-
-        ho = side(o)
-        if abs(ho) < 1e-3:
-            raise FeatureError(f"{outside_point} lies on the plane {cutting}.", hint="Give a point off the plane.")
-        flipped = side(_cog(s, sn)) * ho < 0
-        if flipped:
-            catia_gsd_edit(s, sn, flip=True)
-            if side(_cog(s, sn)) * ho <= 0:
-                raise FeatureError(
-                    f"Neither side of {sn} is on the side of {outside_point}.",
-                    hint="Check the cutting plane and the point.",
-                )
-        return dict(out, basis="plane", flipped=flipped)
-    first = _touch_mm(s, sn, outside_point)
-    catia_gsd_edit(s, sn, flip=True)
-    second = _touch_mm(s, sn, outside_point)
-    if abs(first - second) <= 0.01:
-        raise FeatureError(
-            f"Both sides of {sn} are {first:.3f} mm from {outside_point}.",
-            hint="The cutter is not a plane: give a point clearly nearer to one side.",
-        )
-    flipped = second < first
-    if not flipped:
-        catia_gsd_edit(s, sn, flip=True)
-    return dict(out, basis="distance", flipped=flipped, distance_mm=round(min(first, second), 4))
+    return dict(out, **_keep_side(s, out["name"], cutting, _plane_of(s, cutting), outside_point))
 
 
 @tool("gsd", tier="write")

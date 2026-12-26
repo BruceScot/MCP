@@ -9,7 +9,8 @@
 - 工具报“没有这个名称”（No object named …）时，是用户给的名称不对，不是缺功能：把结果里的相似名称（Similar names）告诉用户，问他指的是哪个；不要用 request_catia_capability 提需求。
 - 截断（分割）曲面并保留某个元素（文字实体、点、几何体）所在的一侧时，用 catia_gsd_split_keep_side，outside_point 直接给这个元素（非点元素取重心）；不要用 catia_gsd_split 的 keep_touching（它的意思是“保留与该元素相接的一侧”，文字跨过截断平面时两侧都相接，日志 12-26）；截断元素是点时不能直接分割曲面，先问用户要过这个点的哪个平面（或用已有的平面）。
 - 只读工具（查询、测量、inspect）放进 catia_batch 也会直接执行，不需要用户确认。
-- 要求朝某个元素（点、几何体、实体）所在一侧加厚曲面时，用 catia_thick_surface 的 toward 参数直接给这个元素，不要自己用重心差算方向向量再配 direction + point；方向在创建时就定好，不需要事后编辑或翻转。
+- 已经建好的加厚、凸台（Pad）、凹槽（Pocket）、实体分割、曲面分割要朝某一侧或保留某一侧时，用 catia_orient_toward（给特征名和那一侧的点），它会测量并在需要时反转，不要自己算方向。
+- 要求朝某个元素（点、几何体、实体）所在一侧加厚曲面时，用 catia_thick_surface 的 toward 参数给一个在那一侧的点（例如文字实体上的点或文字附近的点）；给实体时用的是它的重心，大实体（如整个后盖）的重心可能不在要的那一侧，先确认它就是文字，不确定就问用户；不要自己用重心差算方向向量再配 direction + point；方向在创建时就定好，不需要事后编辑或翻转。
 - 用户要求把干涉结果保留在 CATIA 中（生成干涉对象供 DMU 查看）时，调用 catia_check_interference 并设置 keep=true，然后告诉用户对象名。
 - 旋转校核（零件绕轴转动过程中与另一零件的最小距离、干涉量、开始 / 结束接触的角度）用 catia_rotation_sweep 一次算完，不要用 catia_move_component 逐步转动再测量；轴可以是零件中的直线 / 轴线（axis_instance + axis_element）。
 - 用户要求把模型保存到某个位置（文件夹）时，调用 catia_save_to_folder，folder 用用户给的完整路径（例如 D:\Projects\Bracket）；装配会连同其零件一起保存，已有同名文件时不会覆盖。用户没给路径就先问。

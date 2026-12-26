@@ -160,28 +160,53 @@ def test_thick_surface_side_follows_the_given_direction(tools, s, app, monkeypat
     assert r["reversed"] is False and sides == [1, 0]
 
 
-def test_thick_surface_toward_an_element_decides_the_side_before_building(tools, s, app, monkeypatch):
-    """Designer 12-26: thicken toward the side of Body.3; the side is chosen at creation from an offset probe."""
-    from catia_mcp.tools import frame, part_design
+def test_thick_surface_toward_a_point_is_checked_on_the_built_solid(monkeypatch):
+    """Designer 12-26: no offset probe; the solid must be nearer to the point than the surface, else the two
+    thicknesses are swapped."""
+    from types import SimpleNamespace
+
+    from catia_mcp.tools import part_design
+
+    thick = SimpleNamespace(TopOffset=SimpleNamespace(Value=3.0), BotOffset=SimpleNamespace(Value=0.0))
+    dist = {"S": 50.0}
+
+    class Measurable:
+        def __init__(self, what):
+            self.what = what
+
+        def GetMinimumDistance(self, other):  # noqa: N802 - CATIA name
+            if self.what == "S":
+                return dist["S"]
+            return 47.0 if thick.TopOffset.Value == 0 else 50.0  # wrong side first, right after the swap
+
+    part = SimpleNamespace(CreateReferenceFromObject=lambda o: "T", UpdateObject=lambda o: None)
+    s = SimpleNamespace(
+        spa=lambda doc: SimpleNamespace(GetMeasurable=lambda r: r if isinstance(r, Measurable) else Measurable(r))
+    )
+    r = part_design._check_toward(s, None, part, thick, Measurable("S"), "Q", "Q", 3.0, 0.0)
+    assert r["swapped"] is True and "warning" not in r and r["distances_mm"] == [50.0, 50.0, 47.0]
+    assert (thick.TopOffset.Value, thick.BotOffset.Value) == (0.0, 3.0)
+    r = part_design._check_toward(
+        s, None, part, thick, Measurable("S"), "Q", "Q", 0.0, 3.0
+    )  # already right: nothing changes
+    assert r["swapped"] is False and thick.TopOffset.Value == 0.0
+    dist["S"] = 0.0
+    assert part_design._check_toward(s, None, part, thick, Measurable("S"), "Q", "Q", 3.0, 0.0)["side_checked"] is False
+
+
+def test_thick_surface_toward_builds_orientation_0_then_checks(tools, s, app, monkeypatch):
+    from catia_mcp.tools import part_design
 
     call(tools, s, "catia_new_part")
     call(tools, s, "catia_gsd_plane_offset", reference="yz", offset=0, name="S", geo_set="Inputs")
     call(tools, s, "catia_gsd_point", x=50, y=0, z=0, name="Q", geo_set="Inputs")
-    sides = []
+    sides, checks = [], []
     fake = app.ActiveDocument.Part.ShapeFactory
     real = type(fake).AddNewThickSurface
     monkeypatch.setattr(type(fake), "AddNewThickSurface", lambda self, *a: sides.append(a[1]) or real(self, *a))
-    monkeypatch.setattr(frame, "_cog", lambda s, n: [0.0, 0.0, 0.0])
-    checks = []
-    monkeypatch.setattr(part_design, "_check_thick_side", lambda *a: checks.append(a[6]) or {"side_checked": True})
-    # the probe (offset with orientation 0) is farther from Q than the surface: orientation 0 points away
-    dist = {("S", "Q"): 50.0, ("T1_SideProbe", "Q"): 51.0, ("T2_SideProbe", "Q"): 49.0}
-    monkeypatch.setattr(part_design, "_distance", lambda s, a, b: dist[(a, b)])
+    monkeypatch.setattr(part_design, "_check_toward", lambda *a: checks.append(a[4:]) or {"swapped": True})
     r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", name="T1")
-    assert sides == [1] and r["reversed"] is True and r["toward_point"] == "Q" and r["side_probe"] == "T1_SideProbe"
-    assert checks == [[50.0, 0.0, 0.0]]  # the built solid is checked against the direction to Q
-    assert call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", name="T2")["reversed"] is False
-    assert sides == [1, 0]
+    assert sides == [0] and [c[2:] for c in checks] == [("Q", 3.0, 0.0)] and r["toward_point"] == "Q" and r["swapped"]
     with pytest.raises(Exception, match="either toward or direction"):
         call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", direction=[1, 0, 0], point="Q")
 
@@ -256,3 +281,29 @@ def test_sew_surface_and_face_fillet(tools, s, app):
     assert r["ok"] and part.MainBody.Shapes.Item("Sew").side == 1
     r = call(tools, s, "catia_face_fillet", face1="P1", face2="P2", radius=3, name="FF")
     assert r["ok"] and part.MainBody.Shapes.Item("FF").radius == 3
+
+
+def test_orient_toward_checks_added_or_removed_material_against_the_plane(monkeypatch):
+    """Designer 12-26: one side rule for pad / pocket / solid split: the material's side of the plane."""
+    from types import SimpleNamespace
+
+    from catia_mcp.tools import part_design
+
+    state = {"flipped": False}
+    # the pocket first removes material on +X, the point is on -X
+    monkeypatch.setattr(
+        part_design, "_material_cog", lambda s, d, p, f: [-5.0, 0, 0] if state["flipped"] else [5.0, 0, 0]
+    )
+    part = SimpleNamespace(UpdateObject=lambda f: None)
+    plane = [0, 0, 0, 1, 0, 0]
+
+    def flip():
+        state["flipped"] = True
+
+    r = part_design._check_material(None, None, part, None, plane, [-20, 0, 0], True, flip)  # pocket cuts toward
+    assert r["flipped"] is True and "warning" not in r
+    state["flipped"] = False
+    r = part_design._check_material(None, None, part, None, plane, [-20, 0, 0], False, flip)  # split keeps -X side
+    assert r["flipped"] is False  # the removed material is on +X: the point's side is kept
+    with pytest.raises(Exception, match="on the plane"):
+        part_design._check_material(None, None, part, None, plane, [0, 3, 0], True, flip)

@@ -10,7 +10,7 @@ from ..core import enums, refs
 from ..core.com import unwrap
 from ..core.errors import ValidationError_
 from ..core.features import FeatureBuilder
-from ..core.session import Session, iter_collection, safe_get
+from ..core.session import Session, iter_collection, safe_get, type_name
 from ..registry import tool
 from ._types import NewName, PositiveLength, Ref, RefList
 from .gsd import Direction, _direction
@@ -641,9 +641,10 @@ def catia_thick_surface(
     toward: Annotated[
         Optional[Ref],
         Field(
-            description="Thicken toward the side where this element lies (a point, a body such as 'Body.3', a solid "
-            "or any element; its centre of gravity is used). Preferred over direction + point (designer 12-26). "
-            "Same method as Kbe.ThickSurfaceSideOf."
+            description="Thicken toward the side where this point lies; any other element stands for its centre of "
+            "gravity (give a point near the text, on its side, rather than a large solid). The built solid is "
+            "measured: nearer to the point than the surface is means the right side, else the two thicknesses are "
+            "swapped. Preferred over direction + point. Same method as Kbe.ThickSurfaceSideOf."
         ),
     ] = None,
     axes: Annotated[
@@ -674,7 +675,8 @@ def catia_thick_surface(
     if toward is not None:
         if direction is not None:
             raise ValidationError_("Give either toward or direction + point, not both.")
-        side, direction, info = _side_toward(s, surface, toward, name)
+        target = _toward_point(s, toward, name)
+        info |= {"toward": toward, "toward_point": target}
     elif direction is not None:
         if point is None:
             raise ValidationError_("direction needs point: a point on the surface where its normal is read.")
@@ -703,49 +705,62 @@ def catia_thick_surface(
     with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add") as fb:
         thick = fb.track(part.ShapeFactory.AddNewThickSurface(r, side, thickness, thickness2))
         out = fb.commit(surface=surface, **info)
-    if body is not None and direction is not None and thickness != thickness2:
+    if toward is not None:
+        if thickness != thickness2:
+            pt = refs.resolve(s, doc, part, out["toward_point"])
+            out |= _check_toward(s, doc, part, thick, r, pt, out["toward_point"], thickness, thickness2)
+    elif body is not None and direction is not None and thickness != thickness2:
         out |= _check_thick_side(s, doc, part, body, thick, r, direction, thickness > thickness2)
     return out
 
 
-def _distance(s: Session, a: str, b: str) -> float:
-    doc, part = s.part_doc()
-    spa = s.spa(doc)
-    return float(spa.GetMeasurable(refs.resolve(s, doc, part, a)).GetMinimumDistance(refs.resolve(s, doc, part, b)))
-
-
-def _side_toward(s: Session, surface: str, toward: str, label: str | None) -> tuple[int, list[float], dict]:
-    """The thick's orientation (0 / 1) toward an element, decided before the thick is built (designer 12-26: choose
-    the side at creation, do not edit it afterwards): a point at the element (its own position, else its centre of
-    gravity, <label>_Toward) and an offset probe of the surface (<label>_SideProbe, orientation 0 like the thick's;
-    CATIA's default names when no label is given):
-    the probe nearer to the point means orientation 0. Both stay, hidden, in ThickConstruction. Also returns the
-    direction from the surface's centre of gravity to the point, for the check on the built solid. Same method as
-    Kbe.ThickSurfaceSideOf."""
+def _toward_point(s: Session, toward: str, label: str | None) -> str:
+    """The point the thick grows toward: the element itself when it is a point, else a point at its centre of
+    gravity (<label>_Toward, hidden, in ThickConstruction)."""
     from .fixture_ops import _point_or_cog
-    from .frame import _cog
-    from .gsd import catia_gsd_offset, catia_gsd_point
+    from .gsd import catia_gsd_point
     from .support import _hide, _xyz
 
-    gs = "ThickConstruction"
-    xyz = _point_or_cog(s, toward)
     try:
         _xyz(s, toward)
-        target = toward  # a point
+        return toward
     except Exception:  # noqa: BLE001 - not a point: a point at its centre of gravity
-        target = catia_gsd_point(s, *xyz, name=f"{label}_Toward" if label else None, geo_set=gs)["name"]
-        _hide(s, target)
-    d0 = _distance(s, surface, target)
-    if d0 < 0.01:
-        raise ValidationError_(f"{toward} lies on {surface} ({d0:.4f} mm): no side to thicken toward.")
-    probe = catia_gsd_offset(s, surface, min(1.0, d0 / 2), name=f"{label}_SideProbe" if label else None, geo_set=gs)[
-        "name"
-    ]
-    _hide(s, probe)
-    d1 = _distance(s, probe, target)
-    side = 0 if d1 < d0 else 1
-    direction = [a - b for a, b in zip(xyz, _cog(s, surface), strict=True)]
-    return side, direction, {"toward": toward, "toward_point": target, "side_probe": probe, "reversed": side == 1}
+        pass
+    xyz = _point_or_cog(s, toward)
+    target = catia_gsd_point(s, *xyz, name=f"{label}_Toward" if label else None, geo_set="ThickConstruction")["name"]
+    _hide(s, target)
+    return target
+
+
+def _check_toward(
+    s: Session, doc: Any, part: Any, thick: Any, surface: Any, pt: Any, target: str, t1: float, t2: float
+) -> dict:
+    """Designer 12-26 (no offset probe): the built solid is measured against the point. Grown toward it, the solid
+    is nearer to the point than the surface is (by the thickness, or it contains the point); grown away, both are
+    equally far. A wrong side is fixed by swapping the two thicknesses (First / Second Offset) on the feature, which
+    moves the material to the other side of the surface; then measured again. Same method as Kbe.ThickSurfaceSideOf."""
+    spa = s.spa(doc)
+    d_s = float(spa.GetMeasurable(surface).GetMinimumDistance(pt))
+    if d_s < 0.01:
+        return {"side_checked": False, "warning": f"{target} lies on the surface: the side could not be checked."}
+
+    def d_t() -> float:
+        return float(spa.GetMeasurable(part.CreateReferenceFromObject(thick)).GetMinimumDistance(pt))
+
+    tol = min(max(t1, t2), d_s) / 2
+    first = d_t()
+    if first < d_s - tol:
+        return {"side_checked": True, "swapped": False, "distances_mm": [round(d_s, 3), round(first, 3)]}
+    thick.TopOffset.Value, thick.BotOffset.Value = float(t2), float(t1)
+    part.UpdateObject(thick)
+    second = d_t()
+    out = {"side_checked": True, "swapped": True, "distances_mm": [round(d_s, 3), round(first, 3), round(second, 3)]}
+    if second >= d_s - tol:
+        out["warning"] = (
+            f"Neither side brings the solid nearer to {target} ({first:.3f} / {second:.3f} mm, surface {d_s:.3f} "
+            "mm): check the point and the thick in CATIA."
+        )
+    return out
 
 
 def _check_thick_side(
@@ -928,3 +943,129 @@ def catia_pocket_overlap(
     if warnings:
         out["warnings"] = warnings
     return out
+
+
+def _body_of(s: Session, part: Any, feature: Any) -> Any:
+    name = str(feature.Name)
+    for bname, obj, kind in s.iter_part_objects(part):
+        if kind == "shape" and str(obj.Name) == name:
+            return next(b for b in iter_collection(part.Bodies) if str(b.Name) == bname)
+    raise ValidationError_(f"{name} is not a feature of a body.")
+
+
+def _vol_cog(s: Session, doc: Any, part: Any, body: Any) -> tuple[float, list[float]]:
+    try:
+        m = s.spa(doc).GetMeasurable(part.CreateReferenceFromObject(body))
+        return float(m.Volume), list(s.vbs_array(m, "GetCOG", 3))
+    except Exception:  # noqa: BLE001 - an empty body
+        return 0.0, [0.0, 0.0, 0.0]
+
+
+def _material_cog(s: Session, doc: Any, part: Any, feat: Any) -> list[float]:
+    """Centre of gravity of the material a solid feature adds or removes: its body measured with the feature
+    inactive and active (the feature stays active)."""
+    body = _body_of(s, part, feat)
+    part.Inactivate(feat)
+    part.Update()
+    v0, c0 = _vol_cog(s, doc, part, body)
+    part.Activate(feat)
+    part.Update()
+    v1, c1 = _vol_cog(s, doc, part, body)
+    if abs(v1 - v0) < 1e-12:
+        raise ValidationError_(f"{feat.Name} changes no volume: no side to tell.")
+    return [(v1 * y - v0 * x) / (v1 - v0) for x, y in zip(c0, c1, strict=True)]
+
+
+def _plane_side(plane: list[float], q: list[float]) -> float:
+    return sum((x - y) * z for x, y, z in zip(q, plane[0:3], plane[3:6], strict=True))
+
+
+def _check_material(
+    s: Session, doc: Any, part: Any, feat: Any, plane: list[float], xyz: list[float], same: bool, flip: Any
+) -> dict:
+    """The material a feature adds or removes must lie on the point's side of the plane (same=True: a pad grows
+    toward it, a pocket cuts toward it) or on the other side (same=False: a split removes the far side and keeps
+    the point's side); else flip() and measure again."""
+    hp = _plane_side(plane, xyz)
+    if abs(hp) < 1e-3:
+        raise ValidationError_("The point lies on the plane: no side to tell.")
+    want = 1 if same else -1
+    first = _plane_side(plane, _material_cog(s, doc, part, feat))
+    if abs(first) < 1e-3:
+        return {"side_checked": False, "warning": "The material lies on both sides of the plane."}
+    if first * hp * want > 0:
+        return {"side_checked": True, "flipped": False}
+    flip()
+    part.UpdateObject(feat)
+    out = {"side_checked": True, "flipped": True}
+    if _plane_side(plane, _material_cog(s, doc, part, feat)) * hp * want <= 0:
+        out["warning"] = "Still on the wrong side after flipping: check it in CATIA."
+    return out
+
+
+@tool("part", tier="write")
+def catia_orient_toward(
+    s: Session,
+    feature: Annotated[
+        str, Field(description="An existing ThickSurface, Pad, Pocket, solid Split or GSD Split, e.g. 'Pocket.2'.")
+    ],
+    toward: Annotated[
+        Ref,
+        Field(
+            description="A point on the side meant (the side to grow / cut toward, or to keep); any other element "
+            "stands for its centre of gravity (give a point near the place meant rather than a large solid)."
+        ),
+    ],
+) -> dict:
+    """Turn an existing feature toward the side of a point - one side rule for all (designer 12-26):
+    ThickSurface: the solid must be nearer to the point than its surface is, else the two thicknesses are swapped.
+    Pad / Pocket: the added / removed material must be on the point's side of the sketch plane, else the direction
+    is reversed. Solid Split (planar cutter): the removed material must be on the other side of the plane, i.e. the
+    point's side is kept, else the side is swapped. GSD Split: the kept part on the point's side (same rule as
+    catia_gsd_split_keep_side). Measured again after a change; 'warning' when still wrong. Same method as
+    Kbe.OrientToward."""
+    from .fixture_ops import _keep_side, _plane_ref, _point_or_cog
+
+    doc, part = s.part_doc()
+    feat = s.find(part, feature)
+    kind = type_name(feat)
+    head = {"ok": True, "feature": feature, "type": kind}
+    if kind == "ThickSurface":
+        target = _toward_point(s, toward, None)
+        pt = refs.resolve(s, doc, part, target)
+        t1, t2 = float(feat.TopOffset.Value), float(feat.BotOffset.Value)
+        if t1 == t2:
+            return head | {"side_checked": False, "warning": "Both thicknesses are equal: no side to turn."}
+        return (
+            head
+            | {"basis": "distance", "toward_point": target}
+            | _check_toward(s, doc, part, feat, feat.Surface, pt, target, t1, t2)
+        )
+    if kind in ("Pad", "Pocket"):
+        a = list(s.vbs_array(feat.Sketch, "GetAbsoluteAxisData", 9))
+        h, v = a[3:6], a[6:9]
+        n = [h[1] * v[2] - h[2] * v[1], h[2] * v[0] - h[0] * v[2], h[0] * v[1] - h[1] * v[0]]
+        plane = a[0:3] + n
+
+        def reverse() -> None:
+            regular = int(safe_get(feat, "DirectionOrientation", enums.PRISM_REGULAR)) == enums.PRISM_REGULAR
+            feat.DirectionOrientation = enums.PRISM_INVERSE if regular else enums.PRISM_REGULAR
+
+        xyz = _point_or_cog(s, toward)
+        return head | {"basis": "sketch plane"} | _check_material(s, doc, part, feat, plane, xyz, True, reverse)
+    if kind == "Split":
+        plane = _plane_ref(s, feat.Surface)
+        if plane is None:
+            raise ValidationError_(f"{feature} is cut by a surface that is not planar: no side rule for it.")
+
+        def swap() -> None:
+            feat.SplittingSide = 1 - int(feat.SplittingSide)
+
+        xyz = _point_or_cog(s, toward)
+        return head | {"basis": "plane"} | _check_material(s, doc, part, feat, plane, xyz, False, swap)
+    if kind == "HybridShapeSplit":
+        cut = feat.CuttingElem
+        return head | _keep_side(
+            s, feature, str(safe_get(cut, "DisplayName", "cutting element")), _plane_ref(s, cut), toward
+        )
+    raise ValidationError_(f"{feature} is a {kind}: only ThickSurface, Pad, Pocket and Split can be turned.")

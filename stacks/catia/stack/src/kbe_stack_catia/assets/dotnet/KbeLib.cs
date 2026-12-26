@@ -3166,6 +3166,12 @@ public static partial class Kbe
     {
         dynamic split = Split(part, geoSet, element, cutter, false, name);
         part.UpdateObject(split);
+        return KeepSideOf(part, split, cutter, outside);
+    }
+
+    // The keep-side rule of SplitKeepingSideOf on an existing split (shared with OrientToward, designer 12-26).
+    static dynamic KeepSideOf(dynamic part, dynamic split, object cutter, object outside)
+    {
         double[] o = PointOrCog(part, outside);
         string sn = Convert.ToString(split.Name);
         double[] plane = null;  // {origin, normal}
@@ -4701,45 +4707,162 @@ public static partial class Kbe
         return thick;
     }
 
-    /// <summary>曲面加厚成实体，第一厚度朝元素 toward 所在的一侧（设计师 12-26）。toward 可以是点、几何体（如 Body.3）、实体特征或任意元素，
-    /// 点取其位置，其他取重心（name_Toward，隐藏）。朝向在建加厚之前确定，不事后编辑：在 geoSet 中做曲面的偏移探针（name_SideProbe，
-    /// 偏移方向与加厚的方向 0 相同，隐藏），探针比曲面离 toward 更近则方向取 0，否则取 1。建在本次运行的几何体中；建成后用新增实体的重心
-    /// 再核对一次，不一致时翻转并在日志中警告。与 catia-mcp 的 catia_thick_surface(toward=...) 方法相同。</summary>
+    /// <summary>曲面加厚成实体，第一厚度朝点 toward 所在的一侧（设计师 12-26）。toward 不是点时取重心（name_Toward，隐藏）；
+    /// 请给文字附近、在文字一侧的点，不要给很大的实体（重心可能落在别处）。先按曲面自身方向建加厚，然后测量：实体到该点比曲面到该点更近
+    /// 才是朝向它；否则把第一、第二厚度对调（加厚移到曲面另一侧），再测一次，日志写明两次距离。不用偏移探针。建在本次运行的几何体中。
+    /// 与 catia-mcp 的 catia_thick_surface(toward=...) 方法相同。</summary>
     public static dynamic ThickSurfaceSideOf(dynamic part, dynamic geoSet, object surface, object toward, double thickness1, double thickness2, string name)
     {
         string label = string.IsNullOrEmpty(name) ? "Thick" : name;
-        double[] at = PointOrCog(part, toward);
         object target = toward;
         try { GetPointCoords(part, toward); }
         catch (Exception)
         {
+            double[] at = PointOrCog(part, toward);
             target = AddPoint(part, geoSet, at[0], at[1], at[2], label + "_Toward");
             HideQuietly(part, target);
         }
-        double d0 = MeasureInPart(part, surface, target);
-        if (d0 < 0.01) throw new KbeException(Describe(toward) + " 在曲面 " + Describe(surface) + " 上，分不出朝哪一侧加厚");
-        dynamic probe = OffsetSurface(part, geoSet, surface, Math.Min(1.0, d0 / 2), label + "_SideProbe");
-        HideQuietly(part, probe);
-        double d1 = MeasureInPart(part, probe, target);
-        int side = d1 < d0 ? 0 : 1;
-        Log("ThickSurfaceSideOf: 朝 " + Describe(toward) + " 一侧加厚，建之前定方向 " + side + "（曲面到它 " + d0.ToString("0.###")
-            + " mm，偏移探针到它 " + d1.ToString("0.###") + " mm）");
         dynamic sf = RunShapes(part);
-        dynamic body = part.InWorkObject;
-        double[] before = VolumeCog(part, body);
-        dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), side, thickness1, thickness2), name);
+        dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
         try { part.UpdateObject(thick); }
         catch (Exception e)
         {
             Log("警告：加厚 " + Convert.ToString(thick.Name) + " 没有更新成功（" + e.Message + "）；在 CATIA 中双击它点确定可看到原因");
             return thick;
         }
-        if (thickness1 != thickness2)
-        {
-            double[] c = GetCog(part, surface);
-            CheckThickSide(part, body, before, thick, surface, new double[] { at[0] - c[0], at[1] - c[1], at[2] - c[2] }, thickness1 > thickness2);
-        }
+        if (thickness1 != thickness2) CheckThickToward(part, thick, surface, target, toward, thickness1, thickness2);
         return thick;
+    }
+
+    /// <summary>把已有的特征转向点 toward 所在的一侧（设计师 12-26：判断方向做成通用功能）。toward 不是点时取重心（放在 geoSet，
+    /// 名称 name_Toward，隐藏）。按特征类型：
+    /// 加厚（ThickSurface）：实体到该点比曲面到该点更近才对，否则对调第一、第二厚度；
+    /// 凸台 / 凹槽（Pad / Pocket）：增加 / 去除的材料（特征停用前后几何体体积和重心之差）在草图平面上该点一侧才对，否则反转方向；
+    /// 实体分割（Split，平面切割）：去除的材料在平面另一侧（即保留该点一侧）才对，否则换保留侧；
+    /// 曲面 / 曲线分割（HybridShapeSplit）：与 SplitKeepingSideOf 相同（保留该点一侧）。
+    /// 改了之后再测一次，日志写明依据和结果。与 catia-mcp 的 catia_orient_toward 方法相同。</summary>
+    public static void OrientToward(dynamic part, dynamic geoSet, object feature, object toward, string name)
+    {
+        dynamic f = feature is string ? FindElement(part, (string)feature) : feature;
+        string fn = Convert.ToString(f.Name);
+        if (Has(f, "TopOffset"))
+        {
+            double t1 = Convert.ToDouble(f.TopOffset.Value), t2 = Convert.ToDouble(f.BotOffset.Value);
+            if (t1 == t2) { Log(fn + "：两个厚度相同，没有方向可调"); return; }
+            object target = toward;
+            try { GetPointCoords(part, toward); }
+            catch (Exception)
+            {
+                double[] at = PointOrCog(part, toward);
+                target = AddPoint(part, geoSet, at[0], at[1], at[2], (string.IsNullOrEmpty(name) ? fn : name) + "_Toward");
+                HideQuietly(part, target);
+            }
+            CheckThickToward(part, f, f.Surface, target, toward, t1, t2);
+            return;
+        }
+        if (Has(f, "CuttingElem")) { KeepSideOf(part, f, f.CuttingElem, toward); return; }
+        double[] xyz = PointOrCog(part, toward);
+        if (Has(f, "DirectionOrientation"))
+        {
+            object[] a = new object[9];
+            f.Sketch.GetAbsoluteAxisData(a);
+            double[] v = Doubles(a);
+            double[] plane = { v[0], v[1], v[2], v[4] * v[8] - v[5] * v[7], v[5] * v[6] - v[3] * v[8], v[3] * v[7] - v[4] * v[6] };
+            Action reverse = () => f.DirectionOrientation = Convert.ToInt32(f.DirectionOrientation) == 0 ? 1 : 0;
+            CheckMaterialSide(part, f, plane, xyz, true, reverse, toward);
+            return;
+        }
+        if (Has(f, "SplittingSide"))
+        {
+            double[] plane = PlaneOf(part, f.Surface);
+            if (plane == null) throw new KbeException(fn + " 的切割面不是平面，无法按平面判断保留哪一侧");
+            Action swap = () => f.SplittingSide = 1 - Convert.ToInt32(f.SplittingSide);
+            CheckMaterialSide(part, f, plane, xyz, false, swap, toward);
+            return;
+        }
+        throw new KbeException(fn + " 不是加厚、凸台、凹槽或分割，无法转向");
+    }
+
+    // the kind is told by its members (no type name through late binding), as in FlipSide
+    static bool Has(dynamic o, string member)
+    {
+        try
+        {
+            object v;
+            switch (member)
+            {
+                case "TopOffset": v = o.TopOffset; break;
+                case "CuttingElem": v = o.CuttingElem; break;
+                case "DirectionOrientation": v = o.DirectionOrientation; break;
+                case "SplittingSide": v = o.SplittingSide; break;
+                default: return false;
+            }
+            return v != null;
+        }
+        catch (Exception) { return false; }
+    }
+
+    // ThickSurface toward a point: same rule as ThickSurfaceSideOf
+    static void CheckThickToward(dynamic part, dynamic thick, object surface, object target, object toward, double t1, double t2)
+    {
+        double ds = MeasureInPart(part, surface, target);
+        if (ds < 0.01) { Log("警告：" + Describe(toward) + " 在曲面上，无法核对加厚方向"); return; }
+        double tol = Math.Min(Math.Max(t1, t2), ds) / 2;
+        double first = MeasureInPart(part, thick, target);
+        if (first < ds - tol)
+        {
+            Log("加厚方向已核对：实体朝 " + Describe(toward) + "（曲面到它 " + ds.ToString("0.###") + " mm，实体到它 " + first.ToString("0.###") + " mm）");
+            return;
+        }
+        thick.TopOffset.Value = t2;
+        thick.BotOffset.Value = t1;
+        part.UpdateObject(thick);
+        double second = MeasureInPart(part, thick, target);
+        if (second < ds - tol)
+            Log("加厚方向已对调为朝 " + Describe(toward) + "（曲面到它 " + ds.ToString("0.###") + " mm，对调前实体 " + first.ToString("0.###")
+                + " mm，对调后 " + second.ToString("0.###") + " mm）");
+        else
+            Log("警告：加厚两侧都没有更靠近 " + Describe(toward) + "（曲面 " + ds.ToString("0.###") + " mm，实体 " + first.ToString("0.###")
+                + " / " + second.ToString("0.###") + " mm），请在 CATIA 中检查");
+    }
+
+    // Centre of gravity of the material a solid feature adds or removes: its body with the feature inactive and active.
+    static double[] MaterialCog(dynamic part, dynamic feature)
+    {
+        string fn = Convert.ToString(feature.Name);
+        dynamic body = null;
+        foreach (dynamic b in part.Bodies)
+        {
+            try { b.Shapes.Item(fn); body = b; break; } catch (Exception) { }
+        }
+        if (body == null) throw new KbeException(fn + " 不在任何几何体中");
+        part.Inactivate(feature);
+        part.Update();
+        double[] a = VolumeCog(part, body);
+        part.Activate(feature);
+        part.Update();
+        double[] b2 = VolumeCog(part, body);
+        double dv = b2[0] - a[0];
+        if (Math.Abs(dv) < 1e-12) throw new KbeException(fn + " 没有改变体积，判断不了方向");
+        return new double[] { (b2[0] * b2[1] - a[0] * a[1]) / dv, (b2[0] * b2[2] - a[0] * a[2]) / dv, (b2[0] * b2[3] - a[0] * a[3]) / dv };
+    }
+
+    // same = true: the added / removed material must be on the point's side of the plane (pad grows, pocket cuts toward
+    // it); false: on the other side (a split removes the far side, keeping the point's side)
+    static void CheckMaterialSide(dynamic part, dynamic f, double[] plane, double[] xyz, bool same, Action flip, object toward)
+    {
+        string fn = Convert.ToString(f.Name);
+        Func<double[], double> side = q => (q[0] - plane[0]) * plane[3] + (q[1] - plane[1]) * plane[4] + (q[2] - plane[2]) * plane[5];
+        double hp = side(xyz);
+        if (Math.Abs(hp) < 0.001) throw new KbeException(Describe(toward) + " 在平面上，判断不了方向");
+        int want = same ? 1 : -1;
+        double first = side(MaterialCog(part, f));
+        if (Math.Abs(first) < 0.001) { Log("警告：" + fn + " 的材料在平面两侧，没有方向可调"); return; }
+        if (first * hp * want > 0) { Log(fn + "：方向已核对，朝 " + Describe(toward) + (same ? "" : "（保留其所在一侧）")); return; }
+        flip();
+        part.UpdateObject(f);
+        if (side(MaterialCog(part, f)) * hp * want > 0) Log(fn + "：方向已反转，朝 " + Describe(toward) + (same ? "" : "（保留其所在一侧）"));
+        else Log("警告：" + fn + " 反转后仍不朝 " + Describe(toward) + "，请在 CATIA 中检查");
     }
 
     // {volume, cog x, y, z} of a body; {0, 0, 0, 0} for an empty one

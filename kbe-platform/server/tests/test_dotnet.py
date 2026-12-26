@@ -494,6 +494,7 @@ public static class T {
       Kbe.SplitSolid(part, p, true, "Sp"); Kbe.ThickSurface(part, p, 1, 0, "TS"); Kbe.CloseSurface(part, p, "CS");
       Kbe.PocketOverlap(part, f, f, "PO");  // designer 12-25
       Kbe.ThickSurfaceSideOf(part, f, p, f, 3, 0, "TSS");  // designer 12-26
+      Kbe.OrientToward(part, f, f, f, "OT");
       dynamic own = new ExpandoObject(); own.Name = "Body.2";  // the recorder names everything "P", like PartBody
       foreach (string op in new[] { "add", "remove", "intersect", "assemble", "union_trim" }) Kbe.Boolean(part, own, f, op);
       try { Kbe.Boolean(part, f, f, "add"); throw new Exception("PartBody was changed"); }
