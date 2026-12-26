@@ -1039,7 +1039,8 @@ def catia_orient_toward(
     ],
 ) -> dict:
     """Turn an existing feature toward the side of a point - one side rule for all (designer 12-26):
-    ThickSurface: the solid must be nearer to the point than its surface is, else the two thicknesses are swapped.
+    ThickSurface: the measured distance must be the expected one toward the point (see _check_toward), else the
+    two thicknesses are swapped; matching neither is an error.
     Pad / Pocket: the added / removed material must be on the point's side of the sketch plane, else the direction
     is reversed. Solid Split (planar cutter): the removed material must be on the other side of the plane, i.e. the
     point's side is kept, else the side is swapped. GSD Split: the kept part on the point's side (same rule as
@@ -1090,3 +1091,124 @@ def catia_orient_toward(
             s, feature, str(safe_get(cut, "DisplayName", "cutting element")), _plane_ref(s, cut), toward
         )
     raise ValidationError_(f"{feature} is a {kind}: only ThickSurface, Pad, Pocket and Split can be turned.")
+
+
+@tool("part", tier="write")
+def catia_direction_probe(s: Session) -> dict:
+    """方向对照测试 (designer 12-26): in a NEW part (the open models are not touched), build each kind with known
+    geometry and record which side the material goes for each direction value, i.e. what the Preview arrow shows:
+    Pad and Pocket on a sketch on the XY plane (sketch normal measured), solid Split by the XY plane, ThickSurface on
+    a flat surface in the XY plane (orientation 0 / 1, then the two thicknesses swapped). Sides are told by centres
+    of gravity: '+Z' / '-Z'. Every feature is left in the new part to look at; a case that fails records its error
+    and the others still run."""
+    s.app.Documents.Add("Part")
+    doc, part = s.part_doc()
+    sf, hsf = part.ShapeFactory, part.HybridShapeFactory
+    xy = part.CreateReferenceFromObject(part.OriginElements.PlaneXY)
+
+    def side(z: float) -> str:
+        return "+Z" if z > 1e-3 else "-Z" if z < -1e-3 else "0"
+
+    def new_body(name: str) -> Any:
+        b = part.Bodies.Add()
+        b.Name = name
+        part.InWorkObject = b
+        return b
+
+    def rect(body: Any, half: float, name: str) -> Any:
+        sk = body.Sketches.Add(xy)
+        sk.Name = name
+        f2d = sk.OpenEdition()
+        c = [(-half, -half), (half, -half), (half, half), (-half, half)]
+        for (x1, y1), (x2, y2) in zip(c, c[1:] + c[:1], strict=True):
+            f2d.CreateLine(x1, y1, x2, y2)
+        sk.CloseEdition()
+        part.UpdateObject(sk)
+        return sk
+
+    def block(name: str) -> Any:  # a 40 x 40 x 40 block centred on the XY plane
+        b = new_body(name)
+        pad = sf.AddNewPad(rect(b, 20, name + "_Sketch"), 20)
+        pad.IsSymmetric = True
+        part.Update()
+        return b
+
+    def body_z(b: Any) -> float:
+        return _vol_cog(s, doc, part, b)[1][2]
+
+    cases: dict[str, Any] = {}
+
+    def run(key: str, fn: Any) -> None:
+        try:
+            cases[key] = fn()
+        except Exception as exc:  # noqa: BLE001 - recorded; the next case still runs
+            cases[key] = {"error": f"{type(exc).__name__}: {exc}"}
+
+    def prism(kind: str) -> dict:
+        b = block("Probe_" + kind) if kind == "Pocket" else new_body("Probe_" + kind)
+        sk = rect(b, 5, f"Probe_{kind}_Sketch")
+        a = s.vbs_array(sk, "GetAbsoluteAxisData", 9)
+        normal = [a[4] * a[8] - a[5] * a[7], a[5] * a[6] - a[3] * a[8], a[3] * a[7] - a[4] * a[6]]
+        feat = sf.AddNewPad(sk, 10) if kind == "Pad" else sf.AddNewPocket(sk, 5)
+        feat.Name = "Probe_" + kind
+        part.Update()
+        rows = []
+        for _ in range(2):
+            z = body_z(b) if kind == "Pad" else _material_cog(s, doc, part, feat)[2]
+            rows.append({"DirectionOrientation": int(feat.DirectionOrientation), "material": side(z)})
+            feat.DirectionOrientation = 1 - int(feat.DirectionOrientation)
+            part.Update()
+        feat.DirectionOrientation = rows[0]["DirectionOrientation"]  # left as built
+        part.Update()
+        return {"sketch_normal": side(normal[2]), "results": rows}
+
+    def split() -> dict:
+        b = block("Probe_Split")
+        feat = sf.AddNewSplit(xy, 0)
+        feat.Name = "Probe_Split"
+        part.Update()
+        rows = []
+        for _ in range(2):
+            rows.append({"SplittingSide": int(feat.SplittingSide), "kept": side(body_z(b))})
+            feat.SplittingSide = 1 - int(feat.SplittingSide)
+            part.Update()
+        n = s.vbs_array(s.spa(doc).GetMeasurable(xy), "GetPlane", 9)
+        return {"plane_normal": side(n[3] * n[7] - n[4] * n[6]), "results": rows}
+
+    def thick() -> dict:
+        hb = part.HybridBodies.Add()
+        hb.Name = "Probe_Thick_Geometry"
+        line = hsf.AddNewLinePtPt(hsf.AddNewPointCoord(-10, 0, 0), hsf.AddNewPointCoord(10, 0, 0))
+        hb.AppendHybridShape(line)
+        surf = hsf.AddNewExtrude(line, 10, 0, hsf.AddNewDirectionByCoord(0, 1, 0))
+        surf.Name = "Probe_Thick_Surface"
+        hb.AppendHybridShape(surf)
+        part.Update()
+        sref = part.CreateReferenceFromObject(surf)
+        rows = []
+        for orientation in (0, 1):
+            b = new_body(f"Probe_Thick_{orientation}")
+            t = sf.AddNewThickSurface(sref, orientation, 3, 0)
+            t.Name = f"Probe_Thick_{orientation}"
+            part.Update()
+            row = {"orientation": orientation, "first_thickness_3_side": side(body_z(b))}
+            if orientation == 0:
+                t.TopOffset.Value, t.BotOffset.Value = 0.0, 3.0
+                part.Update()
+                row["after_swapping_thicknesses"] = side(body_z(b))
+                t.TopOffset.Value, t.BotOffset.Value = 3.0, 0.0
+                part.Update()
+            rows.append(row)
+        n = s.vbs_array(s.spa(doc).GetMeasurable(sref), "GetPlane", 9)
+        return {"surface_measured_normal": side(n[3] * n[7] - n[4] * n[6]), "results": rows}
+
+    run("pad", lambda: prism("Pad"))
+    run("pocket", lambda: prism("Pocket"))
+    run("split", split)
+    run("thick_surface", thick)
+    return {
+        "document": str(doc.Name),
+        "cases": cases,
+        "note": "Send these results to the developer; the features stay in the new part (Preview arrows can be "
+        "compared by editing them).",
+    }

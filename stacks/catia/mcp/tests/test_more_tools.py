@@ -317,3 +317,16 @@ def test_orient_toward_checks_added_or_removed_material_against_the_plane(monkey
     assert r["flipped"] is False  # the removed material is on +X: the point's side is kept
     with pytest.raises(Exception, match="on the plane"):
         part_design._check_material(None, None, part, None, plane, [0, 3, 0], True, flip)
+
+
+def test_direction_probe_runs_every_case_in_a_new_part(s):
+    """Designer 12-26: the probe works in a new part and records each case (the fake cannot measure every side,
+    so a case may hold an error; none may stop the others)."""
+    from catia_mcp.tools.part_design import catia_direction_probe
+
+    before = s.app.Documents.Count
+    out = catia_direction_probe(s)
+    assert s.app.Documents.Count == before + 1
+    assert set(out["cases"]) == {"pad", "pocket", "split", "thick_surface"}
+    for case in out["cases"].values():
+        assert "results" in case or "error" in case
