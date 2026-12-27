@@ -16,7 +16,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import prompts
-from ..models import KnowledgeChunk, KnowledgeDoc
+from ..models import KnowledgeChunk, KnowledgeDoc, SystemMeta
+from . import recipe_refs
 
 RECIPE_LANGS = ("csharp", "pyauto")
 SOURCES = {"macro": "录制宏", "textbook": "教材", "task": "已发布工具，CATIA 中测试通过", "model": "设计数模"}
@@ -185,6 +186,25 @@ async def duplicate_groups(s: AsyncSession) -> list[list[dict[str, Any]]]:
             ]
         )
     return out
+
+
+async def retire_textbook(settings: Any, s: AsyncSession) -> int:
+    """Once per database: switch off the recipes drafted from textbooks and samples (designer 12-27: in 33 tasks they
+    were retrieved 135 times and never cited; most are a single API call). Nothing is deleted. A recipe with a
+    reference program passed a test in CATIA and stays on, and whatever is switched on again later stays on."""
+    if await s.get(SystemMeta, "textbook_recipes_retired") is not None:
+        return 0
+    q = select(KnowledgeDoc).where(
+        KnowledgeDoc.kind == "recipe",
+        KnowledgeDoc.enabled.is_(True),
+        KnowledgeDoc.status.is_(None) | (KnowledgeDoc.status == "approved"),
+    )
+    docs = [d for d in (await s.execute(q)).scalars() if (d.meta or {}).get("recipe_from") == "textbook"]
+    docs = [d for d in docs if not any((recipe_refs.root(settings) / recipe_refs.key(d)).glob("*.json"))]
+    for d in docs:
+        d.enabled = False
+    s.add(SystemMeta(key="textbook_recipes_retired", value={"ids": [d.id for d in docs]}))
+    return len(docs)
 
 
 async def draft_from_doc(svc: Any, s: AsyncSession, did: int, *, auto: bool, user: str) -> dict[str, Any]:

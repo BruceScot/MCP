@@ -36,7 +36,7 @@ from .api.deps import current_user, require_admin, require_developer
 from .config import Settings, get_settings
 from .db import init_db
 from .kb import glossary as kb_glossary
-from .kb import library
+from .kb import library, recipes
 from .llm.gateway import LLMError
 from .models import SystemMeta
 from .nodes import catalog, updates
@@ -80,6 +80,8 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
             applied = await settings_store.load_and_apply(svc.settings, s)
             await kb_glossary.load(s)  # custom glossary terms (Knowledge page) before anything is tokenised
             await prompt_store.reload(s)  # prompt versions published on the web
+            if retired := await recipes.retire_textbook(settings, s):
+                log.info("%d textbook recipes switched off (Knowledge page: search the title for 教材)", retired)
             seeded = await svc.kb.seed(s)
             await s.commit()
             backfilled = await svc.kb.backfill_terms(s)

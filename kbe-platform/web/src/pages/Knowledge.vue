@@ -509,7 +509,7 @@ const viewFileByKey = (key: string) => {
 
 const pct = (j: any) => (j.total ? Math.round((100 * j.done) / j.total) : j.state === "done" ? 100 : 0);
 const RESULT_LABELS: Record<string, string> = {
-  drafted: "生成", approved: "自动采纳", pending: "待审核", duplicates: "疑似重复", no_chain: "无调用链", skipped: "已做过跳过", failed: "失败", errors: "错误",
+  drafted: "生成", approved: "自动采纳", pending: "待审核", duplicates: "疑似重复", no_chain: "无多步调用链", skipped: "已做过跳过", failed: "失败", errors: "错误",
 };
 const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] : j.result ? Object.entries(j.result).map(([k, v]) => `${RESULT_LABELS[k] ?? k} ${Array.isArray(v) ? v.length : v}`).join(" · ") : "");
 </script>
@@ -647,7 +647,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
         </template>
         <div class="add-bar">
           <el-button @click="adding = true">新增文本</el-button>
-          <el-tooltip content="把勾选的文档（教材、手册章节、示例宏）整理成与语言无关的 CATIA 调用链，供 C# / Python 程序生成参考；超过 10 份时在后台整理，已做过配方的资料默认跳过">
+          <el-tooltip content="把勾选的文档（教材、手册章节、示例宏）整理成与语言无关的 CATIA 调用链，供 C# / Python 程序生成参考。只有一次调用的示例不做成配方；超过 10 份时在后台整理，已做过配方的资料默认跳过">
             <el-button :disabled="!recipeSources.length" :loading="drafting || recipeJob?.state === 'running'" @click="draftRecipes">整理成配方{{ recipeSources.length ? `（${recipeSources.length}）` : "" }}</el-button>
           </el-tooltip>
           <el-tooltip content="适合官方示例等可靠资料：调用链中的对象和方法都能在原资料中找到、且与已有配方不重复时直接采纳；否则仍放到“知识审核”">
