@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from .. import prompts
-from ..kb import candidates, library, recipe_refs, recipes, repo
+from ..kb import candidates, library, recipe_refs, recipe_stats, recipes, repo
 from ..kb import files as kb_files
 from ..kb import glossary as kb_glossary
 from ..kb.ingest import SUPPORTED, code_language, ingest_paths
@@ -782,6 +782,12 @@ async def review_decide(
 async def library_candidates(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
     """CATIA API members that keep failing in tasks: what to wrap in the KBE function library next."""
     return await candidates.library_candidates(s, await svc.kb.api_model(s))
+
+
+@router.get("/recipes/stats")
+async def recipes_stats(s: AsyncSession = Depends(get_session)):
+    """How often the programs built with each recipe worked in CATIA."""
+    return await recipe_stats.recipe_stats(s)
 
 
 @router.get("/feedback/flagged")

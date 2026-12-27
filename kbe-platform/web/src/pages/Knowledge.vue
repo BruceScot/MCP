@@ -299,6 +299,27 @@ async function loadCandidates() {
     cand.loading = false;
   }
 }
+// ---- how often the programs built with each recipe worked in CATIA
+const rstat = reactive({ rows: [] as any[], scope: "current", loading: false, loaded: false });
+async function loadRecipeStats() {
+  rstat.loading = true;
+  try {
+    rstat.rows = await api("/api/kb/recipes/stats");
+    // right after a recipe update the current versions have no test yet: start with everything
+    if (!rstat.loaded && rstat.rows.every((r) => r.current.rate === null)) rstat.scope = "total";
+    rstat.loaded = true;
+  } catch (e: any) {
+    ElMessage.error(e.message);
+  } finally {
+    rstat.loading = false;
+  }
+}
+const statRuns = (row: any) => (rstat.scope === "current" ? row.runs.filter((r: any) => r.current) : row.runs);
+const RUN_RESULT: Record<string, { label: string; type: any }> = {
+  pass: { label: "通过", type: "success" },
+  fail: { label: "失败", type: "danger" },
+  skip: { label: "不计入", type: "info" },
+};
 // ---- the KBE function libraries as the prompts and checks read them
 const lib = reactive({ sets: [] as any[], lang: "dotnet", module: "", q: "", loading: false, loaded: false });
 async function loadLib() {
@@ -337,6 +358,7 @@ watch(
 );
 watch(tab, (t) => {
   if (t === "candidates" && !cand.loaded) loadCandidates();
+  if (t === "recipestats" && !rstat.loaded) loadRecipeStats();
   if (t === "funclib" && !lib.loaded) loadLib();
 });
 const route = useRoute();
@@ -872,6 +894,62 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
           </el-table>
         </el-card>
       </el-tab-pane>
+      <el-tab-pane label="配方成功率" name="recipestats">
+        <el-card>
+          <template #header>
+            <div class="toolbar">
+              <span>配方成功率 <span class="muted">{{ rstat.rows.length }} 个配方</span></span>
+              <span class="toolbar-right">
+                <el-radio-group v-model="rstat.scope" size="small">
+                  <el-radio-button value="current">配方当前版本</el-radio-button>
+                  <el-radio-button value="total">全部</el-radio-button>
+                </el-radio-group>
+                <el-button size="small" :loading="rstat.loading" @click="loadRecipeStats">刷新</el-button>
+              </span>
+            </div>
+          </template>
+          <p class="muted" style="margin-top: 0">
+            成功率 = 在 CATIA 中测试通过的次数 ÷（通过 + 失败）。只统计程序确实按配方调用了主要函数的测试，只被检索到不算；编译未通过、取消、重新测试和没有结论的不计入。
+            一个程序用了几个配方时，能从出错步骤看出是哪个配方的，只算在它上面，否则每个配方都算一次失败（“未定位”）。“当前版本”只看配方最后一次修改之后生成的程序。
+          </p>
+          <el-table v-loading="rstat.loading" :data="rstat.rows" row-key="title" size="small" empty-text="还没有任务用到配方">
+            <el-table-column type="expand">
+              <template #default="{ row }">
+                <div class="stat-runs">
+                  <div v-if="!statRuns(row).length" class="muted">{{ rstat.scope === "current" && row.runs.length ? "配方修改后还没有测试，切换到“全部”查看以前的测试" : "还没有测试" }}</div>
+                  <div v-for="r in statRuns(row)" :key="r.run_id" class="stat-run">
+                    <el-tag size="small" :type="RUN_RESULT[r.result].type">{{ RUN_RESULT[r.result].label }}</el-tag>
+                    <span class="muted">{{ fmtTime(r.at) }}</span>
+                    <router-link :to="`/tasks/${r.task_id}`">#{{ r.task_id }} {{ r.task }} · 第 {{ r.version }} 版</router-link>
+                    <span class="stat-reason">{{ r.reason }}</span>
+                  </div>
+                  <div v-if="row.runs_total > row.runs.length" class="muted">只列出最近 {{ row.runs.length }} 次，共 {{ row.runs_total }} 次</div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="配方" min-width="200">
+              <template #default="{ row }">{{ row.title }}<el-tag v-if="!row.enabled" size="small" type="info" style="margin-left: 6px">已停用</el-tag></template>
+            </el-table-column>
+            <el-table-column label="成功率" width="150">
+              <template #default="{ row }">
+                <template v-if="row[rstat.scope].rate !== null">
+                  <b>{{ Math.round(row[rstat.scope].rate * 100) }}%</b>
+                  <span v-if="row[rstat.scope].pass + row[rstat.scope].fail < 5" class="muted">（次数少）</span>
+                </template>
+                <span v-else class="muted">还没有测试</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="通过" width="70" align="right"><template #default="{ row }">{{ row[rstat.scope].pass }}</template></el-table-column>
+            <el-table-column label="失败" width="150" align="right">
+              <template #default="{ row }">{{ row[rstat.scope].fail }}<span v-if="row[rstat.scope].not_located" class="muted">（未定位 {{ row[rstat.scope].not_located }}）</span></template>
+            </el-table-column>
+            <el-table-column label="通过的任务" width="110" align="right"><template #default="{ row }">{{ row[rstat.scope].tasks_passed }} / {{ row[rstat.scope].tasks }}</template></el-table-column>
+            <el-table-column label="检索到的任务" width="110" align="right"><template #default="{ row }">{{ row.retrieved }}</template></el-table-column>
+            <el-table-column label="用到的任务" width="100" align="right"><template #default="{ row }">{{ row.used }}</template></el-table-column>
+            <el-table-column label="最后修改" width="150"><template #default="{ row }"><span class="muted">{{ fmtTime(row.changed_at) }}</span></template></el-table-column>
+          </el-table>
+        </el-card>
+      </el-tab-pane>
       <el-tab-pane label="函数库候选" name="candidates">
         <el-card>
           <template #header>
@@ -1095,5 +1173,9 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
   .job { flex-wrap: wrap; } .job-info { width: 100%; } .rag-tiles { grid-template-columns: repeat(2, 1fr); }
   .overview { grid-template-columns: repeat(2, 1fr); } .add-bar .hint, .spacer { display: none; }
 }
+.stat-runs { padding: 4px 16px 8px 48px; }
+.stat-run { display: flex; gap: 10px; align-items: baseline; padding: 3px 0; }
+.stat-run > * { flex-shrink: 0; }
+.stat-run .stat-reason { flex: 1 1 0; min-width: 0; color: var(--kbe-text-3); white-space: pre-wrap; overflow-wrap: anywhere; }
 .cand-task { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
