@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import capabilities, progress, prompts
+from ..codecheck.languages import catia_rules
 from ..llm.gateway import LLMError
 from ..llm.tools import ToolDef, _empty_answer, param_names, run_agent, validate_args
 from ..models import TraceEvent, User
@@ -439,6 +440,7 @@ async def chat(
         except Exception:  # noqa: BLE001 - an unavailable company service must not break the assistant
             continue
     sys_msg = prompts.load("assistant") + ("" if catia else "\n（当前没有连接执行节点，无法操作 CATIA，只能查询知识库。）")
+    sys_msg += "\n\n" + catia_rules(programs=False)
     messages = [{"role": "system", "content": sys_msg}] + [m.model_dump() for m in body.messages]
 
     steps: list[dict[str, Any]] = []

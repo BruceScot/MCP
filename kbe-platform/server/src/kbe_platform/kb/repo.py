@@ -46,7 +46,7 @@ def folders() -> list[tuple[str, Path]]:
     return out
 
 
-# rule file -> language (None: several or none)
+# rule file -> language (not listed: shared by several)
 _RULE_LANG = {"rules_csharp.md": "csharp", "rules_vbnet.md": "vbnet", "rules_python.md": "pyauto", "rules_java.md": "tcjava"}
 
 

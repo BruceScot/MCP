@@ -57,7 +57,8 @@ async def draft(
     )
 
 
-_CHAIN = re.compile(r"调用链[:：](.*?)(?:要点[:：]|$)", re.S)
+# up to the next section: 检查 in the common format, 要点 in older recipes
+_CHAIN = re.compile(r"调用链[^\n:：]*[:：](.*?)(?:^(?:检查|要点|可衔接)[:：]|\Z)", re.S | re.M)
 _MEMBER = re.compile(r"\.([A-Za-z_][A-Za-z0-9_]*)")
 
 

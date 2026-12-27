@@ -33,7 +33,8 @@ GitHub 上的审核分工可以用 `.github/CODEOWNERS` 配置：文件里已经
 | `assets/kbe_lib.bas`、`kbe_runtime.bas`、`kbe_lib.json` | CATScript / VBA 的函数库、运行时、函数表 |
 | `assets/python/` | Python Automation 程序的运行时、函数表、规则 |
 | `assets/mcp/rules_mcp.md` | 生成 catia-mcp 新工具时的规则 |
-| `assets/coding_rules.md` | 通用 CATIA 编码规则（也作为知识库里的一条规范） |
+| `assets/rules/rules_catia.md` | CATIA KBE 通用规则，所有语言的程序和设计助手共用（知识架构见根目录 `AGENTS.md`） |
+| `assets/coding_rules.md` | VBA / CATScript 的语法约定 |
 | `assets/glossary.json` | 中英文领域词表（检索用） |
 | `assets/module_cards.md` | 模块卡片（首次启动时导入知识库） |
 | `assets/sample_api_v5r34.json` | 示例 API 模型（没有导入 CHM 时使用） |

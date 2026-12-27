@@ -280,7 +280,8 @@ def test_the_code_rules_are_shown_but_not_retrieved(tmp_path, monkeypatch):
         assert "repo:catia/_prompt/coding_rules.md" in rows and "repo:teamcenter/_prompt/java/rules_java.md" in rows
         doc = c.get("/api/kb/docs", params={"file": key}).json()[0]
         assert doc["title"] == "KBE C# 代码约定（必须遵守）" and doc["language"] == "csharp" and doc["origin"] == "repo"
-        assert "组合步骤与几何" in "".join(c.get(f"/api/kb/docs/{doc['id']}").json()["chunks_text"])
-        hits = c.get("/api/kb/search", params={"q": "组合步骤与几何 草图不能直接投影到曲面", "k": 20}).json()
-        assert not [h for h in hits if "代码约定" in h["title"]]
+        shared = c.get("/api/kb/docs", params={"file": "repo:catia/_prompt/rules/rules_catia.md"}).json()[0]
+        assert shared["title"].startswith("CATIA KBE 通用规则") and shared["kind"] == "rule"
+        hits = c.get("/api/kb/search", params={"q": "草图先转空间曲线再投影 草图不能直接投影到曲面", "k": 20}).json()
+        assert not [h for h in hits if "代码约定" in h["title"] or "通用规则" in h["title"]]
         assert not [d for d in c.get("/api/kb/docs").json() if d["title"] == "KBE 代码约定"]  # the old seeded copy

@@ -14,17 +14,10 @@
 
 ## CATIA 编程要点
 - 对象赋值必须用 `Set`。
-- 几何元素作为输入时，通常先用 `part.CreateReferenceFromObject(obj)` 转成 Reference。
-- 线框/曲面元素创建后要 `geoSet.AppendHybridShape elem`，然后执行 `part.Update`（或 KBE_Update）。
-- 长度单位为 mm，角度单位为度。
-- 集合索引从 1 开始：`For i = 1 To coll.Count`。
+- 线框/曲面元素创建后要 `geoSet.AppendHybridShape elem`，再 `part.UpdateObject elem`（规则 G09）；修改已有元素后才执行 `part.Update`（或 KBE_Update）。
+- 遍历集合：`For i = 1 To coll.Count`。
 - 循环结束只写 `Next`，**不要写成 `Next i`**：CATIA 的脚本引擎不接受，整个宏会编译失败（报 Unknown macro function）。
-- 不确定某个 API 是否存在时，只使用知识库中给出的接口和成员，**不要编造 API**。
 
 ## 安全
 禁止使用以下内容：Shell、Kill、RmDir、SendKeys、Stop、End 语句、WScript.Shell、HTTP 请求、删除文件或目录。
 避免使用 `On Error Resume Next`；确实需要时，只在局部使用并立刻检查 `Err.Number`。
-
-## 组合步骤与几何（多次测试总结，适用于所有需求）
-- 草图不能直接投影到曲面：先转成空间曲线（草图 → 空间曲线），再投影（任务 51、64）。
-- 前一步建出的元素直接用返回的对象传给下一步，不要按名称去模型里找（例如截断平面用函数返回值）；名称可能被改、重复或带后缀（任务 64、75）。

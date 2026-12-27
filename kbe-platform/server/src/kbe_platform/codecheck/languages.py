@@ -97,14 +97,14 @@ class Language:
         if self.is_mcp:
             return asset("mcp/rules_mcp.md").read_text(encoding="utf-8")
         if self.family == "python":
-            return pyauto.asset("rules_python.md")
+            return pyauto.asset("rules_python.md") + "\n" + catia_rules()
         if self.family == "java":
             version = (caps or {}).get("java_version") or "11"
             return java.asset("rules_java.md").replace(
                 "{java_version}", f"编译目标 Java {version}（javac --release {version}）：不要使用更新版本的语法和 API。"
             )
         if not self.is_dotnet:
-            return asset("coding_rules.md").read_text(encoding="utf-8")
+            return asset("coding_rules.md").read_text(encoding="utf-8") + "\n" + catia_rules()
         caps = caps or {}
         text = dotnet.asset("rules_csharp.md" if self.key == "csharp" else "rules_vbnet.md")
         version = caps.get("csharp_version") or "5"
@@ -126,7 +126,16 @@ class Language:
                 "没有引用互操作程序集：CATIA 对象一律用 `dynamic`（VB.NET 用 `Object`）后期绑定，例如 "
                 "`dynamic part = Kbe.ActivePart();`。成员名必须与知识库中的 API 完全一致（编译器不会检查）。"
             )
-        return text.replace("{csharp_version}", csv).replace("{binding}", binding)
+        text = text.replace("{csharp_version}", csv).replace("{binding}", binding)
+        return "\n".join([text, dotnet.asset("rules_dotnet.md"), catia_rules()])
+
+
+def catia_rules(programs: bool = True) -> str:
+    """The CATIA modelling rules shared by every language and the design assistant (kept once, in
+    rules/rules_catia.md); programs=False leaves out the part that only applies to generated programs."""
+    path = asset("rules/rules_catia.md")
+    text = path.read_text(encoding="utf-8") if path.exists() else ""  # no CATIA stack installed
+    return text if programs else text.split("\n## 二、")[0].rstrip() + "\n"
 
 
 LANGUAGES: dict[str, Language] = {
