@@ -11,7 +11,7 @@ from typing import Annotated, Any, Optional
 
 from pydantic import Field
 
-from ..core import refs
+from ..core import containers, refs
 from ..core.com import describe_exception, unwrap
 from ..core.errors import FeatureError
 from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get, type_name
@@ -549,7 +549,7 @@ def _reference_planes(s: Session, doc: Any, part: Any) -> list[tuple[str, dict]]
     spa = _try(lambda: s.spa(doc))
     if spa is None:
         return out
-    for hb in iter_collection(part.HybridBodies):
+    for hb in containers.geo_sets(part):
         for sh in list(iter_collection(hb.HybridShapes))[:200]:
             if "Plane" not in type_name(sh):
                 continue
@@ -600,17 +600,20 @@ def catia_analyze_part(
     counts: dict[str, int] = {}
     bodies = []
     planes = _reference_planes(s, doc, part)
+
+    def sketches(coll: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": str(safe_get(sk, "Name", "")),
+                "geometry": _plain(_path(sk, "GeometricElements.Count")),
+                "constraints": _plain(_path(sk, "Constraints.Count")),
+                **_sketch_plane(s, sk, planes),
+            }
+            for sk in iter_collection(coll)
+        ]
+
     for body in iter_collection(part.Bodies):
-        b: dict[str, Any] = {"name": str(body.Name), "features": [], "sketches": []}
-        for sk in iter_collection(body.Sketches):
-            b["sketches"].append(
-                {
-                    "name": str(safe_get(sk, "Name", "")),
-                    "geometry": _plain(_path(sk, "GeometricElements.Count")),
-                    "constraints": _plain(_path(sk, "Constraints.Count")),
-                    **_sketch_plane(s, sk, planes),
-                }
-            )
+        b: dict[str, Any] = {"name": str(body.Name), "features": [], "sketches": sketches(body.Sketches)}
         for sh in iter_collection(body.Shapes):
             f = _feature(sh)
             counts[f["type"]] = counts.get(f["type"], 0) + 1
@@ -621,7 +624,7 @@ def catia_analyze_part(
                 skipped += 1
         bodies.append(b)
     sets = []
-    for hb in iter_collection(part.HybridBodies):
+    for hb in containers.geo_sets(part):
         if str(hb.Name) == TMP_SET_NAME:
             continue
         elements = []
@@ -632,7 +635,11 @@ def catia_analyze_part(
                 if uses:
                     e["uses"] = uses
             elements.append(e)
-        sets.append({"name": str(hb.Name), "elements": elements[:200], "total": len(elements)})
+        st: dict[str, Any] = {"name": str(hb.Name), "elements": elements[:200], "total": len(elements)}
+        held = safe_get(hb, "HybridSketches")
+        if held is not None and int(held.Count) > 0:
+            st["sketches"] = sketches(held)
+        sets.append(st)
     params = []
     for p in iter_collection(part.Parameters):
         name = str(p.Name)
@@ -641,9 +648,9 @@ def catia_analyze_part(
             params.append({"name": name, "value": str(value)})
     tree: list[str] = []
     deps: dict[str, list[str]] = {}
-    for b in bodies:
-        tree += [sk["name"] for sk in b["sketches"]]
-        for sk in b["sketches"]:
+    for b in bodies + sets:
+        tree += [sk["name"] for sk in b.get("sketches", [])]
+        for sk in b.get("sketches", []):
             if sk.get("support"):
                 deps[sk["name"]] = [sk["support"]]
     for item in [f for b in bodies for f in b["features"]] + [e for st in sets for e in st["elements"]]:

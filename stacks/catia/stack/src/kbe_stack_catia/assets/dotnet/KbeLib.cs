@@ -970,7 +970,7 @@ public static partial class Kbe
     // element that cannot be built is deleted and the error names it.
     static dynamic Finish(dynamic part, dynamic geoSet, dynamic shape, string name)
     {
-        Append(geoSet, shape, name);
+        Append(geoSet, shape, FreeName(part, name));
         try { part.UpdateObject(shape); }
         catch (Exception e)
         {
@@ -1072,7 +1072,7 @@ public static partial class Kbe
 
     static dynamic Solid(dynamic part, dynamic feature, string name)
     {
-        if (!string.IsNullOrEmpty(name)) feature.Name = name;
+        if (!string.IsNullOrEmpty(name)) feature.Name = FreeName(part, name);
         return feature;
     }
 
@@ -1427,6 +1427,8 @@ public static partial class Kbe
     {
         string s = element as string;
         if (s != null) return s;
+        var many = element as object[];
+        if (many != null) return string.Join("、", Array.ConvertAll(many, x => Describe(x)));
         try { return Convert.ToString(((dynamic)element).Name); } catch (Exception) { return "元素"; }
     }
 
@@ -1714,7 +1716,7 @@ public static partial class Kbe
         foreach (int k in keep) { kept[ends2[k, 0]]++; kept[ends2[k, 1]]++; }
         int open = 0;
         foreach (int d in kept) if (d == 1) open++;
-        dynamic pieces = GetOrCreateGeoSet(part, label + "_Pieces");
+        dynamic pieces = ProcessSet(part, label + "_Pieces");
         var made = new dynamic[corners.Count];
         var lines = new object[keep.Count];
         try
@@ -2109,7 +2111,7 @@ public static partial class Kbe
             var s = e as string;
             bool topo = s != null ? IsBRepName(s) : IsReference(e);
             if (!topo) { out1[i] = e; continue; }
-            if (pieces == null) pieces = GetOrCreateGeoSet(part, (string.IsNullOrEmpty(name) ? "Join" : name) + "_Pieces");
+            if (pieces == null) pieces = ProcessSet(part, (string.IsNullOrEmpty(name) ? "Join" : name) + "_Pieces");
             out1[i] = Built(part, Extract(part, pieces, e, 3, null), "提取第 " + (i + 1) + " 个所选元素（" + Describe(e) + "）");
         }
         if (pieces != null) HideQuietly(part, pieces);
@@ -2149,7 +2151,7 @@ public static partial class Kbe
                 throw new KbeException("分割 " + sn + " 的两侧都与" + what + "相接，分不出保留哪一侧：请用 Kbe.SplitKeepingSideOf 给一个保留侧的点");
             }
             Func<double[], double> side = q => (q[0] - plane[0]) * plane[3] + (q[1] - plane[1]) * plane[4] + (q[2] - plane[2]) * plane[5];
-            double ho = side(PointOrCog(part, touching is string || !(touching is System.Collections.IEnumerable) ? touching : FirstOf(touching)));
+            double ho = side(PointOrCog(part, touching));
             if (Math.Abs(ho) < 0.001)
                 throw new KbeException("分割 " + sn + " 的两侧都与" + what + "相接，且它的重心在截断平面上：请用 Kbe.SplitKeepingSideOf 给一个保留侧的点");
             keepSecond = side(Cog(Measurable(part, split))) * ho > 0;
@@ -2176,12 +2178,6 @@ public static partial class Kbe
         Log("警告：分割 " + sn + " 的两侧都不与" + what + "相接（距离 " + first.ToString("0.###")
             + " / " + second.ToString("0.###") + " mm），保留较近的一侧（" + Math.Min(first, second).ToString("0.###") + " mm）");
         return split;
-    }
-
-    static object FirstOf(object many)
-    {
-        foreach (object t in (System.Collections.IEnumerable)many) if (t != null) return t;
-        throw new KbeException("分割保留侧的参照元素为空");
     }
 
     // {origin, normal} of a planar element, or null
@@ -2702,33 +2698,123 @@ public static partial class Kbe
         if (!string.IsNullOrEmpty(name)) b.Name = name;
         part.InWorkObject = b;
         _ownBodies.Add(Convert.ToString(b.Name));
+        Run(part).LastBody = b;
         return b;
     }
 
-    // Designer 12-25: every solid, solid operation and sketch a KBE program builds goes into a new body made once per
-    // run (<program>_Body, numbered when taken); the designer's PartBody (MainBody) is only read, never changed.
-    static dynamic _runBody;
-    static string _runBodyPart;
+    // Designer 12-25 / 12-27: what a KBE program builds goes into three containers of its run: solids in KBE_Body, points /
+    // curves / surfaces in KBE_Geo (process data in its subset KBE_Process), sketches in KBE_Sketch; the designer's
+    // PartBody (MainBody) is only read. A later run takes the next free number for all three (KBE_Body_2, KBE_Geo_2,
+    // KBE_Sketch_2). Same as catia-mcp (core/containers.py).
+    class RunSets
+    {
+        public string Suffix;
+        public dynamic Body, Geo, Process, Sketches, LastBody;  // LastBody: where the last solid operation went
+    }
+    static readonly System.Collections.Generic.Dictionary<string, RunSets> _runs = new System.Collections.Generic.Dictionary<string, RunSets>();
     static readonly System.Collections.Generic.HashSet<string> _ownBodies = new System.Collections.Generic.HashSet<string>();
 
-    /// <summary>本次运行的几何体：第一次调用时新建（名称为 程序名_Body，重名时加序号）并设为工作对象，之后一直返回同一个。
-    /// KBE 函数建的实体、实体操作（Pad、Pocket、加厚、圆角等）和草图都放在这里，设计师模型的 PartBody 只读不改。</summary>
+    static RunSets Run(dynamic part)
+    {
+        string key = Convert.ToString(part.Name);
+        RunSets r;
+        if (_runs.TryGetValue(key, out r)) return r;
+        r = new RunSets();
+        for (int k = 1; ; k++)
+        {
+            r.Suffix = k == 1 ? "" : "_" + k;
+            if (!BodyNamed(part, "KBE_Body" + r.Suffix) && FindGeoSet(part, "KBE_Geo" + r.Suffix) == null
+                && FindGeoSet(part, "KBE_Sketch" + r.Suffix) == null) break;
+        }
+        _runs[key] = r;
+        Log("本次运行建的元素：实体在 KBE_Body" + r.Suffix + "，点线面在 KBE_Geo" + r.Suffix + "（过程元素在其中的 KBE_Process），草图在 KBE_Sketch"
+            + r.Suffix + "（PartBody 只读不改）");
+        return r;
+    }
+
+    static bool Alive(dynamic obj)  // not removed by the designer meanwhile
+    {
+        if (obj == null) return false;
+        try { return Convert.ToString(obj.Name) != null; } catch (Exception) { return false; }
+    }
+
+    // a new geometrical set, the in-work object kept: CATIA puts a new set in work
+    static dynamic NewSet(dynamic part, dynamic parent, string name)
+    {
+        object work = null;
+        try { work = part.InWorkObject; } catch (Exception) { }
+        dynamic hb = parent.HybridBodies.Add();
+        hb.Name = name;
+        if (work != null) { try { part.InWorkObject = work; } catch (Exception) { } }
+        return hb;
+    }
+
+    /// <summary>本次运行的几何体 KBE_Body（之前的运行已有时加序号，如 KBE_Body_2）：第一次调用时新建并设为工作对象，之后一直返回同一个。
+    /// KBE 函数建的实体和实体操作（Pad、Pocket、加厚、圆角等）放在这里，设计师模型的 PartBody 只读不改。</summary>
     public static dynamic RunBody(dynamic part)
     {
-        string partName = Convert.ToString(part.Name);
-        if (_runBody != null && _runBodyPart == partName)
-        {
-            try { if (Convert.ToString(_runBody.Name) != null) return _runBody; }
-            catch (Exception) { _runBody = null; }  // removed by the designer: make a new one
-        }
-        string stem = "KBE";
-        try { stem = System.Reflection.Assembly.GetEntryAssembly().GetName().Name; } catch (Exception) { }
-        string bodyName = stem + "_Body";
-        for (int k = 2; BodyNamed(part, bodyName); k++) bodyName = stem + "_Body" + k;
-        _runBody = NewBody(part, bodyName);
-        _runBodyPart = partName;
-        Log("本次运行的实体、实体操作和草图建在新几何体 " + bodyName + " 中（PartBody 只读不改）");
-        return _runBody;
+        RunSets r = Run(part);
+        if (!Alive(r.Body)) r.Body = NewBody(part, "KBE_Body" + r.Suffix);
+        return r.Body;
+    }
+
+    /// <summary>本次运行的几何图形集 KBE_Geo（序号与 RunBody 相同）：结果的点、曲线、曲面、平面放在这里，作各函数的 geoSet 参数。</summary>
+    public static dynamic RunGeo(dynamic part)
+    {
+        RunSets r = Run(part);
+        if (!Alive(r.Geo)) { r.Geo = NewSet(part, part, "KBE_Geo" + r.Suffix); r.Process = null; }
+        return r.Geo;
+    }
+
+    /// <summary>本次运行的过程元素集：KBE_Geo 下的子集 KBE_Process；给了 name 时是 KBE_Process 下名为 name 的子集（没有就建，
+    /// 如 Circle_Construction）。作各函数的 constructionSet 参数；过程元素保留并隐藏，不删除。</summary>
+    public static dynamic ProcessSet(dynamic part, string name)
+    {
+        RunSets r = Run(part);
+        dynamic geo = RunGeo(part);
+        if (!Alive(r.Process)) r.Process = NewSet(part, geo, "KBE_Process");
+        if (string.IsNullOrEmpty(name)) return r.Process;
+        return SubSet(r.Process, name) ?? NewSet(part, r.Process, name);
+    }
+
+    static dynamic SubSet(dynamic parent, string name)
+    {
+        dynamic sets = parent.HybridBodies;
+        for (int i = 1; i <= (int)sets.Count; i++)
+            if (Convert.ToString(sets.Item(i).Name) == name) return sets.Item(i);
+        return null;
+    }
+
+    /// <summary>本次运行的草图集：几何图形集 KBE_Sketch（序号与 RunBody 相同）。草图函数的 body 传空时草图建在这里。</summary>
+    public static dynamic RunSketches(dynamic part)
+    {
+        RunSets r = Run(part);
+        if (!Alive(r.Sketches)) r.Sketches = NewSet(part, part, "KBE_Sketch" + r.Suffix);
+        return r.Sketches;
+    }
+
+    // a name no element has: name, name_2, ... (one CATIA call each; designer 12-27: repeated names led to errors)
+    static string FreeName(dynamic part, string name)
+    {
+        if (string.IsNullOrEmpty(name)) return name;
+        string free = name;
+        for (int k = 2; k < 100 && NameTaken(part, free); k++) free = name + "_" + k;
+        if (free != name) Log("名称 " + name + " 已被占用，改用 " + free);
+        return free;
+    }
+
+    // the same for a group of sketches label_Sketch1..N: one prefix for all (an earlier run may have used it)
+    static string FreePrefix(dynamic part, string label)
+    {
+        string free = label;
+        for (int k = 2; k < 100 && NameTaken(part, free + "_Sketch1"); k++) free = label + "_" + k;
+        if (free != label) Log("名称前缀 " + label + " 已被占用，改用 " + free);
+        return free;
+    }
+
+    static bool NameTaken(dynamic part, string name)
+    {
+        try { return part.FindObjectByName(name) != null; } catch (Exception) { return false; }
     }
 
     static bool BodyNamed(dynamic part, string name)
@@ -2745,32 +2831,60 @@ public static partial class Kbe
         catch (Exception) { return false; }
     }
 
-    // where a sketch goes: the given body unless it is missing or the designer's PartBody
-    static dynamic TargetBody(dynamic part, dynamic body)
+    // where sketches go: the given body, or KBE_Sketch of this run when it is missing, the designer's PartBody or the run body
+    static dynamic SketchesOf(dynamic part, dynamic body)
     {
-        if (IsNothing(body) || IsMainBody(part, body)) return RunBody(part);
-        return body;
+        if (IsNothing(body) || IsMainBody(part, body) || IsRunBody(part, body)) return RunSketches(part).HybridSketches;
+        return body.Sketches;
     }
 
-    // the shape factory with the in-work object in a body of this run (the run body unless a body this run made is
-    // already in work): solid features land there, never in PartBody
+    static bool IsRunBody(dynamic part, dynamic body)
+    {
+        dynamic own = Run(part).Body;
+        return Alive(own) && Convert.ToString(own.Name) == Convert.ToString(body.Name);
+    }
+
+    static dynamic NewSketch(dynamic part, dynamic body, object plane)
+    {
+        dynamic sketches = SketchesOf(part, body);
+        object work = null;
+        try { work = part.InWorkObject; } catch (Exception) { }
+        dynamic sk = sketches.Add(Ref(part, plane));
+        if (work != null) { try { part.InWorkObject = work; } catch (Exception) { } }  // the next solid goes where it would have
+        return sk;
+    }
+
+    // the shape factory with a body of this run in work: the one in work, else the one the last solid operation went to
+    // (points, curves and sketches made in between take the in-work object away), else KBE_Body; never PartBody
     static dynamic RunShapes(dynamic part)
     {
-        bool own = false;
+        RunSets r = Run(part);
         try
         {
             dynamic w = part.InWorkObject;
-            own = w.Shapes != null && _ownBodies.Contains(Convert.ToString(w.Name));
+            if (w.Shapes != null && _ownBodies.Contains(Convert.ToString(w.Name))) { r.LastBody = w; return part.ShapeFactory; }
         }
-        catch (Exception) { own = false; }
-        if (!own) part.InWorkObject = RunBody(part);
+        catch (Exception) { }
+        if (!Alive(r.LastBody)) r.LastBody = RunBody(part);
+        part.InWorkObject = r.LastBody;
         return part.ShapeFactory;
+    }
+
+    // the same for a solid of its own (a thickened surface): in a body that holds nothing yet, else a new one
+    // <label>_Body. In one body CATIA would add it to the solids there (task 82: "Tangent configurations") and measuring it
+    // would measure them all.
+    static dynamic SeparateShapes(dynamic part, string label)
+    {
+        dynamic sf = RunShapes(part);
+        if ((int)Run(part).LastBody.Shapes.Count > 0) NewBody(part, FreeName(part, label + "_Body"));
+        return sf;
     }
 
     /// <summary>设定工作对象（几何体、几何图形集或特征）：之后的特征插在它后面 / 建在它里面。</summary>
     public static void SetInWork(dynamic part, dynamic obj)
     {
         part.InWorkObject = obj;
+        try { if (_ownBodies.Contains(Convert.ToString(obj.Name))) Run(part).LastBody = obj; } catch (Exception) { }
     }
 
     /// <summary>几何体中特征的名称（按特征树顺序）；body 为 null 时取主几何体。</summary>
@@ -3033,12 +3147,12 @@ public static partial class Kbe
     /// 翻边 name_Flange。沿引导线取点找两侧的面（只查与引导线相接的面），每处两个面中较窄的（宽度 = 2 × 面积 / 周长，
     /// 只测量不建元素）是翻边、另一个是外板；每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、
     /// 两个面宽度相差不到 3 倍、同一个面一处在外板侧一处在翻边侧时报错并提示调整引导线。只新建这三个结果（多段时各段放在
-    /// nameConstruction 并隐藏），取点用的临时点删除。body 为 null 时取引导线所在的几何体（再不行取主几何体）。</summary>
+    /// name_Construction 并隐藏），取点用的临时点删除。body 为 null 时取引导线所在的几何体（再不行取主几何体）。</summary>
     public static FlangeSidesResult FlangeSides(dynamic part, dynamic body, dynamic geoSet, object[] guides, string name)
     {
         if (guides == null || guides.Length == 0) throw new KbeException("没有引导线");
         if (string.IsNullOrEmpty(name)) name = "Flange";
-        dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
+        dynamic cons = ProcessSet(part, name + "_Construction");
         var faces = new System.Collections.Generic.List<object>();
         var points = new System.Collections.Generic.List<object>();
         var res = new FlangeSidesResult();
@@ -3140,7 +3254,7 @@ public static partial class Kbe
     {
         if (lengthMm <= 0) throw new KbeException("外插延伸长度必须大于 0");
         if (string.IsNullOrEmpty(name)) name = "Flange";
-        dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
+        dynamic cons = ProcessSet(part, name + "_Construction");
         int consBefore = ShapeCount(cons), setBefore = ShapeCount(geoSet);
         if (IsNothing(body)) body = null;
         try { return FlangeSupportCore(part, body, geoSet, guides, lengthMm, ratio, name, cutZPoint, cutYPoint); }
@@ -3177,9 +3291,23 @@ public static partial class Kbe
         return new double[] { n[0], n[1], n[2], f[0], f[1], f[2] };
     }
 
-    /// <summary>点取其位置，其他元素（几何体如 Body.3、实体、文字实体）取重心。与 catia-mcp 的 _point_or_cog 相同。</summary>
+    /// <summary>点取其位置，其他元素（几何体如 Body.3、实体、文字实体）取重心；object[]（如几个文字实体）取各自位置的平均。与 catia-mcp 的 _point_or_cog 相同。</summary>
     public static double[] PointOrCog(dynamic part, object element)
     {
+        var many = element is string ? null : element as System.Collections.IEnumerable;
+        if (many != null)
+        {
+            double[] sum = new double[3];
+            int count = 0;
+            foreach (object e in many)
+            {
+                double[] c = PointOrCog(part, e);
+                for (int i = 0; i < 3; i++) sum[i] += c[i];
+                count++;
+            }
+            if (count == 0) throw new KbeException("没有给参考元素");
+            return new double[] { sum[0] / count, sum[1] / count, sum[2] / count };
+        }
         try { return GetPointCoords(part, element); }
         catch (Exception) { return GetCog(part, element); }
     }
@@ -3272,7 +3400,7 @@ public static partial class Kbe
         var r = new FlangeSupportResult();
         r.Sides = FlangeSides(part, body, geoSet, guides, name);
         dynamic guide = r.Sides.GuideCopy, panel = r.Sides.Panel, flange = r.Sides.Flange;
-        dynamic cons = GetOrCreateGeoSet(part, name + "Construction");
+        dynamic cons = ProcessSet(part, name + "_Construction");
         foreach (object[] cut in new[] { new object[] { "Z", cutZPoint, 2 }, new object[] { "Y", cutYPoint, 1 } })
         {
             if (cut[1] == null) continue;
@@ -3579,6 +3707,7 @@ public static partial class Kbe
         solids = SolidBodies(part, solids);
         string label = string.IsNullOrEmpty(name) ? "FrameSketch" : name;
         KeepOldFrame(part, constructionSet, body, label);
+        label = FreePrefix(part, label);
         var keep = new System.Collections.Generic.List<object>();
         double[] r = FrameAxes(part, constructionSet, solids, panel, reference, keep, normal);
         double[] c = { r[0], r[1], r[2] }, n = { r[3], r[4], r[5] }, u = { r[6], r[7], r[8] }, v = { r[9], r[10], r[11] };
@@ -4080,7 +4209,7 @@ public static partial class Kbe
     }
 
     /// <summary>在曲面 surface（可以有孔）上画直径 diameter 的圆，所有圆在一个草图中：先按 CircleCentres 的方法生成圆心点并检查，
-    /// 再在过曲面中心、垂直于 direction（double[3]；null 为曲面中心处的法向）的平面上建草图 name_Sketch（建在 body 中，null 为主几何体），
+    /// 再在过曲面中心、垂直于 direction（double[3]；null 为曲面中心处的法向）的平面上建草图 name_Sketch（body 为 null 时建在 KBE_Sketch 中），
     /// 在每个满足要求的圆心处（沿 direction 看）画圆，返回草图。圆心点（含不满足要求的）和草图平面留在 constructionSet 并隐藏，不删除。
     /// 一个都放不下时报错。</summary>
     public static dynamic CirclesOnSurface(dynamic part, dynamic constructionSet, dynamic body, object surface, double diameter,
@@ -4116,7 +4245,7 @@ public static partial class Kbe
     /// 草图内以圆心为原点画半径 radius 的圆。spacing 是圆边到边的建议间距，允许少 spacingTolerance（mm）；
     /// edgeMin 是严格最小边距。返回草图数组，名字 name_Sketch1..N；平面为 name_Plane1..N（偏离时另有切平面 name_TangentN、圆心点 name_CentreN），过程数据都在 name_Construction
     /// 并隐藏，被剔除的圆心和 CATIA 建不出来的元素也保留。replace=true 时同名前缀的旧草图和 name_Construction 改名为
-    /// name_Old&lt;k&gt;_... 并隐藏（不删除），再建新的一组。草图建在 body（null 为主几何体）中。
+    /// name_Old&lt;k&gt;_... 并隐藏（不删除），再建新的一组。body 为 null 时草图建在 KBE_Sketch 中。
     /// 圆心和间距按圆心距离近似检查（不精确到两圆的真实最近点）。查询用 CircleCentres。</summary>
     public static dynamic[] CircleSketches(dynamic part, dynamic body, object surface, double radius, double spacing,
         double spacingTolerance, double edgeMin, double edgePreferred, double[] direction, double[] centres,
@@ -4128,11 +4257,10 @@ public static partial class Kbe
         double dn = direction == null ? 0 : Math.Sqrt(Dot3(direction, direction));
         if (direction != null && dn < 1e-12) throw new KbeException("方向向量为零");
         string label = string.IsNullOrEmpty(name) ? "Circle" : name;
-        body = TargetBody(part, body);
         string setName = label + "_Construction";
-        dynamic cons = FindGeoSet(part, setName);
+        dynamic process = ProcessSet(part, null), cons = SubSet(process, setName);
         var old = new System.Collections.Generic.List<dynamic>();
-        dynamic sketches = body.Sketches;
+        dynamic sketches = SketchesOf(part, body);
         for (int i = 1; i <= (int)sketches.Count; i++)
         {
             dynamic sk = sketches.Item(i);
@@ -4142,13 +4270,13 @@ public static partial class Kbe
         // construction set without sketches is the query's process data and is reused; only earlier sketches conflict
         if (old.Count > 0 && !replace)
             throw new KbeException("已存在同名前缀的圆草图 " + label + "_SketchN；请换名称，或 replace=true（旧结果改名保留）");
-        if (old.Count == 0) cons = null;
+        if (old.Count == 0) { cons = null; label = FreePrefix(part, label); }
         string tag = label;
         if (replace && old.Count > 0)
         {
             // designer 12-23: nothing is deleted; the earlier result is renamed label_Old<k>_... and hidden
             int k = 1;
-            while (FindGeoSet(part, label + "_Old" + k + "_Construction") != null || SketchNamed(sketches, label + "_Old" + k + "_Sketch1")) k++;
+            while (SubSet(process, label + "_Old" + k + "_Construction") != null || SketchNamed(sketches, label + "_Old" + k + "_Sketch1")) k++;
             string prefix = label + "_Old" + k;
             foreach (dynamic sk in old)
             {
@@ -4159,7 +4287,7 @@ public static partial class Kbe
             Log("同名前缀的旧结果已改名为 " + prefix + "_... 并隐藏（不删除）");
             tag = prefix + "_New";  // the kept old planes still hold label_PlaneN
         }
-        dynamic geoSet = GetOrCreateGeoSet(part, setName);
+        dynamic geoSet = ProcessSet(part, setName);
         var temp = new System.Collections.Generic.List<object>();
         double[] ax;
         surface = AsSurface(part, geoSet, surface, null);
@@ -4204,7 +4332,7 @@ public static partial class Kbe
     // label_Old<k>_... and hidden (nothing is deleted), then the new frame takes the plain names.
     static void KeepOldFrame(dynamic part, dynamic constructionSet, dynamic body, string label)
     {
-        dynamic sketches = TargetBody(part, body).Sketches;
+        dynamic sketches = SketchesOf(part, body);
         var old = new System.Collections.Generic.List<dynamic>();
         for (int i = 1; i <= (int)sketches.Count; i++)
         {
@@ -4691,7 +4819,7 @@ public static partial class Kbe
     /// <summary>曲面加厚成实体（第一 / 第二方向厚度 mm）。</summary>
     public static dynamic ThickSurface(dynamic part, object surface, double thickness1, double thickness2, string name)
     {
-        return Solid(part, RunShapes(part).AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
+        return Solid(part, SeparateShapes(part, string.IsNullOrEmpty(name) ? "Thick" : name).AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
     }
 
     /// <summary>曲面加厚成实体，第一厚度朝方向 (dx, dy, dz) 一侧（如 1, 0, 0 为 X+）：在曲面上的点 point 处取法线与方向比较，
@@ -4707,7 +4835,7 @@ public static partial class Kbe
         double dot = d[0] * dx + d[1] * dy + d[2] * dz;
         if (Math.Abs(dot) < 1e-6) throw new KbeException("加厚方向在点 " + Describe(point) + " 处与曲面相切，请给一个穿过曲面的方向");
         Kbe.Log("ThickSurfaceToward: 曲面法线 (" + d[0].ToString("0.###") + ", " + d[1].ToString("0.###") + ", " + d[2].ToString("0.###") + ")" + (dot < 0 ? "，已反向" : ""));
-        dynamic sf = RunShapes(part);
+        dynamic sf = SeparateShapes(part, string.IsNullOrEmpty(name) ? "Thick" : name);
         dynamic body = part.InWorkObject;
         double[] before = VolumeCog(part, body);  // the body may already hold solids of this run
         dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), dot > 0 ? 0 : 1, thickness1, thickness2), name);
@@ -4735,11 +4863,11 @@ public static partial class Kbe
         catch (Exception)
         {
             double[] at = PointOrCog(part, toward);
-            target = AddPoint(part, geoSet, at[0], at[1], at[2], label + "_Toward");
+            target = AddPoint(part, ProcessSet(part, "ThickConstruction"), at[0], at[1], at[2], label + "_Toward");
             HideQuietly(part, target);
         }
         double[] foot = thickness1 != thickness2 ? TowardFoot(part, target, surface, toward) : null;  // before building
-        dynamic sf = RunShapes(part);
+        dynamic sf = SeparateShapes(part, label);
         dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
         try { part.UpdateObject(thick); }
         catch (Exception e)
@@ -4771,7 +4899,7 @@ public static partial class Kbe
             catch (Exception)
             {
                 double[] at = PointOrCog(part, toward);
-                target = AddPoint(part, geoSet, at[0], at[1], at[2], (string.IsNullOrEmpty(name) ? fn : name) + "_Toward");
+                target = AddPoint(part, ProcessSet(part, "ThickConstruction"), at[0], at[1], at[2], (string.IsNullOrEmpty(name) ? fn : name) + "_Toward");
                 HideQuietly(part, target);
             }
             CheckThickToward(part, f, f.Surface, target, toward, t1, t2, TowardFoot(part, target, f.Surface, toward));
@@ -4818,7 +4946,7 @@ public static partial class Kbe
     // "<point>_DirFoot" stays in KBE_Directions, hidden, also when it fails. Same as catia-mcp _toward_foot.
     static double[] TowardFoot(dynamic part, object target, object surface, object toward)
     {
-        dynamic set = GetOrCreateGeoSet(part, DirSet);
+        dynamic set = ProcessSet(part, DirSet);
         dynamic foot = part.HybridShapeFactory.AddNewProject(Ref(part, target), Ref(part, surface));
         string tn = target is string ? (string)target : Convert.ToString(((dynamic)target).Name);
         foot.Name = tn + "_DirFoot";
@@ -4917,7 +5045,7 @@ public static partial class Kbe
     const double DirLength = 20.0;  // mm
 
     /// <summary>方向线（代替 CATIA 的 Preview 箭头，设计师 12-26，各种方向判断共用）：从 start 沿 (dx, dy, dz) 长 20 mm 的直线
-    /// “name_Dir”，端点“name_DirStart / name_DirEnd”，放在几何图形集 KBE_Directions 中，全部隐藏（过程数据，需要时显示）。
+    /// “name_Dir”，端点“name_DirStart / name_DirEnd”，放在 KBE_Process 下的 KBE_Directions 中，全部隐藏（过程数据，需要时显示）。
     /// 建不出来只写警告。与 catia-mcp 的 _direction_line 方法相同。</summary>
     public static dynamic DirectionLine(dynamic part, string name, double[] start, double[] vector)
     {
@@ -4925,7 +5053,7 @@ public static partial class Kbe
         {
             double n = Math.Sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
             if (n < 1e-9) throw new KbeException("方向为零");
-            dynamic set = GetOrCreateGeoSet(part, DirSet);
+            dynamic set = ProcessSet(part, DirSet);
             dynamic p1 = AddPoint(part, set, start[0], start[1], start[2], name + "_DirStart");
             dynamic p2 = AddPoint(part, set, start[0] + DirLength * vector[0] / n, start[1] + DirLength * vector[1] / n,
                 start[2] + DirLength * vector[2] / n, name + "_DirEnd");
@@ -5154,7 +5282,7 @@ public static partial class Kbe
         string label = string.IsNullOrEmpty(name) ? "PocketOverlap" : name;
         dynamic p1 = pocket1 is string ? FindElement(part, (string)pocket1) : pocket1;
         dynamic p2 = pocket2 is string ? FindElement(part, (string)pocket2) : pocket2;
-        dynamic work = null;
+        dynamic work = null, last = Run(part).LastBody;
         try { work = part.InWorkObject; } catch (Exception) { }
         var r = new PocketOverlapResult();
         try
@@ -5194,6 +5322,7 @@ public static partial class Kbe
         }
         finally
         {
+            Run(part).LastBody = last;  // the cutter bodies are only for the check
             if (work != null) { try { part.InWorkObject = work; } catch (Exception) { } }
         }
         return r;
@@ -5260,7 +5389,7 @@ public static partial class Kbe
         return f;
     }
 
-    /// <summary>在平面 plane（"xy plane" 等名称或平面对象）上新建草图并打开编辑，建在工作几何体 body 中（null 为主几何体）。
+    /// <summary>在平面 plane（"xy plane" 等名称或平面对象）上新建草图并打开编辑，body 为 null 时建在本次运行的草图集 KBE_Sketch 中，给了自己建的几何体时建在其中。
     /// 之后用 SketchLine / SketchRectangle / SketchCircle ... 画图（坐标为草图 H/V 方向的 mm），最后 SketchEnd。</summary>
     // Designer 12-24: circles were drawn away from their centres. The sketch's axis was read (GetAbsoluteAxisData) right
     // after Sketches.Add, before CATIA had computed it. Like a recorded macro, the axis is now set first: origin on
@@ -5274,9 +5403,7 @@ public static partial class Kbe
         h = Unit3(new double[] { h[0] - k * n[0], h[1] - k * n[1], h[2] - k * n[2] });
         double[] v = Cross(n, h);
         a = new double[] { origin[0], origin[1], origin[2], h[0], h[1], h[2], v[0], v[1], v[2] };
-        body = TargetBody(part, body);
-        part.InWorkObject = body;
-        dynamic sk = body.Sketches.Add(Ref(part, plane));
+        dynamic sk = NewSketch(part, body, plane);
         try
         {
             object[] data = new object[9];
@@ -5364,9 +5491,7 @@ public static partial class Kbe
 
     public static dynamic SketchBegin(dynamic part, dynamic body, object plane)
     {
-        body = TargetBody(part, body);
-        part.InWorkObject = body;
-        dynamic sk = body.Sketches.Add(Ref(part, plane));
+        dynamic sk = NewSketch(part, body, plane);
         _sketchFactories[(object)sk] = sk.OpenEdition();
         return sk;
     }

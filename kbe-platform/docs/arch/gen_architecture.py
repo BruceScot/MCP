@@ -100,7 +100,7 @@ checks = table(["检查", "适用", "实现", "内容"], [
 ])
 
 kinds = table(["类型 kind", "来源", "默认权威度", "说明"], [
-    [code("rule"), "assets/coding_rules.md、rules_csharp.md、rules_vbnet.md；手工", "3 官方规范", "编码约定，代码生成时整段注入并参与检索"],
+    [code("rule"), "assets/rules/rules_catia.md（通用建模规则）、各语言的 rules_*.md 和 coding_rules.md；手工", "3 官方规范", "代码约定整段放进提示词，不参与检索；公司设计规范参与检索"],
     [code("api"), "类型库导出 JSON（import-api）、CHM（ingest-chm）", "2", "每个接口成员一张卡片；同时写入 api_interfaces / api_members 两张表"],
     [code("module"), "assets/module_cards.md（首次启动写入，可编辑）", "2", "模块卡片：一个 CATIA 模块能做什么、入口、核心接口、常见的坑；选型定模块后放进后续阶段的系统提示，检索按模块加权"],
     [code("funclib"), "kbe_lib.json", "2", "KBE 函数库说明"],

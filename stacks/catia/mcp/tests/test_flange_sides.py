@@ -42,7 +42,7 @@ def scene(tools, s, monkeypatch):
 
 
 def _set(app, name):
-    hb = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == name)
+    hb = next(h for h in app.ActiveDocument.Part.all_sets() if h.Name == name)
     return [x.Name for x in hb.HybridShapes._items]
 
 
@@ -58,8 +58,8 @@ def test_flange_sides_merges_the_faces_of_each_side(tools, s, app, scene):
     assert [f["face"] for f in r["panel_faces"]] == ["face#3", "face#5"]
     assert [f["face"] for f in r["flange_faces"]] == ["face#4"]
     assert _set(app, "FlangeSupport") == ["Flange_Guide", "Flange_Panel", "Flange_Flange"]
-    assert _set(app, "FlangeConstruction") == ["Flange_Guide1", "Flange_Guide2", "Flange_Panel1", "Flange_Panel2"]
-    assert all(h.Name != "__mcp_tmp__" for h in app.ActiveDocument.Part.HybridBodies._items)
+    assert _set(app, "Flange_Construction") == ["Flange_Guide1", "Flange_Guide2", "Flange_Panel1", "Flange_Panel2"]
+    assert all(h.Name != "__mcp_tmp__" for h in app.ActiveDocument.Part.all_sets())
     with pytest.raises(Exception, match="already exists"):
         call(tools, s, "catia_flange_sides", guides=["G1", "G2"])
 
@@ -105,7 +105,7 @@ def test_faces_are_searched_in_the_body_the_picked_edge_belongs_to(tools, s, app
     call(tools, s, "catia_new_body", name="Body.3")
     doc, part = s.part_doc()
     edge = "Selection_REdge:(Edge:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.1;%26)));None:();Cf14:()));Z0;G1)"
-    assert fixture_ops._owner_body(s, part, [edge]) == "PartBody"
+    assert fixture_ops._owner_body(s, part, [edge]) == "KBE_Body"
     assert fixture_ops._owner_body(s, part, ["Line.1"]) is None
 
 

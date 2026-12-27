@@ -26,10 +26,10 @@ def test_overlapping_pockets_report_the_common_volume(tools, s, app):
     assert r["overlap"] is True and r["volume_mm3"] == 12.5 and r["distance_mm"] == 0.0
     assert r["bodies"] == {"cut_a": "Chk_CutA", "cut_b": "Chk_CutB", "common": "Chk_Common"}
     cut = next(b for b in part.Bodies._items if b.Name == "Chk_CutA").Shapes._items[0]
-    pocket = next(f for f in part.MainBody.Shapes._items if f.Name == "PocketA")
+    pocket = next(f for f in part.kbe.Shapes._items if f.Name == "PocketA")
     assert cut.Sketch is pocket.Sketch and cut.SecondLimit.Dimension.Value == -1 and cut.DirectionOrientation == 1
-    assert part.InWorkObject is next(f for f in part.MainBody.Shapes._items if f.Name == "PocketB")  # put back
-    assert len(part.MainBody.Shapes._items) == 3  # the pockets' body is unchanged
+    assert part.InWorkObject is next(f for f in part.kbe.Shapes._items if f.Name == "PocketB")  # put back
+    assert len(part.kbe.Shapes._items) == 3  # the pockets' body is unchanged
 
 
 def test_an_empty_intersect_means_no_overlap(tools, s, app):

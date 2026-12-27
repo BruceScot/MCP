@@ -128,7 +128,7 @@ def test_measuring_a_solid_feature_by_name_measures_its_body(tools, s, app):
     call(tools, s, "catia_create_sketch", support="xy", elements=rect, name="S2")
     call(tools, s, "catia_pad", sketch="S2", length=5, name="实体.1")
     text = call(tools, s, "catia_measure_body", body="FAW-VW")["volume_mm3"]
-    assert text != call(tools, s, "catia_measure_body", body="PartBody")["volume_mm3"]
+    assert text != call(tools, s, "catia_measure_body", body="KBE_Body")["volume_mm3"]
     r = call(tools, s, "catia_measure_body", body="实体.1")
     assert (r["body"], r["volume_mm3"]) == ("FAW-VW", text)
     r = call(tools, s, "catia_measure", target="实体.1")

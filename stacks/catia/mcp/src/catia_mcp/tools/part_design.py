@@ -7,13 +7,13 @@ from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field
 
-from ..core import enums, refs
+from ..core import containers, enums, refs
 from ..core.com import unwrap
 from ..core.errors import FeatureError, ValidationError_
 from ..core.features import FeatureBuilder
 from ..core.session import Session, iter_collection, safe_get, type_name
 from ..registry import tool
-from ._types import NewName, PositiveLength, Ref, RefList
+from ._types import NewName, PositiveLength, Ref, RefList, Toward
 from .gsd import Direction, _direction
 
 SketchName = Annotated[str, Field(description="Profile sketch name, e.g. 'Sketch.1'.")]
@@ -65,7 +65,7 @@ def _prism(
     reverse: bool,
     up_to: str | None,
     name: str | None,
-    toward: str | None = None,
+    toward: str | list[str] | None = None,
 ) -> dict:
     doc, part = s.part_doc()
     sk = s.find(part, sketch)
@@ -79,8 +79,8 @@ def _prism(
     if mode in ("up_to_plane", "up_to_surface") and not up_to:
         raise ValidationError_(f"mode={mode} needs 'up_to'.")
     limit_ref = refs.resolve(s, doc, part, up_to) if up_to else None
-    expect = "add" if kind == "Pad" else "remove"
-    with FeatureBuilder(s, doc, part, label=kind, name=name, expect=expect) as fb:
+    pad = kind == "Pad"
+    with FeatureBuilder(s, doc, part, label=kind, name=name, expect="add" if pad else "remove", new_solid=pad) as fb:
         sf = part.ShapeFactory
         feat = fb.track(sf.AddNewPad(sk, depth) if kind == "Pad" else sf.AddNewPocket(sk, depth))
         first = feat.FirstLimit
@@ -121,7 +121,7 @@ def catia_pad(
     up_to: UpTo = None,
     name: NewName = None,
     toward: Annotated[
-        Optional[Ref],
+        Optional[Toward],
         Field(
             description="Build toward the side of this point (projected onto the sketch plane; any other element "
             "stands for its centre of gravity); the direction is set before building and checked after. Same as "
@@ -163,7 +163,7 @@ def catia_pocket(
     up_to: UpTo = None,
     name: NewName = None,
     toward: Annotated[
-        Optional[Ref],
+        Optional[Toward],
         Field(
             description="Build toward the side of this point (projected onto the sketch plane; any other element "
             "stands for its centre of gravity); the direction is set before building and checked after. Same as "
@@ -202,7 +202,9 @@ def _revolve(
     doc, part = s.part_doc()
     sk = s.find(part, sketch)
     axis_ref = _axis_ref(s, doc, part, sk, axis)
-    with FeatureBuilder(s, doc, part, label=kind, name=name, expect="add" if kind == "Shaft" else "remove") as fb:
+    with FeatureBuilder(
+        s, doc, part, label=kind, name=name, expect="add" if kind == "Shaft" else "remove", new_solid=kind == "Shaft"
+    ) as fb:
         sf = part.ShapeFactory
         feat = fb.track(sf.AddNewShaft(sk) if kind == "Shaft" else sf.AddNewGroove(sk))
         feat.RevoluteAxis = axis_ref
@@ -431,7 +433,8 @@ def catia_circ_pattern(
 
 @tool("part", tier="write")
 def catia_new_body(s: Session, name: NewName = None) -> dict:
-    """Create a new body and make it the in-work object (for multi-body modelling)."""
+    """Create a new body and put it in work: solids built later in this session go there instead of KBE_Body. Not
+    needed to protect PartBody (solids never go there unless it is put in work with catia_set_in_work)."""
     _, part = s.part_doc()
     if name and s.name_taken(part, name):
         raise ValidationError_(f"{name!r} already exists.")
@@ -439,15 +442,18 @@ def catia_new_body(s: Session, name: NewName = None) -> dict:
     if name:
         body.Name = name
     part.InWorkObject = body
+    containers.choose(s, part, body)
     return {"ok": True, "name": str(body.Name), "in_work": True}
 
 
 @tool("part", tier="write")
 def catia_set_in_work(s: Session, name: Annotated[str, Field(description="Body, feature or geometrical set.")]) -> dict:
-    """Define the in-work object: new features are inserted after it / into its body."""
+    """Define the in-work object: later solids go into that body (also PartBody, which is not built in otherwise),
+    later wireframe / surface elements into that geometrical set."""
     _, part = s.part_doc()
     obj = s.find(part, name)
     part.InWorkObject = obj
+    containers.choose(s, part, obj)
     return {"ok": True, "in_work": str(obj.Name)}
 
 
@@ -615,7 +621,7 @@ def catia_split_solid(
     ] = "positive",
     name: NewName = None,
     toward: Annotated[
-        Optional[Ref],
+        Optional[Toward],
         Field(
             description="Keep the side of this point instead of 'keep' (planar cutter only; any other element "
             "stands for its centre of gravity): set before cutting and checked after. Same as "
@@ -700,7 +706,7 @@ def catia_thick_surface(
         Optional[Ref], Field(description="A point on the surface where its normal is compared with direction.")
     ] = None,
     toward: Annotated[
-        Optional[Ref],
+        Optional[Toward],
         Field(
             description="Thicken toward the side where this point lies; any other element stands for its centre of "
             "gravity (give a point near the text, on its side, rather than a large solid). The built solid is "
@@ -718,19 +724,28 @@ def catia_thick_surface(
     new_body: Annotated[
         bool,
         Field(
-            description="Build it in a new body <name or Thick>_Body (default): no Boolean with the solids already "
-            "in the in-work body (task 82: thickened in PartBody against the panel solid it failed to update with "
-            "'Tangent configurations'), and the side is checked on the built solid. False: in the in-work body."
+            description="Keep it apart from other solids (default): built in KBE_Body when that is empty, else in a "
+            "new body <name>_Body. No Boolean with the solids already there (task 82: thickened in PartBody against "
+            "the panel solid it failed to update with 'Tangent configurations'), and the side is checked on the "
+            "built solid. False: added to the solids of the in-work body."
         ),
     ] = True,
     name: NewName = None,
 ) -> dict:
-    """Thick surface: turn a surface into a solid of the given thickness (in a new body by default).
+    """Thicken a surface into a solid.
 
-    With direction and point, the side is chosen from the surface normal at the point (no need to know which way
-    the surface is oriented); the result reports the normal and whether the side was reversed. In a new body the
-    built solid is then measured (its centre of gravity against the surface's) and a wrong side is swapped in place
-    ('side_checked', 'swapped')."""
+    Use: with 'toward' the first thickness grows toward the side of a point, a body / solid (its centre of gravity)
+    or a list (their mean, e.g. all text solids). The reference must lie above or below the surface. With direction
+    and point instead, the side is told by the surface normal at the point.
+    Not for: turning a thick surface already built (catia_orient_toward).
+    Output: name, body, side_checked, swapped, direction_line.
+    Other side: keep 'toward', give thickness=0 and thickness2=the thickness.
+    Placed in: KBE_Body when it holds no solid yet, else a new body <name>_Body (no Boolean with other solids),
+    visible; the reference point, its projection and the direction line in KBE_Process, hidden.
+    Errors: 'does not project onto the surface': the reference lies beside it; nothing is thickened: ask the user for
+    a point above the surface on the side meant, do not retry with another name.
+    Same method as Kbe.ThickSurfaceSideOf.
+    """
     if thickness + thickness2 <= 0:
         raise ValidationError_("Give a thickness above 0 on at least one side.")
     doc, part = s.part_doc()
@@ -770,12 +785,15 @@ def catia_thick_surface(
         info |= {"surface_normal": [round(x, 4) for x in normal], "reversed": side == 1}
     body = None
     if new_body:
-        body = part.Bodies.Add()
-        body.Name = f"{name}_Body"
-        part.InWorkObject = body
+        body = s.ensure_work_body(part, new_solid=True)
+        if int(body.Shapes.Count) > 0:
+            own = f"{name}_Body"
+            body = part.Bodies.Add()
+            body.Name = s.free_name(part, own) if s.name_taken(part, own) else own
+            part.InWorkObject = body
         info["body"] = str(body.Name)
     r = refs.resolve(s, doc, part, surface)
-    with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add") as fb:
+    with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add", new_solid=True) as fb:
         thick = fb.track(part.ShapeFactory.AddNewThickSurface(r, side, thickness, thickness2))
         out = fb.commit(surface=surface, **info)
     if toward is not None:
@@ -788,7 +806,7 @@ def catia_thick_surface(
     return out
 
 
-def _toward_point(s: Session, toward: str, label: str | None) -> str:
+def _toward_point(s: Session, toward: str | list[str], label: str | None) -> str:
     """The point the thick grows toward: the element itself when it is a point, else a point at its centre of
     gravity (<label>_Toward, hidden, in ThickConstruction)."""
     from .fixture_ops import _point_or_cog
@@ -1019,7 +1037,7 @@ def catia_close_surface(
     """Close surface: fill a closed surface to make a solid (in the in-work body)."""
     doc, part = s.part_doc()
     r = refs.resolve(s, doc, part, surface)
-    with FeatureBuilder(s, doc, part, label="CloseSurface", name=name, expect="add") as fb:
+    with FeatureBuilder(s, doc, part, label="CloseSurface", name=name, expect="add", new_solid=True) as fb:
         fb.track(part.ShapeFactory.AddNewCloseSurface(r))
         return fb.commit(surface=surface)
 
@@ -1151,7 +1169,7 @@ def _plane_side(plane: list[float], q: list[float]) -> float:
     return sum((x - y) * z for x, y, z in zip(q, plane[0:3], plane[3:6], strict=True))
 
 
-DIR_SET = "KBE_Directions"  # geometrical set of the direction lines (designer 12-26)
+DIR_SET = containers.DIR_SET
 DIR_LENGTH = 20.0  # mm
 
 
@@ -1268,7 +1286,7 @@ def catia_orient_toward(
         str, Field(description="An existing ThickSurface, Pad, Pocket, solid Split or GSD Split, e.g. 'Pocket.2'.")
     ],
     toward: Annotated[
-        Ref,
+        Toward,
         Field(
             description="A point on the side meant (the side to grow / cut toward, or to keep); any other element "
             "stands for its centre of gravity (give a point near the place meant rather than a large solid)."
@@ -1343,7 +1361,8 @@ def catia_direction_probe(s: Session) -> dict:
         return b
 
     def rect(body: Any, half: float, name: str) -> Any:
-        sk = body.Sketches.Add(xy)
+        sketches = safe_get(body, "Sketches")
+        sk = (body.HybridSketches if sketches is None else sketches).Add(xy)
         sk.Name = name
         f2d = sk.OpenEdition()
         c = [(-half, -half), (half, -half), (half, half), (-half, half)]
@@ -1429,10 +1448,28 @@ def catia_direction_probe(s: Session) -> dict:
         n = s.vbs_array(s.spa(doc).GetMeasurable(sref), "GetPlane", 9)
         return {"surface_measured_normal": side(n[3] * n[7] - n[4] * n[6]), "results": rows}
 
+    def set_sketch() -> dict:  # a pad and a pocket from sketches in a geometrical set, as KBE_Sketch (12-27)
+        hb = part.HybridBodies.Add()
+        hb.Name = "Probe_Sketch_Set"
+        b = new_body("Probe_SetSketch")
+        rows = {}
+        for kind, half in (("Pad", 20), ("Pocket", 5)):
+            sk = rect(hb, half, f"Probe_Set{kind}_Sketch")
+            part.InWorkObject = b
+            before = s.volume_mm3(doc, part, b) or 0.0
+            feat = sf.AddNewPad(sk, 10) if kind == "Pad" else sf.AddNewPocket(sk, 5)
+            feat.Name = f"Probe_Set{kind}"
+            if kind == "Pad":
+                feat.IsSymmetric = True  # material on both sides: the pocket cuts whichever way it goes
+            part.Update()
+            rows[kind] = round((s.volume_mm3(doc, part, b) or 0.0) - before, 1)
+        return {"body": str(b.Name), "sketches_in": str(hb.Name), "volume_change_mm3": rows}
+
     run("pad", lambda: prism("Pad"))
     run("pocket", lambda: prism("Pocket"))
     run("split", split)
     run("thick_surface", thick)
+    run("sketch_in_geometrical_set", set_sketch)
     return {
         "document": str(doc.Name),
         "cases": cases,

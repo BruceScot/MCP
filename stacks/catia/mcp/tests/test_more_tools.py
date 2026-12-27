@@ -78,7 +78,7 @@ def test_bounding_box_and_inertia(tools, s, app):
     _block(tools, s)  # 80 x 50 x 20 block centred on xy
     from .fake_catia import add_box_topology
 
-    add_box_topology(app.ActiveDocument.Part.MainBody, 80, 50, 20)
+    add_box_topology(app.ActiveDocument.Part.kbe, 80, 50, 20)
     r = call(tools, s, "catia_bounding_box")
     assert r["min"][1:] == [-25, 0] and r["max"][1:] == [25, 20] and r["edges"] == 12
     call(tools, s, "catia_new_product")
@@ -113,21 +113,21 @@ def test_new_part_design_features(tools, s, app):
     face = "face#1"
     from .fake_catia import add_box_topology
 
-    add_box_topology(part.MainBody, 80, 50, 20)
+    add_box_topology(part.kbe, 80, 50, 20)
     assert call(tools, s, "catia_thickness", faces=[face], offset=2)["volume_mm3"]["delta"] == 2000
     assert call(tools, s, "catia_draft", faces=[face, "face#2"], neutral="xy", angle=3)["verified"] is True
-    assert part.MainBody.Shapes._items[-1].faces[1] is not None
+    assert part.kbe.Shapes._items[-1].faces[1] is not None
     r = call(tools, s, "catia_split_solid", cutter="yz", keep="negative")
-    assert r["volume_mm3"]["delta"] < 0 and part.MainBody.Shapes._items[-1].side == 1
+    assert r["volume_mm3"]["delta"] < 0 and part.kbe.Shapes._items[-1].side == 1
     call(tools, s, "catia_create_sketch", support="xy", elements=[{"type": "point", "x": 5, "y": 5}], name="Pts")
     call(tools, s, "catia_user_pattern", feature="Block", positions="Pts", name="UP")
-    assert part.MainBody.Shapes.Item("UP").positions[0].Name == "Pts"
+    assert part.kbe.Shapes.Item("UP").positions[0].Name == "Pts"
     call(tools, s, "catia_new_body", name="Tool")
     call(tools, s, "catia_create_sketch", support="xy", elements=[{"type": "circle", "cx": 0, "cy": 0, "r": 5}])
-    tool_sketch = part.Bodies.Item("Tool").Sketches._items[0].Name
+    tool_sketch = part.all_sketches()[-1].Name
     call(tools, s, "catia_pad", sketch=tool_sketch, length=5)
-    r = call(tools, s, "catia_boolean", operation="union_trim", body="Tool", target="PartBody")
-    assert part.MainBody.Shapes.Item(r["name"]).tool.Name == "Tool"
+    r = call(tools, s, "catia_boolean", operation="union_trim", body="Tool", target="KBE_Body")
+    assert part.kbe.Shapes.Item(r["name"]).tool.Name == "Tool"
 
 
 def test_surface_to_solid_and_blend(tools, s, app):
@@ -137,7 +137,7 @@ def test_surface_to_solid_and_blend(tools, s, app):
     call(tools, s, "catia_gsd_line", start="P1", end="P2", name="L1", geo_set="Inputs")
     call(tools, s, "catia_gsd_line", start="P3", end="P4", name="L2", geo_set="Inputs")
     r = call(tools, s, "catia_gsd_blend", curve1="L1", curve2="L2", name="B")
-    shapes = app.ActiveDocument.Part.HybridBodies.Item("Inputs").HybridShapes
+    shapes = app.ActiveDocument.Part.geo_set("KBE_Geo").HybridShapes
     assert r["name"] == "B" and set(shapes.Item("B").curves) == {1, 2}
     assert call(tools, s, "catia_thick_surface", surface="B", thickness=2)["volume_mm3"]["delta"] == 2000
     assert call(tools, s, "catia_close_surface", surface="B")["verified"] is True
@@ -267,7 +267,7 @@ def test_sketch_spline(tools, s, app):
         name="Curve",
     )
     assert r["elements_drawn"] == 1
-    sk = app.ActiveDocument.Part.MainBody.Sketches.Item("Curve")
+    sk = app.ActiveDocument.Part.sketch("Curve")
     [sp] = [g for g in sk.GeometricElements._items if hasattr(g, "control_points")]
     assert sp.control_points == [(0, 0), (10, 5), (20, 0)]
 
@@ -322,11 +322,11 @@ def test_sew_surface_and_face_fillet(tools, s, app):
         support="xy",
         elements=[{"type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 30}],
     )
-    call(tools, s, "catia_pad", sketch=part.MainBody.Sketches._items[0].Name, length=10)
+    call(tools, s, "catia_pad", sketch=part.all_sketches()[0].Name, length=10)
     r = call(tools, s, "catia_sew_surface", surface="E", flip=True, name="Sew")
-    assert r["ok"] and part.MainBody.Shapes.Item("Sew").side == 1
+    assert r["ok"] and part.kbe.Shapes.Item("Sew").side == 1
     r = call(tools, s, "catia_face_fillet", face1="P1", face2="P2", radius=3, name="FF")
-    assert r["ok"] and part.MainBody.Shapes.Item("FF").radius == 3
+    assert r["ok"] and part.kbe.Shapes.Item("FF").radius == 3
 
 
 def test_orient_toward_checks_added_or_removed_material_against_the_plane(monkeypatch):
@@ -407,9 +407,9 @@ def test_direction_probe_runs_every_case_in_a_new_part(s):
     before = s.app.Documents.Count
     out = catia_direction_probe(s)
     assert s.app.Documents.Count == before + 1
-    assert set(out["cases"]) == {"pad", "pocket", "split", "thick_surface"}
+    assert set(out["cases"]) == {"pad", "pocket", "split", "thick_surface", "sketch_in_geometrical_set"}
     for case in out["cases"].values():
-        assert "results" in case or "error" in case
+        assert "results" in case or "error" in case or case["volume_change_mm3"]["Pad"] > 0
 
 
 def test_direction_line_is_built_hidden_in_its_set(s):
@@ -419,7 +419,7 @@ def test_direction_line_is_built_hidden_in_its_set(s):
     doc, part = s.part_doc()
     out = part_design._direction_line(s, doc, part, "Pad.1", [0, 0, 0], [0, 0, 3])
     assert out == {"direction_line": "KBE_Directions/Pad.1_Dir"}
-    shapes = part.HybridBodies.Item("KBE_Directions").HybridShapes
+    shapes = part.geo_set("KBE_Directions").HybridShapes
     names = [str(shapes.Item(i).Name) for i in range(1, shapes.Count + 1)]
     assert names == ["Pad.1_DirStart", "Pad.1_DirEnd", "Pad.1_Dir"]
     assert "warning" in next(iter(part_design._direction_line(s, doc, part, "Z", [0, 0, 0], [0, 0, 0])))

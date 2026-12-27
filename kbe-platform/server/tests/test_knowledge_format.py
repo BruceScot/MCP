@@ -107,3 +107,31 @@ def test_every_language_and_the_assistant_get_the_shared_rules():
         assert ("ShowTool" in rules) == (key in ("csharp", "vbnet"))
     part = catia_rules(programs=False)
     assert "### G05" in part and "### P01" not in part
+
+
+def test_the_functions_and_tools_the_recipes_call_explain_their_use_in_one_format():
+    """AGENTS.md, 使用说明格式: both sides say when to use it, when not, where the result goes, and name each other."""
+    lib = json.loads((ASSETS / "dotnet" / "kbe_lib.json").read_text(encoding="utf-8"))["functions"]
+    source = "\n".join(p.read_text(encoding="utf-8") for p in TOOLS.glob("*.py"))
+    docs = dict(re.findall(r'^def (catia_\w+)\(.*?\) -> dict[^:\n]*:\n    """(.*?)"""', source, re.M | re.S))
+    chains = "\n".join(sections(t)["调用链"] + sections(t).get("可衔接", "") for t in RECIPES.values())
+    called = set(re.findall(r"\bKbe\.([A-Z]\w+)", chains))
+    # inputs, containers and small queries are not modelling steps
+    small = {"RunGeo", "ProcessSet", "MultiPickField", "PickField", "Field", "ArgList", "GetLineDirection", "GetPlaneNormal"}
+    for name in called - small:
+        doc = lib[name]["doc"]
+        for part in ("用途：", "不用于：", "输入：", "输出：", "位置：", "报错：", "对应：catia-mcp"):
+            assert part in doc, (name, part)
+    for name in set(re.findall(r"\bcatia_\w+", chains)) - {"catia_get_selection", "catia_gsd_extract"}:
+        for part in ("Use: ", "Not for: ", "Output: ", "Placed in: ", "Errors: ", "Same method as Kbe."):
+            assert part in docs[name], (name, part)
+        for other in re.findall(r"Same method as (Kbe\.\w+)", docs[name]):
+            assert name in lib[other[4:]]["doc"], (name, other)
+
+
+def test_the_three_fixture_recipes_still_fit_together_without_a_recipe_for_the_whole():
+    """后盖文字检具 (retired 12-27): the way from the hem support to the thick solid is in the links themselves."""
+    links = {s["标题"]: s["可衔接"] for s in map(sections, RECIPES.values()) if "可衔接" in s}
+    assert "《文字实体最小外框》输入「截断平面」" in links["翻边支撑"] and "Kbe.ThickSurfaceSideOf" in links["翻边支撑"]
+    assert "《曲面自动分布圆》输入「曲面」" in links["文字实体最小外框"]
+    assert "《曲面自动分布圆》输入「内部边界」" in links["文字实体最小外框"]

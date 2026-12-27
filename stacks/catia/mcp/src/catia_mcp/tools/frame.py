@@ -417,17 +417,18 @@ def catia_frame_sketch(
     ),
     normal: Normal = None,
 ) -> dict:
-    """The lettering frame as closed rectangles in sketches, in the plane (not projected onto the panel).
+    """The smallest frame around lettering solids as rectangles in sketches on one plane.
 
-    Same frame as catia_projected_frame (panel tangent plane at the letters' centre, sides along 'reference' and
-    normal x reference, holding the whole solids): sketch 1 <name>_Sketch1 is that frame (+ margin), sketch 2
-    <name>_Sketch2 the same rectangle enlarged by 'offset' (default 5) on every side. If 'offset2' is given (> 0),
-    sketch 3 <name>_Sketch3 is sketch 2 enlarged by 'offset2' more on every side; without it there is no sketch 3.
-    All are in the in-work body, on one plane <name>_Plane through the centre normal to the panel (kept hidden in
-    'FrameConstruction'). Returns the sketches, the plane, the size and the corners [x,y,z] of each; read back with
-    catia_sketch_info. With 'normal' (the direction normal to the letters) the plane is built first, through the
-    letters' centre normal to it, and the panel is not needed for the sketches (preferred: tasks 43/44).
-    A frame already built under the same name is kept: renamed <name>_Old<k>_... and hidden ('kept_old').
+    Use: sketch 1 is the frame (+ margin), sketch 2 the same enlarged by 'offset' (default 5) on every side, sketch 3
+    enlarged by 'offset2' more (only when offset2 > 0). The long side follows 'reference'. With 'normal' (across the
+    letters, preferred: tasks 43/44) the plane is normal to it and the panel is not needed; else the panel's normal
+    at the letters' centre is used.
+    Not for: frame curves on the panel: make these sketches, then catia_gsd_sketch_to_curve and catia_gsd_project.
+    Output: sketches <name>_Sketch1..3, plane, size and corners of each; read back with catia_sketch_info.
+    Placed in: the sketches in KBE_Sketch, visible; plane <name>_Plane and other process data in KBE_Process, hidden.
+    An earlier frame of the same name is renamed <name>_Old<k>_... and hidden ('kept_old').
+    Errors: 'reference' parallel to 'normal': no long side; ask for another direction.
+    Same method as Kbe.FrameSketch.
     """
     g = CONSTRUCTION
     solids = _bodies(s, solids)

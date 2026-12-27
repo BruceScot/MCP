@@ -240,6 +240,10 @@ def _part_tree(s: Session, part: Any, limit: int) -> dict[str, Any]:
         for sh in iter_collection(hb.HybridShapes):
             if take():
                 node["elements"].append({"name": str(sh.Name), "type": type_name(sh)})
+        held = safe_get(hb, "HybridSketches")
+        sketches = [str(sk.Name) for sk in iter_collection(held) if take()] if held is not None else []
+        if sketches:
+            node["sketches"] = sketches
         for sub in iter_collection(hb.HybridBodies):
             node["sets"].append(hb_tree(sub))
         return node

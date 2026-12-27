@@ -23,13 +23,13 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
 
-from ..core import refs
+from ..core import containers, refs
 from ..core.errors import FeatureError, ValidationError_
 from ..core.features import keep_failed
 from ..core.session import Session, iter_collection, safe_get
 from ..core.sketcher import CircleEl
 from ..registry import tool
-from ._types import NewName, Ref
+from ._types import NewName, Ref, Toward
 from .frame import _FAR, _axes, _cog, _dot, _scratch
 from .gsd import (
     GeoSet,
@@ -397,7 +397,7 @@ def catia_flange_sides(
       each side's faces are extracted (no propagation) and joined -> <name>_Panel, <name>_Flange;
     - 'panel_boundary' lists the edges of <name>_Panel along the guide (edge#N@<name>_Panel), for Extrapolate.
 
-    Builds only the three results (and hidden pieces of a merged side in <name>Construction); the points used to
+    Builds only the three results (and hidden pieces of a merged side in <name>_Construction); the points used to
     find the faces are temporary. Stops with a request to adjust the guide when a point does not have exactly two
     faces, the two faces there are of similar width (less than 3 times apart), or a face would be on both sides.
     """
@@ -432,7 +432,7 @@ def catia_flange_sides(
                     msg = f"{t} is on the panel side at one point and the flange side at another."
                     raise FeatureError(msg, hint=ADJUST_GUIDE)
             row["flange"], row["panel"] = flange, panel
-        cons = f"{name}Construction"
+        cons = f"{name}_Construction"
         guide = _merged(s, [refs.resolve(s, doc, part, x) for x in guides], "Guide", name, geo_set, cons)
         panel_faces = [t for t in tokens if side[t] == "panel"]
         flange_faces = [t for t in tokens if side[t] == "flange"]
@@ -555,24 +555,20 @@ def catia_flange_support(
         Optional[CutPoint], Field(description="Y cut: a point (or [x,y,z]); cut at its Y, after the Z cut.")
     ] = None,
 ) -> dict:
-    """Hem support surface of a checking fixture in one call (recipe 翻边支撑), from the guide the designer
-    picked - one curve or several that run on from each other.
+    """Hem support surface of a checking fixture in one call (recipe 翻边支撑), from the picked guide.
 
-    1. catia_flange_sides: the guide pieces are joined into ONE curve <name>_Guide; panel A and flange B beside it;
-       cuts (when given): plane <name>_CPZ normal to Z through cut_z_point cuts the guide (the side holding its
-       midpoint is kept) -> <name>_GZ and B (the side touching the new guide) -> <name>_FZ; then the same along Y on
-       that result (<name>_CPY, _GY, _FY). The cut planes are outputs (in geo_set, visible; 'cuts'); 'keep_point'
-       (<name>_Keep, the middle of the cut guide) marks the side they kept: the next step cuts the panel surface
-       with them too, catia_gsd_split(keep_touching=keep_point) keeping the same side.
-       Everything below uses the cut guide and flange;
-    2. ONE section on the joined guide at 'ratio': point, plane normal to the guide, line normal to A, reflect line
-       of B along it (90 deg), its intersection with the plane = the tangent point X;
-    3. <name>_Pra: the parallel curve of the joined guide on B through X ('deviation_mm' to X);
-    4. <name>_C: B split by Pra, keeping the side that touches A;
-    5. C's edges on Pra (one per flange face) are extrapolated by 'length' -> <name>_D1..;
-    6. <name> = join of D.. and C (A is not joined; the result takes the given name). Process data is kept, hidden.
-    'check' gives, at both ends of the guide, the distance from the true tangent point to Pra (0 = exact there).
-    Read back with catia_gsd_inspect / catia_measure_distance.
+    Use: panel A and hem B are found beside the guide (one curve or several that run on, joined into one); the
+    tangent point X on B at 'ratio', the parallel curve <name>_Pra of the guide through X, B split there and
+    extrapolated by 'length', all joined. With cut points: planes <name>_CPZ / <name>_CPY normal to Z, then Y, cut
+    the guide and B first.
+    Not for: the whole panel surface (the result is only a narrow strip at the hem); not one call per guide piece.
+    Output: name (the surface), cuts (the cut planes) and keep_point (on the side they kept): cut the panel surface
+    with catia_gsd_split(cutting=each plane, keep_touching=keep_point). 'deviation_mm': Pra to X; 'check': true
+    tangent point to Pra at both guide ends (0 = exact there).
+    Placed in: the surface and cut planes in KBE_Geo (visible); process data in KBE_Process (hidden).
+    Errors: guides not connected, not one face on each side or faces of similar width, cut point outside the guide:
+    ask the user to adjust the guide or the point; what was built is kept.
+    Same method as Kbe.FlangeSupport.
     """
     doc, part = s.part_doc()
     try:
@@ -583,7 +579,7 @@ def catia_flange_support(
         raise ValidationError_(f"'{name}' already exists.", hint="Use another name.")
     sides = catia_flange_sides(s, guides, samples=samples, scope=scope, name=name, geo_set=geo_set)
     guide, panel, flange = sides["guide_copy"], sides["panel"], sides["flange"]
-    cons = f"{name}Construction"
+    cons = f"{name}_Construction"
     cuts = []
     for axis, point in (("Z", cut_z_point), ("Y", cut_y_point)):
         if point is not None:
@@ -1030,13 +1026,13 @@ def _place(
 
 def _set_exists(s: Session, g: str) -> bool:
     _, part = s.part_doc()
-    return any(str(h.Name) == g for h in iter_collection(part.HybridBodies))
+    return any(str(h.Name) == g for h in containers.geo_sets(part))
 
 
 def _run_tag(s: Session, g: str, base: str) -> str:
     """A prefix not used yet in set g: element names must be unique in the part and earlier runs are kept."""
     _, part = s.part_doc()
-    hb = next((h for h in iter_collection(part.HybridBodies) if str(h.Name) == g), None)
+    hb = next((h for h in containers.geo_sets(part) if str(h.Name) == g), None)
     n = int(safe_get(hb.HybridShapes, "Count", 0) or 0) if hb is not None else 0
     return f"{base}{n + 1}"
 
@@ -1062,20 +1058,17 @@ def catia_circle_centres(
     ] = 10.0,
     inner_boundaries: InnerBoundaries = None,
 ) -> dict:
-    """Centres for circles on a surface, checked (read only; catia_circles_on_surface builds them).
+    """Centres for circles on a surface, computed and checked, no circle built: look at positions and reasons first.
 
-    Without 'centres': one row along the outer contour - the curve parallel to it inside the surface at
-    edge_preferred (else edge_min) + radius, points at equal straight distances, all at least diameter + gap (on a
-    closed row the last one back to the first too, so corners leave no holes). Each point:
-    'edge_gap_mm' = distance to the surface boundary (holes included) minus the radius, 'nearest_gap_mm' to the
-    nearest kept circle (straight distance minus the diameter); status ok / below_preferred_edge (kept) /
-    too_close_to_edge / too_close_to_circle / over_max_count / inside_inner_boundary. 'inner_boundaries': closed
-    curves on the surface treated as holes (distances to them count as to the edge).
-    'spacing_tolerance' allows a small shortfall below
-    'gap' (still reports the actual 'nearest_gap_mm'). The points, rejected ones and any element CATIA refused
-    (deactivated) are kept hidden in 'CircleCheck' to look at; to adjust, pass the [x,y,z] of the centres you keep
-    as 'centres'. For other layouts look at the surface and pass
-    your own 'centres'.
+    Use: without 'centres' one row along the outer contour, edge_preferred (else edge_min) + radius inside it, at equal
+    distances of at least diameter + gap; 'inner_boundaries' are closed curves on the surface treated as holes. To
+    adjust, pass the [x,y,z] you keep as 'centres'.
+    Not for: building the circles (catia_circle_sketches does the same check itself).
+    Output: per point edge_gap_mm (radius already subtracted), nearest_gap_mm, status ok / below_preferred_edge (kept)
+    / too_close_to_edge / too_close_to_circle / over_max_count / inside_inner_boundary.
+    Placed in: check points in KBE_Process, hidden, rejected ones included.
+    Errors: an inner boundary that is open, off the surface or touching the outer edge: stops with the reason.
+    Same method as Kbe.CircleCentres.
     """
     g = CIRCLE_CHECK
     tag = _run_tag(s, g, "Hc")
@@ -1200,12 +1193,11 @@ def catia_circles_on_surface(
 def _circle_group(s: Session, label: str) -> tuple[list[Any], Any | None]:
     """The sketches and construction set of an earlier circle-sketches call with this name prefix."""
     _, part = s.part_doc()
-    body = s.work_body(part)
+    sets = list(containers.geo_sets(part))
     pattern = re.compile(rf"^{re.escape(label)}_Sketch\d+$")
-    sketches = [sk for sk in iter_collection(body.Sketches) if pattern.match(str(sk.Name))]
-    construction = next(
-        (hb for hb in iter_collection(part.HybridBodies) if str(hb.Name) == f"{label}_Construction"), None
-    )
+    owners = [b.Sketches for b in iter_collection(part.Bodies)] + [hb.HybridSketches for hb in sets]
+    sketches = [sk for coll in owners for sk in iter_collection(coll) if pattern.match(str(sk.Name))]
+    construction = next((hb for hb in sets if str(hb.Name) == f"{label}_Construction"), None)
     return sketches, construction
 
 
@@ -1257,21 +1249,24 @@ def catia_circle_sketches(
     max_count: MaxCount = 50,
     name: Annotated[str, Field(min_length=1, max_length=30, description="Name prefix.")] = "Circle",
     replace: Annotated[
-        bool, Field(description="Delete the sketches and construction of an earlier call with this name first.")
+        bool,
+        Field(
+            description="Build anew under the same name: the earlier sketches are renamed <name>_Old<k>_... and hidden."
+        ),
     ] = False,
     inner_boundaries: InnerBoundaries = None,
 ) -> dict:
-    """Circles on a surface, each in its own sketch; the centre is moved 'offset' mm outward along the surface normal
-    there (0 = on the surface) and the sketch plane through it is normal to that surface normal (designer 12-25).
+    """Circles on a surface, each in its own sketch, on a plane normal to the surface normal there (designer 12-25).
 
-    Centres come from the same check as catia_circle_centres (row along the outer contour, or 'centres' you
-    give). 'spacing' is a suggested edge-to-edge distance; a shortfall up to 'spacing_tolerance' is accepted.
-    Each accepted centre Pi gets plane <name>_PlaneN (the tangent plane at Pi; with an offset a parallel plane
-    through the moved centre <name>_CentreN, the tangent plane kept as <name>_TangentN) and sketch <name>_SketchN
-    with a circle of 'radius' at the projection of Pi (no projected construction point is needed because Pi lies
-    on the plane). All process data stays hidden in '<name>_Construction', rejected centres and any element CATIA
-    refused (deactivated) included. 'replace' keeps the earlier result: its sketches and construction set are
-    renamed <name>_Old<k>_... and hidden, nothing is deleted. Read the circles back with catia_sketch_info.
+    Use: centres as in catia_circle_centres, or your own 'centres'; 'offset' moves each centre outward along the
+    surface normal (0 = on the surface). 'spacing' is edge to edge and may fall short by 'spacing_tolerance'.
+    Not for: all circles in one sketch (catia_circles_on_surface).
+    Output: sketches <name>_Sketch1..N with their centre and normal; rejected centres with the reason.
+    Other side: turn 'direction' round, or give a negative offset.
+    Placed in: the sketches in KBE_Sketch, visible; centres and planes in KBE_Process/<name>_Construction, hidden.
+    'replace' renames an earlier result <name>_Old<k>_... and hides it.
+    Errors: no circle fits: lower edge_min / spacing. Others as catia_circle_centres.
+    Same method as Kbe.CircleSketches.
     """
     label = name
     old_sketches, old_construction = _circle_group(s, label)
@@ -1351,17 +1346,20 @@ def catia_circle_sketches(
 
 
 OutsidePoint = Annotated[
-    Ref,
+    Toward,
     Field(
         description="A point off the surface / off the cutting element (e.g. 'Point.5'); any other element (a body "
-        "such as 'Body.3', a solid, the text solids) stands for its centre of gravity."
+        "such as 'Body.3', a solid) stands for its centre of gravity, a list (e.g. all the text solids) for their mean."
     ),
 ]
 
 
-def _point_or_cog(s: Session, name: str) -> list[float]:
+def _point_or_cog(s: Session, name: str | list[str]) -> list[float]:
     """Position of a point, else the centre of gravity of the element (a body is measured as a whole; assistant
-    log 12-26: "keep the side where the text solids are"). Same rule as Kbe.PointOrCog."""
+    log 12-26: "keep the side where the text solids are"); of several, the mean. Same rule as Kbe.PointOrCog."""
+    if isinstance(name, list):
+        at = [_point_or_cog(s, n) for n in name]
+        return [sum(c) / len(at) for c in zip(*at, strict=True)]
     try:
         return _xyz(s, name)
     except Exception:  # noqa: BLE001 - not a point
@@ -1378,7 +1376,7 @@ def _point_or_cog(s: Session, name: str) -> list[float]:
 def catia_surface_normal_toward(
     s: Session,
     surface: Annotated[Ref, Field(description="The surface whose side is asked.")],
-    outside_point: OutsidePoint,
+    outside_point: Annotated[Ref, Field(description="A point off the surface (e.g. 'Point.5').")],
     name: Annotated[str, Field(min_length=1, max_length=30, description="Name prefix.")] = "NormalToward",
     geo_set: GeoSet = None,
 ) -> dict:
@@ -1421,7 +1419,7 @@ def _plane_ref(s: Session, ref: Any) -> list[float] | None:
     return list(v[0:3]) + [x / length for x in n]
 
 
-def _keep_side(s: Session, sn: str, cutting: str, plane: list[float] | None, outside: str) -> dict:
+def _keep_side(s: Session, sn: str, cutting: str, plane: list[float] | None, outside: str | list[str]) -> dict:
     """Keep the side of split sn where the point (or element's centre of gravity) outside lies: with a planar cutter
     the kept part's centre of gravity must be on the point's side of the plane, otherwise the side nearer to the
     point is kept. Flipped in place. Shared by catia_gsd_split_keep_side and catia_orient_toward (designer 12-26:
@@ -1477,11 +1475,19 @@ def catia_gsd_split_keep_side(
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Split and keep the side where a point off the element lies (designer 12-25), touching or not; any other
-    element given as outside_point (e.g. the text solids) stands for its centre of gravity. A planar cutting
-    element: the kept part's centre of gravity must be on the point's side of the plane. Otherwise the side nearer
-    to the point is kept (equally near: error). A wrong side is flipped in place (catia_gsd_edit), not rebuilt.
-    'basis' says which rule decided. Same method as Kbe.SplitKeepingSideOf."""
+    """Split a curve or surface and keep the side where a reference element lies, touching or not (designer 12-25).
+
+    Use: outside_point is a point, or a body / solid (its centre of gravity), or a list (their mean, e.g. all text
+    solids). Planar cutter: the kept part's centre of gravity must be on that side of the plane; else the nearer
+    side is kept.
+    Not for: the part that must stay connected to an element (catia_gsd_split with keep_touching); solids
+    (catia_split_solid with toward).
+    Output: name, flipped, basis (which rule decided).
+    Other side: a wrong side is flipped in place; for the other side give a point there.
+    Placed in: KBE_Geo, visible.
+    Errors: the point lies on the cutting plane, or both sides are equally near: ask for a point clearly on one side.
+    Same method as Kbe.SplitKeepingSideOf.
+    """
     out = catia_gsd_split(s, element, cutting, name=name, geo_set=geo_set)
     return dict(out, **_keep_side(s, out["name"], cutting, _plane_of(s, cutting), outside_point))
 

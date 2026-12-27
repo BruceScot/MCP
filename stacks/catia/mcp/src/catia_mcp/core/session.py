@@ -75,6 +75,12 @@ class Session:
         self.editing: tuple[str, Any] | None = None
         # document name -> elements of its part when marked (catia_new_elements): what a run added is listed later
         self.marks: dict[str, set[str]] = {}
+        # per part (core/containers.py): number of this session's containers, the body / set the user put in work with
+        # a tool, the body last built in
+        self.runs: dict[str, str] = {}
+        self.chosen_body: dict[str, str] = {}
+        self.chosen_set: dict[str, str] = {}
+        self.last_body: dict[str, str] = {}
 
     # ------------------------------------------------------------------ connect
     @classmethod
@@ -335,17 +341,21 @@ class Session:
         return None
 
     def work_body(self, part: Any) -> Any:
-        """The body that receives new solid features (the in-work body)."""
-        return self._body_of_in_work(part) or part.MainBody
+        """The in-work body; when a wireframe element or set is in work, the body last built in, else PartBody."""
+        from .containers import last_body
 
-    def ensure_work_body(self, part: Any) -> Any:
-        """Like work_body, but if the in-work object is outside any body (e.g. a
-        wireframe element in a geometrical set), make the main body in-work so
-        the next solid feature lands in a body."""
-        body = self._body_of_in_work(part)
-        if body is None:
-            body = part.MainBody
+        return self._body_of_in_work(part) or last_body(self, part) or part.MainBody
+
+    def ensure_work_body(self, part: Any, new_solid: bool = False) -> Any:
+        """Put the body the next solid feature goes to in work: work_body for an operation on an existing solid
+        (pocket, fillet...), containers.solid_body for a new solid."""
+        from .containers import key, solid_body
+
+        in_work = self._body_of_in_work(part)
+        body = solid_body(self, part, in_work) if new_solid else self.work_body(part)
+        if in_work is None or str(in_work.Name) != str(body.Name):
             part.InWorkObject = body
+        self.last_body[key(part)] = str(body.Name)
         return body
 
     # ------------------------------------------------------------------ measuring

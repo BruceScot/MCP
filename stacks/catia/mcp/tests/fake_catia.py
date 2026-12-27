@@ -309,13 +309,19 @@ class Body(Obj):
         return max(0.0, total)
 
 
+class SubSets(Coll):
+    def Add(self):
+        return self._add(HybridBody(self))
+
+
 class HybridBody(Obj):
     _type_name = "HybridBody"
 
     def __init__(self, parent):
         super().__init__("Geometrical Set", parent)
         self.HybridShapes = Coll(self)
-        self.HybridBodies = Coll(self)
+        self.HybridBodies = SubSets(self)
+        self.HybridSketches = SketchColl(self)
 
     def AppendHybridShape(self, shape):
         shape.Parent = self.HybridShapes
@@ -721,6 +727,27 @@ class Part:
         self.update_count = 0
         self.material = None
         self.fail_update_when = None  # callable(part) -> bool
+
+    # test helpers: the containers the tools build in (core/containers.py)
+    @property
+    def kbe(self):
+        return next((b for b in self.Bodies._items if b.Name == "KBE_Body"), self.MainBody)
+
+    def all_sets(self, owner=None):
+        out = []
+        for hb in (owner or self).HybridBodies._items:
+            out += [hb, *self.all_sets(hb)]
+        return out
+
+    def geo_set(self, name):
+        return next(h for h in self.all_sets() if h.Name == name)
+
+    def all_sketches(self):
+        owners = [b.Sketches for b in self.Bodies._items] + [h.HybridSketches for h in self.all_sets()]
+        return [sk for coll in owners for sk in coll._items]
+
+    def sketch(self, name):
+        return next(sk for sk in self.all_sketches() if sk.Name == name)
 
     def _work_body(self):
         obj = self.InWorkObject

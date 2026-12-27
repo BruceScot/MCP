@@ -3,7 +3,7 @@
 不适用：要把所有圆画在同一个平面或同一个草图里
 输入：
 - 曲面｜曲面（多选）｜必选｜surface；圆沿它的外轮廓排
-- 外侧方向｜直线/平面/方向｜可选｜direction；只确定哪一侧是“外”，不决定草图平面朝向，不需要与曲面相交；不给时用 CATIA 切平面的法向
+- 外侧方向｜直线/平面/方向｜可选｜direction；只确定哪一侧是“外”，不决定草图平面朝向，不需要与曲面相交；接在《文字实体最小外框》后面时用它的文字法向；不给时用 CATIA 切平面的法向
 - 偏离距离｜数值｜可选｜offset，默认 0 mm；圆心沿曲面法向向外偏离的距离，0 为在曲面上，负值向内
 - 内部边界｜曲线/草图（多选）｜可选｜inner；已在曲面上的封闭曲线，不碰外边界；没有时不校验到内部边界的距离
 - 圆半径｜数值｜必选｜r，mm
@@ -29,10 +29,10 @@
    - 程序：Kbe.MultiPickField("Surface", "曲面（可多选面）")、可选 Kbe.PickField("Direction", "外侧方向（可选）", "AnyObject")、可选 Kbe.MultiPickField("Inner", "内部边界（可选，曲面上的封闭曲线）")；其余用 Kbe.Field
    - 设计助手：catia_get_selection
 2. 曲面整理成一个
-   - 程序：var surface = Kbe.Join(part, Kbe.GetOrCreateGeoSet(part, name + "_Construction"), Kbe.ArgList("Surface"), name + "_Surface")
+   - 程序：var surface = Kbe.Join(part, constructionSet, Kbe.ArgList("Surface"), name + "_Surface")
    - 设计助手：一个实体上的面用 catia_gsd_extract，一个曲面直接用，多个用 catia_gsd_join
 3. 先看圆心，写进日志
-   - 程序：var c = Kbe.CircleCentres(part, Kbe.GetOrCreateGeoSet(part, name + "_Construction"), surface, 2 * r, spacing, edgeMin, edgePreferred, null, null, maxCount, spacingTolerance, inner 或 null)
+   - 程序：var c = Kbe.CircleCentres(part, constructionSet, surface, 2 * r, spacing, edgeMin, edgePreferred, null, null, maxCount, spacingTolerance, inner 或 null)
    - 设计助手：catia_circle_centres(surface=surface, diameter=2r, gap=spacing, edge_min=edgeMin, edge_preferred=edgePreferred, spacing_tolerance=spacingTolerance, inner_boundaries=inner)
 4. 生成草图
    - 程序：var sketches = Kbe.CircleSketches(part, null, surface, r, spacing, spacingTolerance, edgeMin, edgePreferred, 外侧方向, null, null, maxCount, false, name, inner 或 null, offset)；外侧方向是直线时用 Kbe.GetLineDirection(part, direction)，是平面时用 Kbe.GetPlaneNormal(part, direction)，没有时传 null

@@ -11,9 +11,10 @@
 - 对话框中的固定选项（单选、下拉，如方向、模式）用 `Kbe.ChoiceField("名称", "说明", "选项1|选项2", "默认项")`；额外的按钮（如“上一步”“下一步”“复位”、手动步进）在 `Kbe.ShowTool` 之前用 `Kbe.ActionButton("按钮文字", 方法)`（VB.NET 写 `AddressOf 方法`）声明；对话框中的曲线图用 `Kbe.Chart("标题", "横轴说明", "纵轴说明")` 声明，计算中 `Kbe.ChartPoint("曲线名", x, y)` 加点。ChoiceField 在 `Kbe.ShowForm` 和 `Kbe.ShowTool` 中都能用，ActionButton 和 Chart 只能和 `Kbe.ShowTool` 一起用。不要用文本框代替选项或按钮，也不要因为“对话框做不到”而删掉这些需求。
 
 ## Kbe 函数和 CATIA 接口
-- 建模优先用 Kbe 库函数：更新、隐藏过程元素、停用建不出来的元素、放进本次运行的几何体，都在函数内部完成（规则 G07～G09、P01）。调用后不要再整体 `Kbe.Update(part)`；检查结果用 `Kbe.InspectShape` / `Kbe.MeasureInPart`。建不出来时函数抛出 `KbeException`，说明是哪个元素。
+- 建模优先用 Kbe 库函数：更新、隐藏过程元素、停用建不出来的元素、放到规定的位置，都在函数内部完成（规则 G07～G10、G13、P01）。调用后不要再整体 `Kbe.Update(part)`；检查结果用 `Kbe.InspectShape` / `Kbe.MeasureInPart`。建不出来时函数抛出 `KbeException`，说明是哪个元素。
 - 自己用 HybridShapeFactory 建的线框 / 曲面元素：`geoSet.AppendHybridShape(elem)`，再 `part.UpdateObject(elem)`；更新失败时 `part.Inactivate(elem)` 后报错。
-- 本次运行的几何体是 `Kbe.RunBody(part)`（名称为 程序名_Body，每次运行新建一个）。草图函数的 body 传空即可，不要写 `part.InWorkObject = part.MainBody`。
+- 规则 G13 的位置：配方和函数说明里的 geoSet 用 `Kbe.RunGeo(part)`，constructionSet 用 `Kbe.ProcessSet(part, name + "_Construction")`，草图函数的 body 传空；实体自动建在 `Kbe.RunBody(part)`。不要自己另建几何图形集，也不要写 `part.InWorkObject = part.MainBody`。
+- “朝哪一侧、保留哪一侧”的参考元素（toward、outside）直接传点或实体，几个文字实体就传 `Kbe.ArgList("名称")`，由函数取平均重心，不用自己算重心建点。
 - 空参数有两种：Kbe 函数的可选对象参数（如 FlangeSupport 的 body）不给时传 `null`（VB.NET 传 `Nothing`）；直接调用 CATIA 的 COM 方法要传“空”时（如 `loft.AddSectionToLoft(r, 1, Nothing)`）传 `Kbe.Nothing`，否则 CATIA 报“类型不匹配”（DISP_E_TYPEMISMATCH，任务 50）。
 - 曲面类输入（规则 G04）用 `Kbe.MultiPickField` 读取，再 `Kbe.Join(part, geoSet, Kbe.ArgList("名称"), 结果名)`，三种情况都由它处理。
 - 草图转空间曲线（规则 G05）用 `Kbe.SketchToCurve`；`Kbe.Project` / `Kbe.ProjectAlong` 遇到草图时会自动先转。

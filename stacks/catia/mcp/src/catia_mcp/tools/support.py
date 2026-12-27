@@ -20,7 +20,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from ..core import refs
+from ..core import containers, refs
 from ..core.errors import FeatureError
 from ..core.session import Session, iter_collection, safe_get
 from ..registry import tool
@@ -198,7 +198,7 @@ def _default_set(s: Session) -> str:
 def _tag(s: Session) -> str:
     _, part = s.part_doc()
     n = 0
-    hb = next((h for h in _iter(part.HybridBodies) if str(h.Name) == CONSTRUCTION), None)
+    hb = next((h for h in containers.geo_sets(part) if str(h.Name) == CONSTRUCTION), None)
     if hb is not None:
         n = int(safe_get(hb.HybridShapes, "Count", 0) or 0)
     return f".{n + 1}"
@@ -311,7 +311,7 @@ def _solve_offset(s: Session, shape_name: str, point: str, start: float) -> tupl
 
 
 def _find(part: Any, name: str) -> Any:
-    for hb in _iter(part.HybridBodies):
+    for hb in containers.geo_sets(part):
         for x in _iter(hb.HybridShapes):
             if str(x.Name) == name:
                 return x

@@ -13,11 +13,11 @@ from .conftest import call
 
 
 def _set_names(app):
-    return [h.Name for h in app.ActiveDocument.Part.HybridBodies._items]
+    return [h.Name for h in app.ActiveDocument.Part.all_sets()]
 
 
 def _shapes(app, geo_set):
-    hb = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == geo_set)
+    hb = next(h for h in app.ActiveDocument.Part.all_sets() if h.Name == geo_set)
     return {x.Name: x for x in hb.HybridShapes._items}
 
 
@@ -151,7 +151,7 @@ def test_circle_centres_along_the_outer_contour_checked_against_holes_and_spacin
     # designer 12-23: the points, rejected ones too, are kept (hidden) to look at the process
     kept = _shapes(app, fixture_ops.CIRCLE_CHECK)
     assert first["point"] == "Hc1_K0" and "Hc1_K0" in kept and "Hc1_Row0" in kept
-    assert next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == fixture_ops.CIRCLE_CHECK)._hidden
+    assert next(h for h in app.ActiveDocument.Part.all_sets() if h.Name == fixture_ops.CIRCLE_CHECK)._hidden
     assert r["count"] >= 6 and all(c["status"] == "ok" and c["edge_gap_mm"] == 8 for c in r["centres"])
     assert all(c["nearest_gap_mm"] is None or c["nearest_gap_mm"] >= 10 for c in r["centres"])
     assert {c["status"] for c in r["rejected"][1:]} <= {"too_close_to_circle"}  # across a corner
@@ -249,12 +249,9 @@ def test_circles_on_surface_puts_all_circles_in_one_sketch_normal_to_the_directi
     assert r["sketch"] == "Hole_Sketch" and r["direction"] == [0, 0, 1]  # default: the surface normal
     built = _shapes(app, fixture_ops.CIRCLE_CONSTRUCTION)
     assert built[r["plane"]].args == (0.0, 0.0, 1.0, 0.0) and "Hole_K0" in built  # process data is kept...
-    sets = app.ActiveDocument.Part.HybridBodies
-    construction = next(
-        sets.Item(i) for i in range(1, sets.Count + 1) if sets.Item(i).Name == fixture_ops.CIRCLE_CONSTRUCTION
-    )
+    construction = app.ActiveDocument.Part.geo_set(fixture_ops.CIRCLE_CONSTRUCTION)
     assert construction._hidden  # ...and hidden
-    sketch = next(sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name == "Hole_Sketch")
+    sketch = next(sk for sk in app.ActiveDocument.Part.all_sketches() if sk.Name == "Hole_Sketch")
     circles = [g.circle for g in sketch.GeometricElements._items if hasattr(g, "circle")]
     assert circles == [(c["xyz"][0], c["xyz"][1], 5.0) for c in r["centres"]]
 
@@ -278,9 +275,9 @@ def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tool
     planes = _shapes(app, "Dot_Construction")
     assert [planes[f"Dot_Plane{i}"]._type_name for i in (1, 2)] == ["PlaneTangent", "PlaneTangent"]
     assert [x["normal"] for x in r["sketches"]] == [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]
-    construction = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == "Dot_Construction")
+    construction = next(h for h in app.ActiveDocument.Part.all_sets() if h.Name == "Dot_Construction")
     assert construction._hidden
-    sketches = list(app.ActiveDocument.Part.MainBody.Sketches._items)
+    sketches = list(app.ActiveDocument.Part.all_sketches())
     assert [sk.Name for sk in sketches if sk.Name.startswith("Dot_")] == ["Dot_Sketch1", "Dot_Sketch2"]
     circles = [
         g.circle
@@ -298,10 +295,10 @@ def test_circle_sketches_builds_one_sketch_per_centre_on_a_plane_through_it(tool
     assert r["count"] == 1 and [x["sketch"] for x in r["sketches"]] == ["Dot_Sketch1"]
     # designer 12-23: the earlier result is kept, renamed and hidden, not deleted
     assert r["kept_old"] == "Dot_Old1"
-    sketches = app.ActiveDocument.Part.MainBody.Sketches._items
+    sketches = app.ActiveDocument.Part.all_sketches()
     names = [sk.Name for sk in sketches if sk.Name.startswith("Dot_")]
     assert names == ["Dot_Old1_Sketch1", "Dot_Old1_Sketch2", "Dot_Sketch1"]
-    old = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == "Dot_Old1_Construction")
+    old = next(h for h in app.ActiveDocument.Part.all_sets() if h.Name == "Dot_Old1_Construction")
     assert old._hidden and "Dot_Plane1" in _shapes(app, "Dot_Old1_Construction")
     with pytest.raises(Exception, match="already exist"):
         call(tools, s, "catia_circle_sketches", **args)

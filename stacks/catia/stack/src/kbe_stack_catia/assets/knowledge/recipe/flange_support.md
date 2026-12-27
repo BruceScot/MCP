@@ -34,4 +34,4 @@
 可衔接：
 - 输出「截断平面」→《文字实体最小外框》输入「截断平面」
 - 输出「保留侧参考点」→《文字实体最小外框》输入「保留侧参考点」
-- 输出「支撑曲面」→ Kbe.Join / catia_gsd_join：与后盖曲面接合成一个曲面，再用 Kbe.ThickSurfaceSideOf / catia_thick_surface 朝参考点一侧加厚
+- 输出「支撑曲面」→ Kbe.Join / catia_gsd_join：与截断后的后盖曲面接合成一个曲面，再朝全部文字实体所在一侧加厚：Kbe.ThickSurfaceSideOf(part, geoSet, 接合曲面, 文字实体, 厚度, 0, 名称) / catia_thick_surface(surface=接合曲面, thickness=厚度, toward=文字实体)

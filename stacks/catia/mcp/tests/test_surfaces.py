@@ -10,9 +10,8 @@ from catia_mcp.core.errors import FeatureError, ValidationError_
 from .conftest import call
 
 
-def _shapes(app, geo_set="Inputs"):
-    hb = app.ActiveDocument.Part.HybridBodies.Item(geo_set)
-    return {sh.Name: sh for sh in hb.HybridShapes._items}
+def _shapes(app):
+    return {sh.Name: sh for hb in app.ActiveDocument.Part.all_sets() for sh in hb.HybridShapes._items}
 
 
 @pytest.fixture
@@ -186,7 +185,7 @@ def test_inspect_reads_back_a_built_element(tools, s, app, wire):
 
 
 def _all_shapes(part):
-    return [x for hb in part.HybridBodies._items for x in hb.HybridShapes._items]
+    return [x for hb in part.all_sets() for x in hb.HybridShapes._items]
 
 
 def test_r30_fixes(tools, s, app, wire):
@@ -318,7 +317,7 @@ def test_a_line_sketch_becomes_lines_sharing_their_corners_and_stray_lines_are_l
     r = gsd.catia_gsd_sketch_to_curve(s, "Frame")
     assert r["how"] == "lines" and r["segments"] == 4 and r["corners"] == 4 and r["closed"]
     assert len(r["left_out"]) == 1
-    hb = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == "Frame_Curve_Pieces")
+    hb = next(h for h in app.ActiveDocument.Part.all_sets() if h.Name == "Frame_Curve_Pieces")
     names = [x.Name for x in hb.HybridShapes._items]
     assert sorted(n for n in names if "_P" in n) == [f"Frame_Curve_P{k}" for k in (1, 2, 3, 4)]
     assert hb._hidden

@@ -50,9 +50,11 @@ class FeatureBuilder:
         name: str | None = None,
         expect: str | None = None,  # add | remove | change | None
         solid: bool = True,
+        new_solid: bool = False,  # a pad, shaft, thick surface...: not in the designer's PartBody (containers.py)
     ):
         self.s, self.doc, self.part = s, doc, part
         self.label, self.name, self.expect, self.solid = label, name, expect, solid
+        self.new_solid = new_solid
         self.obj: Any = None
         self._removed = False
         self.body: Any = None
@@ -62,7 +64,7 @@ class FeatureBuilder:
         if self.name and self.s.name_taken(self.part, self.name):
             raise ValidationError_(f"An object named {self.name!r} already exists.", hint="Choose another name.")
         if self.solid:
-            self.body = self.s.ensure_work_body(self.part)
+            self.body = self.s.ensure_work_body(self.part, self.new_solid)
             self.before = self.s.volume_mm3(self.doc, self.part, self.body)
         return self
 

@@ -767,7 +767,7 @@ public class Set { public System.Collections.Generic.List<object> Items = new Sy
 public class Part { public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc();
   public System.Collections.Generic.List<object> Inactive = new System.Collections.Generic.List<object>();
   public object CreateReferenceFromObject(object o) { return o; }
-  public object FindObjectByName(string n) { return new Line(); }
+  public object FindObjectByName(string n) { return n == "P" ? null : new Line(); }  // the name P is free
   public void Inactivate(object o) { Inactive.Add(o); }
   public void UpdateObject(object o) { throw new Exception("The method UpdateObject failed"); } }
 public static class T { public static int Main() {
@@ -888,13 +888,15 @@ public class Factory { public int Points, Lines;
 public class Doc { public string Name = "Fixture.CATPart"; }
 public class Shapes { public List<object> L = new List<object>(); public int Count { get { return L.Count; } }
   public object Item(int i) { return L[i - 1]; } }
-public class Set { public string Name; public Shapes HybridShapes = new Shapes();
+public class Set { public string Name; public Shapes HybridShapes = new Shapes(); public Sets HybridBodies = new Sets();
   public void AppendHybridShape(object s) { HybridShapes.L.Add(s); } }
 public class Sets { public List<Set> L = new List<Set>(); public int Count { get { return L.Count; } }
   public Set Item(object i) { if (i is int) return L[(int)i - 1]; foreach (Set s in L) if (s.Name == (string)i) return s;
     throw new Exception("no set"); }
   public Set Add() { Set s = new Set(); L.Add(s); return s; } }
-public class Part { public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc(); public bool RefuseLines;
+public class Part { static int n; public string Name = "Part" + n++; public Shapes Bodies = new Shapes();
+  public object InWorkObject;
+  public Factory HybridShapeFactory = new Factory(); public Doc Parent = new Doc(); public bool RefuseLines;
   public Sets HybridBodies = new Sets();
   public object CreateReferenceFromObject(object o) { return o; }
   public void Inactivate(object o) { }
@@ -938,6 +940,74 @@ def test_a_sketch_is_copied_as_built_lines_joined(tmp_path):
     for name in ("KbeRuntime.cs", "KbeLib.cs"):
         (tmp_path / name).write_text(asset(name), encoding="utf-8")
     (tmp_path / "T.cs").write_text(SKETCH_TO_CURVE_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
+    lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
+    subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
+CONTAINER_TEST = """
+using System;
+using System.Collections.Generic;
+public class Named { public string Name; }
+public class Coll<X> where X : Named, new() { public List<X> L = new List<X>(); public Action<X> Added;
+  public int Count { get { return L.Count; } }
+  public X Item(object i) { if (i is int) return L[(int)i - 1]; foreach (X x in L) if (x.Name == (string)i) return x;
+    throw new Exception("no " + i); }
+  public X Add() { X x = new X(); L.Add(x); if (Added != null) Added(x); return x; } }
+public class Sketch : Named { }
+public class Sketches : Coll<Sketch> { public Sketch Add(object plane) { return Add(); } }
+public class Feature : Named { public string Kind; }
+public class Body : Named { public Coll<Feature> Shapes = new Coll<Feature>(); public Sketches Sketches = new Sketches(); }
+public class Set : Named { public Coll<Set> HybridBodies = new Coll<Set>(); public Coll<Named> HybridShapes = new Coll<Named>();
+  public Sketches HybridSketches = new Sketches(); }
+public class SF { public Part P; Feature Make(string k) { Feature f = ((Body)P.InWorkObject).Shapes.Add(); f.Kind = k; f.Name = k;
+    P.InWorkObject = f; return f; }  // CATIA puts the new feature in work
+  public Feature AddNewPad(object s, double l) { return Make("Pad"); }
+  public Feature AddNewThickSurface(object s, int o, double a, double b) { return Make("Thick"); } }
+public class Part { public string Name = "Door"; public Coll<Body> Bodies = new Coll<Body>();
+  public Coll<Set> HybridBodies = new Coll<Set>(); public object InWorkObject;
+  public Body MainBody; public SF ShapeFactory = new SF();
+  public Part() { ShapeFactory.P = this; MainBody = Bodies.Add(); MainBody.Name = "PartBody";
+    InWorkObject = MainBody;
+    Bodies.Added = b => InWorkObject = b; HybridBodies.Added = b => InWorkObject = b; }
+  public object CreateReferenceFromObject(object o) { return o; }
+  public object FindObjectByName(string n) { foreach (Body b in Bodies.L) { if (b.Name == n) return b;
+      foreach (Feature f in b.Shapes.L) if (f.Name == n) return f; } throw new Exception("not found"); }
+  public void UpdateObject(object o) { } public void Update() { } }
+public static class T { public static int Main() {
+  Part p = new Part(); dynamic part = p; Set old = p.HybridBodies.Add(); old.Name = "KBE_Geo"; p.InWorkObject = p.MainBody;
+  // an earlier run left KBE_Geo: all three containers of this run take the number 2
+  if (Kbe.RunGeo(part).Name != "KBE_Geo_2" || Kbe.RunSketches(part).Name != "KBE_Sketch_2") return 1;
+  if (p.InWorkObject != (object)p.MainBody) return 2;  // making a set leaves the in-work object alone
+  Set process = Kbe.ProcessSet(part, "Circle_Construction");
+  if (process.Name != "Circle_Construction" || ((Set)Kbe.RunGeo(part)).HybridBodies.L[0].Name != "KBE_Process"
+      || (object)Kbe.ProcessSet(part, "Circle_Construction") != (object)process || p.HybridBodies.Count != 3) return 3;
+  dynamic t1 = Kbe.ThickSurface(part, new Named(), 3, 0, "T");  // an empty KBE_Body takes the first solid
+  if (p.MainBody.Shapes.Count != 0 || p.Bodies.L[1].Name != "KBE_Body_2" || p.Bodies.L[1].Shapes.Count != 1) return 4;
+  p.InWorkObject = process;  // curves made in between take the in-work object away
+  Kbe.Pad(part, new Sketch(), 5, "Pad"); if (p.Bodies.L[1].Shapes.Count != 2) return 5;
+  dynamic t2 = Kbe.ThickSurface(part, new Named(), 3, 0, "T");  // a second one: a body of its own, a free name
+  if (t2.Name != "T_2" || p.Bodies.Count != 3 || p.Bodies.L[2].Name != "T_Body" || p.Bodies.L[2].Shapes.Count != 1) return 6;
+  p.InWorkObject = process;
+  Kbe.Pad(part, new Sketch(), 5, "Pad"); if (p.Bodies.L[2].Shapes.Count != 2) return 7;  // operations follow the last solid
+  return 0; } }
+"""
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_a_run_builds_in_its_own_containers(tmp_path):
+    """Designer 12-27: solids in KBE_Body, points / curves / surfaces in KBE_Geo, process data in its KBE_Process,
+    sketches in KBE_Sketch, one number for all three; PartBody stays as it is; names are free ones."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(CONTAINER_TEST, encoding="utf-8")
     refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll"]
     lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
     subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)

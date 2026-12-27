@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field
 
-from ..core import refs
+from ..core import containers, refs
 from ..core.com import describe_exception
 from ..core.errors import DocumentError, FeatureError, ValidationError_
 from ..core.features import FeatureBuilder
@@ -125,7 +125,8 @@ def catia_create_sketch(
     constraints: Optional[Constraints] = None,
     name: NewName = None,
 ) -> dict:
-    """Create a sketch in the in-work body, drawing and constraining its geometry in the same call.
+    """Create a sketch (in the geometrical set KBE_Sketch of this session), drawing and constraining
+    its geometry in the same call.
 
     Fully constrained example (80 x 50 plate that stays centred on the origin):
     elements=[{"type":"rectangle","id":"r","x":0,"y":0,"width":80,"height":50,"centered":true},
@@ -140,11 +141,13 @@ def catia_create_sketch(
     _validate(elements, constraints)
     doc, part = s.part_doc()
     support_ref = refs.resolve(s, doc, part, support)
-    body = s.work_body(part)
+    work = safe_get(part, "InWorkObject")
+    hb = containers.sketch_set(s, part)
     with FeatureBuilder(s, doc, part, label="Sketch", name=name, solid=False) as fb:
-        sk = fb.track(body.Sketches.Add(support_ref))
+        sk = fb.track(hb.HybridSketches.Add(support_ref))
         drawn, csts, _ = _edit(s, doc, part, sk, elements or [], constraints or [])
-        result = fb.commit(support=support, body=str(body.Name))
+        result = fb.commit(support=support, geometrical_set=str(hb.Name))
+    containers.restore(part, work)  # the next solid goes where it would have without the sketch
     result.update(_report(s, sk, drawn, len(csts)))
     return result
 

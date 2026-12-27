@@ -7,44 +7,24 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
 
-from ..core import refs
+from ..core import containers, refs
 from ..core.errors import FeatureError, ValidationError_
 from ..core.features import FeatureBuilder
-from ..core.session import TMP_SET_NAME, Session, iter_collection, safe_get, type_name
+from ..core.session import Session, iter_collection, safe_get, type_name
 from ..registry import tool
-from ._types import Angle, NewName, Ref, RefList
+from ._types import Angle, NewName, Ref, RefList, Toward
 
 GeoSet = Annotated[
     Optional[str],
-    Field(description="Target geometrical set (created if missing). Default: the in-work set, else the first set."),
+    Field(
+        description="Target geometrical set (created if missing). Default: KBE_Geo of this session, or "
+        "the set put in work with catia_new_geometrical_set / catia_set_in_work."
+    ),
 ]
 
 
 def _target_set(s: Session, part: Any, geo_set: str | None) -> Any:
-    if geo_set:
-        for hb in iter_collection(part.HybridBodies):
-            if str(hb.Name) == geo_set:
-                return hb
-        hb = part.HybridBodies.Add()
-        hb.Name = geo_set
-        return hb
-    # the in-work set; after a GSD feature the in-work object is that feature: its set is two parents up
-    # (feature -> HybridShapes -> HybridBody)
-    obj = safe_get(part, "InWorkObject")
-    for _ in range(3):
-        if obj is None:
-            break
-        if safe_get(obj, "Shapes") is not None:  # a body (or a feature in one): not a geometrical set
-            break
-        if safe_get(obj, "HybridShapes") is not None and safe_get(obj, "HybridBodies") is not None:
-            if str(safe_get(obj, "Name", "")) != TMP_SET_NAME and type_name(obj) != "Part":
-                return obj
-            break
-        obj = safe_get(obj, "Parent")
-    for hb in iter_collection(part.HybridBodies):
-        if str(hb.Name) != TMP_SET_NAME:
-            return hb
-    return part.HybridBodies.Add()
+    return containers.target_set(s, part, geo_set)
 
 
 def _build(s: Session, label: str, name: str | None, geo_set: str | None, make: Any, **extra: Any) -> dict:
@@ -244,10 +224,17 @@ def catia_gsd_join(
         Field(description="'Check tangency' of the join. Default: on for surfaces, off for curves."),
     ] = None,
 ) -> dict:
-    """Join curves or surfaces into one element. Faces / edges of a solid (Selection_RSur:..., face#3...) are extracted
-    one by one first (no propagation, in a hidden set <name>_Pieces): joined directly, the join kept only part of
-    the picked faces (tasks 40/43/44). Surfaces are joined with 'Check tangency' on (designer 12-25): pieces that
-    are not tangent make the join fail to update instead of joining a crease."""
+    """Join curves or surfaces into one element.
+
+    Use: pieces that touch; faces / edges of a solid (Selection_RSur:..., face#3...) are extracted one by one first
+    (joined directly, only part of the picked faces was kept: tasks 40/43/44).
+    Not for: a single surface (use it as it is; one face of a solid: catia_gsd_extract); pieces lying apart.
+    Output: name.
+    Placed in: KBE_Geo, visible; the extracted pieces in KBE_Process/<name>_Pieces, hidden.
+    Errors: surfaces are joined with 'Check tangency' on (designer 12-25): pieces that are not tangent make it fail
+    to update instead of joining a crease; ask the user to check the picked surfaces.
+    Same method as Kbe.Join.
+    """
     elements = _extracted(s, elements, name)
     tangency: list[bool] = []
 
@@ -477,8 +464,15 @@ def catia_gsd_project(
         bool, Field(description="Hide the projected element afterwards (it is only a construction input).")
     ] = False,
 ) -> dict:
-    """Projection of a point or curve onto a plane or surface (normal, or along a direction). A sketch is first made
-    a 3D curve (catia_gsd_sketch_to_curve, <sketch>_Curve): CATIA does not project the sketch itself (task 51)."""
+    """Projection of a point or curve onto a plane or surface, normal or along 'direction'.
+
+    Use: a sketch is first made a 3D curve (catia_gsd_sketch_to_curve, <sketch>_Curve).
+    Not for: projecting several edges of a closed frame one by one: project the joined curve once.
+    Output: name.
+    Placed in: KBE_Geo, visible.
+    Errors: nothing projected: the support does not reach under the element along that direction.
+    Same method as Kbe.ProjectAlong (with direction) / Kbe.Project.
+    """
     doc, part = s.part_doc()
     if isinstance(element, str) and type_name(_find_quiet(s, part, element)) == "Sketch":
         element = catia_gsd_sketch_to_curve(s, element, name=f"{element}_Curve", geo_set=geo_set)["name"]
@@ -515,11 +509,16 @@ def catia_gsd_sketch_to_curve(
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """A sketch as a 3D curve (space element) for projecting, splitting or joining: a sketch of lines (e.g. the
-    lettering frames) is rebuilt as 3D lines joined into one curve, the lines meeting at a corner sharing one point
-    (the points and lines kept hidden in <name>_Pieces); a line touching no other is left out. A failure stops with
-    the piece named: no datum copy of the sketch instead (designer 12-24: it projected to nothing or one open piece).
-    A sketch with arcs becomes an isolated copy (datum). Read back with catia_measure_length."""
+    """A sketch as a 3D curve, for projecting, splitting or joining: CATIA does not project the sketch itself.
+
+    Use: a sketch of lines (e.g. the lettering frames) is rebuilt as 3D lines sharing their corner points, joined;
+    a line touching no other is left out. A sketch with arcs becomes an isolated copy (datum).
+    Not for: elements that are 3D curves already; catia_gsd_project does this step itself when given a sketch.
+    Output: name (default <sketch>_Curve); read back with catia_measure_length.
+    Placed in: KBE_Geo, visible; points and lines in KBE_Process/<name>_Pieces, hidden.
+    Errors: stops with the piece that could not be built named (no datum copy instead, designer 12-24).
+    Same method as Kbe.SketchToCurve.
+    """
     doc, part = s.part_doc()
     sk = s.find(part, sketch)
     a = list(s.vbs_array(sk, "GetAbsoluteAxisData", 9))
@@ -645,8 +644,10 @@ def catia_gsd_loft(
 
 
 # ---------------------------------------------------------------- operations
-def _touch_mm(s: Session, name: str, other: str) -> float:
-    """Smallest distance (mm) between a built element and another element."""
+def _touch_mm(s: Session, name: str, other: str | list[str]) -> float:
+    """Smallest distance (mm) between a built element and another element (the nearest of several)."""
+    if isinstance(other, list):
+        return min(_touch_mm(s, name, o) for o in other)
     doc, part = s.part_doc()
     m = s.spa(doc).GetMeasurable(s.ref(part, s.find(part, name)))
     return float(m.GetMinimumDistance(refs.resolve_measured(s, doc, part, other)))
@@ -659,7 +660,7 @@ def catia_gsd_split(
     cutting: Annotated[Ref, Field(description="Cutting element (point, curve, plane or surface).")],
     keep_other_side: bool = False,
     keep_touching: Annotated[
-        Optional[Ref],
+        Optional[Toward],
         Field(
             description="Keep the side that touches this element (e.g. the guide the kept part must stay joined to): "
             "the side is checked after the split and flipped when CATIA kept the other one. Overrides keep_other_side."
@@ -668,15 +669,19 @@ def catia_gsd_split(
     name: NewName = None,
     geo_set: GeoSet = None,
 ) -> dict:
-    """Split a curve or surface by a cutting element, keeping one side (keep_other_side flips it).
+    """Split a curve or surface by a cutting element, keeping one side.
 
-    Which side CATIA keeps depends on the orientation of the elements, so prefer 'keep_touching' when the kept
-    part must touch something (result: 'flipped', 'touching_mm'). Both sides are measured; the split is flipped in
-    place, not rebuilt. Both sides touching (assistant log 12-26: the text solid touched both sides of the cutting
-    plane): with a planar cutter the side holding the element's centre of gravity is kept ('basis': 'plane'),
-    otherwise an error asks for catia_gsd_split_keep_side with a point. Neither side touching: the nearer side,
-    with a warning. A wrong side of an existing split is flipped with catia_gsd_edit(target, flip=true). Same
-    method as Kbe.SplitKeeping.
+    Use: with 'keep_touching' the side touching that element is kept, e.g. the part that must stay joined to a guide
+    (which side CATIA keeps by itself depends on the orientation of the elements).
+    Not for: keeping the side where an element lies without touching it (catia_gsd_split_keep_side); solids
+    (catia_split_solid).
+    Output: name, flipped, touching_mm, basis (which rule decided).
+    Other side: a wrong side is flipped in place, not rebuilt; keep_other_side only without keep_touching; an
+    existing split: catia_gsd_edit(target, flip=true).
+    Placed in: KBE_Geo, visible.
+    Errors: both sides touching: a planar cutter decides by the centre of gravity, else use
+    catia_gsd_split_keep_side. Neither touching: the nearer side with a warning; equally near: error.
+    Same method as Kbe.SplitKeeping.
     """
 
     def make(d: Any, p: Any, f: Any) -> Any:
@@ -895,11 +900,13 @@ def catia_gsd_rotate(
 
 @tool("gsd", tier="write")
 def catia_new_geometrical_set(s: Session, name: Annotated[str, Field(min_length=1)]) -> dict:
-    """Create a geometrical set and make it the in-work object."""
+    """Create a geometrical set and put it in work: elements built later in this session go there instead of KBE_Geo.
+    Only when the user asks for a set of their own."""
     _, part = s.part_doc()
     if s.name_taken(part, name):
         raise ValidationError_(f"{name!r} already exists.")
     hb = part.HybridBodies.Add()
     hb.Name = name
     part.InWorkObject = hb
+    containers.choose(s, part, hb)
     return {"ok": True, "name": str(hb.Name)}

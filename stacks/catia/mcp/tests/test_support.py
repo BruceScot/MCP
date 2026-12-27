@@ -42,7 +42,7 @@ def geo(tools, s, monkeypatch):
 
 def _names(app, geo_set):
     part = app.ActiveDocument.Part
-    hb = next(h for h in part.HybridBodies._items if h.Name == geo_set)
+    hb = next(h for h in part.all_sets() if h.Name == geo_set)
     return [x.Name for x in hb.HybridShapes._items]
 
 
@@ -92,16 +92,21 @@ def test_parallel_curve_through_a_point(tools, s, app, geo):
     r = call(tools, s, "catia_gsd_parallel_curve", curve="Edge", support="B", through_point="P1", name="ParThrough")
     assert r["name"] == "ParThrough" and abs(r["offset_mm"] - geo) < 1e-3 and r["deviation_mm"] < 1e-3
     # like other GSD tools: type and set given; without geo_set it is not put in the construction set
-    assert r["type"] and r["geometrical_set"] == "Inputs" and "ParThrough" in _names(app, "Inputs")
+    assert r["type"] and r["geometrical_set"] == "KBE_Geo" and "ParThrough" in _names(app, "KBE_Geo")
 
 
-def test_without_geo_set_a_new_element_goes_to_the_set_worked_in_last(tools, s, app):
-    """After a GSD feature the in-work object is that feature: its set is the default, not the first set."""
+def test_without_geo_set_a_new_element_goes_to_kbe_geo_or_the_set_chosen_with_a_tool(tools, s, app):
+    """Designer 12-27: points, curves and surfaces go to KBE_Geo; a set the user puts in work takes precedence."""
     call(tools, s, "catia_new_part")
     call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P0", geo_set="Inputs")
     call(tools, s, "catia_gsd_point", x=1, y=0, z=0, name="P1", geo_set="Support")
     call(tools, s, "catia_gsd_point", x=2, y=0, z=0, name="P2")
-    assert _names(app, "Support") == ["P1", "P2"] and _names(app, "Inputs") == ["P0"]
+    assert _names(app, "Support") == ["P1"] and _names(app, "KBE_Geo") == ["P2"]
+    call(tools, s, "catia_set_in_work", name="Inputs")
+    call(tools, s, "catia_gsd_point", x=3, y=0, z=0, name="P3")
+    call(tools, s, "catia_gsd_point", x=4, y=0, z=0, name="P4", geo_set="Support")
+    call(tools, s, "catia_gsd_point", x=5, y=0, z=0, name="P5")
+    assert _names(app, "Inputs") == ["P0", "P3", "P5"]
 
 
 def test_parallel_curve_passes_through_the_tangent_point_by_definition(tools, s, app, geo, monkeypatch):

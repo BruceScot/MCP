@@ -1,6 +1,6 @@
 """Shared parameter types (Annotated with descriptions for the MCP schema)."""
 
-from typing import Annotated, Optional
+from typing import Annotated, Optional, Union
 
 from pydantic import BeforeValidator, Field
 
@@ -22,6 +22,9 @@ def _names(v):
 
 
 InstanceList = Annotated[Optional[list[str]], BeforeValidator(_names)]
+# the element(s) a side is told by: a point, or solids (e.g. all the text solids) standing for the mean of their
+# centres of gravity; same as object / object[] toward in KbeLib.cs
+Toward = Union[Ref, Annotated[list[str], Field(min_length=1)]]
 RefList = Annotated[list[str], Field(min_length=1, description="One or more geometry references. " + TOKEN_HELP)]
 DocName = Annotated[
     Optional[str], Field(description="Document name (e.g. 'Part1.CATPart'). Default: the active document.")

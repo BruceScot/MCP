@@ -14,7 +14,7 @@ FULL = [
 
 
 def _sketch(app, name):
-    return app.ActiveDocument.Part.MainBody.Sketches.Item(name)
+    return app.ActiveDocument.Part.sketch(name)
 
 
 def test_fully_constrained_centred_rectangle(tools, s, app):
@@ -166,7 +166,7 @@ def test_validation_happens_before_catia(tools, s, app):
     with pytest.raises(FeatureError) as e:
         call(tools, s, "catia_create_sketch", elements=[RECT], constraints=[{"type": "horizontal", "elements": ["r"]}])
     assert "compound element" in str(e.value)
-    assert app.ActiveDocument.Part.MainBody.Sketches.Count == 0
+    assert app.ActiveDocument.Part.all_sketches() == []
 
 
 def test_sketch_info_and_delete(tools, s):

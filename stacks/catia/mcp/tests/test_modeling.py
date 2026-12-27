@@ -26,7 +26,7 @@ def test_sketch_profile_is_connected(tools, s, app):
     call(tools, s, "catia_new_part")
     r = call(tools, s, "catia_create_sketch", elements=[RECT], name="S")
     assert r["elements_drawn"] == 4 and r["name"] == "S"
-    sk = app.ActiveDocument.Part.MainBody.Sketches.Item("S")
+    sk = app.ActiveDocument.Part.sketch("S")
     lines = [g for g in sk.GeometricElements._items if hasattr(g, "coords")]
     points = [g for g in sk.GeometricElements._items if hasattr(g, "xy")]
     assert len(points) == 4  # corners shared by consecutive lines
@@ -69,44 +69,44 @@ def test_failed_feature_is_removed(tools, s, app):
     with pytest.raises(FeatureError) as e:
         call(tools, s, "catia_pad", sketch="S2", length=5, name="Bad")
     assert "invalid input" in str(e.value) and "removed" in str(e.value)
-    assert [f.Name for f in part.MainBody.Shapes._items] == ["Block"]
+    assert [f.Name for f in part.kbe.Shapes._items] == ["Block"]
 
 
 def test_name_collision_is_refused_before_creation(tools, s, app):
     _block(tools, s)
     with pytest.raises(ValidationError_):
         call(tools, s, "catia_pad", sketch="Base", length=5, name="Block")
-    assert app.ActiveDocument.Part.MainBody.Shapes.Count == 1
+    assert app.ActiveDocument.Part.kbe.Shapes.Count == 1
 
 
 def test_fillet_by_proximity_token_and_scratch_cleanup(tools, s, app):
     _block(tools, s)
     part = app.ActiveDocument.Part
-    fake_catia.add_box_topology(part.MainBody, 80, 50, 20)
+    fake_catia.add_box_topology(part.kbe, 80, 50, 20)
     in_work_before = part.InWorkObject
     r = call(tools, s, "catia_fillet", edges=["edge@40,0,20", "edge@-40,0,20"], radius=3, name="R3")
     assert r["name"] == "R3" and r["verified"] is True
-    fillet = part.MainBody.Shapes.Item("R3")
+    fillet = part.kbe.Shapes.Item("R3")
     assert [e.point for e in fillet.edges] == [(40, 0, 20), (-40, 0, 20)]
-    assert all(hb.Name != TMP_SET_NAME for hb in part.HybridBodies._items)
+    assert all(hb.Name != TMP_SET_NAME for hb in part.all_sets())
     assert part.InWorkObject is not None and in_work_before is not None
 
 
 def test_proximity_token_errors(tools, s, app):
     _block(tools, s)
-    fake_catia.add_box_topology(app.ActiveDocument.Part.MainBody, 80, 50, 20)
-    shapes_before = app.ActiveDocument.Part.MainBody.Shapes.Count
+    fake_catia.add_box_topology(app.ActiveDocument.Part.kbe, 80, 50, 20)
+    shapes_before = app.ActiveDocument.Part.kbe.Shapes.Count
     with pytest.raises(ReferenceError_) as e:
         call(tools, s, "catia_fillet", edges=["edge@10,10,10"], radius=1)
     assert "nearest is 20.6155 mm away" in str(e.value)
-    assert app.ActiveDocument.Part.MainBody.Shapes.Count == shapes_before  # nothing was created
+    assert app.ActiveDocument.Part.kbe.Shapes.Count == shapes_before  # nothing was created
     with pytest.raises(ReferenceError_):
         call(tools, s, "catia_fillet", edges=["edge#99"], radius=1)
 
 
 def test_list_edges_tokens_round_trip(tools, s, app):
     _block(tools, s)
-    fake_catia.add_box_topology(app.ActiveDocument.Part.MainBody, 80, 50, 20)
+    fake_catia.add_box_topology(app.ActiveDocument.Part.kbe, 80, 50, 20)
     r = call(tools, s, "catia_list_edges")
     assert r["total"] == 12
     token = r["edges"][0]["token"]
@@ -168,8 +168,9 @@ def test_paths_are_confined_to_workdir(s, tmp_path):
 def test_tree_and_diagnose(tools, s):
     _block(tools, s)
     tree = call(tools, s, "catia_get_tree")["tree"]
-    assert tree["bodies"][0]["features"] == [{"name": "Block", "type": "Pad"}]
-    assert tree["bodies"][0]["sketches"] == ["Base"]
+    assert tree["bodies"][0]["features"] == [] and tree["bodies"][1]["name"] == "KBE_Body"  # PartBody untouched
+    assert tree["bodies"][1]["features"] == [{"name": "Block", "type": "Pad"}]
+    assert [(h["name"], h["sketches"]) for h in tree["geometrical_sets"]] == [("KBE_Sketch", ["Base"])]
     diag = call(tools, s, "catia_diagnose")
     assert diag["checks"]["vbscript_evaluate"] is True
     assert diag["catia"]["label"] == "V5R34 SP1 (V5-6R2024)"
@@ -178,7 +179,7 @@ def test_tree_and_diagnose(tools, s):
 def test_solid_feature_after_wireframe_goes_back_into_the_body(tools, s, app):
     _block(tools, s)
     r = call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=20, name="Top")
-    assert r["geometrical_set"].startswith("Geometrical Set")
+    assert r["geometrical_set"] == "KBE_Geo"
     part = app.ActiveDocument.Part
     assert part.InWorkObject.Name == "Top"
     call(
@@ -190,8 +191,8 @@ def test_solid_feature_after_wireframe_goes_back_into_the_body(tools, s, app):
         name="BossSk",
     )
     r = call(tools, s, "catia_pad", sketch="BossSk", length=10, name="Boss")
-    assert r["body"] == "PartBody" and r["verified"] is True
-    assert [f.Name for f in part.MainBody.Shapes._items] == ["Block", "Boss"]
+    assert r["body"] == "KBE_Body" and r["verified"] is True
+    assert [f.Name for f in part.kbe.Shapes._items] == ["Block", "Boss"]
 
 
 def test_save_as_overwrite_keeps_the_old_file_when_saving_fails(tools, s, app, tmp_path):
@@ -239,7 +240,7 @@ def test_the_part_design_is_analysed_in_one_call(tools, s, app):
     call(tools, s, "catia_create_sketch", elements=[{"type": "circle", "cx": 0, "cy": 0, "r": 10}], name="HoleSk")
     call(tools, s, "catia_pocket", sketch="HoleSk", depth=8, name="Bore")
     r = call(tools, s, "catia_analyze_part")
-    body = r["bodies"][0]
+    body = r["bodies"][1]
     assert body["features"][0] == {
         "name": "Block",
         "type": "Pad",
@@ -250,9 +251,9 @@ def test_the_part_design_is_analysed_in_one_call(tools, s, app):
         "symmetric": False,
     }
     assert body["features"][1]["type"] == "Pocket" and body["features"][1]["depth_mm"] == 8.0
-    assert [sk["name"] for sk in body["sketches"]] == ["Base", "HoleSk"]
-    assert r["feature_counts"] == {"Pad": 1, "Pocket": 1} and r["main_body_measure"]["volume_mm3"] > 0
-    assert "truncated" not in r and app.ActiveDocument.Part.MainBody.Shapes.Count == 2  # nothing changed
+    assert [sk["name"] for sk in r["geometrical_sets"][0]["sketches"]] == ["Base", "HoleSk"]
+    assert r["feature_counts"] == {"Pad": 1, "Pocket": 1}
+    assert "truncated" not in r and app.ActiveDocument.Part.kbe.Shapes.Count == 2  # nothing changed
     assert "truncated" not in call(tools, s, "catia_analyze_part", max_features=2)  # exactly all listed
     assert call(tools, s, "catia_analyze_part", max_features=1)["truncated"].startswith("1 more")
 
@@ -274,7 +275,7 @@ def test_the_analysis_shows_what_each_element_is_built_from(tools, s, app):
     width = part.Parameters.CreateDimension("Width", "LENGTH", 40.0)
     part.Relations.CreateFormula("WidthRule", "", width, "Gap * 2")
     r = call(tools, s, "catia_analyze_part")
-    els = {e["name"]: e for e in r["geometrical_sets"][0]["elements"]}
+    els = {e["name"]: e for h in r["geometrical_sets"] for e in h["elements"]}
     assert els["PinAxis"]["uses"] == [{"role": "PtOrigin", "element": "P1"}, {"role": "PtExtremity", "element": "P2"}]
     assert "uses" not in els["P1"]
     order = r["creation_order"]
@@ -301,7 +302,7 @@ def test_a_sketch_knows_the_plane_it_lies_on(tools, s, app):
     on_face.Name = "Side"
     on_face.axis_data = [0.0, 30.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     r = call(tools, s, "catia_analyze_part")
-    sk = {k["name"]: k for k in r["bodies"][0]["sketches"]}
+    sk = {k["name"]: k for x in r["bodies"] + r["geometrical_sets"] for k in x.get("sketches", [])}
     assert sk["Base"]["support"] == "xy plane" and sk["Base"]["plane"]["normal"] == [0, 0, 1]
     assert sk["Lid"]["support"] == "TopPlane"
     assert sk["Side"]["support"] is None and sk["Side"]["plane"]["origin"] == [0, 30, 0]
@@ -325,7 +326,7 @@ def test_pocket_second_limit_may_be_negative(tools, s, app):
     _block(tools, s)
     call(tools, s, "catia_create_sketch", elements=[{"type": "circle", "cx": 0, "cy": 0, "r": 10}], name="HoleSk")
     call(tools, s, "catia_pocket", sketch="HoleSk", depth=20, second_depth=-5, name="Bore")
-    pocket = next(f for f in app.ActiveDocument.Part.MainBody.Shapes._items if f.Name == "Bore")
+    pocket = next(f for f in app.ActiveDocument.Part.kbe.Shapes._items if f.Name == "Bore")
     assert pocket.SecondLimit.Dimension.Value == -5 and pocket.SecondLimit.LimitMode == 0
     with pytest.raises(Exception, match="must be > 0"):
         call(tools, s, "catia_pocket", sketch="HoleSk", depth=5, second_depth=-5, name="Bore2")

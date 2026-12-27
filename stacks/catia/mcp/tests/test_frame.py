@@ -34,11 +34,11 @@ def scene(tools, s, monkeypatch):
 
 
 def _set_names(app):
-    return [h.Name for h in app.ActiveDocument.Part.HybridBodies._items]
+    return [h.Name for h in app.ActiveDocument.Part.all_sets()]
 
 
 def _shapes(app, geo_set):
-    hb = next(h for h in app.ActiveDocument.Part.HybridBodies._items if h.Name == geo_set)
+    hb = next(h for h in app.ActiveDocument.Part.all_sets() if h.Name == geo_set)
     return {x.Name: x for x in hb.HybridShapes._items}
 
 
@@ -80,7 +80,7 @@ def test_a_frame_is_not_built_twice_under_one_name(tools, s, app, scene):
     """Assistant log 12-20: after the frame was built the model called again and failed on 'Logo_Cog'."""
     args = {"solids": ["LetterA", "LetterB"], "panel": "Panel", "reference": "CharLine", "name": "Logo"}
     call(tools, s, "catia_projected_frame", **args)
-    assert app.ActiveDocument.Part.HybridBodies.Item(frame.CONSTRUCTION)._hidden  # process data kept, hidden
+    assert app.ActiveDocument.Part.geo_set(frame.CONSTRUCTION)._hidden  # process data kept, hidden
     with pytest.raises(Exception, match="already exists"):
         call(tools, s, "catia_projected_frame", **args)
 
@@ -95,7 +95,7 @@ def test_frame_sketch_defaults_to_5mm_and_adds_a_third_sketch_only_when_offset2_
     assert outer["sketch"] == "Logo_Sketch2" and outer["margin_mm"] == 10 and outer["corners"][0] == [-20, -13, 0]
     assert len(r["sketches"]) == 2 and r["offset2_mm"] is None
     for name in ("Logo_Sketch1", "Logo_Sketch2"):
-        sketch = next(sk for sk in app.ActiveDocument.Part.MainBody.Sketches._items if sk.Name == name)
+        sketch = next(sk for sk in app.ActiveDocument.Part.all_sketches() if sk.Name == name)
         lines = [g for g in sketch.GeometricElements._items if getattr(g, "coords", None) and len(g.coords) == 4]
         assert len(lines) == 4
     assert TMP_SET_NAME not in _set_names(app)
@@ -128,7 +128,7 @@ def test_a_frame_sketch_rerun_keeps_the_earlier_frame(tools, s, app, scene):
     again = call(tools, s, "catia_frame_sketch", **args)
     assert "kept_old" not in first and again["kept_old"] == "Logo_Old1"
     assert again["sketch"] == "Logo_Sketch1" and again["plane"] == "Logo_Plane"
-    names = {sk.Name for sk in app.ActiveDocument.Part.MainBody.Sketches._items}
+    names = {sk.Name for sk in app.ActiveDocument.Part.all_sketches()}
     assert {"Logo_Sketch1", "Logo_Sketch2", "Logo_Old1_Sketch1", "Logo_Old1_Sketch2"} <= names
 
 
@@ -137,7 +137,7 @@ def test_a_feature_of_a_body_stands_for_the_body(tools, s, app):
     rect = {"type": "rectangle", "id": "r", "x": 0, "y": 0, "width": 10, "height": 5}
     call(tools, s, "catia_create_sketch", support="xy", elements=[rect], name="S")
     call(tools, s, "catia_pad", sketch="S", length=2, name="Solid.1")
-    assert frame._bodies(s, ["Solid.1", "PartBody", "Other"]) == ["PartBody", "Other"]
+    assert frame._bodies(s, ["Solid.1", "KBE_Body", "Other"]) == ["KBE_Body", "Other"]
 
 
 def test_the_run_direction_falls_back_when_the_edge_takes_no_projection(monkeypatch):
@@ -192,7 +192,7 @@ def test_a_sketch_is_projected_as_a_3d_curve_and_the_text_normal_line_is_infinit
     assert lines == [True]
     r = call(tools, s, "catia_gsd_project", element="Tf_Sketch2", support="Panel", direction=[0, 0, 1], name="Tf_O2")
     assert r["name"] == "Tf_O2"
-    made = {x.Name: x for h in app.ActiveDocument.Part.HybridBodies._items for x in h.HybridShapes._items}
+    made = {x.Name: x for h in app.ActiveDocument.Part.all_sets() for x in h.HybridShapes._items}
     assert "Tf_Sketch2_Curve" in made and "Tf_Sketch2_Curve_L4" in made  # 4 sides rebuilt in space, then joined
     assert made["Tf_O2"].elem.Name == "Tf_Sketch2_Curve"  # the projection takes the curve, not the sketch
     assert "Tf_Sketch2_Curve_P1" in made

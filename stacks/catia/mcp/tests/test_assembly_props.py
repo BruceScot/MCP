@@ -118,14 +118,14 @@ def test_translate_and_rotate_body(tools, s, app):
     _block(tools, s)
     r = call(tools, s, "catia_translate_body", direction=[0, 0, 1], distance=15, name="Up15")
     assert r["ok"] and r["name"] == "Up15" and r["volume_mm3"]["delta"] == 0
-    feat = app.ActiveDocument.Part.MainBody.Shapes.Item("Up15")
+    feat = app.ActiveDocument.Part.kbe.Shapes.Item("Up15")
     hs = feat.HybridShape
     assert hs.VectorType == 0 and hs.DistanceValue == 15 and hs.Direction.Name.startswith("Direction")
     call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="O", geo_set="Ref")
     call(tools, s, "catia_gsd_line_pt_dir", point="O", direction=[0, 0, 1], length=10, name="Zax", geo_set="Ref")
-    r = call(tools, s, "catia_rotate_body", axis="Zax", angle=30, body="PartBody")
-    assert r["ok"] and r["body"] == "PartBody"
-    rot = app.ActiveDocument.Part.MainBody.Shapes._items[-1].HybridShape
+    r = call(tools, s, "catia_rotate_body", axis="Zax", angle=30, body="KBE_Body")
+    assert r["ok"] and r["body"] == "KBE_Body"
+    rot = app.ActiveDocument.Part.kbe.Shapes._items[-1].HybridShape
     assert rot.RotationType == 0 and rot.AngleValue == 30 and rot.Axis.target.Name == "Zax"
 
 
@@ -201,12 +201,12 @@ def test_build_parts_inside_a_new_assembly(tools, s, app):
     call(tools, s, "catia_add_new_part", part_number="P2")
     call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="S2")
     assert app.ActiveDocument is product_doc  # the product stays the active document
-    p1, p2 = (s.find_document(n).Part.MainBody for n in ("P1.CATPart", "P2.CATPart"))
-    assert p1.Sketches.Item("S1") and p1.Shapes.Count == 1 and p2.Sketches.Item("S2")
+    p1, p2 = (s.find_document(n).Part for n in ("P1.CATPart", "P2.CATPart"))
+    assert p1.sketch("S1") and p1.kbe.Shapes.Count == 1 and p2.sketch("S2")
 
     call(tools, s, "catia_edit_component", instance="P1.1")
     call(tools, s, "catia_pad", sketch="S1", length=5, name="B1b")
-    assert p1.Shapes.Count == 2
+    assert p1.kbe.Shapes.Count == 2
     assert [c["instance"] for c in call(tools, s, "catia_list_components")["components"]] == ["P1.1", "P2.1"]
 
     call(tools, s, "catia_new_product")  # another product: nothing is being edited there
@@ -216,7 +216,7 @@ def test_build_parts_inside_a_new_assembly(tools, s, app):
     # the designer double-clicked a part in CATIA: ActiveEditor.ActiveObject is that part
     app.ActiveEditor = types.SimpleNamespace(ActiveObject=s.find_document("P2.CATPart").Part)
     call(tools, s, "catia_create_sketch", support="xy", elements=[RECT], name="S3")
-    assert p2.Sketches.Item("S3")
+    assert p2.sketch("S3")
 
 
 def test_measure_says_when_nothing_could_be_measured(tools, s, app):
@@ -354,7 +354,7 @@ def test_delete_in_a_part_edited_inside_an_assembly(tools, s, app, monkeypatch):
     part_doc.fail_selection_delete = True
     call(tools, s, "catia_gsd_point", x=1, y=2, z=3, name="Pt", geo_set="Work")
     assert call(tools, s, "catia_delete", names=["Pt"])["deleted"] == ["Pt"]
-    assert part_doc.Part.HybridBodies.Item("Work").HybridShapes.Count == 0
+    assert part_doc.Part.geo_set("Work").HybridShapes.Count == 0
 
     call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="Curv1_Bnd", geo_set=TMP_SET_NAME)  # left over
     call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="Q", geo_set="Work")
