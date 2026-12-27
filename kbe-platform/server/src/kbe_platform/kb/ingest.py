@@ -7,6 +7,7 @@ same SHA-256, is skipped; a changed file replaces its previous version.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -108,9 +109,11 @@ def read_file(path: Path) -> tuple[str, bool]:
 
 
 async def _chm_help_meta(s) -> dict[str, Any]:
-    """meta of the current CATIA Automation help import (path / sha256 of its .chm), if any."""
+    """path / sha256 of the .chm of the current CATIA Automation help import, if any. "imported" is written when an
+    import has finished; without it (interrupted, or replaced API tables) there is no sha256 and it starts again."""
     row = (await s.execute(select(KnowledgeDoc.meta).where(KnowledgeDoc.source.like("chm:%")).limit(1))).first()
-    return (row[0] or {}) if row else {}
+    meta = (row[0] or {}) if row else {}
+    return {"path": meta.get("path"), "sha256": meta.get("imported")} if row else {}
 
 
 async def ingest_paths(
@@ -124,6 +127,7 @@ async def ingest_paths(
     keep: bool = False,
     allow_api_help: bool = True,
     classify=None,
+    chm_progress=None,
 ) -> dict[str, Any]:
     """stack: catia | teamcenter | common (None: Java code -> teamcenter, everything else -> catia).
     keep: a changed file keeps the type, stack, language, authority and enabled switch of its previous version
@@ -156,13 +160,13 @@ async def ingest_paths(
             continue
         try:
             if f.suffix.lower() == ".chm":
-                folder = decompile(f, work / f"{f.stem}_{sha[:8]}")
-                if is_api_help(folder):
+                folder = await asyncio.to_thread(decompile, f, work / f"{f.stem}_{sha[:8]}")
+                if await asyncio.to_thread(is_api_help, folder):
                     if not allow_api_help:
                         raise PermissionError("这是 CATIA 自动化帮助（API 说明），需要管理员导入")
                     for d in old:
                         await svc.kb.delete_document(s, d.id)
-                    await import_chm(svc, s, f, work_dir=work, folder=folder, sha256=sha)
+                    await import_chm(svc, s, f, work_dir=work, folder=folder, sha256=sha, progress=chm_progress)
                     updated += bool(help_meta)
                     added += not help_meta
                     continue

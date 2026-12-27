@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import time
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from kbe_platform.config import Settings
 from kbe_platform.main import create_app
+from kbe_platform.models import KnowledgeDoc
 
 
 def test_files_can_be_listed_replaced_and_deleted(tmp_path):
@@ -178,7 +182,6 @@ def test_chm_files_are_documents_and_the_catia_help_is_api_help(tmp_path, monkey
 def test_an_interrupted_help_import_starts_again_and_never_runs_beside_the_type_library(tmp_path, monkeypatch):
     from sqlalchemy.orm.exc import StaleDataError
 
-    from kbe_platform.api import kb as kb_api
     from kbe_platform.kb import chm, library
     from kbe_platform.kb.service import KnowledgeService
 
@@ -205,11 +208,31 @@ def test_an_interrupted_help_import_starts_again_and_never_runs_beside_the_type_
         assert "V5Automation.chm" in r["errors"][0] and r["added"] == 1  # the next file is still imported
         docs = lambda: next(x for x in c.get("/api/kb/files").json() if x["type"] == "chm")["docs"]  # noqa: E731
         assert docs() == 50
+
+        async def as_left_by_older_versions():  # they wrote the checksum with every page, finished or not
+            async with c.app.state.svc.sm() as s:
+                for d in (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source.like("chm:%")))).scalars():
+                    d.meta = d.meta | {"sha256": hashlib.sha256(b"ITSF-help").hexdigest()}
+                await s.commit()
+
+        c.portal.call(as_left_by_older_versions)
         r = _sync(c)  # incomplete, so not "known"
         assert r["errors"] == [] and docs() == 60
         assert _sync(c)["skipped"] == 2
+        assert c.get("/api/kb/library").json()["progress"] is None
 
-        monkeypatch.setattr(kb_api, "LOCK_WAIT", 0.05)
+        calls.clear()
+        monkeypatch.setattr(KnowledgeService, "add_document", real)
+        at = c.get("/api/kb/library").json()["at"]
+        c.post("/api/kb/import-chm", files={"file": ("V5Automation.chm", b"ITSF-help")})  # the same file: import again
+        for _ in range(200):
+            st = c.get("/api/kb/library").json()
+            if not st["running"] and st["at"] != at:
+                break
+            time.sleep(0.05)
+        assert st["result"]["updated"] == 1 and docs() == 60
+
+        monkeypatch.setattr(library, "LOCK_WAIT", 0.05)
         lock = library.lock(c.app.state.svc)
         c.portal.call(lock.acquire)
         up = {"file": ("api.json", b'{"interfaces": {}}')}

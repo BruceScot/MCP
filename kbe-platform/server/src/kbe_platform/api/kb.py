@@ -261,7 +261,7 @@ async def upload(
     dest = library.upload_folder(svc, folder_kind, stack) / name  # the folder says what was chosen here
     dest.parent.mkdir(parents=True, exist_ok=True)
     content = await file.read()
-    async with library.lock(svc):
+    async with library.exclusive(svc):
         dest.write_bytes(content)
         try:
             result = await ingest_paths(svc, s, [dest], kind, stack=stack, allow_api_help=is_admin(user, svc))
@@ -316,7 +316,7 @@ async def delete_file(
         raise HTTPException(400, repo.READ_ONLY)
     if t == "chm" and not is_admin(user, svc):
         raise HTTPException(403, "删除 CHM 帮助需要管理员")
-    async with library.lock(svc):
+    async with library.exclusive(svc):
         docs = await _file_docs(s, key)
         path = kb_files.file_path(key, docs)
         for d in docs:
@@ -399,7 +399,7 @@ async def replace_file(key: str, file: UploadFile, s: AsyncSession = Depends(get
     kind, stack = ("doc" if old.kind == "code" else old.kind), old.stack
     dest.parent.mkdir(parents=True, exist_ok=True)
     content = await file.read()
-    async with library.lock(svc):
+    async with library.exclusive(svc):
         dest.write_bytes(content)
         try:
             result = await ingest_paths(svc, s, [dest], kind, stack=stack)
@@ -435,7 +435,7 @@ class DocPatch(BaseModel):
 
 @router.patch("/docs/{did}")
 async def patch_doc(did: int, body: DocPatch, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
-    async with library.lock(svc):  # the file may move; the folder scan must not see it half way
+    async with library.exclusive(svc):  # the file may move; the folder scan must not see it half way
         d = await s.get(KnowledgeDoc, did)
         if d is None:
             raise HTTPException(404)
@@ -493,9 +493,6 @@ async def delete_doc(did: int, s: AsyncSession = Depends(get_session), svc: Serv
     return {"ok": True}
 
 
-LOCK_WAIT = 10  # seconds; an ordinary scan is done long before
-
-
 @router.post("/import-api")
 async def import_api(file: UploadFile, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
     """Replace the CATIA API tables with a type-library export (JSON from kbe-admin export-typelib)."""
@@ -503,16 +500,9 @@ async def import_api(file: UploadFile, s: AsyncSession = Depends(get_session), s
     if "interfaces" not in data:
         raise HTTPException(400, "not an API export")
     # the CHM help import writes descriptions into the same tables: never both at once
-    lock = library.lock(svc)
-    try:
-        await asyncio.wait_for(lock.acquire(), LOCK_WAIT)
-    except TimeoutError as exc:
-        raise HTTPException(409, "知识库文件夹正在同步（CHM 帮助可能需要十几分钟），请等同步完成后再导入类型库") from exc
-    try:
+    async with library.exclusive(svc):
         res = await svc.kb.import_api(s, data)
         await s.commit()
-    finally:
-        lock.release()
     return res
 
 
@@ -553,7 +543,12 @@ async def list_jobs(svc: Services = Depends(get_svc)):
 
 
 @router.post("/import-chm")
-async def import_chm_upload(file: UploadFile, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def import_chm_upload(
+    file: UploadFile,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    _admin: User = Depends(require_admin),
+):
     """Upload the CATIA V5 Automation help (.chm) into the knowledge-base folder; the folder scan (started now,
     in the background) recognises it and imports it as API help."""
     name = Path(file.filename or "help.chm").name
@@ -562,8 +557,11 @@ async def import_chm_upload(file: UploadFile, svc: Services = Depends(get_svc), 
     dest = library.root(svc) / name
     dest.parent.mkdir(parents=True, exist_ok=True)
     content = await file.read()
-    async with library.lock(svc):
+    async with library.exclusive(svc):
         dest.write_bytes(content)
+        for d in (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source.like("chm:%")))).scalars():
+            d.meta = {k: v for k, v in (d.meta or {}).items() if k != "imported"}  # import again even if unchanged
+        await s.commit()
     return await library_sync(svc)
 
 

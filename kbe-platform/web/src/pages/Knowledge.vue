@@ -385,7 +385,7 @@ watch(() => library.value?.running, (now, before) => { if (before && !now) load(
 const syncText = computed(() => {
   const l = library.value;
   if (!l) return "";
-  if (l.running) return "正在同步…";
+  if (l.running) return l.progress ? `正在导入 CHM 帮助：${l.progress.done} / ${l.progress.total} 页…` : "正在同步…";
   if (l.error) return `上次同步出错：${l.error}`;
   if (!l.at) return "尚未同步";
   const r = l.result ?? {};

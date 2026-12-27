@@ -15,6 +15,7 @@ Re-importing replaces the previous CHM import (source prefix 'chm:').
 
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
 import subprocess
@@ -188,7 +189,11 @@ async def import_chm(
     sha256 = None if source.is_dir() else sha256 or _sha256(source)
     origin = {} if source.is_dir() else {"path": str(source.resolve())}
     if folder is None:
-        folder = source if source.is_dir() else decompile(source, work_dir / f"chm_{source.stem}_{sha256[:8]}")
+        folder = (
+            source
+            if source.is_dir()
+            else await asyncio.to_thread(decompile, source, work_dir / f"chm_{source.stem}_{sha256[:8]}")
+        )
     model = await svc.kb.api_model(s)
     known = {name.lower() for name in model.interfaces}
     old = (await s.execute(select(KnowledgeDoc.id).where(KnowledgeDoc.source.like("chm:%")))).scalars().all()
@@ -197,7 +202,7 @@ async def import_chm(
     pages = sorted(folder.rglob("*.htm*"))
     members = docs = filled = 0
     for i, path in enumerate(pages, 1):
-        page = parse_page(path, known)
+        page = await asyncio.to_thread(parse_page, path, known)
         rel = path.relative_to(folder).as_posix()
         if page.interface and page.members:
             iface = model.canonical(page.interface) or page.interface
@@ -239,7 +244,7 @@ async def import_chm(
             await progress(i, len(pages))
     if sha256:  # only a finished import counts as known: an interrupted one is started again by the next scan
         for d in (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source.like("chm:%")))).scalars():
-            d.meta = (d.meta or {}) | {"sha256": sha256}
+            d.meta = (d.meta or {}) | {"imported": sha256}
     await s.commit()
     svc.kb._api_model = None  # member docs changed
     return {"pages": len(pages), "members": members, "doc_pages": docs, "api_docs_filled": filled}

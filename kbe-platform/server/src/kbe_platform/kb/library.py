@@ -22,10 +22,12 @@ import logging
 import re
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from ..models import KnowledgeDoc
@@ -112,6 +114,25 @@ def lock(svc) -> asyncio.Lock:
     return svc.extras.setdefault("library_lock", asyncio.Lock())
 
 
+LOCK_WAIT = 10  # seconds; an ordinary scan is done long before
+
+
+@asynccontextmanager
+async def exclusive(svc):
+    """The lock for a request: an import of the CHM help holds it for minutes, so say so instead of hanging."""
+    held = lock(svc)
+    try:
+        await asyncio.wait_for(held.acquire(), LOCK_WAIT)
+    except TimeoutError as exc:
+        p = status(svc).get("progress")
+        at = f"，CHM 帮助已导入 {p['done']} / {p['total']} 页" if p else ""
+        raise HTTPException(409, f"知识库文件夹正在同步{at}，请等同步完成后再操作") from exc
+    try:
+        yield
+    finally:
+        held.release()
+
+
 def inside(path: str | Path, folder: Path) -> bool:
     try:
         return Path(path).resolve().is_relative_to(folder)
@@ -145,12 +166,18 @@ async def sync(svc) -> dict[str, Any]:
     st = status(svc)
     async with lock(svc):
         st["running"] = True
+
+        async def progress(done: int, total: int) -> None:  # the CHM help takes many minutes: show it moving
+            st["progress"] = {"done": done, "total": total}
+
         try:
             async with svc.sm() as s:
                 repo_result = await repo.sync(svc, s)
                 if repo_result["added"] or repo_result["updated"] or repo_result["removed"] or repo_result["errors"]:
                     log.info("knowledge from the code repository synced: %s", repo_result)
-                result = await ingest_paths(svc, s, documents(folder), keep=True, classify=lambda f: classify(f, folder))
+                result = await ingest_paths(
+                    svc, s, documents(folder), keep=True, classify=lambda f: classify(f, folder), chm_progress=progress
+                )
                 removed = 0
                 rows = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.origin == "import"))).scalars().all()
                 for d in rows:
@@ -170,6 +197,7 @@ async def sync(svc) -> dict[str, Any]:
             raise
         finally:
             st["running"] = False
+            st["progress"] = None
 
 
 async def run_forever(svc) -> None:
