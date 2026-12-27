@@ -326,9 +326,11 @@ def test_side_rule_sets_the_value_from_the_projection_then_checks(monkeypatch):
     from catia_mcp.tools import part_design
 
     plane = [0, 0, 0, 0, 0, 1]
+    lines = []
+    monkeypatch.setattr(part_design, "_plane_line", lambda s, d, p, name, pl, xyz, value: lines.append(value) or {})
     assert part_design._side_value(plane, [3, 4, 10]) == 0
     assert part_design._side_value(plane, [3, 4, -10]) == 1
-    feat = SimpleNamespace(DirectionOrientation=0)
+    feat = SimpleNamespace(DirectionOrientation=0, Name="Pocket.1")
     part = SimpleNamespace(UpdateObject=lambda f: None)
     # the material follows the value as the probe found: 0 -> +Z, 1 -> -Z
     monkeypatch.setattr(
@@ -337,7 +339,7 @@ def test_side_rule_sets_the_value_from_the_projection_then_checks(monkeypatch):
     r = part_design._set_and_check(None, None, part, feat, "DirectionOrientation", plane, [0, 0, -20], True)
     assert r["DirectionOrientation"] == 1 and r["changed"] is True and r["flipped"] is False and "warning" not in r
     # a split keeps the point's side: the removed material is on the other side
-    split = SimpleNamespace(SplittingSide=1)
+    split = SimpleNamespace(SplittingSide=1, Name="Split.1")
     monkeypatch.setattr(part_design, "_material_cog", lambda *a: [0, 0, -5.0 if split.SplittingSide == 0 else 5.0])
     r = part_design._set_and_check(None, None, part, split, "SplittingSide", plane, [0, 0, 20], False)
     assert r["SplittingSide"] == 0 and "warning" not in r
@@ -347,6 +349,18 @@ def test_side_rule_sets_the_value_from_the_projection_then_checks(monkeypatch):
     )
     r = part_design._set_and_check(None, None, part, feat, "DirectionOrientation", plane, [0, 0, 20], True)
     assert r["flipped"] is True and "report" in r["warning"] and feat.DirectionOrientation == 1
+    assert lines == [1, 0, 1]  # the direction line follows the final value
+
+
+def test_direction_line_starts_at_the_projection_along_the_final_direction(monkeypatch):
+    """Designer 12-26: shared direction line in place of the Preview arrow."""
+    from catia_mcp.tools import part_design
+
+    got = []
+    monkeypatch.setattr(part_design, "_direction_line", lambda s, d, p, name, start, vec: got.append((start, vec)))
+    part_design._plane_line(None, None, None, "Pad.1", [0, 0, 5, 0, 0, 2], [3, 4, 20], 0)
+    part_design._plane_line(None, None, None, "Pad.1", [0, 0, 5, 0, 0, 2], [3, 4, 20], 1)
+    assert got == [([3, 4, 5], [0, 0, 1]), ([3, 4, 5], [0, 0, -1])]
 
 
 def test_direction_probe_runs_every_case_in_a_new_part(s):
@@ -360,3 +374,16 @@ def test_direction_probe_runs_every_case_in_a_new_part(s):
     assert set(out["cases"]) == {"pad", "pocket", "split", "thick_surface"}
     for case in out["cases"].values():
         assert "results" in case or "error" in case
+
+
+def test_direction_line_is_built_hidden_in_its_set(s):
+    from catia_mcp.tools import part_design
+
+    s.app.Documents.Add("Part")
+    doc, part = s.part_doc()
+    out = part_design._direction_line(s, doc, part, "Pad.1", [0, 0, 0], [0, 0, 3])
+    assert out == {"direction_line": "KBE_Directions/Pad.1_Dir"}
+    shapes = part.HybridBodies.Item("KBE_Directions").HybridShapes
+    names = [str(shapes.Item(i).Name) for i in range(1, shapes.Count + 1)]
+    assert names == ["Pad.1_DirStart", "Pad.1_DirEnd", "Pad.1_Dir"]
+    assert "warning" in next(iter(part_design._direction_line(s, doc, part, "Z", [0, 0, 0], [0, 0, 0])))

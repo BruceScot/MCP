@@ -4801,6 +4801,18 @@ public static partial class Kbe
     {
         double d = MeasureInPart(part, surface, target);
         if (d < 0.01) { Log("警告：" + Describe(toward) + " 在曲面上，无法核对加厚方向"); return; }
+        try  // direction line: from the point's projection on the surface to the point (same as catia-mcp _check_toward)
+        {
+            dynamic set = GetOrCreateGeoSet(part, DirSet);
+            dynamic foot = part.HybridShapeFactory.AddNewProject(Ref(part, target), Ref(part, surface));
+            foot.Name = Convert.ToString(thick.Name) + "_DirFoot";
+            set.AppendHybridShape(foot);
+            part.UpdateObject(foot);
+            HideQuietly(part, foot);
+            double[] a = GetPointCoords(part, foot), b = GetPointCoords(part, target);
+            DirectionLine(part, Convert.ToString(thick.Name), a, new double[] { b[0] - a[0], b[1] - a[1], b[2] - a[2] });
+        }
+        catch (Exception e) { Log("警告：加厚方向线没有建出来：" + e.Message); }
         double good = Math.Max(d - t1, 0), bad = Math.Max(d - t2, 0);
         if (Math.Abs(good - bad) < 0.02)
         {
@@ -4850,6 +4862,50 @@ public static partial class Kbe
         return new double[] { (b2[0] * b2[1] - a[0] * a[1]) / dv, (b2[0] * b2[2] - a[0] * a[2]) / dv, (b2[0] * b2[3] - a[0] * a[3]) / dv };
     }
 
+    const string DirSet = "KBE_Directions";  // geometrical set of the direction lines (designer 12-26)
+    const double DirLength = 20.0;  // mm
+
+    /// <summary>方向线（代替 CATIA 的 Preview 箭头，设计师 12-26，各种方向判断共用）：从 start 沿 (dx, dy, dz) 长 20 mm 的直线
+    /// “name_Dir”，端点“name_DirStart / name_DirEnd”，放在几何图形集 KBE_Directions 中，全部隐藏（过程数据，需要时显示）。
+    /// 建不出来只写警告。与 catia-mcp 的 _direction_line 方法相同。</summary>
+    public static dynamic DirectionLine(dynamic part, string name, double[] start, double[] vector)
+    {
+        try
+        {
+            double n = Math.Sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
+            if (n < 1e-9) throw new KbeException("方向为零");
+            dynamic set = GetOrCreateGeoSet(part, DirSet);
+            dynamic p1 = AddPoint(part, set, start[0], start[1], start[2], name + "_DirStart");
+            dynamic p2 = AddPoint(part, set, start[0] + DirLength * vector[0] / n, start[1] + DirLength * vector[1] / n,
+                start[2] + DirLength * vector[2] / n, name + "_DirEnd");
+            dynamic line = AddLine(part, set, p1, p2, name + "_Dir");
+            part.UpdateObject(line);
+            HideQuietly(part, p1);
+            HideQuietly(part, p2);
+            HideQuietly(part, line);
+            Log("方向线：" + DirSet + "/" + name + "_Dir（已隐藏，需要时显示）");
+            return line;
+        }
+        catch (Exception e)
+        {
+            Log("警告：方向线 " + name + "_Dir 没有建出来：" + e.Message);
+            return null;
+        }
+    }
+
+    // Direction line of a side rule: from the point's projection onto the plane, along the normal for value 0 and
+    // against it for 1. Same as catia-mcp _plane_line.
+    static void PlaneLine(dynamic part, string name, double[] plane, double[] xyz, int value)
+    {
+        double n = Math.Sqrt(plane[3] * plane[3] + plane[4] * plane[4] + plane[5] * plane[5]);
+        if (n < 1e-12) n = 1;
+        double[] u = { plane[3] / n, plane[4] / n, plane[5] / n };
+        double h = (xyz[0] - plane[0]) * u[0] + (xyz[1] - plane[1]) * u[1] + (xyz[2] - plane[2]) * u[2];
+        double sign = value == 0 ? 1 : -1;
+        DirectionLine(part, name, new double[] { xyz[0] - h * u[0], xyz[1] - h * u[1], xyz[2] - h * u[2] },
+            new double[] { sign * u[0], sign * u[1], sign * u[2] });
+    }
+
     static double[] SketchPlane(dynamic sketch)
     {
         object[] a = new object[9];
@@ -4885,6 +4941,7 @@ public static partial class Kbe
         Action flip = () => { if (prism) f.DirectionOrientation = 1 - Convert.ToInt32(f.DirectionOrientation); else f.SplittingSide = 1 - Convert.ToInt32(f.SplittingSide); };
         if (CheckMaterialSide(part, f, plane, xyz, prism, flip, toward))
             Log("警告：按规则设的 " + attr + " = " + value + " 与实测材料方向不符，已反转，请把这条日志反馈给开发者");
+        PlaneLine(part, Convert.ToString(f.Name), plane, xyz, prism ? Convert.ToInt32(f.DirectionOrientation) : Convert.ToInt32(f.SplittingSide));
     }
 
     /// <summary>草图凸台，朝点 toward 所在一侧拉伸（非点取重心）：把该点投影到草图平面，按方向对照测试的规则建之前设好方向，

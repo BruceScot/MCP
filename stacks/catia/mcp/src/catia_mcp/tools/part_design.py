@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field
@@ -798,6 +799,20 @@ def _check_toward(
     d = float(spa.GetMeasurable(surface).GetMinimumDistance(pt))
     if d < 0.01:
         return {"side_checked": False, "warning": f"{target} lies on the surface: the side could not be checked."}
+    line: dict = {}
+    try:
+        proj = part.HybridShapeFactory.AddNewProject(pt, surface)
+        proj.Name = f"{thick.Name}_DirFoot"
+        from .gsd import _target_set
+
+        _target_set(s, part, DIR_SET).AppendHybridShape(proj)
+        part.UpdateObject(proj)
+        s.hide(doc, proj)
+        foot = list(s.vbs_array(spa.GetMeasurable(part.CreateReferenceFromObject(proj)), "GetPoint", 3))
+        aim = list(s.vbs_array(spa.GetMeasurable(pt), "GetPoint", 3))
+        line = _direction_line(s, doc, part, str(thick.Name), foot, [a - b for a, b in zip(aim, foot, strict=True)])
+    except Exception as exc:  # noqa: BLE001 - only the line is missing
+        line = {"direction_line_warning": f"The direction line was not made: {exc}"}
     good, bad = max(d - t1, 0.0), max(d - t2, 0.0)
     if abs(good - bad) < 0.02:
         return {
@@ -819,7 +834,7 @@ def _check_toward(
 
     first = measured()
     if abs(first - good) <= tol:
-        return {"side_checked": True, "swapped": False} | report(first)
+        return {"side_checked": True, "swapped": False} | report(first) | line
     if abs(first - bad) > tol:
         raise FeatureError(
             f"{target} is {first:.3f} mm from the thick: expected {good:.3f} (toward) or {bad:.3f} (away); "
@@ -834,7 +849,7 @@ def _check_toward(
             f"After swapping the thicknesses {target} is {second:.3f} mm from the thick, expected {good:.3f}.",
             hint="Check the thick in CATIA (Reverse Direction).",
         )
-    return {"side_checked": True, "swapped": True} | report(first, second)
+    return {"side_checked": True, "swapped": True} | report(first, second) | line
 
 
 def _check_thick_side(
@@ -1054,6 +1069,49 @@ def _plane_side(plane: list[float], q: list[float]) -> float:
     return sum((x - y) * z for x, y, z in zip(q, plane[0:3], plane[3:6], strict=True))
 
 
+DIR_SET = "KBE_Directions"  # geometrical set of the direction lines (designer 12-26)
+DIR_LENGTH = 20.0  # mm
+
+
+def _direction_line(s: Session, doc: Any, part: Any, name: str, start: list[float], vector: list[float]) -> dict:
+    """A direction line in place of the Preview arrow (designer 12-26, shared by every side rule): from start along
+    vector, DIR_LENGTH mm, '<name>_Dir' with its end points '<name>_DirStart' / '<name>_DirEnd' in the set
+    KBE_Directions; all hidden (process data; show them to look). A failure only warns. Same as Kbe.DirectionLine."""
+    from .gsd import _target_set
+
+    try:
+        n = math.sqrt(sum(v * v for v in vector))
+        if n < 1e-9:
+            raise ValueError("zero direction")
+        end = [a + DIR_LENGTH * b / n for a, b in zip(start, vector, strict=True)]
+        hb, hsf = _target_set(s, part, DIR_SET), part.HybridShapeFactory
+        made = []
+        for xyz, suffix in ((start, "_DirStart"), (end, "_DirEnd")):
+            pt = hsf.AddNewPointCoord(*xyz)
+            pt.Name = name + suffix
+            hb.AppendHybridShape(pt)
+            made.append(pt)
+        line = hsf.AddNewLinePtPt(*(part.CreateReferenceFromObject(p) for p in made))
+        line.Name = name + "_Dir"
+        hb.AppendHybridShape(line)
+        part.UpdateObject(line)
+        for obj in (*made, line):
+            s.hide(doc, obj)
+        return {"direction_line": f"{DIR_SET}/{name}_Dir"}
+    except Exception as exc:  # noqa: BLE001 - the feature is built; the line only helps to look
+        return {"direction_line_warning": f"The direction line was not made: {exc}"}
+
+
+def _plane_line(s: Session, doc: Any, part: Any, name: str, plane: list[float], xyz: list[float], value: int) -> dict:
+    """Direction line of a side rule: from the point's projection onto the plane, along the normal for value 0 and
+    against it for 1 (the grow / cut direction, or toward the side a split keeps)."""
+    n = math.sqrt(sum(v * v for v in plane[3:6])) or 1.0
+    u = [v / n for v in plane[3:6]]
+    h = sum((a - b) * c for a, b, c in zip(xyz, plane[0:3], u, strict=True))
+    start = [a - h * c for a, c in zip(xyz, u, strict=True)]
+    return _direction_line(s, doc, part, name, start, [c if value == 0 else -c for c in u])
+
+
 def _sketch_plane(s: Session, sketch: Any) -> list[float]:
     """Origin and normal (H x V) of a sketch."""
     a = list(s.vbs_array(sketch, "GetAbsoluteAxisData", 9))
@@ -1094,7 +1152,7 @@ def _set_and_check(
             "(the rule comes from the direction probe)."
         )
         out[attr] = int(getattr(feat, attr))
-    return out
+    return out | _plane_line(s, doc, part, str(feat.Name), plane, xyz, int(getattr(feat, attr)))
 
 
 def _check_material(

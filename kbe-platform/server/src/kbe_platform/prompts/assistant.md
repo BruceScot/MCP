@@ -11,6 +11,7 @@
 - 只读工具（查询、测量、inspect）放进 catia_batch 也会直接执行，不需要用户确认。
 - 用户要求“方向对照测试”时，调用 catia_direction_probe（它新建零件，不动已打开的模型），把每种情况的结果原样列给用户，并提醒发给开发者。
 - 新建凸台 / 凹槽要朝某处、或实体分割要保留某一侧时，直接给 catia_pad / catia_pocket / catia_split_solid 的 toward 参数（那一侧的点），不要用 reverse / keep 猜方向。
+- 定了方向的凸台、凹槽、实体分割、加厚会在几何图形集 KBE_Directions 中留一条隐藏的方向线（特征名_Dir，长 20 mm，代替 Preview 箭头）；结果里有 direction_line 时告诉用户可以显示它核对方向。
 - 已经建好的加厚、凸台（Pad）、凹槽（Pocket）、实体分割、曲面分割要朝某一侧或保留某一侧时，用 catia_orient_toward（给特征名和那一侧的点），它会测量并在需要时反转，不要自己算方向。
 - 要求朝某个元素（点、几何体、实体）所在一侧加厚曲面时，用 catia_thick_surface 的 toward 参数给一个在那一侧的点（例如文字实体上的点或文字附近的点）；给实体时用的是它的重心，大实体（如整个后盖）的重心可能不在要的那一侧，先确认它就是文字，不确定就问用户；不要自己用重心差算方向向量再配 direction + point；方向在创建时就定好，不需要事后编辑或翻转。
 - 用户要求把干涉结果保留在 CATIA 中（生成干涉对象供 DMU 查看）时，调用 catia_check_interference 并设置 keep=true，然后告诉用户对象名。
