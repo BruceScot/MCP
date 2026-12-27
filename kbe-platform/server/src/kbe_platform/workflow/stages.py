@@ -361,7 +361,8 @@ class StageContext:
                               language=self.lang.key, stack=self.stack.key, hits_out=found, modules=self.modules)  # fmt: skip
         step_docs = list(dict.fromkeys(h.doc_id for h in found))
         whole: list = []
-        await doc_context(self.svc.kb, self.s, self.profile, query, ["recipe"], self.trace, k=rk,
+        # the search counts chunks and a recipe has several: with k=rk two recipes took all places (tasks 74 - 76)
+        await doc_context(self.svc.kb, self.s, self.profile, query, ["recipe"], self.trace, k=rk * 5,
                           language=self.lang.key, stack=self.stack.key, hits_out=whole, modules=self.modules)  # fmt: skip
         docs = step_docs + [d for d in dict.fromkeys(h.doc_id for h in whole) if d not in step_docs]
         keep = set(docs[: max(rk, len(step_docs))])
