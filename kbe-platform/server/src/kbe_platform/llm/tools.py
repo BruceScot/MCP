@@ -219,6 +219,13 @@ def validate_args(schema: dict[str, Any], args: Any) -> list[str]:
     return errors
 
 
+def param_names(schema: dict[str, Any]) -> str:
+    """The parameters of a tool, for its "wrong arguments" message: the model corrects them in one go (assistant log
+    12-27: catia_set_visibility took three tries, target -> visible -> show)."""
+    required = schema.get("required", []) or []
+    return "、".join(f"{k}（必填）" if k in required else k for k in schema.get("properties", {}) or {})
+
+
 def _result_text(result: Any, limit: int = 8000) -> str:
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
     return text if len(text) <= limit else text[:limit] + "...(已截断)"
@@ -255,7 +262,7 @@ def _check_call(tools: dict[str, ToolDef], name: str, args: dict[str, Any]) -> s
         return f"没有工具 {name}，可用工具：{', '.join(tools)}"
     problems = validate_args(tool.parameters, args)
     if problems:
-        return "参数不合法：" + "；".join(problems)
+        return f"参数不合法：{'；'.join(problems)}。{name} 的参数：{param_names(tool.parameters)}"
     return tool.check(args) if tool.check else None
 
 

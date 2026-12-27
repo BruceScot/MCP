@@ -37,7 +37,8 @@ def validate_steps(cfg: Config, steps: list[Step]) -> tuple[list[tuple[ToolSpec,
             plan.append((spec, spec.validate({k: v for k, v in step.args.items() if k != "reason"})))
         except pydantic.ValidationError as exc:
             msgs = [f"{'.'.join(str(x) for x in e['loc'])}: {e['msg']}" for e in exc.errors()]
-            errors.append({"step": i, "tool": step.tool, "error": "; ".join(msgs)})
+            names = ", ".join(spec.model.model_fields)
+            errors.append({"step": i, "tool": step.tool, "error": "; ".join(msgs), "parameters": names})
     return plan, errors
 
 

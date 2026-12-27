@@ -224,6 +224,12 @@ def test_thick_surface_toward_builds_orientation_0_then_checks(tools, s, app, mo
     assert sides == [0] and [c[2:] for c in checks] == [("Q", 3.0, 0.0, [0.0, 0.0, 0.0])]
     assert r["toward_point"] == "Q" and r["swapped"] and "toward_foot" not in r
 
+    # assistant log 12-27: "away from it" = the thickness on the second side; thickness=0 was refused
+    call(tools, s, "catia_thick_surface", surface="S", thickness=0, thickness2=5, toward="Q", name="T0")
+    assert sides.pop() == 0 and checks[-1][3:5] == (0.0, 5.0)
+    with pytest.raises(Exception, match="above 0"):
+        call(tools, s, "catia_thick_surface", surface="S", thickness=0, toward="Q")
+
     def beside(*a):  # assistant log 12-27: the point does not project onto the surface: nothing is built
         raise part_design.FeatureError("Q does not project onto the surface")
 

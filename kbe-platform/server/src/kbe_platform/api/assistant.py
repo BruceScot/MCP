@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import capabilities, progress, prompts
 from ..llm.gateway import LLMError
-from ..llm.tools import ToolDef, _empty_answer, run_agent, validate_args
+from ..llm.tools import ToolDef, _empty_answer, param_names, run_agent, validate_args
 from ..models import TraceEvent, User
 from ..nodes.catalog import GROUP_LABELS, ToolCatalog, describe, group_of, tier_of
 from ..nodes.hub import NodeConnection
@@ -90,8 +90,11 @@ def _batch_tool(tool: ToolDef, known: dict[str, ToolDef]) -> ToolDef:
             if not isinstance(st, dict):
                 continue
             step_args = {k: v for k, v in (st.get("args") or {}).items() if k != "reason"}
-            for p in validate_args(known[st["tool"]].parameters, step_args):
-                problems.append(f"第 {i} 步 {st['tool']}：{p}")
+            schema = known[st["tool"]].parameters
+            # catia-mcp rejects unknown keys in a batch although the published schema does not say so (log 12-27)
+            strict = {**schema, "additionalProperties": False}
+            if found := validate_args(strict, step_args):
+                problems.append(f"第 {i} 步 {st['tool']}：{'，'.join(found)}（它的参数：{param_names(schema)}）")
         if problems:
             joined = "；".join(problems)
             return f"catia_batch 的参数不合法（还没有执行，也没有请用户确认）：{joined}。请按工具说明改正后重新提交"

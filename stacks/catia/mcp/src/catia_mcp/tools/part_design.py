@@ -678,7 +678,14 @@ def _vehicle_to_part(s: Session, d: list[float]) -> tuple[list[float], str]:
 def catia_thick_surface(
     s: Session,
     surface: Annotated[Ref, Field(description="Surface to thicken, e.g. 'Extrude.1'.")],
-    thickness: Annotated[float, Field(gt=0, description="Thickness in the first direction (mm).")],
+    thickness: Annotated[
+        float,
+        Field(
+            ge=0,
+            description="Thickness in the first direction (mm). To thicken away from 'toward': 0, with the "
+            "thickness in thickness2.",
+        ),
+    ],
     thickness2: Annotated[float, Field(ge=0, description="Thickness in the opposite direction (mm).")] = 0.0,
     direction: Annotated[
         Optional[list[float]],
@@ -724,6 +731,8 @@ def catia_thick_surface(
     the surface is oriented); the result reports the normal and whether the side was reversed. In a new body the
     built solid is then measured (its centre of gravity against the surface's) and a wrong side is swapped in place
     ('side_checked', 'swapped')."""
+    if thickness + thickness2 <= 0:
+        raise ValidationError_("Give a thickness above 0 on at least one side.")
     doc, part = s.part_doc()
     side, info = 0, {}
     if toward is not None:

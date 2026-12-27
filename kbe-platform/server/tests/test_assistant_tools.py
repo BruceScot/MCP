@@ -148,7 +148,11 @@ async def test_a_copied_plan_line_and_made_up_batch_steps_are_handled():
         {
             "catia_batch": ToolDef("catia_batch", "", {}, None),
             "catia_gsd_point": ToolDef(
-                "catia_gsd_point", "", {"type": "object", "properties": {"x": {"type": "number"}}}, None, confirm=True
+                "catia_gsd_point",
+                "",
+                {"type": "object", "properties": {k: {"type": "number"} for k in "xyz"}},
+                None,
+                confirm=True,
             ),
         },
     )
@@ -201,6 +205,10 @@ async def test_batch_step_arguments_are_checked_before_the_user_is_asked():
     bad = {"steps": [{"tool": "catia_set_visibility", "args": {"target": "P", "visible": False, "reason": "隐藏"}}]}
     problem = batch.check(bad)
     assert "第 1 步 catia_set_visibility" in problem and "缺少必填参数 elements" in problem and "未知参数 target" in problem
+    assert "它的参数：elements（必填）、show" in problem  # assistant log 12-27: corrected in one go, not one key at a time
+    del vis["additionalProperties"]  # as catia-mcp publishes it; the batch still rejects unknown keys
+    wrong = {"steps": [{"tool": "catia_set_visibility", "args": {"elements": ["P"], "visible": False}}]}
+    assert "未知参数 visible" in batch.check(wrong)
     good = {"steps": [{"tool": "catia_set_visibility", "args": {"elements": ["P"], "show": False, "reason": "隐藏"}}]}
     assert batch.check(good) is None
 
