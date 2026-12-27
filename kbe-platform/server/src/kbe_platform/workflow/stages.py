@@ -36,6 +36,7 @@ from ..codecheck.runtime import TEST_ENTRY, arg_text, assemble, deliverables, mo
 from ..kb import modules as catalog_modules
 from ..kb import recipe_refs, recipes
 from ..kb.recipes import RECIPE_LANGS
+from ..kb.service import RETRIEVABLE, Hit, doc_authority, stack_clause
 from ..llm import agent as llm_agent
 from ..llm.gateway import LLMError
 from ..models import (
@@ -66,6 +67,7 @@ from .context import (
     repair_queries,
     requirement_items,
     spec_query,
+    trace_hits,
 )
 from .failures import (
     Blocker,
@@ -350,11 +352,13 @@ class StageContext:
     async def recipes(self, query: str, by_step: bool = True) -> str:
         """Operation recipes for C# / Python programs: the best one for each numbered step of the requirement
         (a recipe matches one step; against the whole multi-step text it loses its place to the others), then the
-        best for the whole query, up to rag_recipe_k documents (more when the steps found more)."""
+        best for the whole query, up to rag_recipe_k documents (more when the steps found more). The recipes the
+        requirement names always come along, first and on top of that number (designer 12-27)."""
         tools = await self.tool_references()
         rk = self.svc.settings.rag_recipe_k
         if self.lang.key not in RECIPE_LANGS or rk <= 0:
             return tools or "（无）"
+        named = await self.named_recipes()
         found: list = []
         for item in requirement_items(self.req.description or "") if by_step else []:
             await doc_context(self.svc.kb, self.s, self.profile, item, ["recipe"], self.trace, k=1,
@@ -362,16 +366,41 @@ class StageContext:
         step_docs = list(dict.fromkeys(h.doc_id for h in found))
         whole: list = []
         # the search counts chunks and a recipe has several: with k=rk two recipes took all places (tasks 74 - 76)
-        await doc_context(self.svc.kb, self.s, self.profile, query, ["recipe"], self.trace, k=rk * 5,
+        # (3 per recipe: every candidate goes through the rerank model)
+        await doc_context(self.svc.kb, self.s, self.profile, query, ["recipe"], self.trace, k=rk * 3,
                           language=self.lang.key, stack=self.stack.key, hits_out=whole, modules=self.modules)  # fmt: skip
-        docs = step_docs + [d for d in dict.fromkeys(h.doc_id for h in whole) if d not in step_docs]
-        keep = set(docs[: max(rk, len(step_docs))])
-        hits = [h for h in found + whole if h.doc_id in keep]
+        first = [h.doc_id for h in named]
+        step_docs = [d for d in step_docs if d not in first]
+        docs = step_docs + [d for d in dict.fromkeys(h.doc_id for h in whole) if d not in step_docs and d not in first]
+        docs = first + docs[: max(rk, len(step_docs))]
+        keep = set(docs)
+        hits = named + [h for h in found + whole if h.doc_id in keep]
         await self.cite(hits)
         text = await format_hits(self.svc.kb, self.s, self.profile, hits)
-        refs = await self.recipe_references([d for d in docs if d in keep])
+        refs = await self.recipe_references(docs)
         parts = [p for p in ("" if text == "（无）" else text, refs, tools) if p]
         return "\n\n".join(parts) or "（无）"
+
+    async def named_recipes(self) -> list[Hit]:
+        """The recipes whose title the requirement contains, in the order it names them (《title》 or the plain
+        title; without the '配方：' in front and the '（教材）' behind). Titles under 4 characters only as 《title》."""
+        text = f"{self.req.title or ''}\n{self.req.description or ''}"
+        where = [KnowledgeDoc.kind == "recipe", RETRIEVABLE, stack_clause(self.stack.key)]
+        docs = (await self.s.execute(select(KnowledgeDoc).where(*where).order_by(KnowledgeDoc.id))).scalars().all()
+        at: dict[str, tuple[int, KnowledgeDoc]] = {}
+        for d in docs:
+            title = re.sub(r"^配方[：:]\s*|（教材）\s*$", "", d.title).strip()
+            pos = text.find(title if len(title) >= 4 else f"《{title}》")
+            if title and pos >= 0 and (title not in at or doc_authority(d) > doc_authority(at[title][1])):
+                at[title] = (pos, d)
+        rows = [d for _, d in sorted(at.values(), key=lambda x: x[0])]
+        hits = [
+            Hit(0, d.id, "recipe", d.title, "", 1.0, authority=doc_authority(d), origin=d.origin, language=d.language)
+            for d in rows
+        ]
+        if hits:
+            await self.trace({"kind": "rag", "name": "recipe", "input": {"named": True}, "output": trace_hits(hits)})
+        return hits
 
     async def tool_references(self) -> str:
         """Published tools the designer asked to reuse (designer 12-23): chosen at submission, or named in the

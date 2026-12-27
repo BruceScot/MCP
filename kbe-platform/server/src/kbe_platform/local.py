@@ -60,7 +60,7 @@ database_url = ""
 require_spec_approval = true             # 生成代码前请你确认需求规格
 require_review = true                    # 发布前人工评审
 rag_query_expansion = "auto"             # 让大模型把需求转成中英文检索词（没有向量模型时自动开启）
-rag_recipe_k = 5                         # C# / Python 任务每次最多带几条操作配方（0 = 不带）
+rag_recipe_k = 10                        # C# / Python 任务每次最多带几条操作配方（0 = 不带；需求中点名的配方必带，不占名额）
 rerank = "none"                          # none / llm（让大模型对检索结果重排，多一次调用）
 # api_db_path = "data/api_v5r34.json"   # R34 类型库导出（kbe-admin export-typelib）
 # catia_mcp_src = "stacks/catia/mcp"     # catia-mcp 源码（开发 catia-mcp 工具、构建新包；默认：仓库中的 stacks/catia/mcp）
@@ -140,7 +140,7 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         "KBE_EMBED_PROVIDER": "none",
         "KBE_RERANK_PROVIDER": plat.get("rerank", "none"),
         "KBE_RAG_QUERY_EXPANSION": plat.get("rag_query_expansion", "auto"),
-        "KBE_RAG_RECIPE_K": str(plat.get("rag_recipe_k", 5)),
+        "KBE_RAG_RECIPE_K": str(plat.get("rag_recipe_k", 10)),
         "KBE_REQUIRE_SPEC_APPROVAL": str(plat.get("require_spec_approval", True)).lower(),
         "KBE_REQUIRE_REVIEW": str(plat.get("require_review", True)).lower(),
         "KBE_DEV_DEFAULT_USER": user,

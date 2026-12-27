@@ -788,6 +788,41 @@ async def test_a_recipe_run_through_the_pipeline_keeps_its_published_program_as_
         assert "配方在参考程序生成后改过" in await ctx.recipes("翻边支撑")
 
 
+async def test_the_recipes_a_requirement_names_always_come_along(svc, monkeypatch):
+    """Designer 12-27 (tasks 74 - 76 named three recipes and got two): named recipes do not depend on the search and
+    do not take one of its rag_recipe_k places; switched off ones and very short titles in running text do not count."""
+    from kbe_platform.kb.service import Hit
+
+    tid = await _task(svc, language="csharp", stage="plan", status="running")
+    ids = {}
+    async with svc.sm() as s:
+        for title, on in [("配方：圆角处理", True), ("配方：翻边支撑测试（教材）", True), ("配方：布圆测试", True),
+                          ("配方：停用的配方", False), ("凸台", True), ("其他一", True), ("其他二", True)]:  # fmt: skip
+            d = await svc.kb.add_document(
+                s, kind="recipe", title=title, content=f"标题：{title}\n正文 {title}", source="test:" + title
+            )
+            d.enabled = on
+            ids[title] = d.id
+        await s.commit()
+
+    async def search(s, query, kinds=None, k=5, **kw):
+        return [Hit(1, ids[t], "recipe", t, "x", 1.0) for t in ("其他一", "配方：布圆测试", "其他二")]
+
+    monkeypatch.setattr(svc.kb, "search", search)
+    svc.settings.rag_recipe_k = 1
+    async with svc.sm() as s:
+        t = await s.get(Task, tid)
+        req = await s.get(Requirement, t.requirement_id)
+        req.title, req.description = "工具", "依次参考：翻边支撑测试、《布圆测试》、停用的配方；拉伸凸台"
+        ctx = StageContext(svc, s, t, req)
+        text = await ctx.recipes("q")
+        assert text.index("正文 配方：翻边支撑测试") < text.index("正文 配方：布圆测试") < text.index("正文 其他一")
+        assert text.count("正文 配方：布圆测试") == 1
+        assert not any(x in text for x in ("停用的配方", "圆角处理", "凸台", "其他二"))
+        req.description = "按《凸台》做"
+        assert "正文 凸台" in await ctx.recipes("q")
+
+
 async def test_a_requirement_reuses_the_published_tools_it_names(svc, monkeypatch):
     """Designer 12-23: a requirement asks to reuse a published tool (chosen at submission or named in the text);
     the stages get its current release's program, whole for generate / repair, its calls otherwise."""

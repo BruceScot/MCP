@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     # keyword retrieval. auto = on when there is no embedding model.
     rag_query_expansion: Literal["auto", "on", "off"] = "auto"
     # Operation recipes put into a C# / Python prompt (select, plan, generate, repair). 0 = none.
-    rag_recipe_k: int = 5
+    rag_recipe_k: int = 10
     # Company RAG exposed as an MCP tool: name of an external MCP server (see external_mcp) whose tool results
     # are merged into retrieval for the kinds below. Empty = built-in knowledge base only.
     rag_mcp_server: str = ""
