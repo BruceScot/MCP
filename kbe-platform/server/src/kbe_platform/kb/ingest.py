@@ -8,6 +8,7 @@ same SHA-256, is skipped; a changed file replaces its previous version.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import zipfile
 from pathlib import Path
@@ -17,6 +18,8 @@ from sqlalchemy import select
 
 from ..models import KnowledgeDoc
 from .chunking import html_to_text
+
+log = logging.getLogger("kbe.library")
 
 CODE_EXT = {".bas", ".catscript", ".catvbs", ".vbs", ".cls", ".cs", ".vb", ".java"}
 _LANG_BY_EXT = {
@@ -169,7 +172,10 @@ async def ingest_paths(
             else:
                 text_, is_code = read_file(f)
         except Exception as exc:  # noqa: BLE001
+            log.exception("import of %s failed", f)
             errors.append(f"{f.name}: {exc}")
+            await s.rollback()  # a failed flush would otherwise break every following file
+            svc.kb.invalidate()  # it may already hold what was rolled back
             continue
         prev = old[0] if old and keep else None
         for d in old:

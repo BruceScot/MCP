@@ -493,14 +493,26 @@ async def delete_doc(did: int, s: AsyncSession = Depends(get_session), svc: Serv
     return {"ok": True}
 
 
+LOCK_WAIT = 10  # seconds; an ordinary scan is done long before
+
+
 @router.post("/import-api")
 async def import_api(file: UploadFile, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc)):
     """Replace the CATIA API tables with a type-library export (JSON from kbe-admin export-typelib)."""
     data = json.loads((await file.read()).decode("utf-8-sig"))
     if "interfaces" not in data:
         raise HTTPException(400, "not an API export")
-    res = await svc.kb.import_api(s, data)
-    await s.commit()
+    # the CHM help import writes descriptions into the same tables: never both at once
+    lock = library.lock(svc)
+    try:
+        await asyncio.wait_for(lock.acquire(), LOCK_WAIT)
+    except TimeoutError as exc:
+        raise HTTPException(409, "知识库文件夹正在同步（CHM 帮助可能需要十几分钟），请等同步完成后再导入类型库") from exc
+    try:
+        res = await svc.kb.import_api(s, data)
+        await s.commit()
+    finally:
+        lock.release()
     return res
 
 

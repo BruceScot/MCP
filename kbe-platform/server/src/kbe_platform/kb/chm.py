@@ -185,9 +185,10 @@ async def import_chm(
     svc, s, source: Path, *, work_dir: Path, progress=None, folder: Path | None = None, sha256: str | None = None
 ) -> dict[str, Any]:
     """source: the .chm file (or an extracted folder); folder: already extracted pages of that file."""
-    origin = {} if source.is_dir() else {"path": str(source.resolve()), "sha256": sha256 or _sha256(source)}
+    sha256 = None if source.is_dir() else sha256 or _sha256(source)
+    origin = {} if source.is_dir() else {"path": str(source.resolve())}
     if folder is None:
-        folder = source if source.is_dir() else decompile(source, work_dir / f"chm_{source.stem}_{origin['sha256'][:8]}")
+        folder = source if source.is_dir() else decompile(source, work_dir / f"chm_{source.stem}_{sha256[:8]}")
     model = await svc.kb.api_model(s)
     known = {name.lower() for name in model.interfaces}
     old = (await s.execute(select(KnowledgeDoc.id).where(KnowledgeDoc.source.like("chm:%")))).scalars().all()
@@ -236,6 +237,9 @@ async def import_chm(
             await s.commit()
         if progress:
             await progress(i, len(pages))
+    if sha256:  # only a finished import counts as known: an interrupted one is started again by the next scan
+        for d in (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source.like("chm:%")))).scalars():
+            d.meta = (d.meta or {}) | {"sha256": sha256}
     await s.commit()
     svc.kb._api_model = None  # member docs changed
     return {"pages": len(pages), "members": members, "doc_pages": docs, "api_docs_filled": filled}

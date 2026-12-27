@@ -175,6 +175,50 @@ def test_chm_files_are_documents_and_the_catia_help_is_api_help(tmp_path, monkey
         assert not [x for x in c.get("/api/kb/files").json() if x["type"] == "chm"]
 
 
+def test_an_interrupted_help_import_starts_again_and_never_runs_beside_the_type_library(tmp_path, monkeypatch):
+    from sqlalchemy.orm.exc import StaleDataError
+
+    from kbe_platform.api import kb as kb_api
+    from kbe_platform.kb import chm, library
+    from kbe_platform.kb.service import KnowledgeService
+
+    page = (
+        "<html><title>Shape{i} (Object)</title><body><dl>"
+        "<dt>o Func AddNewThing{i}( double iValue) As Shape</dt><dd>Creates a thing.</dd></dl></body></html>"
+    )
+    monkeypatch.setattr(chm, "decompile", _fake_chm({f"p{i:02}.htm": page.format(i=i) for i in range(60)}))
+    with TestClient(_app(tmp_path)) as c:
+        folder = tmp_path / "data" / "uploads"
+        _sync(c)
+        (folder / "V5Automation.chm").write_bytes(b"ITSF-help")
+        (folder / "z.md").write_text("圆角不小于 R3", encoding="utf-8")
+        real, calls = KnowledgeService.add_document, []
+
+        async def breaks(self, s, **kw):
+            calls.append(1)
+            if len(calls) == 55:  # after the first 50 pages were committed
+                raise StaleDataError("UPDATE statement on table 'api_members' expected to update 1 row(s); 0 were matched.")
+            return await real(self, s, **kw)
+
+        monkeypatch.setattr(KnowledgeService, "add_document", breaks)
+        r = _sync(c)
+        assert "V5Automation.chm" in r["errors"][0] and r["added"] == 1  # the next file is still imported
+        docs = lambda: next(x for x in c.get("/api/kb/files").json() if x["type"] == "chm")["docs"]  # noqa: E731
+        assert docs() == 50
+        r = _sync(c)  # incomplete, so not "known"
+        assert r["errors"] == [] and docs() == 60
+        assert _sync(c)["skipped"] == 2
+
+        monkeypatch.setattr(kb_api, "LOCK_WAIT", 0.05)
+        lock = library.lock(c.app.state.svc)
+        c.portal.call(lock.acquire)
+        up = {"file": ("api.json", b'{"interfaces": {}}')}
+        busy = c.post("/api/kb/import-api", files=up)
+        assert busy.status_code == 409 and "正在同步" in busy.json()["detail"]
+        c.portal.call(lock.release)
+        assert c.post("/api/kb/import-api", files=up).status_code == 200
+
+
 def test_folder_names_give_type_and_stack(tmp_path):
     """规范 / 案例 / 代码 ... and CATIA / Teamcenter / 通用 folders classify what is put into them."""
     with TestClient(_app(tmp_path)) as c:
