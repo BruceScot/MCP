@@ -264,15 +264,26 @@ def _faces_along(
     tol = s.cfg.topo_tolerance
     scope = scope or _owner_body(s, part, guides)
     suffix = f"@{scope}" if scope else ""
+    if scope and (named := _faces_by_name(s, guides)):
+        # edges picked on a solid (designer 12-27): their names tell the two faces, no distance is measured
+        rows = []
+        for gi, guide in enumerate(guides, 1):
+            for k in range(1, samples + 1):
+                ratio = k / (samples + 1)
+                p = catia_gsd_point_on_curve(s, guide, ratio, name=f"Along{gi}_{k}", geo_set=g)["name"]
+                rows.append(
+                    {"guide": guide, "ratio": round(ratio, 3), "point": p, "faces": refs.edge_face_names(guide)}
+                )
+        return rows, named, scope
     curves = [spa.GetMeasurable(refs.resolve(s, doc, part, x)) for x in guides]
-    near: dict[str, Any] = {}
-    for i, r in enumerate(refs.topology(s, doc, part, "face", scope, unique=True), start=1):
-        try:
-            if any(float(c.GetMinimumDistance(r)) <= tol for c in curves):
-                near[f"face#{i}{suffix}"] = r
-        except Exception:  # noqa: BLE001 - unmeasurable sliver
-            continue
-    rows = []
+    faces = {
+        f"face#{i}{suffix}": r for i, r in enumerate(refs.topology(s, doc, part, "face", scope, unique=True), start=1)
+    }
+    if not faces:
+        raise FeatureError(f"No faces found in {scope or 'the in-work body'}.")
+    near, why = _touching(curves, faces, tol)  # why: some guide could not be measured against any face
+    points: list[tuple[str, float, str, Any]] = []
+    middle = []  # of a picked edge its middle point: the same two faces all along
     for gi, guide in enumerate(guides, 1):
         n = samples
         if not _picked_edge(guide):  # a joined / cut curve (task 40): three points miss pieces of it
@@ -284,15 +295,76 @@ def _faces_along(
             ratio = k / (n + 1)
             p = catia_gsd_point_on_curve(s, guide, ratio, name=f"Along{gi}_{k}", geo_set=g)["name"]
             m = spa.GetMeasurable(refs.resolve(s, doc, part, p))
-            hits = []
-            for token, r in near.items():
-                try:
-                    if float(m.GetMinimumDistance(r)) <= tol:
-                        hits.append(token)
-                except Exception:  # noqa: BLE001
-                    continue
-            rows.append({"guide": guide, "ratio": round(ratio, 3), "point": p, "faces": hits})
+            points.append((guide, ratio, p, m))
+            if not _picked_edge(guide) or k == (n + 1) // 2:
+                middle.append(m)
+    if why:
+        # V5R34 SP6 (assistant logs 12-27): GetMinimumDistance fails from a picked edge to any face, but works from a
+        # point to a face. SP3 measures the edge and never comes here.
+        by_points, why = _touching(middle, faces, tol)
+        near = {t: r for t, r in faces.items() if t in near or t in by_points}
+        if why and not near:
+            raise FeatureError(
+                f"CATIA cannot measure distances: none of the {len(faces)} faces of {scope or 'the in-work body'} "
+                f"could be measured from the guide or from points on it ({why}).",
+                hint="这不是引导线选错。",
+            )
+    rows = []
+    for guide, ratio, p, m in points:
+        hits = list(_touching([m], near, tol)[0])
+        rows.append({"guide": guide, "ratio": round(ratio, 3), "point": p, "faces": hits})
     return rows, near, scope
+
+
+def _faces_by_name(s: Session, guides: list[str]) -> dict[str, Any]:
+    """Face name -> reference for the two faces beside each guide, read from the names of the picked edges. Empty when
+    a guide is not a picked edge or CATIA does not know a name: the faces are then searched."""
+    doc, part = s.part_doc()
+    out: dict[str, Any] = {}
+    for guide in guides:
+        names = refs.edge_face_names(guide)
+        if len(set(names)) != 2:
+            return {}
+        for n in names:
+            if n not in out:
+                try:
+                    r = refs.resolve(s, doc, part, n)
+                    if float(s.spa(doc).GetMeasurable(r).Area) <= 0:
+                        return {}
+                except Exception:  # noqa: BLE001 - search the body instead
+                    return {}
+                out[n] = r
+    return out
+
+
+def _touching(sources: list[Any], faces: dict[str, Any], tol: float) -> tuple[dict[str, Any], str]:
+    """(faces touching one of the measurables, CATIA's error when one of them could not be measured to any face)."""
+    near: dict[str, Any] = {}
+    failed: dict[int, str] = {}
+    measured: set[int] = set()
+    for token, r in faces.items():
+        for k, m in enumerate(sources):
+            try:
+                d = float(m.GetMinimumDistance(r))
+            except Exception as exc:  # noqa: BLE001 - unmeasurable sliver
+                failed[k] = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+                continue
+            measured.add(k)
+            if d <= tol:
+                near[token] = r
+                break
+    return near, next((why for k, why in failed.items() if k not in measured), "")
+
+
+def _middle_on(s: Session, edge: Any, element: Any, tol: float) -> bool:
+    """Whether the middle of an edge lies on an element: used when CATIA refuses to measure the edge itself (SP6)."""
+    doc, part = s.part_doc()
+    try:
+        ends = s.vbs_array(s.spa(doc).GetMeasurable(edge), "GetPointsOnCurve", 9)
+        with s.temp_points(doc, part, [tuple(float(x) for x in ends[3:6])]) as (p,):
+            return float(s.spa(doc).GetMeasurable(p).GetMinimumDistance(element)) <= tol
+    except Exception:  # noqa: BLE001
+        return False
 
 
 CutPoint = Union[Annotated[list[float], Field(min_length=3, max_length=3)], str]
@@ -340,8 +412,10 @@ def _rows_out(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 @tool("measure", tier="read")
 def catia_edge_faces(s: Session, edges: Guides, samples: Samples = 3, scope: Scope = None) -> dict:
-    """The faces on both sides of a guide (an edge, or several edges running on from each other), with face#N tokens.
+    """The faces on both sides of a guide (an edge, or several edges running on from each other).
 
+    For edges picked on a solid the two faces are read from the edge names (returned as face names, usable as
+    references); otherwise they are searched and returned as face#N tokens.
     At 'samples' points along each piece, the faces passing through the point; each side may have several faces
     along the guide. Faces touching the guide only at an end are left out (catia_adjacent_faces on a face includes
     those). A point with other than two faces means the guide is not on the boundary between two faces: adjust it.
@@ -440,7 +514,8 @@ def catia_flange_sides(
         flange = _merged(s, [near[t] for t in flange_faces], "Flange", name, geo_set, cons)
         spa = s.spa(doc)
         tol = s.cfg.topo_tolerance
-        guide_m = spa.GetMeasurable(refs.resolve(s, doc, part, guide))
+        guide_ref = refs.resolve(s, doc, part, guide)
+        guide_m = spa.GetMeasurable(guide_ref)
         mids = [spa.GetMeasurable(refs.resolve(s, doc, part, r["point"])) for r in rows]
         boundary = []
         for i, e in enumerate(refs.topology(s, doc, part, "edge", panel, unique=True), start=1):
@@ -450,7 +525,8 @@ def catia_flange_sides(
                 ):
                     boundary.append(f"edge#{i}@{panel}")
             except Exception:  # noqa: BLE001
-                continue
+                if _middle_on(s, e, guide_ref, tol):
+                    boundary.append(f"edge#{i}@{panel}")
     _hide(s, cons)
     out: dict[str, Any] = {
         "guide_copy": guide,
@@ -483,7 +559,8 @@ def _edges_along(s: Session, surface: str, curve: str, away_from: str) -> list[s
             if float(m.GetMinimumDistance(on)) <= tol and float(m.GetMinimumDistance(off)) > tol:
                 out.append(f"edge#{i}@{surface}")
         except Exception:  # noqa: BLE001
-            continue
+            if _middle_on(s, e, on, tol):
+                out.append(f"edge#{i}@{surface}")
     return out
 
 

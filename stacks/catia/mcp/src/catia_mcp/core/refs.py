@@ -269,6 +269,30 @@ def _whole_feature(label: str, internal: str) -> bool:
     return label.startswith("RSur:") and internal.startswith("GSMExtract")
 
 
+def edge_face_names(edge: str) -> list[str]:
+    """The two faces beside a picked edge, named as CATIA names a picked face, from the edge's own name:
+    'Selection_REdge:(Edge:(Face:(A);Face:(B);None:(...);Cf14:());GSMBiDim.1;Z0;G10454)'
+    -> 'Selection_RSur:(Face:(A);GSMBiDim.1;Z0;G10454)' and the same with B."""
+    head = "Selection_REdge:(Edge:("
+    tail = _SELECTING.search(edge)
+    out: list[str] = []
+    if not tail or not edge.startswith(head):
+        return out
+    at = len(head)
+    while edge.startswith("Face:(", at):
+        depth, end = 0, at + 5
+        while end < len(edge):
+            depth += {"(": 1, ")": -1}.get(edge[end], 0)
+            if depth == 0:
+                break
+            end += 1
+        else:
+            break
+        out.append(f"Selection_RSur:({edge[at : end + 1]}{tail.group(0)}")
+        at = end + 2  # past ");"
+    return out
+
+
 def _proximity_group(s: Session, doc: Any, part: Any, tok: Token, token: str) -> list[Any]:
     tol = s.cfg.topo_tolerance
     with s.temp_points(doc, part, [tok.point]) as (pt_ref,):

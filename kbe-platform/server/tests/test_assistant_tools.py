@@ -338,3 +338,12 @@ def test_dsml_with_doubled_bars_and_an_action_wrapper_is_read():
         "</｜｜DSML｜｜ invoke> </｜｜DSML｜｜ calls>"
     )
     assert native_markup_call(text) == ("catia_find_tools", {"query": "测量实体体积"})
+
+
+def test_an_empty_capability_request_is_not_filed():
+    """Assistant log 12-27: the model filed a request titled "test" instead of using the tools it had."""
+    from kbe_platform.api.assistant import _request_tool
+
+    check = _request_tool(None, None, None, None, None).check
+    assert "没有提交" in check({"title": "test", "description": "test"})
+    assert check({"title": "生成装配爆炸图", "description": "用户要求生成当前装配的爆炸图，现有工具没有爆炸视图功能。"}) is None

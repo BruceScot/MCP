@@ -207,6 +207,16 @@ def _request_tool(s: AsyncSession, user: User, svc: Services, catalog: ToolCatal
             "管理员发布新功能后会在平台内通知你，届时可以回到这里重新提问。",
         }
 
+    def check(args: dict[str, Any]) -> str | None:
+        # assistant log 12-27: a request titled "test" ended the question although the tools could answer it
+        text = str(args.get("description", "")).strip()
+        if len(text) < 10 or text.lower() == str(args.get("title", "")).strip().lower():
+            return (
+                "能力需求没有写清楚，没有提交。先用现有工具完成用户的要求（例如先用 catia_get_selection 取选中的元素）；"
+                "确实做不到时，description 写明用户想做什么、需要的输入和输出、现有工具为什么做不到"
+            )
+        return None
+
     return ToolDef(
         REQUEST_TOOL,
         "现有 CATIA 工具都无法完成用户的要求时调用：暂停当前操作，向管理员提交新增 catia-mcp 功能的需求。"
@@ -214,6 +224,7 @@ def _request_tool(s: AsyncSession, user: User, svc: Services, catalog: ToolCatal
         REQUEST_SCHEMA,
         handler,
         final=True,
+        check=check,
     )
 
 

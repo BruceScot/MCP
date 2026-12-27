@@ -993,6 +993,9 @@ public static class T { public static int Main() {
   if (t2.Name != "T_2" || p.Bodies.Count != 3 || p.Bodies.L[2].Name != "T_Body" || p.Bodies.L[2].Shapes.Count != 1) return 6;
   p.InWorkObject = process;
   Kbe.Pad(part, new Sketch(), 5, "Pad"); if (p.Bodies.L[2].Shapes.Count != 2) return 7;  // operations follow the last solid
+  // task 3 of 12-27: after an undo the kept object was the designer's Open_body.13; the set is looked up again
+  Set geo = Kbe.RunGeo(part); geo.Name = "Open_body.13"; Set again = Kbe.RunGeo(part);
+  if (again == geo || again.Name != "KBE_Geo_2" || (object)Kbe.RunGeo(part) != (object)again) return 8;
   return 0; } }
 """
 
@@ -1012,5 +1015,86 @@ def test_a_run_builds_in_its_own_containers(tmp_path):
     lib = ["mcs", "-nologo", "-target:library", "-out:Kbe.Runtime.dll", *refs, "-r:System.Windows.Forms.dll"]
     subprocess.run([*lib, "-r:System.Drawing.dll", "KbeRuntime.cs", "KbeLib.cs"], cwd=tmp_path, check=True)
     subprocess.run(["mcs", "-nologo", "-out:T.exe", "-r:Kbe.Runtime.dll", *refs, "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
+EDGE_FACES_TEST = """
+using System; using System.Collections; using System.Collections.Generic; using System.IO;
+public class Shape { public string Name; public double X; public bool Point; }
+public class Shapes : List<Shape> { }
+public class Body { public string Name = "PartBody"; public Shapes Shapes = new Shapes(); }
+public class Set { public string Name = "S"; public void AppendHybridShape(object o) { } }
+public class Refc { public string DisplayName = "r"; public string Kind; public double X, A, B; }
+public class Item { public object Reference; }
+public class Sel { public List<object> L = new List<object>(); public Part P; public void Clear() { L.Clear(); } public void Add(object o) { }
+  public void Search(string q) { L.Clear(); foreach (Refc f in P.Faces) L.Add(new Item { Reference = f }); }
+  public int Count { get { return L.Count; } } public object Item(int i) { return L[i - 1]; } public void Delete() { } }
+public class Meas { public Refc R; public double Area { get { return 1; } } public double GetMinimumDistance(object o) { Refc f = (Refc)o;
+    if (T.Mode > 0 && R.Kind == "edge" || T.Mode > 1) throw new Exception("GetMinimumDistance failed");
+    if (R.Kind == "point") { T.FromPoints++; return R.X >= f.A && R.X <= f.B ? 0 : 9; }
+    return R.A <= f.B && R.B >= f.A ? 0 : 9; } }
+public class Spa { public object GetMeasurable(object r) { return new Meas { R = (Refc)r }; } }
+public class Doc { public string Name = "P.CATPart"; public Sel Selection; public object GetWorkbench(string n) { return new Spa(); } }
+public class App { public object ActiveDocument; }
+public class HSF { public object AddNewPointOnCurveFromPercent(object c, double r, bool b) { Refc e = (Refc)c;
+    return new Shape { Point = true, X = e.A + r * (e.B - e.A) }; } }
+public class Part { public string Name = "P"; public Doc Parent = new Doc(); public Body MainBody = new Body();
+  public List<Body> Bodies = new List<Body>(); public HSF HybridShapeFactory = new HSF(); public List<Refc> Faces = new List<Refc>();
+  public Part() { Parent.Selection = new Sel { P = this }; Bodies.Add(MainBody); MainBody.Shapes.Add(new Shape { Name = "ThickSurface.1" }); }
+  public object FindObjectByName(string n) { throw new Exception("no"); }
+  public object CreateReferenceFromName(string n) { if (n.Contains("RSur")) { if (n.Contains(";99)")) throw new Exception("unknown");
+      return new Refc { Kind = "face", DisplayName = n }; }
+    return n.Contains(";50)") ? new Refc { Kind = "edge", A = 0, B = 10 }
+    : new Refc { Kind = "edge", A = 10.5, B = 20 }; }
+  public object CreateReferenceFromBRepName(string n, object f) { return CreateReferenceFromName(n); }
+  public object CreateReferenceFromObject(object o) { return new Refc { Kind = "point", X = ((Shape)o).X }; }
+  public void UpdateObject(object o) { } public void Update() { } }
+public static class T { public static int Mode, FromPoints;
+  static string Edge(int n) { return "Selection_REdge:(Edge:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.255;" + n
+    + ")));None:();Cf14:()));ThickSurface.1_ResultOUT;Z0;G11486)"; }
+  public static int Main() {
+    string log = Path.GetFullPath("t.log"); Kbe.Init(log, "", false);
+    Part p = new Part();
+    typeof(Kbe).GetField("_catia", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+      .SetValue(null, new App { ActiveDocument = p.Parent });
+    foreach (double[] f in new[] { new double[] { -5, 30 }, new double[] { 0, 10.2 }, new double[] { 10.4, 25 }, new double[] { 60, 70 } })
+      p.Faces.Add(new Refc { Kind = "face", A = f[0], B = f[1] });
+    object[] guides = { Edge(50), Edge(49) };
+    int[] points = new int[2];
+    for (Mode = 0; Mode < 2; Mode++) {  // 0: SP3, the edge is measured; 1: SP6, only points are
+      FromPoints = 0;
+      var r = Kbe.EdgeFaces(p, null, new Set(), guides, 3);
+      points[Mode] = FromPoints;
+      if (r.Count != 3 || r.Contains(p.Faces[3])) return 1 + Mode;
+    }
+    if (points[0] != 18 || points[1] <= 18) return 3;  // SP3: 6 points x the 3 touching faces, as before
+    if (!File.ReadAllText(log).Contains("改用引导线上的点")) return 4;
+    Mode = 2;  // edges as CATIA names them: the faces come from the names, nothing is measured
+    string two = Edge(50).Replace("Cf14:()));Thick", "Cf14:());Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.255;49)));None:();Cf14:()));Thick");
+    string next = two.Replace(";50)", ";51)");
+    var named = Kbe.EdgeFaces(p, null, new Set(), new object[] { two, next }, 3);
+    if (named.Count != 3 || ((Refc)named[0]).DisplayName
+        != "Selection_RSur:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.255;50)));None:();Cf14:());ThickSurface.1_ResultOUT;Z0;G11486)") return 7;
+    Mode = 0;  // a name CATIA does not know: searched as before
+    if (Kbe.EdgeFaces(p, null, new Set(), new object[] { two.Replace(";49)", ";99)") }, 3).Count != 2) return 8;
+    Mode = 2;
+    try { Kbe.EdgeFaces(p, null, new Set(), guides, 3); return 5; }
+    catch (Exception e) { return e.Message.Contains("共 4 个面") && e.Message.Contains("GetMinimumDistance failed") ? 0 : 6; } } }
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_faces_beside_a_guide_when_catia_cannot_measure_from_the_edge(tmp_path):
+    """V5R34 SP6 (assistant logs 12-27) refuses GetMinimumDistance from a picked edge; SP3 keeps its way."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(EDGE_FACES_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll"]
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
     r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])

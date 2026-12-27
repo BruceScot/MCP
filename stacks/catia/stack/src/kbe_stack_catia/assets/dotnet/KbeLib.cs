@@ -2732,10 +2732,12 @@ public static partial class Kbe
         return r;
     }
 
-    static bool Alive(dynamic obj)  // not removed by the designer meanwhile
+    // Still the container of that name: after an undo or a delete a kept object can stand for another set (task 3 of
+    // 12-27: KBE_Geo_2 became the designer's Open_body.13). When it is not, it is looked up by name again, as catia-mcp does.
+    static bool Is(dynamic obj, string name)
     {
         if (obj == null) return false;
-        try { return Convert.ToString(obj.Name) != null; } catch (Exception) { return false; }
+        try { return Convert.ToString(obj.Name) == name; } catch (Exception) { return false; }
     }
 
     // a new geometrical set, the in-work object kept: CATIA puts a new set in work
@@ -2754,7 +2756,8 @@ public static partial class Kbe
     public static dynamic RunBody(dynamic part)
     {
         RunSets r = Run(part);
-        if (!Alive(r.Body)) r.Body = NewBody(part, "KBE_Body" + r.Suffix);
+        string name = "KBE_Body" + r.Suffix;
+        if (!Is(r.Body, name)) r.Body = BodyNamed(part, name) ? part.Bodies.Item(name) : NewBody(part, name);
         return r.Body;
     }
 
@@ -2762,7 +2765,8 @@ public static partial class Kbe
     public static dynamic RunGeo(dynamic part)
     {
         RunSets r = Run(part);
-        if (!Alive(r.Geo)) { r.Geo = NewSet(part, part, "KBE_Geo" + r.Suffix); r.Process = null; }
+        string name = "KBE_Geo" + r.Suffix;
+        if (!Is(r.Geo, name)) { r.Geo = FindGeoSet(part, name) ?? NewSet(part, part, name); r.Process = null; }
         return r.Geo;
     }
 
@@ -2772,7 +2776,7 @@ public static partial class Kbe
     {
         RunSets r = Run(part);
         dynamic geo = RunGeo(part);
-        if (!Alive(r.Process)) r.Process = NewSet(part, geo, "KBE_Process");
+        if (!Is(r.Process, "KBE_Process")) r.Process = SubSet(geo, "KBE_Process") ?? NewSet(part, geo, "KBE_Process");
         if (string.IsNullOrEmpty(name)) return r.Process;
         return SubSet(r.Process, name) ?? NewSet(part, r.Process, name);
     }
@@ -2789,7 +2793,8 @@ public static partial class Kbe
     public static dynamic RunSketches(dynamic part)
     {
         RunSets r = Run(part);
-        if (!Alive(r.Sketches)) r.Sketches = NewSet(part, part, "KBE_Sketch" + r.Suffix);
+        string name = "KBE_Sketch" + r.Suffix;
+        if (!Is(r.Sketches, name)) r.Sketches = FindGeoSet(part, name) ?? NewSet(part, part, name);
         return r.Sketches;
     }
 
@@ -2840,8 +2845,8 @@ public static partial class Kbe
 
     static bool IsRunBody(dynamic part, dynamic body)
     {
-        dynamic own = Run(part).Body;
-        return Alive(own) && Convert.ToString(own.Name) == Convert.ToString(body.Name);
+        RunSets r = Run(part);
+        return Is(r.Body, "KBE_Body" + r.Suffix) && Is(body, "KBE_Body" + r.Suffix);
     }
 
     static dynamic NewSketch(dynamic part, dynamic body, object plane)
@@ -2865,7 +2870,9 @@ public static partial class Kbe
             if (w.Shapes != null && _ownBodies.Contains(Convert.ToString(w.Name))) { r.LastBody = w; return part.ShapeFactory; }
         }
         catch (Exception) { }
-        if (!Alive(r.LastBody)) r.LastBody = RunBody(part);
+        bool own = false;
+        try { own = r.LastBody != null && _ownBodies.Contains(Convert.ToString(r.LastBody.Name)); } catch (Exception) { }
+        if (!own) r.LastBody = RunBody(part);
         part.InWorkObject = r.LastBody;
         return part.ShapeFactory;
     }
@@ -3005,27 +3012,83 @@ public static partial class Kbe
         if (samples < 1) samples = 1;
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
         if (IsNothing(body)) body = OwnerBody(part, guides);
+        var own = IsNothing(body) ? null : FacesByName(part, guides, faces);
+        if (own != null)
+        {
+            // edges picked on a solid (designer 12-27): their names tell the two faces, no distance is measured
+            Log("引导线两侧的面按所选边的名称取得，共 " + faces.Count + " 个");
+            var named = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
+            for (int i = 0; i < guides.Length; i++)
+                for (int k = 1; k <= samples; k++)
+                {
+                    points.Add(Built(part, AddPointOnCurve(part, geoSet, guides[i], (double)k / (samples + 1), null)));
+                    named.Add(own[i]);
+                }
+            return named;
+        }
         // only the faces touching the guides are checked at the points (site 12-20: a car panel body of a few hundred
         // faces timed out when every point was checked against every face)
         var curves = new System.Collections.Generic.List<object>();
         foreach (object g in guides) curves.Add(ComDispatch.For((object)spa.GetMeasurable(Ref(part, g))));
-        foreach (object f in Topology(part, body, "Face"))
+        var all = Topology(part, body, "Face");
+        string where = Describe(IsNothing(body) ? part.MainBody : body), why = "";
+        if (all.Count == 0) throw new KbeException("在 " + where + " 中没有取到面，找不到引导线两侧的面");
+        var refused = new System.Collections.Generic.HashSet<object>();  // guides CATIA measured against no face at all
+        var measured = new System.Collections.Generic.HashSet<object>();
+        foreach (object f in all)
         {
             foreach (object c in curves)
             {
-                try { if (Convert.ToDouble(((dynamic)c).GetMinimumDistance(f)) <= 0.001) { faces.Add(f); break; } }
-                catch (Exception) { }
+                try
+                {
+                    double d = Convert.ToDouble(((dynamic)c).GetMinimumDistance(f));
+                    measured.Add(c);
+                    if (d <= 0.001) { faces.Add(f); break; }
+                }
+                catch (Exception e) { why = e.Message; refused.Add(c); }
             }
         }
-        var rows = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
-        foreach (object[] piece in GuidePieces(part, guides, samples))
+        refused.ExceptWith(measured);
+        var pieces = GuidePieces(part, guides, samples);
+        var probes = new System.Collections.Generic.List<object>();
+        var middle = new System.Collections.Generic.List<object>();  // of a picked edge its middle point: the same two faces all along
+        foreach (object[] piece in pieces)
             for (int k = 1; k <= (int)piece[1]; k++)
             {
                 object g = piece[0];
                 int n = (int)piece[1];
                 dynamic p = Built(part, AddPointOnCurve(part, geoSet, g, (double)k / (n + 1), null));
                 points.Add(p);
-                dynamic m = ComDispatch.For((object)spa.GetMeasurable(part.CreateReferenceFromObject(p)));
+                object pm = ComDispatch.For((object)spa.GetMeasurable(part.CreateReferenceFromObject(p)));
+                probes.Add(pm);
+                if (!(g is string) || k == (n + 1) / 2) middle.Add(pm);
+            }
+        if (refused.Count > 0)
+        {
+            // V5R34 SP6 (assistant logs 12-27): GetMinimumDistance fails from a picked edge to any face, but works from a
+            // point to a face. SP3 measures the edge and never comes here.
+            Log("CATIA 不能测量引导线到面的距离（" + why + "），改用引导线上的点查找两侧的面");
+            bool any = false;
+            foreach (object f in all)
+                foreach (object c in middle)
+                {
+                    if (faces.Contains(f)) break;
+                    try
+                    {
+                        double d = Convert.ToDouble(((dynamic)c).GetMinimumDistance(f));
+                        any = true;
+                        if (d <= 0.001) faces.Add(f);
+                    }
+                    catch (Exception e) { why = e.Message; }
+                }
+            if (!any && faces.Count == 0) throw new KbeException("CATIA 不能测量距离，找不到引导线两侧的面（" + where + " 共 " + all.Count
+                + " 个面，引导线和引导线上的点都测不出；CATIA：" + why + "）。这不是引导线选错");
+        }
+        if (faces.Count == 0) Log("在 " + where + " 的 " + all.Count + " 个面中没有与引导线相接的面");
+        var rows = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
+        foreach (object probe in probes)
+            {
+                dynamic m = probe;
                 var hits = new System.Collections.Generic.List<int>();
                 for (int f = 0; f < faces.Count; f++)
                 {
@@ -3035,6 +3098,79 @@ public static partial class Kbe
                 rows.Add(hits);
             }
         return rows;
+    }
+
+    // The names of the two faces beside a picked edge, taken from its own name:
+    // "Selection_REdge:(Edge:(Face:(A);Face:(B);None:(Limits1:();Limits2:());Cf14:());GSMBiDim.1;Z0;G10454)"
+    // -> "Selection_RSur:(Face:(A);GSMBiDim.1;Z0;G10454)" and the same with B, the form CATIA gives a picked face.
+    static System.Collections.Generic.List<string> FaceNamesOfEdge(string edge)
+    {
+        var r = new System.Collections.Generic.List<string>();
+        var tail = System.Text.RegularExpressions.Regex.Match(edge, @";[^;()]+;Z\d+;G\d+\)$");
+        const string Head = "Selection_REdge:(Edge:(";
+        if (!tail.Success || !edge.StartsWith(Head, StringComparison.Ordinal)) return r;
+        int at = Head.Length;
+        while (at < edge.Length && string.CompareOrdinal(edge, at, "Face:(", 0, 6) == 0)
+        {
+            int depth = 0, end = at + 5;
+            for (; end < edge.Length; end++)
+            {
+                if (edge[end] == '(') depth++;
+                else if (edge[end] == ')' && --depth == 0) break;
+            }
+            if (end >= edge.Length) break;
+            r.Add("Selection_RSur:(" + edge.Substring(at, end + 1 - at) + tail.Value);
+            at = end + 2;  // past ");"
+        }
+        return r;
+    }
+
+    // For each guide the two faces beside it (indexes into faces), read from the names of the picked edges. Null, with
+    // faces empty, when a guide is not a picked edge or CATIA does not know a name: the faces are then searched.
+    static System.Collections.Generic.List<System.Collections.Generic.List<int>> FacesByName(dynamic part, object[] guides,
+        System.Collections.Generic.List<object> faces)
+    {
+        var names = new System.Collections.Generic.List<string>();
+        var found = new System.Collections.Generic.List<object>();
+        var rows = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
+        foreach (object g in guides)
+        {
+            var two = g is string ? FaceNamesOfEdge((string)g) : new System.Collections.Generic.List<string>();
+            if (two.Count != 2 || two[0] == two[1]) return null;
+            var row = new System.Collections.Generic.List<int>();
+            foreach (string n in two)
+            {
+                if (!names.Contains(n))
+                {
+                    try
+                    {
+                        object f = Ref(part, n);
+                        if (Convert.ToDouble(ComDispatch.For((object)part.Parent.GetWorkbench("SPAWorkbench").GetMeasurable(f)).Get("Area")) <= 0) return null;
+                        names.Add(n);
+                        found.Add(f);
+                    }
+                    catch (Exception e) { Log("按名称取不到引导线一侧的面（" + e.Message + "），改在几何体中查找"); return null; }
+                }
+                row.Add(names.IndexOf(n));
+            }
+            rows.Add(row);
+        }
+        faces.AddRange(found);
+        return rows;
+    }
+
+    // Whether the middle of an edge lies on an element: used when CATIA refuses to measure the edge itself (V5R34 SP6).
+    static bool MiddleOn(dynamic part, dynamic geoSet, object edge, object element)
+    {
+        dynamic p = null;
+        try
+        {
+            double[] e = GetCurveEnds(part, edge);
+            p = Built(part, AddPoint(part, geoSet, e[3], e[4], e[5], null));
+            return MeasureInPart(part, p, element) <= 0.01;
+        }
+        catch (Exception) { return false; }
+        finally { if (p != null) DropAll(part, new System.Collections.Generic.List<object> { p }); }
     }
 
     // Each guide with how many points to take on it. Task 40: the generated code joined the picked edges into one curve
@@ -3199,7 +3335,7 @@ public static partial class Kbe
                     foreach (object p in points)
                         if (Convert.ToDouble(m.GetMinimumDistance(part.CreateReferenceFromObject(p))) <= 0.001) { res.PanelBoundary.Add(e); break; }
                 }
-                catch (Exception) { }
+                catch (Exception) { if (MiddleOn(part, cons, e, res.GuideCopy)) res.PanelBoundary.Add(e); }
             }
             if (res.PanelBoundary.Count != 1) Kbe.Log("FlangeSides: 外板沿引导线有 " + res.PanelBoundary.Count + " 条边，外插延伸可试用引导线副本");
         }
@@ -3444,7 +3580,7 @@ public static partial class Kbe
                 if (Convert.ToDouble(m.GetMinimumDistance(praRef)) <= 0.001 && Convert.ToDouble(m.GetMinimumDistance(panelRef)) > 0.001)
                     r.Edges.Add(e);
             }
-            catch (Exception) { }
+            catch (Exception) { if (MiddleOn(part, cons, e, r.Parallel)) r.Edges.Add(e); }
         }
         if (r.Edges.Count == 0) throw new KbeException("切出的翻边在平行曲线上没有边：检查分割结果，切点可能在翻边圆弧的端部");
         string boundary;

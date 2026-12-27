@@ -52,6 +52,89 @@ def test_edge_faces_lists_each_side_along_several_guide_pieces(tools, s, app, sc
     assert [x["faces"] for x in r["samples"]] == [["face#3", "face#4"]] * 2 + [["face#4", "face#5"]] * 2
 
 
+def test_edge_faces_when_catia_cannot_measure_from_the_edge(tools, s, app, scene, monkeypatch):
+    """V5R34 SP6 (12-27): distances fail from the picked edge and work from a point; SP3 does not need the points."""
+    as_sp3 = call(tools, s, "catia_edge_faces", edges=["G1", "G2"])
+    plain = fake_catia.Measurable.GetMinimumDistance
+
+    def sp6(self, other):
+        if str(getattr(self.ref.target, "Name", "")) in ("G1", "G2"):
+            raise RuntimeError("The method GetMinimumDistance failed")
+        return plain(self, other)
+
+    monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", sp6)
+    assert call(tools, s, "catia_edge_faces", edges=["G1", "G2"]) == as_sp3
+
+    def one_of_two(self, other):
+        if str(getattr(self.ref.target, "Name", "")) == "G2":
+            raise RuntimeError("The method GetMinimumDistance failed")
+        return plain(self, other)
+
+    monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", one_of_two)
+    assert call(tools, s, "catia_edge_faces", edges=["G1", "G2"]) == as_sp3
+
+    def nothing(self, other):
+        raise RuntimeError("The method GetMinimumDistance failed")
+
+    monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", nothing)
+    with pytest.raises(FeatureError, match="cannot measure.*GetMinimumDistance failed"):
+        call(tools, s, "catia_edge_faces", edges=["G1", "G2"])
+
+
+def _picked(a, b):
+    face = "Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.1;%{})));None:();Cf14:());"
+    return (
+        f"Selection_REdge:(Edge:({face.format(a)}{face.format(b)}None:(Limits1:();Limits2:());Cf14:());"
+        "ThickSurface.1_ResultOUT;Z0;G11486)"
+    )
+
+
+def test_the_faces_beside_a_picked_edge_come_from_its_name(tools, s, app, monkeypatch):
+    """Designer 12-27: no distances for edges picked on a solid (V5R34 SP6 refuses them)."""
+    names = [
+        f"Selection_RSur:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.1;%{n})));None:();Cf14:());"
+        "ThickSurface.1_ResultOUT;Z0;G11486)"  # the form CATIA gives the same face when it is picked (task 82)
+        for n in (26, 25, 33)
+    ]
+    assert fixture_ops.refs.edge_face_names(_picked(26, 25)) == names[:2]
+    assert fixture_ops.refs.edge_face_names("Line.1") == []
+    call(tools, s, "catia_new_part")
+    known = {n: object() for n in names}
+    monkeypatch.setattr(fixture_ops, "_owner_body", lambda s, part, guides: "PartBody")
+    monkeypatch.setattr(fixture_ops.refs, "resolve", lambda s, doc, part, n: known[n])
+    monkeypatch.setattr(fixture_ops, "catia_gsd_point_on_curve", lambda s, g, r, name, geo_set: {"name": name})
+    monkeypatch.setattr(s, "spa", lambda doc: type("Spa", (), {"GetMeasurable": lambda self, r: Area()})())
+
+    class Area:
+        Area = 1.0  # and no GetMinimumDistance
+
+    r = call(tools, s, "catia_edge_faces", edges=[_picked(26, 25), _picked(33, 25)], samples=2)
+    assert r["faces"] == names and "warning" not in r
+    assert [x["faces"] for x in r["samples"]] == [names[:2]] * 2 + [[names[2], names[1]]] * 2
+    assert fixture_ops._faces_by_name(s, [_picked(26, 25), "Line.1"]) == {}
+    assert fixture_ops._faces_by_name(s, [_picked(26, 99)]) == {}  # a name CATIA does not know: searched
+
+
+def test_edges_along_a_curve_are_found_by_their_middle_when_the_edge_cannot_be_measured(tools, s, app, monkeypatch):
+    call(tools, s, "catia_new_part")
+    doc, part = s.part_doc()
+    body = unwrap(s.work_body(part))
+    fake_catia.add_box_topology(body, 80, 50, 20)
+    for name, y in (("On", 0), ("Off", 30)):
+        call(tools, s, "catia_gsd_point", x=0, y=y, z=0, name=name, geo_set="Inputs")
+
+    def dist(self, other):
+        if self.ref.kind == "edge":
+            raise RuntimeError("The method GetMinimumDistance failed")
+        return abs(self.ref.target.xyz[1] - other.target.xyz[1])
+
+    monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", dist)
+    edges = fixture_ops.refs.topology(s, doc, part, "edge", "PartBody", unique=True)
+    want = [f"edge#{i}@PartBody" for i, e in enumerate(edges, 1) if abs(unwrap(e).point[1]) < 0.01]
+    got = fixture_ops._edges_along(s, "PartBody", "On", "Off")
+    assert got == want and 0 < len(got) < len(edges)
+
+
 def test_flange_sides_merges_the_faces_of_each_side(tools, s, app, scene):
     r = call(tools, s, "catia_flange_sides", guides=["G1", "G2"])
     assert (r["guide_copy"], r["panel"], r["flange"]) == ("Flange_Guide", "Flange_Panel", "Flange_Flange")
