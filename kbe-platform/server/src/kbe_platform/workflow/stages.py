@@ -185,6 +185,11 @@ class Transition:
     message: str = ""
 
 
+def _recipe_hit(d: KnowledgeDoc) -> Hit:
+    """A recipe taken without a search."""
+    return Hit(0, d.id, "recipe", d.title, "", 1.0, authority=doc_authority(d), origin=d.origin, language=d.language)
+
+
 class StageContext:
     def __init__(self, svc: Services, s: AsyncSession, task: Task, req: Requirement):
         self.svc = svc
@@ -353,11 +358,15 @@ class StageContext:
         """Operation recipes for C# / Python programs: the best one for each numbered step of the requirement
         (a recipe matches one step; against the whole multi-step text it loses its place to the others), then the
         best for the whole query, up to rag_recipe_k documents (more when the steps found more). The recipes the
-        requirement names always come along, first and on top of that number (designer 12-27)."""
+        requirement names always come along, first and on top of that number (designer 12-27). A reference program
+        of a recipe gets that recipe only: its requirement holds the recipe's text, which finds the others too."""
         tools = await self.tool_references()
         rk = self.svc.settings.rag_recipe_k
         if self.lang.key not in RECIPE_LANGS or rk <= 0:
             return tools or "（无）"
+        own = await self.s.get(KnowledgeDoc, (self.get("recipe_ref") or {}).get("doc_id") or 0)
+        if own is not None and own.kind == "recipe":
+            return await self._recipe_text([_recipe_hit(own)], tools)
         named = await self.named_recipes()
         found: list = []
         for item in requirement_items(self.req.description or "") if by_step else []:
@@ -375,9 +384,13 @@ class StageContext:
         docs = first + docs[: max(rk, len(step_docs))]
         keep = set(docs)
         hits = named + [h for h in found + whole if h.doc_id in keep]
+        return await self._recipe_text(hits, tools)
+
+    async def _recipe_text(self, hits: list[Hit], tools: str) -> str:
+        """The recipes whole, their reference programs and the tools to reuse, as one prompt section."""
         await self.cite(hits)
         text = await format_hits(self.svc.kb, self.s, self.profile, hits)
-        refs = await self.recipe_references(docs)
+        refs = await self.recipe_references(list(dict.fromkeys(h.doc_id for h in hits)))
         parts = [p for p in ("" if text == "（无）" else text, refs, tools) if p]
         return "\n\n".join(parts) or "（无）"
 
@@ -394,10 +407,7 @@ class StageContext:
             if title and pos >= 0 and (title not in at or doc_authority(d) > doc_authority(at[title][1])):
                 at[title] = (pos, d)
         rows = [d for _, d in sorted(at.values(), key=lambda x: x[0])]
-        hits = [
-            Hit(0, d.id, "recipe", d.title, "", 1.0, authority=doc_authority(d), origin=d.origin, language=d.language)
-            for d in rows
-        ]
+        hits = [_recipe_hit(d) for d in rows]
         if hits:
             await self.trace({"kind": "rag", "name": "recipe", "input": {"named": True}, "output": trace_hits(hits)})
         return hits

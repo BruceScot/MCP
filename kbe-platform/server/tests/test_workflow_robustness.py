@@ -774,6 +774,21 @@ async def test_a_recipe_run_through_the_pipeline_keeps_its_published_program_as_
     monkeypatch.setattr(StageContext, "cite", no_cite)
     monkeypatch.setattr(svc.kb, "search", search)
     async with svc.sm() as s:
+        # the task that makes a recipe's reference program gets that recipe only, whatever its text finds or names
+        other = await svc.kb.add_document(
+            s, kind="recipe", title="配方：布圆测试", content="标题：布圆测试\n别的做法", stack="catia"
+        )
+        own = await s.get(Task, out["task"]["id"])
+        own_req = await s.get(Requirement, own.requirement_id)
+        own_req.description += "\n参考《布圆测试》"
+
+        async def finds_other(s, query, kinds=None, k=5, **kw):
+            return [Hit(chunk_id=2, doc_id=other.id, kind="recipe", title=other.title, text="别的做法", score=1.0)]
+
+        with monkeypatch.context() as m:
+            m.setattr(svc.kb, "search", finds_other)
+            text = await StageContext(svc, s, own, own_req).recipes("布圆")
+        assert "调用链：" in text and "别的做法" not in text
         t = await s.get(Task, tid)
         ctx = StageContext(svc, s, t, await s.get(Requirement, t.requirement_id))
         text = await ctx.recipes("翻边支撑")

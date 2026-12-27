@@ -1,5 +1,5 @@
 """The knowledge kept in git has one structure (AGENTS.md, 知识架构): shared rules once, recipes in one format whose
-outputs fit the inputs they name, and only functions / tools that exist."""
+that stand on their own, and only functions / tools that exist."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from kbe_platform.stacks import STACKS
 ASSETS = STACKS["catia"].assets
 RECIPES = {p.stem: p.read_text(encoding="utf-8") for p in sorted((ASSETS / "knowledge" / "recipe").glob("*.md"))}
 TOOLS = ASSETS.parents[3] / "mcp" / "src" / "catia_mcp" / "tools"
-SECTIONS = ["标题", "适用", "不适用", "输入", "输出", "使用说明", "调用链", "检查", "可衔接"]
+SECTIONS = ["标题", "适用", "不适用", "输入", "输出", "使用说明", "调用链", "检查"]
 TYPES = {"点", "曲线", "直线", "平面", "曲面", "实体", "草图", "方向", "数值", "文字", "选项"}
 # what a more general input also accepts
 FITS = {"直线": {"曲线", "方向"}, "平面": {"方向"}}
@@ -42,7 +42,7 @@ def table(body: str, third: set[str]) -> dict[str, set[str]]:
 @pytest.mark.parametrize("name", RECIPES)
 def test_a_recipe_has_the_common_format(name):
     sec = sections(RECIPES[name])
-    assert set(SECTIONS) - set(sec) <= {"可衔接"}
+    assert set(sec) == set(SECTIONS)
     assert "\n" not in sec["标题"]
     table(sec["输入"], {"必选", "可选"})
     table(sec["输出"], {"可见", "隐藏"})
@@ -51,20 +51,13 @@ def test_a_recipe_has_the_common_format(name):
     assert "原理" not in RECIPES[name] and "catia_" in sec["调用链"] and "Kbe." in sec["调用链"]
 
 
-def test_recipe_outputs_fit_the_inputs_they_name():
-    secs = {s["标题"]: s for s in map(sections, RECIPES.values())}
-    links = 0
-    for title, sec in secs.items():
-        outs = table(sec["输出"], {"可见", "隐藏"})
-        for line in sec.get("可衔接", "").splitlines():
-            m = re.match(r"- 输出「(.+?)」→\s*(?:《(.+?)》输入「(.+?)」|(?:Kbe\.|catia_))", line)
-            assert m and m[1] in outs, (title, line)
-            if m[2]:
-                ins = table(secs[m[2]]["输入"], {"必选", "可选"})
-                given = outs[m[1]] | {t for x in outs[m[1]] for t in FITS.get(x, ())}
-                assert m[3] in ins and given & ins[m[3]], (title, line)
-                links += 1
-    assert links
+def test_recipes_do_not_name_each_other():
+    """Designer 12-27: recipes are combined in any order by the model (rule G02), so none says what comes before or
+    after it."""
+    titles = {name: sections(t)["标题"] for name, t in RECIPES.items()}
+    for name, text in RECIPES.items():
+        assert not [t for n, t in titles.items() if n != name and t in text], name
+        assert not re.search(r"衔接|上一个配方|下一个配方|接在《", text), name
 
 
 def test_the_knowledge_names_only_existing_functions_and_tools():
@@ -114,7 +107,9 @@ def test_the_functions_and_tools_the_recipes_call_explain_their_use_in_one_forma
     lib = json.loads((ASSETS / "dotnet" / "kbe_lib.json").read_text(encoding="utf-8"))["functions"]
     source = "\n".join(p.read_text(encoding="utf-8") for p in TOOLS.glob("*.py"))
     docs = dict(re.findall(r'^def (catia_\w+)\(.*?\) -> dict[^:\n]*:\n    """(.*?)"""', source, re.M | re.S))
-    chains = "\n".join(sections(t)["调用链"] + sections(t).get("可衔接", "") for t in RECIPES.values())
+    chains = "\n".join(sections(t)["调用链"] for t in RECIPES.values())
+    # what joins the results of recipes (no recipe holds these steps, rule G02)
+    chains += " Kbe.CutLikeSupport Kbe.ThickSurfaceSideOf catia_thick_surface"
     called = set(re.findall(r"\bKbe\.([A-Z]\w+)", chains))
     # inputs, containers and small queries are not modelling steps
     small = {"RunGeo", "ProcessSet", "MultiPickField", "PickField", "Field", "ArgList", "GetLineDirection", "GetPlaneNormal"}
@@ -129,9 +124,17 @@ def test_the_functions_and_tools_the_recipes_call_explain_their_use_in_one_forma
             assert name in lib[other[4:]]["doc"], (name, other)
 
 
-def test_the_three_fixture_recipes_still_fit_together_without_a_recipe_for_the_whole():
-    """后盖文字检具 (retired 12-27): the way from the hem support to the thick solid is in the links themselves."""
-    links = {s["标题"]: s["可衔接"] for s in map(sections, RECIPES.values()) if "可衔接" in s}
-    assert "《文字实体最小外框》输入「截断平面」" in links["翻边支撑"] and "Kbe.ThickSurfaceSideOf" in links["翻边支撑"]
-    assert "《曲面自动分布圆》输入「曲面」" in links["文字实体最小外框"]
-    assert "《曲面自动分布圆》输入「内部边界」" in links["文字实体最小外框"]
+@pytest.mark.parametrize(
+    "source, output, target, wanted",
+    [
+        ("flange_support", "截断平面", "lettering_frame", "截断平面"),
+        ("flange_support", "保留侧参考点", "lettering_frame", "保留侧参考点"),
+        ("lettering_frame", "后盖曲面", "surface_circles", "曲面"),
+        ("lettering_frame", "框线投影曲线", "surface_circles", "内部边界"),
+    ],
+)
+def test_the_fixture_can_still_be_put_together_from_the_three_recipes(source, output, target, wanted):
+    """后盖文字检具 (retired 12-27): each result it hands on has a type the next recipe takes."""
+    given = table(sections(RECIPES[source])["输出"], {"可见", "隐藏"})[output]
+    given = given | {t for x in given for t in FITS.get(x, ())}
+    assert given & table(sections(RECIPES[target])["输入"], {"必选", "可选"})[wanted]

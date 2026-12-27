@@ -8,7 +8,7 @@
 - Y 向截断点｜点｜可选｜同上，垂直于 Y 轴；两个都给时先 Z 后 Y
 - 名称前缀｜文字｜可选｜name，默认 Flange_Support
 输出：
-- 支撑曲面｜曲面｜可见｜程序取 r.Result，名称为 name；只有翻边处的一条窄带，不含外板；不要用于投影文字框、布圆
+- 支撑曲面｜曲面｜可见｜程序取 r.Result，名称为 name；只有翻边处的一条窄带，不含外板；需要外板曲面的地方不要用它
 - 截断平面｜平面（多选）｜可见｜程序取 r.CutPlanes，设计助手取 cuts；先 Z 后 Y，只含给了截断点的方向，没有截断点时为空
 - 保留侧参考点｜点｜隐藏｜程序取 r.KeepPoint，设计助手取 keep_point；截断后引导线的中点，只在有截断时有；用来在截断别的曲面时保留同一侧
 - 截断后的引导线｜曲线｜隐藏｜r.Guide；要沿同一段引导线继续做时使用
@@ -31,7 +31,3 @@
 - r.TangentMethod 为 "extremum" 时用的是备用切点（截线极值点），正常为 "reflect_line"：写警告；需求不允许备用切点时判为失败
 - r.DeviationMm（平行曲线到切点的偏差）> 0.01 时写警告；r.CheckMm（引导线两端的偏差，做不出为 NaN）和 r.ExtrapolateBoundary（"parallel" 为正常，"joined" / "edges" 为退回做法）写进日志
 - r.Warnings 逐条写进日志
-可衔接：
-- 输出「截断平面」→《文字实体最小外框》输入「截断平面」
-- 输出「保留侧参考点」→《文字实体最小外框》输入「保留侧参考点」
-- 输出「支撑曲面」→ Kbe.Join / catia_gsd_join：与截断后的后盖曲面接合成一个曲面，再朝全部文字实体所在一侧加厚：Kbe.ThickSurfaceSideOf(part, geoSet, 接合曲面, 文字实体, 厚度, 0, 名称) / catia_thick_surface(surface=接合曲面, thickness=厚度, toward=文字实体)
