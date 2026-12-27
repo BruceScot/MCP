@@ -75,3 +75,42 @@ def test_a_missing_name_suggests_similar_ones(tools, s, app):
     call(tools, s, "catia_gsd_plane_offset", reference="xy", offset=5, name="Plane.327", geo_set="Inputs")
     with pytest.raises(Exception, match="Similar names: Plane.327"):
         call(tools, s, "catia_gsd_inspect", target="Point.327")
+
+
+def test_a_solid_feature_is_measured_as_its_body():
+    """Assistant logs 12-26 / 12-27: measuring Solid.1 of Body.3 gave the centre of gravity of PartBody."""
+
+    class Coll(list):
+        @property
+        def Count(self):
+            return len(self)
+
+        def Item(self, i):
+            return self[i - 1]
+
+    def body(name, feature):
+        return SimpleNamespace(Name=name, Shapes=Coll([SimpleNamespace(Name=feature)]))
+
+    b3 = body("Body.3", "Solid.1")
+    part = SimpleNamespace(
+        Bodies=Coll([body("PartBody", "ThickSurface.1"), b3]), CreateReferenceFromObject=lambda o: o.Name
+    )
+    cogs = {"Body.3": (3616.9, -397.1, 403.2), "Solid.1": (3614.7, 0.0, 452.9)}
+    asked = []
+
+    def vbs_array(m, method, n):
+        if method != "GetCOG":
+            raise RuntimeError("not a point")
+        asked.append(m)
+        return cogs[m]
+
+    s = SimpleNamespace(
+        part_doc=lambda: (None, part),
+        find=lambda p, n: b3 if n == "Body.3" else b3.Shapes[0],
+        ref=lambda p, o: o.Name,
+        spa=lambda d: SimpleNamespace(GetMeasurable=lambda r: r),
+        vbs_array=vbs_array,
+    )
+    assert fo._point_or_cog(s, "Solid.1") == [3616.9, -397.1, 403.2]
+    assert fo._point_or_cog(s, "Body.3") == [3616.9, -397.1, 403.2]
+    assert asked == ["Body.3", "Body.3"]

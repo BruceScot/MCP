@@ -1368,7 +1368,7 @@ def _point_or_cog(s: Session, name: str) -> list[float]:
         pass
     doc, part = s.part_doc()
     try:
-        ref = refs.resolve(s, doc, part, name)
+        ref = refs.resolve_measured(s, doc, part, name)
     except Exception:  # noqa: BLE001 - a body is found by name
         ref = part.CreateReferenceFromObject(s.find(part, name))
     return list(s.vbs_array(s.spa(doc).GetMeasurable(ref), "GetCOG", 3))

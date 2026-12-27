@@ -649,7 +649,7 @@ def _touch_mm(s: Session, name: str, other: str) -> float:
     """Smallest distance (mm) between a built element and another element."""
     doc, part = s.part_doc()
     m = s.spa(doc).GetMeasurable(s.ref(part, s.find(part, name)))
-    return float(m.GetMinimumDistance(refs.resolve(s, doc, part, other)))
+    return float(m.GetMinimumDistance(refs.resolve_measured(s, doc, part, other)))
 
 
 @tool("gsd", tier="write")

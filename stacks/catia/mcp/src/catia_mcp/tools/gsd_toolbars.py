@@ -858,6 +858,9 @@ def catia_gsd_inspect(
     except Exception:  # noqa: BLE001
         pass
     try:
+        owner = refs.solid_owner(part, str(obj.Name))  # a solid feature is measured as its body
+        if owner != str(obj.Name):
+            obj, out["measured_body"] = s.find(part, owner), owner
         out["geometry"] = _measure_all(s, s.spa(doc).GetMeasurable(s.ref(part, obj)))
     except Exception as exc:  # noqa: BLE001 - not evaluable (not updated, failed)
         out["geometry_error"] = str(exc)[:200]

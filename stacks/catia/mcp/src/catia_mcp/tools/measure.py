@@ -77,10 +77,11 @@ def catia_measure(s: Session, target: Ref) -> dict:
     Only the quantities that apply to the element are returned. Result fields: 'volume_mm3', 'area_mm2',
     'length_mm', 'radius_mm', 'center_of_gravity' [x, y, z]; for a curve 'start', 'mid', 'end' [x, y, z];
     for a planar face 'planar' and 'normal'; for a point 'point': its coordinates [x, y, z]
-    (point coordinates / position).
+    (point coordinates / position). A solid feature (Solid.1) is measured as its whole body ('measured_body').
     """
     doc, part = s.part_doc()
-    r = refs.resolve(s, doc, part, target)
+    owner = refs.solid_owner(part, target)
+    r = refs.resolve(s, doc, part, owner)
     out = _measure_all(s, s.spa(doc).GetMeasurable(r))
     # a centre of gravity alone says nothing: CATIA could not evaluate the element
     if not {"volume_mm3", "area_mm2", "length_mm", "radius_mm", "point"} & out.keys():
@@ -89,7 +90,7 @@ def catia_measure(s: Session, target: Ref) -> dict:
             "or not a geometric element.",
             hint="Call catia_update, then measure again; catia_get_tree shows the element's type.",
         )
-    return {"target": target, **out}
+    return {"target": target, **({"measured_body": owner} if owner != target else {}), **out}
 
 
 @tool("measure", tier="read")
@@ -113,9 +114,9 @@ def catia_measure_body(
 
 @tool("measure", tier="read")
 def catia_measure_distance(s: Session, a: Ref, b: Ref) -> dict:
-    """Minimum distance between two elements (mm)."""
+    """Minimum distance between two elements (mm). A solid feature (Solid.1) is measured as its whole body."""
     doc, part = s.part_doc()
-    ra, rb = refs.resolve(s, doc, part, a), refs.resolve(s, doc, part, b)
+    ra, rb = refs.resolve_measured(s, doc, part, a), refs.resolve_measured(s, doc, part, b)
     d = float(s.spa(doc).GetMeasurable(ra).GetMinimumDistance(rb))
     return {"a": a, "b": b, "distance_mm": round(d, 6)}
 

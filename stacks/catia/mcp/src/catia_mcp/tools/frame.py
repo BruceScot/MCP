@@ -120,14 +120,9 @@ def _scratch(s: Session) -> Iterator[str]:
 def _bodies(s: Session, solids: list[str]) -> list[str]:
     """A feature inside a body stands for its body (assistant log 12-20: projecting 'Solid.1' of Body.3 failed)."""
     _, part = s.part_doc()
-    bodies = list(iter_collection(part.Bodies))
-    names = {str(b.Name) for b in bodies}
     out = []
     for x in solids:
-        owner = None
-        if x not in names:
-            owner = next((str(b.Name) for b in bodies for f in iter_collection(b.Shapes) if str(f.Name) == x), None)
-        y = owner or x
+        y = refs.solid_owner(part, x)
         if y not in out:
             out.append(y)
     return out

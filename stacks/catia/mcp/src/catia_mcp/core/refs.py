@@ -163,6 +163,20 @@ def resolve(s: Session, doc: Any, part: Any, token: str) -> Any:
     return resolve_groups(s, doc, part, [token])[0][0]
 
 
+def solid_owner(part: Any, name: str) -> str:
+    """The body holding the solid feature of that name, else the name itself. Measuring the feature 'Solid.1' of Body.3
+    gave the volume and centre of gravity of PartBody (assistant logs 12-26 / 12-27); the body measures right."""
+    bodies = list(iter_collection(part.Bodies))
+    if name in {str(b.Name) for b in bodies}:
+        return name
+    return next((str(b.Name) for b in bodies for f in iter_collection(b.Shapes) if str(f.Name) == name), name)
+
+
+def resolve_measured(s: Session, doc: Any, part: Any, token: str) -> Any:
+    """Like resolve, for measuring: a solid feature stands for its body (solid_owner)."""
+    return resolve(s, doc, part, solid_owner(part, token))
+
+
 def resolve_groups(s: Session, doc: Any, part: Any, tokens: list[str]) -> list[list[Any]]:
     """Resolve each token to ``[reference, *coincident duplicates]``.
 

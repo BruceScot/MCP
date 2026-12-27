@@ -1349,7 +1349,8 @@ public static partial class Kbe
     public static double MeasureInPart(dynamic part, object element1, object element2)
     {
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
-        return Convert.ToDouble(spa.GetMeasurable(Ref(part, element1)).GetMinimumDistance(Ref(part, element2)));
+        return Convert.ToDouble(spa.GetMeasurable(Ref(part, SolidOwner(part, element1, true)))
+            .GetMinimumDistance(Ref(part, SolidOwner(part, element2, true))));
     }
 
     /// <summary>零件主几何体的包围盒 {xmin, ymin, zmin, xmax, ymax, zmax}（mm），由实体所有顶点求得：
@@ -1386,6 +1387,31 @@ public static partial class Kbe
     }
 
     // ---------- 查询：读回线框 / 曲面元素 ----------
+
+    // The body holding a solid feature (by name or object), else the element itself. Measuring the feature "Solid.1" of
+    // Body.3 gave the volume and centre of gravity of PartBody (assistant logs 12-26 / 12-27); the body measures right.
+    // Same as catia-mcp's refs.solid_owner. namesOnly: an object is measured as given (a thick just built).
+    static object SolidOwner(dynamic part, object element, bool namesOnly)
+    {
+        string name = element as string;
+        if (element == null || (name == null && (namesOnly || IsReference(element)))) return element;
+        try
+        {
+            if (name == null) name = Convert.ToString(((dynamic)element).Name);
+            dynamic bodies = part.Bodies;
+            object owner = null;
+            for (int i = 1; i <= (int)bodies.Count; i++)
+            {
+                dynamic b = bodies.Item(i);
+                if (Convert.ToString(b.Name) == name) return (object)b;
+                dynamic shapes = b.Shapes;
+                for (int k = 1; owner == null && k <= (int)shapes.Count; k++)
+                    if (Convert.ToString(shapes.Item(k).Name) == name) owner = (object)b;
+            }
+            return owner ?? element;
+        }
+        catch (Exception) { return element; }
+    }
 
     static dynamic Measurable(dynamic part, object element)
     {
@@ -1436,7 +1462,7 @@ public static partial class Kbe
     /// 例如求文字实体所在一侧：Kbe.AddPoint 在文字重心建点，再用 SurfaceNormalToward(曲面, 该点) 取指向文字一侧的法向。</summary>
     public static double[] GetCog(dynamic part, object element)
     {
-        try { return Cog(Measurable(part, element)); }
+        try { return Cog(Measurable(part, SolidOwner(part, element, false))); }
         catch (Exception e) { throw new KbeException("读不到 " + Describe(element) + " 的重心：" + e.Message); }
     }
 
@@ -2176,12 +2202,12 @@ public static partial class Kbe
     static double DistanceToAny(dynamic part, object e, object touching)
     {
         var many = touching as System.Collections.IEnumerable;
-        if (touching is string || many == null) return MeasureInPart(part, e, touching);
+        if (touching is string || many == null) return MeasureInPart(part, e, SolidOwner(part, touching, false));
         double best = double.PositiveInfinity;
         foreach (object t in many)
         {
             if (t == null) continue;
-            best = Math.Min(best, MeasureInPart(part, e, t));
+            best = Math.Min(best, MeasureInPart(part, e, SolidOwner(part, t, false)));
             if (best <= 0.001) break;
         }
         if (double.IsPositiveInfinity(best)) throw new KbeException("分割保留侧的参照元素为空");
@@ -3605,18 +3631,7 @@ public static partial class Kbe
         {
             string name = x as string;
             object y = x;
-            if (name != null)
-            {
-                dynamic bodies = part.Bodies;
-                for (int i = 1; i <= (int)bodies.Count && y == x; i++)
-                {
-                    dynamic b = bodies.Item(i);
-                    if (Convert.ToString(b.Name) == name.Trim()) { y = b; break; }
-                    dynamic shapes = b.Shapes;
-                    for (int k = 1; k <= (int)shapes.Count; k++)
-                        if (Convert.ToString(shapes.Item(k).Name) == name.Trim()) { y = b; break; }
-                }
-            }
+            if (name != null) y = SolidOwner(part, name.Trim(), true);
             string key = y is string ? (string)y : Describe(y);
             if (seen.Add(key)) out1.Add(y);
         }
