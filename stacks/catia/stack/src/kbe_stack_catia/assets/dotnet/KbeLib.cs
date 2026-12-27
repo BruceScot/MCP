@@ -1419,7 +1419,7 @@ public static partial class Kbe
         // A feature just built (Finish does not update) has no geometry yet: measuring it fails with an opaque
         // "GetPointsOnCurve failed" (task 35). Update it first; references (faces / edges) and names are left alone.
         if (!(element is string)) { try { part.UpdateObject(element); } catch (Exception) { } }
-        try { return ComDispatch.For((object)spa.GetMeasurable(Ref(part, element))); }
+        try { return ComDispatch.For((object)spa.GetMeasurable(Ref(part, SolidOwner(part, element, true)))); }
         catch (Exception e) { throw new KbeException("测不了 " + Describe(element) + "（未更新、建失败或不是几何元素）：" + e.Message); }
     }
 

@@ -75,7 +75,7 @@ _log = logging.getLogger(__name__)
 
 def _cog(s: Session, name: str) -> list[float]:
     doc, part = s.part_doc()
-    return list(s.vbs_array(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, name)), "GetCOG", 3))
+    return list(s.vbs_array(s.spa(doc).GetMeasurable(refs.resolve_measured(s, doc, part, name)), "GetCOG", 3))
 
 
 def _dot(a: list[float], b: list[float]) -> float:

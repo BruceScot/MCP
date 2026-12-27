@@ -86,8 +86,8 @@ def _set_sketch_axis(s: Session, sketch: str, origin: Any, normal: Any, h: Any =
 
 
 def _dist(s: Session, a: str, b: str) -> float:
-    doc, _ = s.part_doc()
-    return float(s.spa(doc).GetMeasurable(_ref(s, a)).GetMinimumDistance(_ref(s, b)))
+    doc, part = s.part_doc()
+    return float(s.spa(doc).GetMeasurable(_ref(s, a)).GetMinimumDistance(refs.resolve_measured(s, doc, part, b)))
 
 
 def _cross(a: Any, b: Any) -> list[float]:

@@ -114,3 +114,24 @@ def test_a_solid_feature_is_measured_as_its_body():
     assert fo._point_or_cog(s, "Solid.1") == [3616.9, -397.1, 403.2]
     assert fo._point_or_cog(s, "Body.3") == [3616.9, -397.1, 403.2]
     assert asked == ["Body.3", "Body.3"]
+
+
+def test_measuring_a_solid_feature_by_name_measures_its_body(tools, s, app):
+    """Designer 12-27: "测量实体.1" gave the volume of PartBody whichever measuring tool the assistant picked."""
+    from .conftest import call
+
+    call(tools, s, "catia_new_part")
+    rect = [{"type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10}]
+    call(tools, s, "catia_create_sketch", support="xy", elements=rect, name="S1")
+    call(tools, s, "catia_pad", sketch="S1", length=100, name="Panel")
+    call(tools, s, "catia_new_body", name="FAW-VW")
+    call(tools, s, "catia_create_sketch", support="xy", elements=rect, name="S2")
+    call(tools, s, "catia_pad", sketch="S2", length=5, name="实体.1")
+    text = call(tools, s, "catia_measure_body", body="FAW-VW")["volume_mm3"]
+    assert text != call(tools, s, "catia_measure_body", body="PartBody")["volume_mm3"]
+    r = call(tools, s, "catia_measure_body", body="实体.1")
+    assert (r["body"], r["volume_mm3"]) == ("FAW-VW", text)
+    r = call(tools, s, "catia_measure", target="实体.1")
+    assert (r["measured_body"], r["volume_mm3"]) == ("FAW-VW", text)
+    r = call(tools, s, "catia_gsd_inspect", target="实体.1")
+    assert (r["measured_body"], r["geometry"]["volume_mm3"]) == ("FAW-VW", text)

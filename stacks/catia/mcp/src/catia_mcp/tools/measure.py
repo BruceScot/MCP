@@ -101,10 +101,12 @@ def catia_measure_body(
 ) -> dict:
     """Volume, surface area, centre of gravity (and mass if a density is given) of a body.
 
+    A solid feature (Solid.1) given as 'body' is measured as the body that holds it.
+
     Returns 'body', 'volume_mm3', 'area_mm2', 'center_of_gravity' [x, y, z] and 'mass_kg' (with a density).
     """
     doc, part = s.part_doc()
-    b = s.find(part, body) if body else s.work_body(part)
+    b = s.find(part, refs.solid_owner(part, body)) if body else s.work_body(part)
     m = s.spa(doc).GetMeasurable(s.ref(part, b))
     out = {"body": str(b.Name), **_measure_all(s, m)}
     if density_kg_m3 and "volume_mm3" in out:
