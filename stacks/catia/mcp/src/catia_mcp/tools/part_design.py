@@ -847,6 +847,16 @@ def _toward_foot(s: Session, doc: Any, part: Any, target: str, surface: Any) -> 
     return foot
 
 
+def _refresh(part: Any) -> dict:
+    """Update the whole part after a feature was edited in place: UpdateObject(feature) alone leaves its body and the
+    part marked "to update" in the tree (designer 12-27, cleared by Local Update). Same as Kbe's Refresh."""
+    try:
+        part.Update()
+        return {}
+    except Exception as exc:  # noqa: BLE001 - the feature itself is built and checked
+        return {"update_warning": f"The part could not be fully updated: {exc}"}
+
+
 def _check_toward(
     s: Session,
     doc: Any,
@@ -907,6 +917,7 @@ def _check_toward(
     if abs(second - bad) <= tol:  # assistant log 12-27: neither side came nearer
         thick.TopOffset.Value, thick.BotOffset.Value = float(t1), float(t2)
         part.UpdateObject(thick)
+        _refresh(part)
         raise FeatureError(
             f"Neither side brings the thick nearer to {target}: {first:.3f} / {second:.3f} mm, the same as its "
             f"distance to the surface ({d:.3f} mm). The point lies beside the surface (its nearest point on the "
@@ -920,7 +931,7 @@ def _check_toward(
             f"After swapping the thicknesses {target} is {second:.3f} mm from the thick, expected {good:.3f}.",
             hint="Check the thick in CATIA (Reverse Direction).",
         )
-    return {"side_checked": True, "swapped": True} | report(first, second) | line
+    return {"side_checked": True, "swapped": True} | report(first, second) | line | _refresh(part)
 
 
 def _check_thick_side(
@@ -960,7 +971,7 @@ def _check_thick_side(
     out = {"side_checked": True, "swapped": True}
     if after <= 0:
         out["warning"] = "The side is still wrong after swapping: check it in CATIA (Reverse Direction)."
-    return out
+    return out | _refresh(part)
 
 
 @tool("part", tier="write")
@@ -1223,7 +1234,8 @@ def _set_and_check(
             "(the rule comes from the direction probe)."
         )
         out[attr] = int(getattr(feat, attr))
-    return out | _plane_line(s, doc, part, str(feat.Name), plane, xyz, int(getattr(feat, attr)))
+    out |= _plane_line(s, doc, part, str(feat.Name), plane, xyz, int(getattr(feat, attr)))
+    return out | _refresh(part)
 
 
 def _check_material(

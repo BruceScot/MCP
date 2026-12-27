@@ -4836,6 +4836,14 @@ public static partial class Kbe
         finally { HideQuietly(part, foot); }
     }
 
+    // Update the whole part after a feature was edited in place: UpdateObject(feature) alone leaves its body and the part
+    // marked "to update" in the tree (designer 12-27, cleared by Local Update). Same as catia-mcp's _refresh.
+    static void Refresh(dynamic part)
+    {
+        try { part.Update(); }
+        catch (Exception e) { Log("警告：零件没有全部更新成功：" + e.Message); }
+    }
+
     static void CheckThickToward(dynamic part, dynamic thick, object surface, object target, object toward, double t1, double t2, double[] foot)
     {
         double d = MeasureInPart(part, surface, target);
@@ -4872,6 +4880,7 @@ public static partial class Kbe
             thick.TopOffset.Value = t1;
             thick.BotOffset.Value = t2;
             part.UpdateObject(thick);
+            Refresh(part);
             throw new KbeException("加厚 " + Convert.ToString(thick.Name) + " 两个方向到 " + Describe(toward) + " 都是 " + first.ToString("0.###")
                 + " / " + second.ToString("0.###") + " mm，和它到曲面的距离一样" + expect + "：参考点在曲面旁边（曲面上离它最近的是边界），"
                 + "不在曲面上方或下方，判断不了方向；加厚已按原方向保留供查看。请给曲面上方、目标一侧的点，不要给重心在曲面旁边的大实体");
@@ -4879,6 +4888,7 @@ public static partial class Kbe
         if (Math.Abs(second - good) > tol)
             throw new KbeException("加厚 " + Convert.ToString(thick.Name) + " 对调厚度后实测 " + second.ToString("0.###") + " mm，仍不符合朝向时的预期"
                 + expect + "：请在 CATIA 中检查（Reverse Direction）");
+        Refresh(part);
         Log("加厚方向已对调为朝 " + Describe(toward) + "，实测 " + first.ToString("0.###") + " → " + second.ToString("0.###") + " mm" + expect);
     }
 
@@ -4983,6 +4993,7 @@ public static partial class Kbe
         if (CheckMaterialSide(part, f, plane, xyz, prism, flip, toward))
             Log("警告：按规则设的 " + attr + " = " + value + " 与实测材料方向不符，已反转，请把这条日志反馈给开发者");
         PlaneLine(part, Convert.ToString(f.Name), plane, xyz, prism ? Convert.ToInt32(f.DirectionOrientation) : Convert.ToInt32(f.SplittingSide));
+        Refresh(part);
     }
 
     /// <summary>草图凸台，朝点 toward 所在一侧拉伸（非点取重心）：把该点投影到草图平面，按方向对照测试的规则建之前设好方向，
@@ -5092,6 +5103,7 @@ public static partial class Kbe
         }
         part.UpdateObject(thick);
         double h2 = side();
+        Refresh(part);
         Log(h2 > 0 ? "加厚方向反了，已翻转（" + how + "），实体现在在给定方向一侧"
             : "警告：加厚方向翻转（" + how + "）后仍不在给定方向一侧（重心偏离 " + h2.ToString("0.###") + " mm），请在 CATIA 中检查");
     }

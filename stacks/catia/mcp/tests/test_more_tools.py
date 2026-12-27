@@ -180,7 +180,12 @@ def test_thick_surface_toward_a_point_matches_the_expected_distance(monkeypatch)
                 return state["solid"]
             return max(state["d"] - getattr(thick, state["side"]).Value, 0.0)
 
-    part = SimpleNamespace(CreateReferenceFromObject=lambda o: "T", UpdateObject=lambda o: None)
+    updates = []  # designer 12-27: only the feature was updated after the swap, the tree kept its "to update" mark
+    part = SimpleNamespace(
+        CreateReferenceFromObject=lambda o: "T",
+        UpdateObject=lambda o: updates.append("feature"),
+        Update=lambda: updates.append("part"),
+    )
     measure = SimpleNamespace(GetMeasurable=lambda r: r if isinstance(r, Measurable) else Measurable(r))
     s = SimpleNamespace(spa=lambda doc: measure)
 
@@ -193,6 +198,7 @@ def test_thick_surface_toward_a_point_matches_the_expected_distance(monkeypatch)
         r["swapped"] is True and r["measured_mm"] == [50.0, 47.0] and r["expected_mm"] == {"toward": 47.0, "away": 50.0}
     )
     assert (thick.TopOffset.Value, thick.BotOffset.Value) == (0.0, 3.0)
+    assert updates == ["feature", "part"]
     state["side"] = "TopOffset"
     assert check(3.0, 0.0)["swapped"] is False  # already right
     state["d"], state["solid"] = 2.0, 0.0  # the point lies inside the thick: on its face when t = d
@@ -204,6 +210,7 @@ def test_thick_surface_toward_a_point_matches_the_expected_distance(monkeypatch)
     with pytest.raises(Exception, match="beside the surface"):
         check(15.0, 0.0)
     assert (thick.TopOffset.Value, thick.BotOffset.Value) == (15.0, 0.0)  # left as built
+    assert updates[-1] == "part"
     state["d"] = 0.0
     assert check(3.0, 0.0)["side_checked"] is False
 
