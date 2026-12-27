@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi.testclient import TestClient
 
 from kbe_platform.config import Settings
@@ -158,6 +160,16 @@ def test_chm_files_are_documents_and_the_catia_help_is_api_help(tmp_path, monkey
         help_ = next(x for x in c.get("/api/kb/files").json() if x["type"] == "chm")
         assert help_["name"] == "V5Automation.chm" and help_["folder_path"] == "V5Automation.chm" and help_["docs"] == 25
         assert _sync(c)["skipped"] == 2  # both files known
+        # the type library after the help: the help stays, and the next scan fills the new table from it
+        api = {"release": "R34", "complete": True, "interfaces": {"Shape3": {"members": {"AddNewThing3": {"params": []}}}}}
+        r = c.post("/api/kb/import-api", files={"file": ("api.json", json.dumps(api).encode())})
+        assert r.status_code == 200, r.text
+        chm_docs = lambda: next(x for x in c.get("/api/kb/files").json() if x["type"] == "chm")["docs"]  # noqa: E731
+        assert chm_docs() == 25
+        assert _sync(c)["updated"] == 1 and chm_docs() == 25
+        members = c.get("/api/kb/api/Shape3").json()
+        assert "Creates a thing" in json.dumps(members, ensure_ascii=False)
+        assert _sync(c)["skipped"] == 2
         (tmp_path / "data" / "uploads" / "V5Automation.chm").unlink()
         assert _sync(c)["removed"] == 25
         assert not [x for x in c.get("/api/kb/files").json() if x["type"] == "chm"]

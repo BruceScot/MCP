@@ -875,8 +875,12 @@ class KnowledgeService:
         """Replace the API tables with a type-library export (see kbe-admin export-typelib)."""
         await s.execute(delete(ApiMember))
         await s.execute(delete(ApiInterface))
-        old = (await s.execute(select(KnowledgeDoc.id).where(KnowledgeDoc.kind == "api"))).scalars().all()
-        for did in old:
+        for d in (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.source.like("chm:%")))).scalars().all():
+            # the help stays; without its checksum the next scan of the knowledge folder imports it again and fills
+            # the descriptions of the new table
+            d.meta = {k: v for k, v in (d.meta or {}).items() if k != "sha256"}
+        old = select(KnowledgeDoc.id).where(KnowledgeDoc.kind == "api", KnowledgeDoc.source.not_like("chm:%"))
+        for did in (await s.execute(old)).scalars().all():
             await self.delete_document(s, did)
         model = ApiModel.from_dict(data, load_helpers())
         n_members = 0
