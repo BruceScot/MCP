@@ -321,3 +321,27 @@ def test_a_line_sketch_becomes_lines_sharing_their_corners_and_stray_lines_are_l
     names = [x.Name for x in hb.HybridShapes._items]
     assert sorted(n for n in names if "_P" in n) == [f"Frame_Curve_P{k}" for k in (1, 2, 3, 4)]
     assert hb._hidden
+
+
+@pytest.mark.parametrize("picked", [["edge#1", "edge#2"], ["face#1", "face#2"], ["edge@0,-25,0", "edge@0,25,0"]])
+def test_join_extracts_edges_and_faces_of_a_solid_first(tools, s, app, wire, monkeypatch, picked):
+    """Rule G04: they cannot be joined directly; elements that stand on their own are used as they are."""
+    from catia_mcp.core.com import unwrap
+    from catia_mcp.tools import gsd_toolbars
+
+    from . import fake_catia
+
+    _, part = s.part_doc()
+    fake_catia.add_box_topology(unwrap(s.work_body(part)), 80, 50, 20)
+    extract, taken = gsd_toolbars.catia_gsd_extract, []
+
+    def extracting(s, element, *a, **kw):
+        taken.append(element)
+        return extract(s, element, *a, **kw)
+
+    monkeypatch.setattr(gsd_toolbars, "catia_gsd_extract", extracting)
+    call(tools, s, "catia_gsd_join", elements=[*picked, "L1"], name="J")
+    assert taken == picked
+    pieces = next(h for h in app.ActiveDocument.Part.all_sets() if h.Name == "J_Pieces")
+    assert [x.Name for x in pieces.HybridShapes._items] == ["J_Pieces_1", "J_Pieces_2"] and pieces._hidden
+    assert "J" in _shapes(app)

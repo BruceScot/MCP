@@ -322,7 +322,7 @@ def _cut_flange(
 
 
 def _picked_edge(guide: str) -> bool:
-    return guide.startswith(("Selection_", "edge#")) or "Edge:(" in guide
+    return guide.startswith(("Selection_", "edge#", "edge@")) or "Edge:(" in guide
 
 
 def _not_two(rows: list[dict[str, Any]]) -> list[str]:

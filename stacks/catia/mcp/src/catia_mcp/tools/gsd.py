@@ -192,7 +192,8 @@ def catia_gsd_offset(
 
 
 def _topological(x: str) -> bool:
-    return x.startswith(("Selection_", "face#", "edge#")) or "Brp:(" in x
+    """A face / edge of a solid in any of its spellings (also face@x,y,z / edge@x,y,z of catia_list_edges)."""
+    return x.strip().lower().startswith(("selection_", "face#", "edge#", "face@", "edge@")) or "Brp:(" in x
 
 
 def _extracted(s: Session, elements: list[str], name: str | None) -> list[str]:
@@ -226,8 +227,8 @@ def catia_gsd_join(
 ) -> dict:
     """Join curves or surfaces into one element.
 
-    Use: pieces that touch; faces / edges of a solid (Selection_RSur:..., face#3...) are extracted one by one first
-    (joined directly, only part of the picked faces was kept: tasks 40/43/44).
+    Use: pieces that touch; faces / edges of a solid (Selection_RSur:..., face#3, edge@x,y,z...) are extracted
+    one by one first (joined directly, only part of the picked faces was kept: tasks 40/43/44).
     Not for: a single surface (use it as it is; one face of a solid: catia_gsd_extract); pieces lying apart.
     Output: name.
     Placed in: KBE_Geo, visible; the extracted pieces in KBE_Process/<name>_Pieces, hidden.
