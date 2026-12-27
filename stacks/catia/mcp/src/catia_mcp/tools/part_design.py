@@ -1060,9 +1060,9 @@ def _cutter_body(s: Session, part: Any, pocket: Any, name: str) -> Any:
         elif safe_get(src, "LimitingElement") is not None:
             dst.LimitingElement = src.LimitingElement
     pad.IsSymmetric = bool(safe_get(pocket, "IsSymmetric", False))
-    # a pocket goes against the sketch normal where a pad with the same orientation goes along it
-    regular = int(safe_get(pocket, "DirectionOrientation", enums.PRISM_REGULAR)) == enums.PRISM_REGULAR
-    pad.DirectionOrientation = enums.PRISM_INVERSE if regular else enums.PRISM_REGULAR
+    # the same value is the same side for a pad and a pocket (catia_direction_probe, V5R32, 12-27); set it, because
+    # their defaults differ
+    pad.DirectionOrientation = int(safe_get(pocket, "DirectionOrientation", enums.PRISM_REGULAR))
     part.UpdateObject(pad)
     return body
 
@@ -1127,7 +1127,7 @@ def catia_pocket_overlap(
         "volume_mm3": round(volume, 3),
         "distance_mm": distance,
         "bodies": {"cut_a": str(cut_a.Name), "cut_b": str(cut_b.Name), "common": str(common.Name)},
-        "note": "The cutters are pads with the pockets' sketches and limits, the direction reversed.",
+        "note": "The cutters are pads with the pockets' sketches, limits and direction.",
     }
     if warnings:
         out["warnings"] = warnings
@@ -1406,7 +1406,7 @@ def catia_direction_probe(s: Session) -> dict:
             part.Update()
         feat.DirectionOrientation = rows[0]["DirectionOrientation"]  # left as built
         part.Update()
-        return {"sketch_normal": side(normal[2]), "results": rows}
+        return {"sketch_normal": side(normal[2]), "results": sorted(rows, key=lambda r: r["DirectionOrientation"])}
 
     def split() -> dict:
         b = block("Probe_Split")

@@ -5328,7 +5328,7 @@ public static partial class Kbe
         return r;
     }
 
-    // a new body with a pad that has the pocket's sketch and limits, the direction reversed: the removed material
+    // a new body with a pad that has the pocket's sketch, limits and direction: the removed material
     static dynamic CutterBody(dynamic part, dynamic pocket, string name)
     {
         dynamic sketch;
@@ -5340,7 +5340,8 @@ public static partial class Kbe
         CopyLimit(pocket.FirstLimit, pad.FirstLimit);
         CopyLimit(pocket.SecondLimit, pad.SecondLimit);
         try { pad.IsSymmetric = pocket.IsSymmetric; } catch (Exception) { }
-        pad.DirectionOrientation = Convert.ToInt32(pocket.DirectionOrientation) == 0 ? 1 : 0;
+        // the same value is the same side for a pad and a pocket (direction probe, V5R32, 12-27); set, their defaults differ
+        pad.DirectionOrientation = Convert.ToInt32(pocket.DirectionOrientation);
         try { part.UpdateObject(pad); }
         catch (Exception e)
         {
