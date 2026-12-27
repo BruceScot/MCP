@@ -787,7 +787,7 @@ const jobResult = (j: any) => (j.state === "failed" ? j.message.split("\n")[0] :
             </div>
             <div class="muted" style="margin-top: 10px; font-size: 13px">
               API 库：{{ stats?.api ? `${stats.api.interfaces} 个接口 / ${stats.api.members} 个成员` : "-" }} ·
-              <span :style="{ color: stats?.api?.complete ? 'var(--kbe-green)' : 'var(--kbe-orange)' }">{{ stats?.api?.complete ? "R34 类型库（完整）" : "内置样例（不完整）" }}</span>
+              <span :style="{ color: stats?.api?.complete ? 'var(--kbe-green)' : 'var(--kbe-orange)' }">{{ stats?.api?.complete ? `${stats.api.release || "CATIA"} 类型库（完整）` : "内置样例（不完整）" }}</span>
             </div>
             <div v-if="apiResult" style="margin-top: 8px; max-height: 360px; overflow: auto">
               <p v-if="apiResult.interface">接口 <b>{{ apiResult.interface }}</b><span v-if="apiResult.bases?.length">，继承自 {{ apiResult.bases.join(" → ") }}</span></p>
