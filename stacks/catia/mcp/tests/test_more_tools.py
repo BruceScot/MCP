@@ -219,8 +219,18 @@ def test_thick_surface_toward_builds_orientation_0_then_checks(tools, s, app, mo
     real = type(fake).AddNewThickSurface
     monkeypatch.setattr(type(fake), "AddNewThickSurface", lambda self, *a: sides.append(a[1]) or real(self, *a))
     monkeypatch.setattr(part_design, "_check_toward", lambda *a: checks.append(a[4:]) or {"swapped": True})
+    monkeypatch.setattr(part_design, "_toward_foot", lambda *a: [0.0, 0.0, 0.0])
     r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", name="T1")
-    assert sides == [0] and [c[2:] for c in checks] == [("Q", 3.0, 0.0)] and r["toward_point"] == "Q" and r["swapped"]
+    assert sides == [0] and [c[2:] for c in checks] == [("Q", 3.0, 0.0, [0.0, 0.0, 0.0])]
+    assert r["toward_point"] == "Q" and r["swapped"] and "toward_foot" not in r
+
+    def beside(*a):  # assistant log 12-27: the point does not project onto the surface: nothing is built
+        raise part_design.FeatureError("Q does not project onto the surface")
+
+    monkeypatch.setattr(part_design, "_toward_foot", beside)
+    with pytest.raises(Exception, match="does not project"):
+        call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", name="T2")
+    assert sides == [0]
     with pytest.raises(Exception, match="either toward or direction"):
         call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", direction=[1, 0, 0], point="Q")
 

@@ -4723,6 +4723,7 @@ public static partial class Kbe
             target = AddPoint(part, geoSet, at[0], at[1], at[2], label + "_Toward");
             HideQuietly(part, target);
         }
+        double[] foot = thickness1 != thickness2 ? TowardFoot(part, target, surface, toward) : null;  // before building
         dynamic sf = RunShapes(part);
         dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), 0, thickness1, thickness2), name);
         try { part.UpdateObject(thick); }
@@ -4731,7 +4732,7 @@ public static partial class Kbe
             Log("警告：加厚 " + Convert.ToString(thick.Name) + " 没有更新成功（" + e.Message + "）；在 CATIA 中双击它点确定可看到原因");
             return thick;
         }
-        if (thickness1 != thickness2) CheckThickToward(part, thick, surface, target, toward, thickness1, thickness2);
+        if (thickness1 != thickness2) CheckThickToward(part, thick, surface, target, toward, thickness1, thickness2, foot);
         return thick;
     }
 
@@ -4758,7 +4759,7 @@ public static partial class Kbe
                 target = AddPoint(part, geoSet, at[0], at[1], at[2], (string.IsNullOrEmpty(name) ? fn : name) + "_Toward");
                 HideQuietly(part, target);
             }
-            CheckThickToward(part, f, f.Surface, target, toward, t1, t2);
+            CheckThickToward(part, f, f.Surface, target, toward, t1, t2, TowardFoot(part, target, f.Surface, toward));
             return;
         }
         if (Has(f, "CuttingElem")) { KeepSideOf(part, f, f.CuttingElem, toward); return; }
@@ -4797,22 +4798,38 @@ public static partial class Kbe
     // first thickness t1 grown toward it leaves it at max(d - t1, 0) (on the outer face when t1 = d), grown the other
     // way at max(d - t2, 0). The measured distance must match one of them; the second means swap the two thicknesses,
     // then it must match the first; matching neither is an error with the distances. Same as catia-mcp _check_toward.
-    static void CheckThickToward(dynamic part, dynamic thick, object surface, object target, object toward, double t1, double t2)
+    // The toward point projected onto the surface, checked before the thick is built (assistant log 12-27: the centre of
+    // gravity of a large solid lay beside the surface, the thick and its direction line failed). The projection
+    // "<point>_DirFoot" stays in KBE_Directions, hidden, also when it fails. Same as catia-mcp _toward_foot.
+    static double[] TowardFoot(dynamic part, object target, object surface, object toward)
+    {
+        dynamic set = GetOrCreateGeoSet(part, DirSet);
+        dynamic foot = part.HybridShapeFactory.AddNewProject(Ref(part, target), Ref(part, surface));
+        string tn = target is string ? (string)target : Convert.ToString(((dynamic)target).Name);
+        foot.Name = tn + "_DirFoot";
+        set.AppendHybridShape(foot);
+        try
+        {
+            part.UpdateObject(foot);
+            return GetPointCoords(part, foot);
+        }
+        catch (Exception e)
+        {
+            throw new KbeException(Describe(toward) + "（参考点 " + tn + "）沿法向投影不到曲面上（" + e.Message + "）：它在曲面旁边，不在曲面上方或下方，"
+                + "判断不了加厚方向；大实体的重心常常如此。投影 " + DirSet + "/" + tn + "_DirFoot 已保留供查看。请给曲面上方、目标一侧的点（如文字上位于曲面上方的点）");
+        }
+        finally { HideQuietly(part, foot); }
+    }
+
+    static void CheckThickToward(dynamic part, dynamic thick, object surface, object target, object toward, double t1, double t2, double[] foot)
     {
         double d = MeasureInPart(part, surface, target);
         if (d < 0.01) { Log("警告：" + Describe(toward) + " 在曲面上，无法核对加厚方向"); return; }
-        try  // direction line: from the point's projection on the surface to the point (same as catia-mcp _check_toward)
+        if (foot != null)  // direction line: from the point's projection on the surface to the point
         {
-            dynamic set = GetOrCreateGeoSet(part, DirSet);
-            dynamic foot = part.HybridShapeFactory.AddNewProject(Ref(part, target), Ref(part, surface));
-            foot.Name = Convert.ToString(thick.Name) + "_DirFoot";
-            set.AppendHybridShape(foot);
-            part.UpdateObject(foot);
-            HideQuietly(part, foot);
-            double[] a = GetPointCoords(part, foot), b = GetPointCoords(part, target);
-            DirectionLine(part, Convert.ToString(thick.Name), a, new double[] { b[0] - a[0], b[1] - a[1], b[2] - a[2] });
+            double[] b = GetPointCoords(part, target);
+            DirectionLine(part, Convert.ToString(thick.Name), foot, new double[] { b[0] - foot[0], b[1] - foot[1], b[2] - foot[2] });
         }
-        catch (Exception e) { Log("警告：加厚方向线没有建出来：" + e.Message); }
         double good = Math.Max(d - t1, 0), bad = Math.Max(d - t2, 0);
         if (Math.Abs(good - bad) < 0.02)
         {

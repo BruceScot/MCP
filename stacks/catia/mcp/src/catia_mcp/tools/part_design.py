@@ -731,6 +731,10 @@ def catia_thick_surface(
             raise ValidationError_("Give either toward or direction + point, not both.")
         target = _toward_point(s, toward, name)
         info |= {"toward": toward, "toward_point": target}
+        if thickness != thickness2:
+            info["toward_foot"] = [
+                round(v, 3) for v in _toward_foot(s, doc, part, target, refs.resolve(s, doc, part, surface))
+            ]
     elif direction is not None:
         if point is None:
             raise ValidationError_("direction needs point: a point on the surface where its normal is read.")
@@ -762,7 +766,8 @@ def catia_thick_surface(
     if toward is not None:
         if thickness != thickness2:
             pt = refs.resolve(s, doc, part, out["toward_point"])
-            out |= _check_toward(s, doc, part, thick, r, pt, out["toward_point"], thickness, thickness2)
+            foot = out.pop("toward_foot")
+            out |= _check_toward(s, doc, part, thick, r, pt, out["toward_point"], thickness, thickness2, foot)
     elif body is not None and direction is not None and thickness != thickness2:
         out |= _check_thick_side(s, doc, part, body, thick, r, direction, thickness > thickness2)
     return out
@@ -796,8 +801,48 @@ def _toward_point(s: Session, toward: str, label: str | None) -> str:
     return target
 
 
+def _toward_foot(s: Session, doc: Any, part: Any, target: str, surface: Any) -> list[float]:
+    """The toward point projected onto the surface (normal projection), checked before the thick is built (assistant
+    log 12-27: the centre of gravity of a large solid lay beside the surface; the thick and its direction line then
+    failed). The projection '<target>_DirFoot' stays in KBE_Directions, hidden, also when it fails (to look at).
+    Same as Kbe.TowardFoot."""
+    from .gsd import _target_set
+
+    name = f"{target}_DirFoot"
+    for i in range(2, 100):
+        try:
+            s.find(part, name)
+        except Exception:  # noqa: BLE001 - free
+            break
+        name = f"{target}_DirFoot_{i}"
+    proj = part.HybridShapeFactory.AddNewProject(refs.resolve(s, doc, part, target), surface)
+    proj.Name = name
+    _target_set(s, part, DIR_SET).AppendHybridShape(proj)
+    try:
+        part.UpdateObject(proj)
+        foot = list(s.vbs_array(s.spa(doc).GetMeasurable(part.CreateReferenceFromObject(proj)), "GetPoint", 3))
+    except Exception as exc:
+        raise FeatureError(
+            f"{target} does not project onto the surface ({exc}): it lies beside it, not above or below, so the "
+            f"side cannot be told. A centre of gravity of a large solid often lies so. {DIR_SET}/{name} is kept.",
+            hint="Give a point above the surface on the side meant (e.g. a point on the text over the surface).",
+        ) from exc
+    finally:
+        s.hide(doc, proj)
+    return foot
+
+
 def _check_toward(
-    s: Session, doc: Any, part: Any, thick: Any, surface: Any, pt: Any, target: str, t1: float, t2: float
+    s: Session,
+    doc: Any,
+    part: Any,
+    thick: Any,
+    surface: Any,
+    pt: Any,
+    target: str,
+    t1: float,
+    t2: float,
+    foot: list[float] | None = None,
 ) -> dict:
     """Designer 12-26 (no offset probe, expected distances): with d the point's distance to the surface, a thick
     whose first thickness t1 grows toward the point leaves it at max(d - t1, 0) (on the thick's outer face when
@@ -810,19 +855,9 @@ def _check_toward(
     if d < 0.01:
         return {"side_checked": False, "warning": f"{target} lies on the surface: the side could not be checked."}
     line: dict = {}
-    try:
-        proj = part.HybridShapeFactory.AddNewProject(pt, surface)
-        proj.Name = f"{thick.Name}_DirFoot"
-        from .gsd import _target_set
-
-        _target_set(s, part, DIR_SET).AppendHybridShape(proj)
-        part.UpdateObject(proj)
-        s.hide(doc, proj)
-        foot = list(s.vbs_array(spa.GetMeasurable(part.CreateReferenceFromObject(proj)), "GetPoint", 3))
+    if foot is not None:
         aim = list(s.vbs_array(spa.GetMeasurable(pt), "GetPoint", 3))
         line = _direction_line(s, doc, part, str(thick.Name), foot, [a - b for a, b in zip(aim, foot, strict=True)])
-    except Exception as exc:  # noqa: BLE001 - only the line is missing
-        line = {"direction_line_warning": f"The direction line was not made: {exc}"}
     good, bad = max(d - t1, 0.0), max(d - t2, 0.0)
     if abs(good - bad) < 0.02:
         return {
@@ -1236,7 +1271,9 @@ def catia_orient_toward(
         return (
             head
             | {"basis": "distance", "toward_point": target}
-            | _check_toward(s, doc, part, feat, feat.Surface, pt, target, t1, t2)
+            | _check_toward(
+                s, doc, part, feat, feat.Surface, pt, target, t1, t2, _toward_foot(s, doc, part, target, feat.Surface)
+            )
         )
     if kind in ("Pad", "Pocket"):
         plane = _sketch_plane(s, feat.Sketch)
