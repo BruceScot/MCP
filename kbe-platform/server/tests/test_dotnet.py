@@ -493,9 +493,9 @@ public static class T {
       Kbe.Shell(part, faces, 1, 0, "Sh"); Kbe.Draft(part, faces, p, 0, 0, 1, 3, "D"); Kbe.Thickness(part, faces[0], 1, "Th");
       Kbe.SplitSolid(part, p, true, "Sp"); Kbe.ThickSurface(part, p, 1, 0, "TS"); Kbe.CloseSurface(part, p, "CS");
       Kbe.PocketOverlap(part, f, f, "PO");  // designer 12-25
-      // designer 12-26: the recorder measures 1 mm everywhere, which fits neither expected distance: an error
+      // designer 12-26: the recorder measures 1 mm everywhere: neither side comes nearer, an error
       try { Kbe.ThickSurfaceSideOf(part, f, p, f, 3, 0, "TSS"); throw new Exception("no side error"); }
-      catch (KbeException e) { if (!e.Message.Contains("预期")) throw; }
+      catch (KbeException e) { if (!e.Message.Contains("曲面旁边")) throw; }  // 12-27: neither side nearer
       try { Kbe.OrientToward(part, f, f, f, "OT"); } catch (KbeException) { }
       try { Kbe.PadToward(part, f, 10, f, "PT"); } catch (KbeException) { }  // designer 12-26: side rule
       try { Kbe.PocketToward(part, f, 5, f, "QT"); } catch (KbeException) { }

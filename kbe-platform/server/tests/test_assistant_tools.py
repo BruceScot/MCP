@@ -311,3 +311,22 @@ def test_a_dsml_json_wrapper_is_unwrapped():
         '{"action": "call", "tool": "catia_get_tree", "arguments": {"depth": 3}}</｜DSML｜ parameter> </｜DSML｜ invoke>'
     )
     assert native_markup_call(text) == ("catia_get_tree", {"depth": 3})
+
+
+def test_dsml_with_doubled_bars_and_an_action_wrapper_is_read():
+    """Assistant log 12-27: <｜｜DSML｜｜ ...> tags, and <invoke name="action">call</parameter> + tool / arguments."""
+    from kbe_platform.llm.tools import native_markup_call
+
+    text = (
+        '<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="catia_get_tree"> '
+        '<｜｜DSML｜｜ parameter name="max_items" string="false">200</｜｜DSML｜｜ parameter> '
+        "</｜｜DSML｜｜ invoke> </｜｜DSML｜｜ calls>"
+    )
+    assert native_markup_call(text) == ("catia_get_tree", {"max_items": 200})
+    text = (
+        '<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="action" string="true">call</｜｜DSML｜｜ parameter> '
+        '<｜｜DSML｜｜ parameter name="tool" string="true">catia_find_tools</｜｜DSML｜｜ parameter> '
+        '<｜｜DSML｜｜ parameter name="arguments" string="false">{"query": "测量实体体积"}</｜｜DSML｜｜ parameter> '
+        "</｜｜DSML｜｜ invoke> </｜｜DSML｜｜ calls>"
+    )
+    assert native_markup_call(text) == ("catia_find_tools", {"query": "测量实体体积"})

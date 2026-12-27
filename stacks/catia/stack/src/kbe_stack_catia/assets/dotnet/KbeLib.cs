@@ -4835,6 +4835,15 @@ public static partial class Kbe
         thick.BotOffset.Value = t1;
         part.UpdateObject(thick);
         double second = MeasureInPart(part, thick, target);
+        if (Math.Abs(second - bad) <= tol)  // assistant log 12-27: neither side came nearer
+        {
+            thick.TopOffset.Value = t1;
+            thick.BotOffset.Value = t2;
+            part.UpdateObject(thick);
+            throw new KbeException("加厚 " + Convert.ToString(thick.Name) + " 两个方向到 " + Describe(toward) + " 都是 " + first.ToString("0.###")
+                + " / " + second.ToString("0.###") + " mm，和它到曲面的距离一样" + expect + "：参考点在曲面旁边（曲面上离它最近的是边界），"
+                + "不在曲面上方或下方，判断不了方向；加厚已按原方向保留供查看。请给曲面上方、目标一侧的点，不要给重心在曲面旁边的大实体");
+        }
         if (Math.Abs(second - good) > tol)
             throw new KbeException("加厚 " + Convert.ToString(thick.Name) + " 对调厚度后实测 " + second.ToString("0.###") + " mm，仍不符合朝向时的预期"
                 + expect + "：请在 CATIA 中检查（Reverse Direction）");

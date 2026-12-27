@@ -166,7 +166,7 @@ def test_thick_surface_toward_a_point_matches_the_expected_distance(monkeypatch)
 
     from catia_mcp.tools import part_design
 
-    thick = SimpleNamespace(TopOffset=SimpleNamespace(Value=3.0), BotOffset=SimpleNamespace(Value=0.0))
+    thick = SimpleNamespace(TopOffset=SimpleNamespace(Value=3.0), BotOffset=SimpleNamespace(Value=0.0), Name="T")
     state = {"d": 50.0, "solid": None, "side": "BotOffset"}  # the point lies on the side of the second offset
 
     class Measurable:
@@ -200,6 +200,10 @@ def test_thick_surface_toward_a_point_matches_the_expected_distance(monkeypatch)
     state["d"], state["solid"] = 50.0, 30.0  # matches neither: the point does not project onto the surface
     with pytest.raises(Exception, match="expected 47.000"):
         check(3.0, 0.0)
+    state["d"], state["solid"] = 224.218, 224.218  # assistant log 12-27: the point beside the surface
+    with pytest.raises(Exception, match="beside the surface"):
+        check(15.0, 0.0)
+    assert (thick.TopOffset.Value, thick.BotOffset.Value) == (15.0, 0.0)  # left as built
     state["d"] = 0.0
     assert check(3.0, 0.0)["side_checked"] is False
 

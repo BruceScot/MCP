@@ -781,7 +781,17 @@ def _toward_point(s: Session, toward: str, label: str | None) -> str:
     except Exception:  # noqa: BLE001 - not a point: a point at its centre of gravity
         pass
     xyz = _point_or_cog(s, toward)
-    target = catia_gsd_point(s, *xyz, name=f"{label}_Toward" if label else None, geo_set="ThickConstruction")["name"]
+    name = None
+    if label:  # assistant log 12-27: a retry after a failed check met the point of the first try
+        _, part = s.part_doc()
+        name = f"{label}_Toward"
+        for i in range(2, 100):
+            try:
+                s.find(part, name)
+            except Exception:  # noqa: BLE001 - free
+                break
+            name = f"{label}_Toward_{i}"
+    target = catia_gsd_point(s, *xyz, name=name, geo_set="ThickConstruction")["name"]
     _hide(s, target)
     return target
 
@@ -844,6 +854,17 @@ def _check_toward(
     thick.TopOffset.Value, thick.BotOffset.Value = float(t2), float(t1)
     part.UpdateObject(thick)
     second = measured()
+    if abs(second - bad) <= tol:  # assistant log 12-27: neither side came nearer
+        thick.TopOffset.Value, thick.BotOffset.Value = float(t1), float(t2)
+        part.UpdateObject(thick)
+        raise FeatureError(
+            f"Neither side brings the thick nearer to {target}: {first:.3f} / {second:.3f} mm, the same as its "
+            f"distance to the surface ({d:.3f} mm). The point lies beside the surface (its nearest point on the "
+            f"surface is on the boundary), not above or below it, so the side cannot be told. {thick.Name} is kept "
+            "as built (orientation 0) to look at.",
+            hint="Give a point above the surface on the side meant (e.g. on the solid, over the surface), not a "
+            "large solid whose centre of gravity lies beside it; or a new name when trying again.",
+        )
     if abs(second - good) > tol:
         raise FeatureError(
             f"After swapping the thicknesses {target} is {second:.3f} mm from the thick, expected {good:.3f}.",

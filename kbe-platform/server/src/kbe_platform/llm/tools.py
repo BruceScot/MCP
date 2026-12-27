@@ -53,7 +53,7 @@ def clean_answer(text: str) -> str:
 # Some models (DeepSeek) answer a tool list with their own native call markup in the text instead of the JSON
 # protocol, e.g. <｜DSML｜invoke name="kb_search"><｜DSML｜parameter name="query" string="true">…</｜DSML｜parameter>
 # or <｜tool▁call▁begin｜>function<｜tool▁sep｜>kb_search ```json {...}``` <｜tool▁call▁end｜>; read the first call.
-_BAR = r"[|｜]"
+_BAR = r"[|｜]+"  # assistant log 12-27: doubled bars, <｜｜DSML｜｜ invoke ...>
 # assistant log 12-20: '<｜DSML｜ invoke name="catia_sketch_info" string="true">{"sketch": ...}</｜DSML｜ parameter>' (an
 # attribute after the name, the arguments as JSON in the body, no parameter tags) was shown to the user as the answer
 _DSML_INVOKE = re.compile(
@@ -108,7 +108,8 @@ def native_markup_call(text: str) -> tuple[str, dict[str, Any]] | None:
         name = m.group(1)
         # assistant log 12-26: <invoke name="json"> with parameters command=<tool> and arguments={...}
         inner = args.get("command") or args.get("tool") or args.get("name") or args.get("message")
-        if name in ("json", "call", "tool") and isinstance(inner, str) and inner.lstrip().startswith("{"):
+        # assistant log 12-27: <invoke name="action">call</parameter> with parameters tool and arguments
+        if name in ("json", "call", "tool", "action") and isinstance(inner, str) and inner.lstrip().startswith("{"):
             # ... or the whole simulated-protocol call as one parameter: {"action": "call", "tool": ..., "arguments": ...}
             try:
                 call = extract_json(inner)
@@ -116,7 +117,7 @@ def native_markup_call(text: str) -> tuple[str, dict[str, Any]] | None:
                 call = {}
             if isinstance(call, dict) and isinstance(call.get("tool"), str):
                 inner, args = call["tool"], {"arguments": call.get("arguments") or {}}
-        if name in ("json", "call", "tool") and isinstance(inner, str):
+        if name in ("json", "call", "tool", "action") and isinstance(inner, str):
             inner_args = args.get("arguments") or args.get("args") or {}
             if isinstance(inner_args, str):
                 try:
