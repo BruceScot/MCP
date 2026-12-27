@@ -734,6 +734,12 @@ def catia_thick_surface(
     if thickness + thickness2 <= 0:
         raise ValidationError_("Give a thickness above 0 on at least one side.")
     doc, part = s.part_doc()
+    # before the reference point, its projection and the new body: a taken name left them behind (assistant log 12-27)
+    if name and s.name_taken(part, name):
+        raise ValidationError_(
+            f"An object named {name!r} already exists.", hint="Leave name out, or choose another name."
+        )
+    name = name or s.free_name(part, "Thick")
     side, info = 0, {}
     if toward is not None:
         if direction is not None:
@@ -765,7 +771,7 @@ def catia_thick_surface(
     body = None
     if new_body:
         body = part.Bodies.Add()
-        body.Name = f"{name or 'Thick'}_Body"
+        body.Name = f"{name}_Body"
         part.InWorkObject = body
         info["body"] = str(body.Name)
     r = refs.resolve(s, doc, part, surface)

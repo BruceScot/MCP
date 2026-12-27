@@ -230,6 +230,15 @@ def test_thick_surface_toward_builds_orientation_0_then_checks(tools, s, app, mo
     with pytest.raises(Exception, match="above 0"):
         call(tools, s, "catia_thick_surface", surface="S", thickness=0, toward="Q")
 
+    # assistant log 12-27: a made-up name was taken; the failed call left a body and reference points behind
+    part = app.ActiveDocument.Part
+    bodies, drawn = part.Bodies.Count, len(checks)
+    with pytest.raises(Exception, match="already exists"):
+        call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", name="T1")
+    assert part.Bodies.Count == bodies and len(checks) == drawn
+    r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q")
+    assert (r["name"], r["body"]) == ("Thick.1", "Thick.1_Body") and sides.pop() == 0
+
     def beside(*a):  # assistant log 12-27: the point does not project onto the surface: nothing is built
         raise part_design.FeatureError("Q does not project onto the surface")
 

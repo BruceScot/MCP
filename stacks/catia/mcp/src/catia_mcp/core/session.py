@@ -274,6 +274,13 @@ class Session:
         except DocumentError:
             return False
 
+    def free_name(self, part: Any, base: str) -> str:
+        """The first of base.1, base.2, ... that no element has."""
+        i = 1
+        while self.name_taken(part, f"{base}.{i}"):
+            i += 1
+        return f"{base}.{i}"
+
     def ref(self, part: Any, obj: Any) -> Any:
         return part.CreateReferenceFromObject(obj)
 

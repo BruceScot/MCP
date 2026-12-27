@@ -8,7 +8,10 @@ from ..core.refs import TOKEN_HELP
 
 NewName = Annotated[
     Optional[str],
-    Field(description="Tree name for the new object (recommended). Default: CATIA's automatic name."),
+    Field(
+        description="Tree name for the new object. Give one when the user named it or a later step uses it; it must "
+        "not exist yet. Default: an automatic name."
+    ),
 ]
 Ref = Annotated[str, Field(description=TOKEN_HELP)]
 
