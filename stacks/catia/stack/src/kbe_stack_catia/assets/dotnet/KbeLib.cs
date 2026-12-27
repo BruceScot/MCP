@@ -3007,7 +3007,8 @@ public static partial class Kbe
 
     // At samples points along each guide piece, the faces of the body passing through the point (normally two).
     static System.Collections.Generic.List<System.Collections.Generic.List<int>> FacesAlong(dynamic part, dynamic body, dynamic geoSet,
-        object[] guides, int samples, System.Collections.Generic.List<object> faces, System.Collections.Generic.List<object> points)
+        object[] guides, int samples, System.Collections.Generic.List<object> faces, System.Collections.Generic.List<object> points,
+        System.Collections.Generic.List<double> lengths = null)  // lengths: per row, the length of guide it stands for (mm)
     {
         if (samples < 1) samples = 1;
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
@@ -3019,11 +3020,15 @@ public static partial class Kbe
             Log("引导线两侧的面按所选边的名称取得，共 " + faces.Count + " 个");
             var named = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
             for (int i = 0; i < guides.Length; i++)
+            {
+                double len = lengths == null ? 0 : GetLength(part, guides[i]);
                 for (int k = 1; k <= samples; k++)
                 {
+                    if (lengths != null) lengths.Add(len / samples);
                     points.Add(Built(part, AddPointOnCurve(part, geoSet, guides[i], (double)k / (samples + 1), null)));
                     named.Add(own[i]);
                 }
+            }
             return named;
         }
         // only the faces touching the guides are checked at the points (site 12-20: a car panel body of a few hundred
@@ -3053,16 +3058,20 @@ public static partial class Kbe
         var probes = new System.Collections.Generic.List<object>();
         var middle = new System.Collections.Generic.List<object>();  // of a picked edge its middle point: the same two faces all along
         foreach (object[] piece in pieces)
-            for (int k = 1; k <= (int)piece[1]; k++)
+        {
+            object g = piece[0];
+            int n = (int)piece[1];
+            double len = lengths == null ? 0 : GetLength(part, g);
+            for (int k = 1; k <= n; k++)
             {
-                object g = piece[0];
-                int n = (int)piece[1];
+                if (lengths != null) lengths.Add(len / n);
                 dynamic p = Built(part, AddPointOnCurve(part, geoSet, g, (double)k / (n + 1), null));
                 points.Add(p);
                 object pm = ComDispatch.For((object)spa.GetMeasurable(part.CreateReferenceFromObject(p)));
                 probes.Add(pm);
                 if (!(g is string) || k == (n + 1) / 2) middle.Add(pm);
             }
+        }
         if (refused.Count > 0)
         {
             // V5R34 SP6 (assistant logs 12-27): GetMinimumDistance fails from a picked edge to any face, but works from a
@@ -3219,12 +3228,28 @@ public static partial class Kbe
         return null;
     }
 
-    // Typical width of a face, 2 x area / perimeter (mm), measured without building anything: a flange (hem strip)
-    // is narrow, the panel wide. Measurable.Area is in m2.
-    static double FaceWidth(dynamic part, object face)
+    // Width of each face, area / length of the guide it lies along (mm), measured without building anything: a flange
+    // (hem strip) is narrow, the panel wide. rows: the faces at each point, lengths: the length of guide per point.
+    // Not from the perimeter: on V5R34 SP6 that gave 157.5 / 246.8 mm for faces 2-60 mm wide (task 4, 12-27).
+    // Measurable.Area is in m2.
+    internal static System.Collections.Generic.Dictionary<int, double> FaceWidths(dynamic part, System.Collections.Generic.List<object> faces,
+        System.Collections.Generic.List<System.Collections.Generic.List<int>> rows, System.Collections.Generic.List<double> lengths)
     {
-        dynamic m = ComDispatch.For((object)part.Parent.GetWorkbench("SPAWorkbench").GetMeasurable(face));
-        return 2 * Convert.ToDouble(m.Area) * 1e6 / Math.Max(Convert.ToDouble(m.Perimeter), 1e-9);
+        var along = new System.Collections.Generic.SortedDictionary<int, double>();
+        for (int i = 0; i < rows.Count; i++)
+            foreach (int f in rows[i]) along[f] = (along.ContainsKey(f) ? along[f] : 0) + lengths[i];
+        var width = new System.Collections.Generic.Dictionary<int, double>();
+        foreach (var kv in along)
+        {
+            dynamic m = ComDispatch.For((object)part.Parent.GetWorkbench("SPAWorkbench").GetMeasurable(faces[kv.Key]));
+            double area = Convert.ToDouble(m.Area) * 1e6;
+            width[kv.Key] = area / Math.Max(kv.Value, 1e-9);
+            string name = "";
+            try { name = Convert.ToString(((dynamic)faces[kv.Key]).DisplayName); } catch (Exception) { }
+            Log("引导线旁的面 " + (kv.Key + 1) + "：面积 " + area.ToString("0.#") + " mm²，沿引导线 " + kv.Value.ToString("0.#")
+                + " mm，宽度 " + width[kv.Key].ToString("0.##") + " mm　" + name);
+        }
+        return width;
     }
 
     static void DropAll(dynamic part, System.Collections.Generic.List<object> items)
@@ -3280,7 +3305,7 @@ public static partial class Kbe
     }
 
     /// <summary>翻边支撑的输入：由设计师选的引导线（一条，或首尾相连的几条）得到引导线副本 name_Guide、外板 name_Panel、
-    /// 翻边 name_Flange。沿引导线取点找两侧的面（只查与引导线相接的面），每处两个面中较窄的（宽度 = 2 × 面积 / 周长，
+    /// 翻边 name_Flange。沿引导线取点找两侧的面（只查与引导线相接的面），每处两个面中较窄的（宽度 = 面积 / 该面所邻引导线的长度，
     /// 只测量不建元素）是翻边、另一个是外板；每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、
     /// 两个面宽度相差不到 3 倍、同一个面一处在外板侧一处在翻边侧时报错并提示调整引导线。只新建这三个结果（多段时各段放在
     /// name_Construction 并隐藏），取点用的临时点删除。body 为 null 时取引导线所在的几何体（再不行取主几何体）。</summary>
@@ -3291,19 +3316,18 @@ public static partial class Kbe
         dynamic cons = ProcessSet(part, name + "_Construction");
         var faces = new System.Collections.Generic.List<object>();
         var points = new System.Collections.Generic.List<object>();
+        var lengths = new System.Collections.Generic.List<double>();
         var res = new FlangeSidesResult();
         try
         {
-            System.Collections.Generic.List<System.Collections.Generic.List<int>> rows = FacesAlong(part, body, cons, guides, 3, faces, points);
+            System.Collections.Generic.List<System.Collections.Generic.List<int>> rows = FacesAlong(part, body, cons, guides, 3, faces, points, lengths);
             foreach (var row in rows)
                 if (row.Count < 2) throw new KbeException("引导线上有一处找到 " + row.Count + " 个面。" + AdjustGuide);
             // more than two: the point is on a joint of the guide (a vertex shared by more faces): no side to read there
-            rows = rows.FindAll(row => row.Count == 2);
+            for (int i = rows.Count - 1; i >= 0; i--)
+                if (rows[i].Count != 2) { rows.RemoveAt(i); lengths.RemoveAt(i); }
             if (rows.Count == 0) throw new KbeException("引导线上找不到两侧各一个面的位置。" + AdjustGuide);
-            var width = new System.Collections.Generic.Dictionary<int, double>();
-            foreach (var row in rows)
-                foreach (int f in row)
-                    if (!width.ContainsKey(f)) width[f] = FaceWidth(part, faces[f]);
+            System.Collections.Generic.Dictionary<int, double> width = FaceWidths(part, faces, rows, lengths);
             var side = new System.Collections.Generic.Dictionary<int, bool>();  // true: flange
             foreach (var row in rows)
             {

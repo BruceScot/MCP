@@ -35,9 +35,11 @@ def scene(tools, s, monkeypatch):
 
     monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", dist)
     width = {2: 300.0, 3: 6.0, 4: 450.0}  # panel, flange (hem strip), panel
+    along = {2: 50, 3: 100, 4: 50}  # mm of guide along each face; both pieces are 50 mm long
     monkeypatch.setattr(
-        fixture_ops, "_width", lambda s, ref: next(w for i, w in width.items() if unwrap(ref) is faces[i])
+        fixture_ops, "_area", lambda s, ref: next(w * along[i] for i, w in width.items() if unwrap(ref) is faces[i])
     )
+    monkeypatch.setattr(fixture_ops, "_length", lambda s, curve: 50.0)
     return on, width
 
 
@@ -113,6 +115,17 @@ def test_the_faces_beside_a_picked_edge_come_from_its_name(tools, s, app, monkey
     assert [x["faces"] for x in r["samples"]] == [names[:2]] * 2 + [[names[2], names[1]]] * 2
     assert fixture_ops._faces_by_name(s, [_picked(26, 25), "Line.1"]) == {}
     assert fixture_ops._faces_by_name(s, [_picked(26, 99)]) == {}  # a name CATIA does not know: searched
+
+
+def test_the_width_of_a_face_is_its_area_over_the_guide_along_it(s, monkeypatch):
+    """Task 4 (12-27): V5R34 SP6 gave perimeters that made hem strips 157 mm wide. Values measured on SP3."""
+    monkeypatch.setattr(fixture_ops, "_area", lambda s, ref: ref)
+    monkeypatch.setattr(fixture_ops, "_length", lambda s, g: {"G1": 171.03, "G2": 60.0}[g])
+    rows = [{"guide": "G1", "faces": ["flange", "panel"]}] * 3 + [{"guide": "G2", "faces": ["strip", "panel"]}] * 2
+    r = fixture_ops._widths(s, {"flange": 537.2, "panel": 4633.6, "strip": 180.0}, rows, {"G1": 3, "G2": 3})
+    assert r["flange"]["width_mm"] == pytest.approx(3.14, abs=0.01)  # 3.086 from the perimeter on SP3
+    assert r["panel"]["along_guide_mm"] == pytest.approx(171.03 + 40)  # a point on a joint is left out
+    assert r["strip"]["width_mm"] == pytest.approx(4.5)
 
 
 def test_edges_along_a_curve_are_found_by_their_middle_when_the_edge_cannot_be_measured(tools, s, app, monkeypatch):

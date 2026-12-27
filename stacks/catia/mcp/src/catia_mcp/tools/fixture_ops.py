@@ -19,6 +19,7 @@ import bisect
 import logging
 import math
 import re
+from collections import Counter
 from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import Field
@@ -243,12 +244,31 @@ def _owner_body(s: Session, part: Any, guides: list[str]) -> str | None:
     return None
 
 
-def _width(s: Session, ref: Any) -> float:
-    """Typical width of a face, 2 x area / perimeter (mm), measured without building anything: a flange (hem strip)
-    is narrow, the panel wide."""
+def _area(s: Session, ref: Any) -> float:
     doc, _ = s.part_doc()
-    m = s.spa(doc).GetMeasurable(ref)
-    return 2 * float(m.Area) * s.cfg.area_scale / max(float(m.Perimeter), 1e-9)
+    return float(s.spa(doc).GetMeasurable(ref).Area) * s.cfg.area_scale
+
+
+def _length(s: Session, curve: str) -> float:
+    doc, part = s.part_doc()
+    return float(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, curve)).Length)
+
+
+def _widths(s: Session, faces: dict[str, Any], rows: list[dict[str, Any]], per_guide: dict[str, int]) -> dict[str, Any]:
+    """Per face its area, the length of guide it lies along and its width, area / length (mm), measured without
+    building anything: a flange (hem strip) is narrow, the panel wide. per_guide: points taken on each guide.
+
+    Not from the perimeter: on V5R34 SP6 that gave 157.5 / 246.8 mm for faces 2-60 mm wide (task 4, 12-27)."""
+    share = {g: _length(s, g) / n for g, n in per_guide.items()}
+    along: dict[str, float] = {}
+    for row in rows:
+        for t in row["faces"]:
+            along[t] = along.get(t, 0.0) + share[row["guide"]]
+    out = {}
+    for t, mm in along.items():
+        area = _area(s, faces[t])
+        out[t] = {"area_mm2": area, "along_guide_mm": mm, "width_mm": area / max(mm, 1e-9)}
+    return out
 
 
 def _faces_along(
@@ -466,9 +486,9 @@ def catia_flange_sides(
     """Guide copy, panel and flange surfaces from the guide the designer picked (hem support of a checking fixture).
 
     - the guide pieces are extracted and joined (several pieces must run on from each other) -> <name>_Guide;
-    - the faces on both sides along the guide (as catia_edge_faces) are told apart by width (2 x area / perimeter,
-      measured, nothing built): at every point the narrower face is the flange (hem strip), the other the panel;
-      each side's faces are extracted (no propagation) and joined -> <name>_Panel, <name>_Flange;
+    - the faces on both sides along the guide (as catia_edge_faces) are told apart by width (area / length of
+      the guide along the face; measured, nothing built): at every point the narrower face is the flange (hem strip),
+      the other the panel; each side's faces are extracted (no propagation) and joined -> <name>_Panel, <name>_Flange;
     - 'panel_boundary' lists the edges of <name>_Panel along the guide (edge#N@<name>_Panel), for Extrapolate.
 
     Builds only the three results (and hidden pieces of a merged side in <name>_Construction); the points used to
@@ -486,11 +506,13 @@ def catia_flange_sides(
         rows, near, scope = _faces_along(s, guides, samples, scope, tmp)
         if bad := _not_two(rows):
             raise FeatureError(f"The guide is not on the boundary between two faces at {bad}.", hint=ADJUST_GUIDE)
+        per_guide = Counter(r["guide"] for r in rows)
         rows = _two_sided(rows)
         if not rows:
             raise FeatureError("No place along the guide has one face on each side.", hint=ADJUST_GUIDE)
         tokens = list(dict.fromkeys(f for r in rows for f in r["faces"]))
-        width = {t: _width(s, near[t]) for t in tokens}
+        sizes = _widths(s, near, rows, per_guide)
+        width = {t: v["width_mm"] for t, v in sizes.items()}
         side: dict[str, str] = {}
         for row in rows:
             a, b = row["faces"]
@@ -498,7 +520,8 @@ def catia_flange_sides(
             if width[panel] < 3 * width[flange]:
                 raise FeatureError(
                     f"The two faces at {row['guide'][:40]} {row['ratio']} are of similar width "
-                    f"({width[flange]:.1f} / {width[panel]:.1f} mm): which is the flange is not clear.",
+                    f"({width[flange]:.1f} / {width[panel]:.1f} mm; area {sizes[flange]['area_mm2']:.1f} / "
+                    f"{sizes[panel]['area_mm2']:.1f} mm2): which is the flange is not clear.",
                     hint=ADJUST_GUIDE,
                 )
             for t, v in ((flange, "flange"), (panel, "panel")):
@@ -533,8 +556,8 @@ def catia_flange_sides(
         "panel": panel,
         "flange": flange,
         "scope": scope,
-        "panel_faces": [{"face": t, "width_mm": round(width[t], 1)} for t in panel_faces],
-        "flange_faces": [{"face": t, "width_mm": round(width[t], 1)} for t in flange_faces],
+        "panel_faces": [{"face": t} | {k: round(v, 1) for k, v in sizes[t].items()} for t in panel_faces],
+        "flange_faces": [{"face": t} | {k: round(v, 1) for k, v in sizes[t].items()} for t in flange_faces],
         "samples": _rows_out(rows),
         "panel_boundary": boundary,
     }
