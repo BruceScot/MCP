@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import PageHeader from "../components/PageHeader.vue";
 import ModelConfig from "../components/ModelConfig.vue";
+import LocalConfig from "../components/LocalConfig.vue";
 import { onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { api, STATUS } from "../api";
@@ -20,6 +21,7 @@ function fill(s: any) {
     macro_encoding: s.workflow.macro_encoding,
     rag_query_expansion: s.rag.query_expansion,
     rerank_provider: s.rag.rerank,
+    rag_recipe_k: s.rag.recipe_k,
   });
 }
 
@@ -58,7 +60,7 @@ const ROLE_NAMES: Record<string, string> = { reasoning: "推理模型", general:
 
 <template>
   <div class="page">
-  <PageHeader title="系统" subtitle="大模型、工作流和检索参数；保存后立即生效" />
+  <PageHeader title="系统" subtitle="大模型、工作流、检索和启动配置" />
   <el-card style="margin-bottom: 16px">
     <template #header>
       <b>大模型</b>
@@ -103,16 +105,18 @@ const ROLE_NAMES: Record<string, string> = { reasoning: "推理模型", general:
           <el-option value="openai" label="openai（重排服务）" />
         </el-select>
       </el-form-item>
+      <el-form-item label="操作配方条数上限">
+        <el-input-number v-model="form.rag_recipe_k" :min="0" :max="50" :precision="0" style="width: 200px" />
+        <span class="hint">需求中点名的配方另外带上，不占名额；0 = 全部不带（包括点名的）</span>
+      </el-form-item>
 
       <el-form-item>
         <el-button type="primary" :loading="saving" @click="save">保存设置</el-button>
         <el-button @click="reset">恢复配置文件默认值</el-button>
       </el-form-item>
-      <div class="note">
-        端口、数据目录、数据库、Bridge（workdir / consent / start_catia）等启动参数与客户端配置仍在 kbe-local.toml 中设置。
-      </div>
     </el-form>
   </el-card>
+  <LocalConfig />
 
   <el-card v-if="info">
     <template #header><b>系统信息</b></template>
@@ -160,6 +164,5 @@ const ROLE_NAMES: Record<string, string> = { reasoning: "推理模型", general:
 
 <style scoped>
 .stats { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-.note { font-size: 12px; color: var(--kbe-text-3); padding-left: 150px; }
-@media (max-width: 768px) { .note { padding-left: 0; } }
+.hint { font-size: 12px; color: var(--kbe-text-3); margin-left: 10px; }
 </style>

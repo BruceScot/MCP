@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import __version__, auth, settings_store
+from .. import __version__, auth, local_config, settings_store
 from ..llm import models_file
 from ..llm.profiles import BUILTIN, load_profile
 from ..models import Task, ToolRelease, User
@@ -106,6 +106,31 @@ async def reset_settings(
     await s.commit()
     await _rebuild(svc)
     return _view(svc)
+
+
+@router.get("/system/local-config")
+async def get_local_config(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+    """The start-up settings in kbe-local.toml; null when the platform was not started by kbe-local."""
+    path = svc.settings.local_config
+    if path is None:
+        return None
+    try:
+        return local_config.view(path)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, f"读取 {path} 失败：{exc}") from exc
+
+
+@router.put("/system/local-config")
+async def put_local_config(body: dict, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+    """Write changed start-up settings ({"section.key": value}) to kbe-local.toml; they apply after a restart."""
+    path = svc.settings.local_config
+    if path is None:
+        raise HTTPException(404, "平台不是用 kbe-local 启动的，启动参数在服务器的环境变量中设置")
+    try:
+        changed = local_config.save(path, body)
+        return local_config.view(path) | {"changed": changed}
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/system/models")

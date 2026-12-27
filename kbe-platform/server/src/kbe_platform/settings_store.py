@@ -28,6 +28,7 @@ class RuntimeSettings(BaseModel):
     macro_encoding: Literal["ansi", "utf-8", "utf-8-sig", "utf-16"] | None = None
     rag_query_expansion: Literal["auto", "on", "off"] | None = None
     rerank_provider: Literal["none", "openai", "llm"] | None = None
+    rag_recipe_k: int | None = Field(None, ge=0, le=50)
 
     @field_validator("llm_base_url", "llm_model", "llm_profile")
     @classmethod
@@ -59,7 +60,7 @@ def view(s: Settings) -> dict[str, Any]:
             "require_review": s.require_review,
             "macro_encoding": s.macro_encoding,
         },
-        "rag": {"query_expansion": s.rag_query_expansion, "rerank": s.rerank_provider},
+        "rag": {"query_expansion": s.rag_query_expansion, "rerank": s.rerank_provider, "recipe_k": s.rag_recipe_k},
         "profiles": sorted(BUILTIN),
     }
 

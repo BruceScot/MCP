@@ -71,7 +71,7 @@
 
 | 现象 | 原因与处理 |
 |---|---|
-| 改了模型 / Key 不想重启 | 在网页「系统 → 设置」里修改并保存，立即生效；设置存于平台数据库，重启后依然优先于 `kbe-local.toml`。端口、数据目录、数据库、Bridge 等启动参数仍需改 toml 并重启 |
+| 改了模型 / Key 不想重启 | 在网页「系统 → 设置」里修改并保存，立即生效；设置存于平台数据库，重启后依然优先于 `kbe-local.toml`。端口、数据目录、数据库、向量服务、Bridge 等启动参数在同一页的“启动配置”中修改（写回 `kbe-local.toml`，保留原注释，旧文件存为 `kbe-local.toml.bak`），重启平台后生效 |
 | `kbe-local check` 对话失败 | 检查 `base_url`（是否以 `/v1` 结尾）、`api_key` 和 `model`，以及本机能否访问该地址（代理设置） |
 | JSON 输出失败 | 模型不能稳定输出 JSON：换用更强的模型；或者使用自定义档案增加重试次数，例如 `profile = "C:/KBE/profile.json"`，文件内容为 `{"name": "maas5", "structured_output": "prompt", "native_tools": false, "json_retries": 5}` |
 | 节点一直显示“启动中” / 任务停在“等待执行节点” | catia-mcp 连不上 CATIA：确认 CATIA 已启动并完成 COM 注册；查看 `logs\kbe-local.log`（或 `start-local.bat` 窗口）中 `[catia-mcp]` 开头的日志 |

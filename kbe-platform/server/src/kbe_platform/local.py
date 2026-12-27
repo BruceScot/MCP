@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover
 TEMPLATE = """\
 # KBE 本地版配置（kbe-local run 读取）。只需要一个 OpenAI 兼容的大模型接口。
 # 相对路径都相对于本文件所在的文件夹（项目文件夹）：数据 data、工作目录 work、日志 logs 默认都在这里。
-# 大模型连接、工作流与检索参数也可在网页「系统 → 设置」中修改（网页保存的设置优先，存于平台数据库）。
+# 本文件的设置都可以在网页「系统」中修改：“启动配置”写回本文件，重启后生效；“运行设置”和大模型立即生效，优先于本文件。
 # 公司平台提供多种模型（推理 / 普通 / 视觉 / Embedding）时，改用仓库根目录的 models.toml（复制 models.example.toml），
 # 它代替下面的 [llm]，并且按用途分配模型。
 
@@ -101,6 +101,7 @@ def load_config(path: Path) -> dict[str, Any]:
         raise SystemExit(f"{path} not found: run `kbe-local init` first")
     cfg = tomllib.loads(path.read_text(encoding="utf-8-sig"))  # Notepad / PowerShell 5 may add a BOM
     cfg["_base"] = str(path.resolve().parent)  # relative paths in the file are relative to its folder
+    cfg["_path"] = str(path.resolve())
     return cfg
 
 
@@ -152,6 +153,8 @@ def apply_env(cfg: dict[str, Any], fake_catia: bool) -> dict[str, Any]:
         env["KBE_AUTH_MODE"] = "password"
     else:
         env["KBE_LOCAL_MODE"] = "1"
+    if cfg.get("_path"):
+        env["KBE_LOCAL_CONFIG"] = cfg["_path"]
     if plat.get("catia_mcp_src"):
         env["KBE_CATIA_MCP_SRC"] = str(cfg_path(cfg, plat["catia_mcp_src"]))
     models = cfg_path(cfg, "models.toml")  # models.toml next to kbe-local.toml (the project folder)

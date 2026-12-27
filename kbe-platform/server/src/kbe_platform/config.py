@@ -103,6 +103,7 @@ class Settings(BaseSettings):
     admin_users: list[str] = ["dev"]
     # Local edition (kbe-local, one person on one PC): every user counts as admin.
     local_mode: bool = False
+    local_config: Path | None = None  # kbe-local.toml in use (set by kbe-local): editable on the System page
     web_dist: Path | None = None  # built web app (web/dist) to serve at '/'
     cors_origins: list[str] = ["http://localhost:5173"]
 
