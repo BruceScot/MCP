@@ -1104,3 +1104,61 @@ def test_faces_beside_a_guide_when_catia_cannot_measure_from_the_edge(tmp_path):
     subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
     r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
+THICK_SIDE_TEST = """
+using System; using System.Collections.Generic; using System.IO; using System.Reflection;
+public class Num { public double Value; }
+public class Pt { public string Name = "Q"; }
+public class Surf { public string Name = "S"; }
+public class Thick { public string Name = "T"; public Num TopOffset = new Num(), BotOffset = new Num(); }
+public class Sketch { public string Name = "Sk"; public void GetAbsoluteAxisData(object[] a) { for (int i = 0; i < 9; i++) a[i] = 0.0; } }
+public class Eval { public object Evaluate(string code, int l, string f, object[] a) {
+  return new object[] { 10.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 }; } }
+public class App { public object ActiveDocument = null; public Eval SystemService = new Eval(); }
+public class Meas { public object E; public double GetMinimumDistance(object o) { object x = E is Pt ? o : E;
+  return x is Surf ? T.D : Math.Max(T.D - (T.Second ? T.K.BotOffset : T.K.TopOffset).Value, 0); } }
+public class Spa { public object GetMeasurable(object r) { return new Meas { E = r }; } }
+public class Doc { public string Name = "P.CATPart"; public object GetWorkbench(string n) { return new Spa(); } }
+public class Part { public string Name = "P"; public Doc Parent = new Doc(); public object CreateReferenceFromObject(object o) { return o; }
+  public void Inactivate(object o) { T.Log.Add("off"); } public void Update() { T.Log.Add("part"); }
+  public void UpdateObject(object o) { if (!(o is Thick)) return; string v = T.K.TopOffset.Value + "/" + T.K.BotOffset.Value;
+    if (T.Log.Count == 0 || T.Log[T.Log.Count - 1] != v) T.Log.Add(v);
+    if (T.K.TopOffset.Value > T.MaxTop || T.K.BotOffset.Value > T.MaxBot) throw new Exception("UpdateObject failed"); } }
+public static class T { public static double D = 50, MaxTop = 5, MaxBot = 99; public static bool Second = true;
+  public static Thick K = new Thick(); public static List<string> Log = new List<string>();
+  static string Run(double a, double b) { Log.Clear();
+    try { Kbe.OrientThick(new Part(), K, new Surf(), new Pt(), "Body.3", a, b, null, true); return "ok"; }
+    catch (KbeException e) { return e.Message; } }
+  static object Call(string name, params object[] a) {
+    return typeof(Kbe).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, a); }
+  public static int Main() {
+    typeof(Kbe).GetField("_catia", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, new App());
+    // task 87: 15 mm fits only on the text's side, the second one; it is never tried on the other
+    if (Run(15, 0) != "ok" || string.Join(" ", Log) != "0.1/0 0/0.1 0/15 part") { Console.WriteLine(string.Join(" ", Log)); return 1; }
+    Second = false;
+    string e1 = Run(15, 0);
+    if (!e1.Contains("方向已判断好") || !e1.Contains("UpdateObject failed") || !Log.Contains("off")) { Console.WriteLine(e1); return 2; }
+    if (Run(3, 0) != "ok" || K.TopOffset.Value != 3) return 3;
+    // task 87: read directly the sketch axis is all zeros and every point lay "on the plane"
+    double[] plane = (double[])Call("SketchPlane", new Sketch());
+    if (plane[0] != 10 || plane[3] != 1) return 4;
+    if ((int)Call("SideValue", plane, new double[] { 9, 5, 5 }, "Body.3") != 1) return 5;
+    return 0; } }
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_the_thick_side_is_told_before_the_thickness_and_the_sketch_plane_is_read(tmp_path):
+    """Task 87 (12-28): the thick on the wrong side failed with a warning only, then every pocket failed on its side."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(THICK_SIDE_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll"]
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])

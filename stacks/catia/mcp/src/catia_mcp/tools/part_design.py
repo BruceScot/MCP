@@ -709,9 +709,9 @@ def catia_thick_surface(
         Optional[Toward],
         Field(
             description="Thicken toward the side where this point lies; any other element stands for its centre of "
-            "gravity (give a point near the text, on its side, rather than a large solid). The built solid is "
-            "measured: nearer to the point than the surface is means the right side, else the two thicknesses are "
-            "swapped. Preferred over direction + point. Same method as Kbe.ThickSurfaceSideOf."
+            "gravity (give a point near the text, on its side, rather than a large solid). The side is "
+            "told first, with a trial thickness of 0.1 mm measured against the point; then the thickness is set. "
+            "Preferred over direction + point. Same method as Kbe.ThickSurfaceSideOf."
         ),
     ] = None,
     axes: Annotated[
@@ -743,7 +743,8 @@ def catia_thick_surface(
     Placed in: KBE_Body when it holds no solid yet, else a new body <name>_Body (no Boolean with other solids),
     visible; the reference point, its projection and the direction line in KBE_Process, hidden.
     Errors: 'does not project onto the surface': the reference lies beside it; nothing is thickened: ask the user for
-    a point above the surface on the side meant, do not retry with another name.
+    a point above the surface on the side meant, do not retry with another name. 'The side is known, but ... cannot
+    be built': the thickness is too large for the surface there; ask for a smaller one.
     Same method as Kbe.ThickSurfaceSideOf.
     """
     if thickness + thickness2 <= 0:
@@ -793,14 +794,21 @@ def catia_thick_surface(
             part.InWorkObject = body
         info["body"] = str(body.Name)
     r = refs.resolve(s, doc, part, surface)
+    sided = toward is not None and thickness != thickness2
+    built = (TRIAL_THICKNESS, 0.0) if sided else (thickness, thickness2)
     with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add", new_solid=True) as fb:
-        thick = fb.track(part.ShapeFactory.AddNewThickSurface(r, side, thickness, thickness2))
+        thick = fb.track(part.ShapeFactory.AddNewThickSurface(r, side, *built))
         out = fb.commit(surface=surface, **info)
-    if toward is not None:
-        if thickness != thickness2:
-            pt = refs.resolve(s, doc, part, out["toward_point"])
-            foot = out.pop("toward_foot")
-            out |= _check_toward(s, doc, part, thick, r, pt, out["toward_point"], thickness, thickness2, foot)
+    if sided:
+        pt = refs.resolve(s, doc, part, out["toward_point"])
+        foot = out.pop("toward_foot")
+        out |= _orient_thick(s, doc, part, thick, r, pt, out["toward_point"], thickness, thickness2, foot, new=True)
+        before, after = out["volume_mm3"]["before"], s.volume_mm3(doc, part, fb.body)  # not the trial's
+        out["volume_mm3"] = {
+            "before": before,
+            "after": after and round(after, 4),
+            "delta": after and round(after - (before or 0.0), 4),
+        }
     elif body is not None and direction is not None and thickness != thickness2:
         out |= _check_thick_side(s, doc, part, body, thick, r, direction, thickness > thickness2)
     return out
@@ -875,7 +883,10 @@ def _refresh(part: Any) -> dict:
         return {"update_warning": f"The part could not be fully updated: {exc}"}
 
 
-def _check_toward(
+TRIAL_THICKNESS = 0.1  # mm
+
+
+def _orient_thick(
     s: Session,
     doc: Any,
     part: Any,
@@ -886,70 +897,91 @@ def _check_toward(
     t1: float,
     t2: float,
     foot: list[float] | None = None,
+    new: bool = False,
 ) -> dict:
-    """Designer 12-26 (no offset probe, expected distances): with d the point's distance to the surface, a thick
-    whose first thickness t1 grows toward the point leaves it at max(d - t1, 0) (on the thick's outer face when
-    t1 = d); grown the other way, at max(d - t2, 0). The measured distance must match one of the two: the second
-    means the side is wrong and the two thicknesses (First / Second Offset) are swapped on the feature, then it must
-    match the first. Matching neither (the point does not project onto the surface, or the thick is wrong) is an
-    error with the distances. Same method as Kbe.ThickSurfaceSideOf / Kbe.OrientToward."""
+    """The side first, then the thickness (designer 12-28; task 87: 15 mm on the surface's own side could not be
+    built, so the side was never told). With d the point's distance to the surface, a trial of 0.1 mm (less when the
+    point is nearer) on the First Offset leaves it at d - trial when that side faces the point, at d when not; then
+    the trial on the Second Offset must bring it nearer, else the point lies beside the surface. The normal line is
+    not used: its direction need not match the side CATIA thickens to (task 82, assistant log 12-26). Then t1 is set
+    on the side facing the point, t2 on the other, and the distance checked: max(d - t1, 0).
+    Same method as Kbe.ThickSurfaceSideOf / Kbe.OrientToward (OrientThick)."""
     spa = s.spa(doc)
-    d = float(spa.GetMeasurable(surface).GetMinimumDistance(pt))
-    if d < 0.01:
-        return {"side_checked": False, "warning": f"{target} lies on the surface: the side could not be checked."}
-    line: dict = {}
-    if foot is not None:
-        aim = list(s.vbs_array(spa.GetMeasurable(pt), "GetPoint", 3))
-        line = _direction_line(s, doc, part, str(thick.Name), foot, [a - b for a, b in zip(aim, foot, strict=True)])
-    good, bad = max(d - t1, 0.0), max(d - t2, 0.0)
-    if abs(good - bad) < 0.02:
-        return {
-            "side_checked": False,
-            "warning": f"Both sides would leave {target} {good:.3f} mm away (thicker than its distance {d:.3f} mm "
-            "on both sides): give a point farther from the surface.",
-        }
-    tol = abs(good - bad) / 4
+
+    def put(top: float, bottom: float, what: str) -> None:
+        thick.TopOffset.Value, thick.BotOffset.Value = float(top), float(bottom)
+        try:
+            part.UpdateObject(thick)
+        except Exception as exc:  # noqa: BLE001
+            if new:
+                try:
+                    part.Inactivate(thick)
+                except Exception:  # noqa: BLE001
+                    pass
+                kept = f"{thick.Name} is kept, deactivated."
+            else:
+                thick.TopOffset.Value, thick.BotOffset.Value = float(t1), float(t2)
+                _refresh(part)
+                kept = f"{thick.Name} has its thicknesses back."
+            raise FeatureError(f"{what} ({str(exc).splitlines()[0]}). {kept}", hint=_THICK_HINT) from exc
 
     def measured() -> float:
         return float(spa.GetMeasurable(part.CreateReferenceFromObject(thick)).GetMinimumDistance(pt))
 
-    def report(*got: float) -> dict:
-        return {
+    d = float(spa.GetMeasurable(surface).GetMinimumDistance(pt))
+    if d < 0.02:
+        put(t1, t2, "The thick cannot be built")
+        warning = f"{target} lies on the surface: the side could not be told, the surface's own orientation is used."
+        return {"side_checked": False, "warning": warning}
+    line: dict = {}
+    if foot is not None:
+        aim = list(s.vbs_array(spa.GetMeasurable(pt), "GetPoint", 3))
+        line = _direction_line(s, doc, part, str(thick.Name), foot, [a - b for a, b in zip(aim, foot, strict=True)])
+    trial = min(TRIAL_THICKNESS, d / 2)
+    tol = trial / 4
+    cannot = f"The surface cannot even be thickened by {trial:.3f} mm: it has a gap, an overlap or a sharp corner"
+    put(trial, 0.0, cannot)
+    tries = [measured()]
+    same = abs(tries[0] - (d - trial)) <= tol
+    if not same:
+        put(0.0, trial, cannot)
+        tries.append(measured())
+        if abs(tries[0] - d) > tol or abs(tries[1] - (d - trial)) > tol:
+            put(t1, t2, "The side cannot be told, and the thick cannot be built")
+            _refresh(part)
+            raise FeatureError(
+                f"The side cannot be told: the surface is {d:.3f} mm from {target}; a trial of {trial:.3f} mm on each "
+                f"side leaves {tries[0]:.3f} / {tries[1]:.3f} mm, one should be {d - trial:.3f}. The point lies beside "
+                f"the surface (its nearest point on the surface is on the boundary), not above or below it. "
+                f"{thick.Name} is kept in the surface's own orientation to look at.",
+                hint="Give a point above the surface on the side meant (e.g. on the solid, over the surface), not a "
+                "large solid whose centre of gravity lies beside it; or a new name when trying again.",
+            )
+    put(
+        *((t1, t2) if same else (t2, t1)),
+        f"The side is known, but {t1:g} mm toward {target} and {t2:g} mm away from it cannot be built",
+    )
+    refreshed = _refresh(part)
+    good, bad, got = max(d - t1, 0.0), max(d - t2, 0.0), measured()
+    if abs(got - good) > max(0.02, abs(good - bad) / 4):
+        raise FeatureError(
+            f"{target} is {got:.3f} mm from the thick, expected {good:.3f}.", hint="Check the thick in CATIA."
+        )
+    return (
+        {
+            "side_checked": True,
+            "swapped": not same,
             "distance_to_surface_mm": round(d, 3),
-            "expected_mm": {"toward": round(good, 3), "away": round(bad, 3)},
-            "measured_mm": [round(x, 3) for x in got],
+            "trial": {"thickness_mm": round(trial, 3), "measured_mm": [round(x, 3) for x in tries]},
+            "expected_mm": round(good, 3),
+            "measured_mm": round(got, 3),
         }
+        | line
+        | refreshed
+    )
 
-    first = measured()
-    if abs(first - good) <= tol:
-        return {"side_checked": True, "swapped": False} | report(first) | line
-    if abs(first - bad) > tol:
-        raise FeatureError(
-            f"{target} is {first:.3f} mm from the thick: expected {good:.3f} (toward) or {bad:.3f} (away); "
-            f"surface {d:.3f} mm.",
-            hint="The point may not project onto the surface: give a point above the surface, near the place meant.",
-        )
-    thick.TopOffset.Value, thick.BotOffset.Value = float(t2), float(t1)
-    part.UpdateObject(thick)
-    second = measured()
-    if abs(second - bad) <= tol:  # assistant log 12-27: neither side came nearer
-        thick.TopOffset.Value, thick.BotOffset.Value = float(t1), float(t2)
-        part.UpdateObject(thick)
-        _refresh(part)
-        raise FeatureError(
-            f"Neither side brings the thick nearer to {target}: {first:.3f} / {second:.3f} mm, the same as its "
-            f"distance to the surface ({d:.3f} mm). The point lies beside the surface (its nearest point on the "
-            f"surface is on the boundary), not above or below it, so the side cannot be told. {thick.Name} is kept "
-            "as built (orientation 0) to look at.",
-            hint="Give a point above the surface on the side meant (e.g. on the solid, over the surface), not a "
-            "large solid whose centre of gravity lies beside it; or a new name when trying again.",
-        )
-    if abs(second - good) > tol:
-        raise FeatureError(
-            f"After swapping the thicknesses {target} is {second:.3f} mm from the thick, expected {good:.3f}.",
-            hint="Check the thick in CATIA (Reverse Direction).",
-        )
-    return {"side_checked": True, "swapped": True} | report(first, second) | line | _refresh(part)
+
+_THICK_HINT = "Too thick for a tight bend of the surface? Try a smaller thickness, or check the surface in CATIA."
 
 
 def _check_thick_side(
@@ -1294,8 +1326,7 @@ def catia_orient_toward(
     ],
 ) -> dict:
     """Turn an existing feature toward the side of a point - one side rule for all (designer 12-26):
-    ThickSurface: the measured distance must be the expected one toward the point (see _check_toward), else the
-    two thicknesses are swapped; matching neither is an error.
+    ThickSurface: a trial of 0.1 mm tells which side faces the point, then the two thicknesses are set (_orient_thick).
     Pad / Pocket: the point projected onto the sketch plane gives its side; the direction value is set by the rule
     of the direction probe (_side_value), then checked on the added / removed material. Solid Split (planar
     cutter): the same, keeping the point's side. GSD Split: the kept part on the point's side (same rule as
@@ -1316,7 +1347,7 @@ def catia_orient_toward(
         return (
             head
             | {"basis": "distance", "toward_point": target}
-            | _check_toward(
+            | _orient_thick(
                 s, doc, part, feat, feat.Surface, pt, target, t1, t2, _toward_foot(s, doc, part, target, feat.Surface)
             )
         )

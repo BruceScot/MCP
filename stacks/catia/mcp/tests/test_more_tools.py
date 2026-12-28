@@ -160,59 +160,76 @@ def test_thick_surface_side_follows_the_given_direction(tools, s, app, monkeypat
     assert r["reversed"] is False and sides == [1, 0]
 
 
-def test_thick_surface_toward_a_point_matches_the_expected_distance(monkeypatch):
-    """Designer 12-26: d - t toward the point, d away; the second means swap; neither is an error."""
+def test_thick_surface_side_is_told_by_a_trial_before_the_thickness_is_set(monkeypatch):
+    """Designer 12-28 (task 87): the side first, on 0.1 mm; the thickness that cannot be built stops with the reason."""
     from types import SimpleNamespace
 
     from catia_mcp.tools import part_design
 
-    thick = SimpleNamespace(TopOffset=SimpleNamespace(Value=3.0), BotOffset=SimpleNamespace(Value=0.0), Name="T")
-    state = {"d": 50.0, "solid": None, "side": "BotOffset"}  # the point lies on the side of the second offset
+    thick = SimpleNamespace(TopOffset=SimpleNamespace(Value=0.1), BotOffset=SimpleNamespace(Value=0.0), Name="T")
+    state = {"d": 50.0, "side": "BotOffset", "beside": False, "limit": {}}  # the point lies on the second side
+    log = []
 
     class Measurable:
         def __init__(self, what):
             self.what = what
 
         def GetMinimumDistance(self, other):  # noqa: N802 - CATIA name
-            if self.what == "S":
+            if self.what == "S" or state["beside"]:
                 return state["d"]
-            if state["solid"] is not None:
-                return state["solid"]
             return max(state["d"] - getattr(thick, state["side"]).Value, 0.0)
 
-    updates = []  # designer 12-27: only the feature was updated after the swap, the tree kept its "to update" mark
+    def update(o):
+        log.append((thick.TopOffset.Value, thick.BotOffset.Value))
+        for side, most in state["limit"].items():
+            if getattr(thick, side).Value > most:
+                raise RuntimeError("The method UpdateObject failed")
+
     part = SimpleNamespace(
         CreateReferenceFromObject=lambda o: "T",
-        UpdateObject=lambda o: updates.append("feature"),
-        Update=lambda: updates.append("part"),
+        UpdateObject=update,
+        Update=lambda: log.append("part"),
+        Inactivate=lambda o: log.append("off"),
     )
     measure = SimpleNamespace(GetMeasurable=lambda r: r if isinstance(r, Measurable) else Measurable(r))
     s = SimpleNamespace(spa=lambda doc: measure)
 
-    def check(t1, t2):
-        thick.TopOffset.Value, thick.BotOffset.Value = t1, t2  # as built
-        return part_design._check_toward(s, None, part, thick, Measurable("S"), "Q", "Q", t1, t2)
+    def orient(t1, t2, new=True):
+        log.clear()
+        return part_design._orient_thick(s, None, part, thick, Measurable("S"), "Q", "Q", t1, t2, new=new)
 
-    r = check(3.0, 0.0)
-    assert (
-        r["swapped"] is True and r["measured_mm"] == [50.0, 47.0] and r["expected_mm"] == {"toward": 47.0, "away": 50.0}
-    )
-    assert (thick.TopOffset.Value, thick.BotOffset.Value) == (0.0, 3.0)
-    assert updates == ["feature", "part"]
+    state["limit"] = {"TopOffset": 5.0}  # task 87: 15 mm fits only on the text's side, not on the surface's own
+    r = orient(15.0, 0.0)
+    assert r["swapped"] and r["trial"]["measured_mm"] == [50.0, 49.9] and r["measured_mm"] == 35.0
+    assert log == [(0.1, 0.0), (0.0, 0.1), (0.0, 15.0), "part"]  # never 15 mm on the wrong side
+    r = orient(0.0, 5.0)  # away from the point
+    assert log[-2] == (5.0, 0.0) and r["measured_mm"] == 50.0
     state["side"] = "TopOffset"
-    assert check(3.0, 0.0)["swapped"] is False  # already right
-    state["d"], state["solid"] = 2.0, 0.0  # the point lies inside the thick: on its face when t = d
-    assert check(2.0, 0.0)["swapped"] is False
-    state["d"], state["solid"] = 50.0, 30.0  # matches neither: the point does not project onto the surface
-    with pytest.raises(Exception, match="expected 47.000"):
-        check(3.0, 0.0)
-    state["d"], state["solid"] = 224.218, 224.218  # assistant log 12-27: the point beside the surface
+    assert orient(3.0, 0.0)["swapped"] is False and log == [(0.1, 0.0), (3.0, 0.0), "part"]
+    with pytest.raises(Exception, match="side is known, but 15 mm toward Q.*deactivated"):
+        orient(15.0, 0.0)
+    assert log[-1] == "off"
+    with pytest.raises(
+        Exception, match="thicknesses back"
+    ):  # an existing thick (catia_orient_toward) is left as it was
+        thick.TopOffset.Value, thick.BotOffset.Value = 0.0, 15.0
+        state["side"] = "BotOffset"
+        state["limit"] = {"BotOffset": 5.0, "TopOffset": 20.0}
+        orient(15.0, 0.0, new=False)
+    assert (thick.TopOffset.Value, thick.BotOffset.Value) == (15.0, 0.0)
+
+    state["limit"], state["d"] = {}, 0.05  # nearer than the trial, thicker than the distance on both sides
+    r = orient(10.0, 5.0)
+    assert r["trial"]["thickness_mm"] == 0.025 and r["swapped"] and log[-2] == (5.0, 10.0)
+    state["d"], state["beside"] = 224.218, True  # assistant log 12-27: the point beside the surface
     with pytest.raises(Exception, match="beside the surface"):
-        check(15.0, 0.0)
-    assert (thick.TopOffset.Value, thick.BotOffset.Value) == (15.0, 0.0)  # left as built
-    assert updates[-1] == "part"
+        orient(15.0, 0.0)
+    assert (thick.TopOffset.Value, thick.BotOffset.Value) == (15.0, 0.0) and log[-1] == "part"
     state["d"] = 0.0
-    assert check(3.0, 0.0)["side_checked"] is False
+    assert orient(3.0, 0.0)["side_checked"] is False
+    state["d"], state["limit"] = 50.0, {"TopOffset": 0.0}
+    with pytest.raises(Exception, match="cannot even be thickened"):
+        orient(3.0, 0.0)
 
 
 def test_thick_surface_toward_builds_orientation_0_then_checks(tools, s, app, monkeypatch):
@@ -221,14 +238,17 @@ def test_thick_surface_toward_builds_orientation_0_then_checks(tools, s, app, mo
     call(tools, s, "catia_new_part")
     call(tools, s, "catia_gsd_plane_offset", reference="yz", offset=0, name="S", geo_set="Inputs")
     call(tools, s, "catia_gsd_point", x=50, y=0, z=0, name="Q", geo_set="Inputs")
-    sides, checks = [], []
+    sides, checks, built = [], [], []
     fake = app.ActiveDocument.Part.ShapeFactory
     real = type(fake).AddNewThickSurface
-    monkeypatch.setattr(type(fake), "AddNewThickSurface", lambda self, *a: sides.append(a[1]) or real(self, *a))
-    monkeypatch.setattr(part_design, "_check_toward", lambda *a: checks.append(a[4:]) or {"swapped": True})
+    monkeypatch.setattr(
+        type(fake), "AddNewThickSurface", lambda self, *a: sides.append(a[1]) or built.append(a[2:]) or real(self, *a)
+    )
+    monkeypatch.setattr(part_design, "_orient_thick", lambda *a, **k: checks.append(a[4:]) or {"swapped": True})
     monkeypatch.setattr(part_design, "_toward_foot", lambda *a: [0.0, 0.0, 0.0])
     r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, toward="Q", name="T1")
     assert sides == [0] and [c[2:] for c in checks] == [("Q", 3.0, 0.0, [0.0, 0.0, 0.0])]
+    assert built == [(0.1, 0.0)]  # the trial
     assert r["toward_point"] == "Q" and r["swapped"] and "toward_foot" not in r
 
     # assistant log 12-27: "away from it" = the thickness on the second side; thickness=0 was refused
