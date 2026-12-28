@@ -1,3 +1,4 @@
+import re
 import shutil
 from pathlib import Path
 
@@ -1234,3 +1235,12 @@ def test_a_direction_vector_is_told_before_the_thickness_too(tmp_path):
     subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
     r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
+def test_a_thrown_call_is_cast_for_the_microsoft_compiler():
+    """Site 12-28: "throw Helper(part, ...)" with a dynamic argument is dynamic; csc refuses it (CS0155) and every program
+    failed to compile, while Mono's mcs, used by the tests here, accepts it."""
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        assert not re.findall(r"\bthrow [A-Za-z_][\w.]*\(.*", asset(name)), name

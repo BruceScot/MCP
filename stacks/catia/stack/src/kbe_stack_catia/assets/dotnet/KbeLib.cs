@@ -5192,7 +5192,7 @@ public static partial class Kbe
         try { part.UpdateObject(thick); }
         catch (Exception e)
         {
-            if (back == null) throw ThickFailed(part, thick, what, e);
+            if (back == null) throw (KbeException)ThickFailed(part, thick, what, e);  // cast: a call with dynamic arguments is dynamic (CS0155)
             thick.TopOffset.Value = back[0];
             thick.BotOffset.Value = back[1];
             Refresh(part);
