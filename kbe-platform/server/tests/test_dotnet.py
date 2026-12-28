@@ -1026,12 +1026,13 @@ public class Shape { public string Name; public double X; public bool Point; }
 public class Shapes : List<Shape> { }
 public class Body { public string Name = "PartBody"; public Shapes Shapes = new Shapes(); }
 public class Set { public string Name = "S"; public void AppendHybridShape(object o) { } }
-public class Refc { public string DisplayName = "r"; public string Kind; public double X, A, B; }
+public class Refc { public string DisplayName = "r"; public string Kind; public double X, A, B, P; }
 public class Item { public object Reference; }
 public class Sel { public List<object> L = new List<object>(); public Part P; public void Clear() { L.Clear(); } public void Add(object o) { }
   public void Search(string q) { L.Clear(); foreach (Refc f in P.Faces) L.Add(new Item { Reference = f }); }
   public int Count { get { return L.Count; } } public object Item(int i) { return L[i - 1]; } public void Delete() { } }
-public class Meas { public Refc R; public double Area { get { return R.X > 1 ? R.X / 1e6 : 1; } } public double GetMinimumDistance(object o) { Refc f = (Refc)o;
+public class Meas { public Refc R; public double Perimeter { get { if (R.P > 0) return R.P; throw new Exception("Perimeter failed"); } }
+  public double Area { get { return R.X > 1 ? R.X / 1e6 : 1; } } public double GetMinimumDistance(object o) { Refc f = (Refc)o;
     if (T.Mode > 0 && R.Kind == "edge" || T.Mode > 1) throw new Exception("GetMinimumDistance failed");
     if (R.Kind == "point") { T.FromPoints++; return R.X >= f.A && R.X <= f.B ? 0 : 9; }
     return R.A <= f.B && R.B >= f.A ? 0 : 9; } }
@@ -1071,19 +1072,24 @@ public static class T { public static int Mode, FromPoints;
     }
     if (points[0] != 18 || points[1] <= 18) return 3;  // SP3: 6 points x the 3 touching faces, as before
     if (!File.ReadAllText(log).Contains("改用引导线上的点")) return 4;
-    // widths from areas measured on SP3 (m2) and the guide along each face; Meas has no Perimeter
+    // widths from areas measured on SP3 (m2) and the guide along each face: no perimeter here
     var two2 = new List<object> { new Refc { X = 537.2 }, new Refc { X = 4633.6 } };
     var beside = new List<List<int>> { new List<int> { 0, 1 }, new List<int> { 0, 1 }, new List<int> { 1 } };
     var w = Kbe.FaceWidths(p, two2, beside, new List<double> { 85.5, 85.5, 129 });
     if (Math.Abs(w[0] - 3.14) > 0.01 || Math.Abs(w[1] - 15.45) > 0.01) return 9;
-    if (!File.ReadAllText(log).Contains("面积 537.2 mm²，沿引导线 171 mm，宽度 3.14 mm")) return 10;
-    Mode = 2;  // edges as CATIA names them: the faces come from the names, nothing is measured
+    if (!File.ReadAllText(log).Contains("沿引导线 171 mm，宽度 3.14 mm")) return 10;
+    // site 12-28: a flange much longer than the guide beside it; the perimeter tells the sides, the guide does not
+    var longer = new List<object> { new Refc { X = 6000, P = 4006 }, new Refc { X = 9000, P = 420 } };
+    w = Kbe.FaceWidths(p, longer, new List<List<int>> { new List<int> { 0, 1 } }, new List<double> { 5 });
+    if (Math.Abs(w[0] - 3) > 0.01 || Math.Abs(w[1] - 42.86) > 0.01) return 11;
+    Mode = 2;  // nothing can be measured: the faces come from the names of the edges
     string two = Edge(50).Replace("Cf14:()));Thick", "Cf14:());Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.255;49)));None:();Cf14:()));Thick");
     string next = two.Replace(";50)", ";51)");
     var named = Kbe.EdgeFaces(p, null, new Set(), new object[] { two, next }, 3);
     if (named.Count != 3 || ((Refc)named[0]).DisplayName
         != "Selection_RSur:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.255;50)));None:();Cf14:());ThickSurface.1_ResultOUT;Z0;G11486)") return 7;
-    Mode = 0;  // a name CATIA does not know: searched as before
+    Mode = 0;  // measured: searched, though the names tell the faces too (site 12-28)
+    if (!p.Faces.Contains((Refc)Kbe.EdgeFaces(p, null, new Set(), new object[] { two }, 3)[0])) return 12;
     if (Kbe.EdgeFaces(p, null, new Set(), new object[] { two.Replace(";49)", ";99)") }, 3).Count != 2) return 8;
     Mode = 2;
     try { Kbe.EdgeFaces(p, null, new Set(), guides, 3); return 5; }

@@ -91,8 +91,8 @@ def _picked(a, b):
     )
 
 
-def test_the_faces_beside_a_picked_edge_come_from_its_name(tools, s, app, monkeypatch):
-    """Designer 12-27: no distances for edges picked on a solid (V5R34 SP6 refuses them)."""
+def test_the_faces_beside_a_picked_edge_come_from_its_name_when_nothing_is_measured(tools, s, app, monkeypatch):
+    """Site 12-28: only the last resort; faces taken by name gave wrong widths where the searched ones had worked."""
     names = [
         f"Selection_RSur:(Face:(Brp:(ThickSurface.1;1:(Brp:(GSMBiDim.1;%{n})));None:();Cf14:());"
         "ThickSurface.1_ResultOUT;Z0;G11486)"  # the form CATIA gives the same face when it is picked (task 82)
@@ -103,7 +103,10 @@ def test_the_faces_beside_a_picked_edge_come_from_its_name(tools, s, app, monkey
     call(tools, s, "catia_new_part")
     known = {n: object() for n in names}
     monkeypatch.setattr(fixture_ops, "_owner_body", lambda s, part, guides: "PartBody")
-    monkeypatch.setattr(fixture_ops.refs, "resolve", lambda s, doc, part, n: known[n])
+    monkeypatch.setattr(
+        fixture_ops.refs, "resolve", lambda s, doc, part, n: known.setdefault(n, object()) if "%99" not in n else {}[n]
+    )
+    monkeypatch.setattr(fixture_ops.refs, "topology", lambda *a, **k: [object()])
     monkeypatch.setattr(fixture_ops, "catia_gsd_point_on_curve", lambda s, g, r, name, geo_set: {"name": name})
     monkeypatch.setattr(s, "spa", lambda doc: type("Spa", (), {"GetMeasurable": lambda self, r: Area()})())
 
@@ -121,11 +124,21 @@ def test_the_width_of_a_face_is_its_area_over_the_guide_along_it(s, monkeypatch)
     """Task 4 (12-27): V5R34 SP6 gave perimeters that made hem strips 157 mm wide. Values measured on SP3."""
     monkeypatch.setattr(fixture_ops, "_area", lambda s, ref: ref)
     monkeypatch.setattr(fixture_ops, "_length", lambda s, g: {"G1": 171.03, "G2": 60.0}[g])
+    monkeypatch.setattr(fixture_ops, "_perimeter", lambda s, ref: 0.0)  # not measurable
     rows = [{"guide": "G1", "faces": ["flange", "panel"]}] * 3 + [{"guide": "G2", "faces": ["strip", "panel"]}] * 2
     r = fixture_ops._widths(s, {"flange": 537.2, "panel": 4633.6, "strip": 180.0}, rows, {"G1": 3, "G2": 3})
     assert r["flange"]["width_mm"] == pytest.approx(3.14, abs=0.01)  # 3.086 from the perimeter on SP3
     assert r["panel"]["along_guide_mm"] == pytest.approx(171.03 + 40)  # a point on a joint is left out
     assert r["strip"]["width_mm"] == pytest.approx(4.5)
+
+    # site 12-28: a flange much longer than the guide beside it; the perimeter tells the sides, the guide does not
+    monkeypatch.setattr(fixture_ops, "_perimeter", lambda s, ref: {6000.0: 4006.0, 9000.0: 420.0}[ref])
+    r = fixture_ops._widths(s, {"flange": 6000.0, "panel": 9000.0}, rows[:3], {"G1": 3})
+    assert r["flange"]["width_mm"] == pytest.approx(3.0, abs=0.01) and r["panel"]["width_mm"] > 42
+    # SP6 task 4: the perimeters tell nothing, the guide does
+    monkeypatch.setattr(fixture_ops, "_perimeter", lambda s, ref: {537.2: 6.8, 4633.6: 37.5}[ref])
+    r = fixture_ops._widths(s, {"flange": 537.2, "panel": 4633.6}, rows[:3], {"G1": 3})
+    assert r["flange"]["width_mm"] == pytest.approx(3.14, abs=0.01)
 
 
 def test_edges_along_a_curve_are_found_by_their_middle_when_the_edge_cannot_be_measured(tools, s, app, monkeypatch):

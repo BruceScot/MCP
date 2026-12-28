@@ -249,25 +249,46 @@ def _area(s: Session, ref: Any) -> float:
     return float(s.spa(doc).GetMeasurable(ref).Area) * s.cfg.area_scale
 
 
+def _perimeter(s: Session, ref: Any) -> float:
+    doc, _ = s.part_doc()
+    try:
+        return float(s.spa(doc).GetMeasurable(ref).Perimeter)
+    except Exception:  # noqa: BLE001 - not measurable: the length of the guide is used
+        return 0.0
+
+
 def _length(s: Session, curve: str) -> float:
     doc, part = s.part_doc()
     return float(s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, curve)).Length)
 
 
 def _widths(s: Session, faces: dict[str, Any], rows: list[dict[str, Any]], per_guide: dict[str, int]) -> dict[str, Any]:
-    """Per face its area, the length of guide it lies along and its width, area / length (mm), measured without
-    building anything: a flange (hem strip) is narrow, the panel wide. per_guide: points taken on each guide.
+    """Per face its area, perimeter, the length of guide it lies along and its width (mm), measured without building
+    anything: a flange (hem strip) is narrow, the panel wide. per_guide: points taken on each guide.
 
-    Not from the perimeter: on V5R34 SP6 that gave 157.5 / 246.8 mm for faces 2-60 mm wide (task 4, 12-27)."""
+    2 x area / perimeter, which tells the sides on V5R34 SP3; area / length of the guide only when that cannot tell
+    them: a face much longer than the guide beside it comes out far too wide (site 12-28: 1217 / 1814 mm for the eleven
+    guides that had worked with the perimeter). Same as Kbe.FlangeSides."""
     share = {g: _length(s, g) / n for g, n in per_guide.items()}
     along: dict[str, float] = {}
     for row in rows:
         for t in row["faces"]:
             along[t] = along.get(t, 0.0) + share[row["guide"]]
-    out = {}
+    out: dict[str, Any] = {}
     for t, mm in along.items():
-        area = _area(s, faces[t])
-        out[t] = {"area_mm2": area, "along_guide_mm": mm, "width_mm": area / max(mm, 1e-9)}
+        out[t] = {"area_mm2": _area(s, faces[t]), "perimeter_mm": _perimeter(s, faces[t]), "along_guide_mm": mm}
+    around = {t: 2 * v["area_mm2"] / v["perimeter_mm"] for t, v in out.items() if v["perimeter_mm"] > 0}
+    beside = {t: v["area_mm2"] / max(v["along_guide_mm"], 1e-9) for t, v in out.items()}
+
+    def told(width: dict[str, float]) -> bool:
+        if len(width) < len(out):
+            return False
+        pairs = [[width[t] for t in row["faces"]] for row in rows]
+        return all(len(p) < 2 or max(p) >= 3 * min(p) for p in pairs)
+
+    use = around if told(around) or (len(around) == len(out) and not told(beside)) else beside
+    for t, v in out.items():
+        v["width_mm"] = use[t]
     return out
 
 
@@ -284,17 +305,6 @@ def _faces_along(
     tol = s.cfg.topo_tolerance
     scope = scope or _owner_body(s, part, guides)
     suffix = f"@{scope}" if scope else ""
-    if scope and (named := _faces_by_name(s, guides)):
-        # edges picked on a solid (designer 12-27): their names tell the two faces, no distance is measured
-        rows = []
-        for gi, guide in enumerate(guides, 1):
-            for k in range(1, samples + 1):
-                ratio = k / (samples + 1)
-                p = catia_gsd_point_on_curve(s, guide, ratio, name=f"Along{gi}_{k}", geo_set=g)["name"]
-                rows.append(
-                    {"guide": guide, "ratio": round(ratio, 3), "point": p, "faces": refs.edge_face_names(guide)}
-                )
-        return rows, named, scope
     curves = [spa.GetMeasurable(refs.resolve(s, doc, part, x)) for x in guides]
     faces = {
         f"face#{i}{suffix}": r for i, r in enumerate(refs.topology(s, doc, part, "face", scope, unique=True), start=1)
@@ -323,6 +333,14 @@ def _faces_along(
         # point to a face. SP3 measures the edge and never comes here.
         by_points, why = _touching(middle, faces, tol)
         near = {t: r for t, r in faces.items() if t in near or t in by_points}
+        if why and not near and scope and (named := _faces_by_name(s, guides)):
+            # last resort: the names of edges picked on a solid tell the two faces. Not the first choice: the faces
+            # taken by name gave wrong widths where the searched ones had worked (SP6 task 4, 12-27; SP3, site 12-28)
+            rows = [
+                {"guide": g_, "ratio": round(ratio, 3), "point": p, "faces": refs.edge_face_names(g_)}
+                for g_, ratio, p, _ in points
+            ]
+            return rows, named, scope
         if why and not near:
             raise FeatureError(
                 f"CATIA cannot measure distances: none of the {len(faces)} faces of {scope or 'the in-work body'} "
@@ -486,8 +504,9 @@ def catia_flange_sides(
     """Guide copy, panel and flange surfaces from the guide the designer picked (hem support of a checking fixture).
 
     - the guide pieces are extracted and joined (several pieces must run on from each other) -> <name>_Guide;
-    - the faces on both sides along the guide (as catia_edge_faces) are told apart by width (area / length of
-      the guide along the face; measured, nothing built): at every point the narrower face is the flange (hem strip),
+    - the faces on both sides along the guide (as catia_edge_faces) are told apart by width (2 x area / perimeter,
+      or area / length of the guide when that cannot tell them; measured, nothing built): at every point the
+      narrower face is the flange (hem strip),
       the other the panel; each side's faces are extracted (no propagation) and joined -> <name>_Panel, <name>_Flange;
     - 'panel_boundary' lists the edges of <name>_Panel along the guide (edge#N@<name>_Panel), for Extrapolate.
 

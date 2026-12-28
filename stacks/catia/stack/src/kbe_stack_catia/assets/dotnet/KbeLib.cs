@@ -3013,24 +3013,6 @@ public static partial class Kbe
         if (samples < 1) samples = 1;
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
         if (IsNothing(body)) body = OwnerBody(part, guides);
-        var own = IsNothing(body) ? null : FacesByName(part, guides, faces);
-        if (own != null)
-        {
-            // edges picked on a solid (designer 12-27): their names tell the two faces, no distance is measured
-            Log("引导线两侧的面按所选边的名称取得，共 " + faces.Count + " 个");
-            var named = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
-            for (int i = 0; i < guides.Length; i++)
-            {
-                double len = lengths == null ? 0 : GetLength(part, guides[i]);
-                for (int k = 1; k <= samples; k++)
-                {
-                    if (lengths != null) lengths.Add(len / samples);
-                    points.Add(Built(part, AddPointOnCurve(part, geoSet, guides[i], (double)k / (samples + 1), null)));
-                    named.Add(own[i]);
-                }
-            }
-            return named;
-        }
         // only the faces touching the guides are checked at the points (site 12-20: a car panel body of a few hundred
         // faces timed out when every point was checked against every face)
         var curves = new System.Collections.Generic.List<object>();
@@ -3090,8 +3072,19 @@ public static partial class Kbe
                     }
                     catch (Exception e) { why = e.Message; }
                 }
-            if (!any && faces.Count == 0) throw new KbeException("CATIA 不能测量距离，找不到引导线两侧的面（" + where + " 共 " + all.Count
-                + " 个面，引导线和引导线上的点都测不出；CATIA：" + why + "）。这不是引导线选错");
+            if (!any && faces.Count == 0)
+            {
+                // last resort: the names of edges picked on a solid tell the two faces. Not the first choice: the faces taken
+                // by name gave wrong widths where the searched ones had worked (SP6 task 4, 12-27; SP3, site 12-28)
+                var own = IsNothing(body) ? null : FacesByName(part, guides, faces);
+                if (own == null) throw new KbeException("CATIA 不能测量距离，找不到引导线两侧的面（" + where + " 共 " + all.Count
+                    + " 个面，引导线和引导线上的点都测不出；CATIA：" + why + "）。这不是引导线选错");
+                Log("引导线两侧的面按所选边的名称取得，共 " + faces.Count + " 个");
+                var named = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
+                for (int i = 0; i < pieces.Count; i++)
+                    for (int k = 0; k < (int)pieces[i][1]; k++) named.Add(own[i]);
+                return named;
+            }
         }
         if (faces.Count == 0) Log("在 " + where + " 的 " + all.Count + " 个面中没有与引导线相接的面");
         var rows = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
@@ -3228,28 +3221,52 @@ public static partial class Kbe
         return null;
     }
 
-    // Width of each face, area / length of the guide it lies along (mm), measured without building anything: a flange
-    // (hem strip) is narrow, the panel wide. rows: the faces at each point, lengths: the length of guide per point.
-    // Not from the perimeter: on V5R34 SP6 that gave 157.5 / 246.8 mm for faces 2-60 mm wide (task 4, 12-27).
-    // Measurable.Area is in m2.
+    // Width of each face (mm), measured without building anything: a flange (hem strip) is narrow, the panel wide.
+    // 2 x area / perimeter, which tells the sides on V5R34 SP3; area / length of the guide along the face only when that
+    // cannot tell them: a face much longer than the guide beside it comes out far too wide (site 12-28: 1217 / 1814 mm
+    // for the eleven guides that had worked with the perimeter). rows: the faces at each point, lengths: the length of
+    // guide per point. Measurable.Area is in m2.
     internal static System.Collections.Generic.Dictionary<int, double> FaceWidths(dynamic part, System.Collections.Generic.List<object> faces,
         System.Collections.Generic.List<System.Collections.Generic.List<int>> rows, System.Collections.Generic.List<double> lengths)
     {
         var along = new System.Collections.Generic.SortedDictionary<int, double>();
         for (int i = 0; i < rows.Count; i++)
             foreach (int f in rows[i]) along[f] = (along.ContainsKey(f) ? along[f] : 0) + lengths[i];
-        var width = new System.Collections.Generic.Dictionary<int, double>();
+        var around = new System.Collections.Generic.Dictionary<int, double>();
+        var beside = new System.Collections.Generic.Dictionary<int, double>();
         foreach (var kv in along)
         {
             dynamic m = ComDispatch.For((object)part.Parent.GetWorkbench("SPAWorkbench").GetMeasurable(faces[kv.Key]));
-            double area = Convert.ToDouble(m.Area) * 1e6;
-            width[kv.Key] = area / Math.Max(kv.Value, 1e-9);
+            double area = Convert.ToDouble(m.Area) * 1e6, perimeter = double.NaN;
+            try { perimeter = Convert.ToDouble(m.Perimeter); } catch (Exception) { }
+            around[kv.Key] = perimeter > 0 ? 2 * area / perimeter : double.NaN;
+            beside[kv.Key] = area / Math.Max(kv.Value, 1e-9);
             string name = "";
             try { name = Convert.ToString(((dynamic)faces[kv.Key]).DisplayName); } catch (Exception) { }
-            Log("引导线旁的面 " + (kv.Key + 1) + "：面积 " + area.ToString("0.#") + " mm²，沿引导线 " + kv.Value.ToString("0.#")
-                + " mm，宽度 " + width[kv.Key].ToString("0.##") + " mm　" + name);
+            Log("引导线旁的面 " + (kv.Key + 1) + "：面积 " + area.ToString("0.#") + " mm²；周长 " + perimeter.ToString("0.#") + " mm，宽度 "
+                + around[kv.Key].ToString("0.##") + " mm；沿引导线 " + kv.Value.ToString("0.#") + " mm，宽度 " + beside[kv.Key].ToString("0.##")
+                + " mm　" + name);
         }
-        return width;
+        if (SidesTold(rows, around)) return around;
+        Log("按面积和周长分不出翻边和外板，改用面积 / 引导线长度");
+        return SidesTold(rows, beside) || around.ContainsValue(double.NaN) ? beside : around;
+    }
+
+    // At every point one face is at least three times as wide as the other.
+    static bool SidesTold(System.Collections.Generic.List<System.Collections.Generic.List<int>> rows, System.Collections.Generic.Dictionary<int, double> width)
+    {
+        foreach (var row in rows)
+        {
+            double lo = double.MaxValue, hi = 0;
+            foreach (int f in row)
+            {
+                if (double.IsNaN(width[f])) return false;
+                lo = Math.Min(lo, width[f]);
+                hi = Math.Max(hi, width[f]);
+            }
+            if (row.Count > 1 && hi < 3 * lo) return false;
+        }
+        return true;
     }
 
     static void DropAll(dynamic part, System.Collections.Generic.List<object> items)
@@ -3305,8 +3322,8 @@ public static partial class Kbe
     }
 
     /// <summary>翻边支撑的输入：由设计师选的引导线（一条，或首尾相连的几条）得到引导线副本 name_Guide、外板 name_Panel、
-    /// 翻边 name_Flange。沿引导线取点找两侧的面（只查与引导线相接的面），每处两个面中较窄的（宽度 = 面积 / 该面所邻引导线的长度，
-    /// 只测量不建元素）是翻边、另一个是外板；每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、
+    /// 翻边 name_Flange。沿引导线取点找两侧的面（只查与引导线相接的面），每处两个面中较窄的（宽度 = 2 × 面积 / 周长，分不出时用
+    /// 面积 / 该面所邻引导线的长度；只测量不建元素）是翻边、另一个是外板；每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、
     /// 两个面宽度相差不到 3 倍、同一个面一处在外板侧一处在翻边侧时报错并提示调整引导线。只新建这三个结果（多段时各段放在
     /// name_Construction 并隐藏），取点用的临时点删除。body 为 null 时取引导线所在的几何体（再不行取主几何体）。</summary>
     public static FlangeSidesResult FlangeSides(dynamic part, dynamic body, dynamic geoSet, object[] guides, string name)
