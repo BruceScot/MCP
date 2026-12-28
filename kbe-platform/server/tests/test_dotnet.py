@@ -1162,3 +1162,75 @@ def test_the_thick_side_is_told_before_the_thickness_and_the_sketch_plane_is_rea
     subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
     r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
+
+
+THICK_DIRECTION_TEST = """
+using System; using System.Collections.Generic; using System.Reflection;
+public class Named { public string Name = "N"; }
+public class Num { public double Value; }
+public class Coll<X> where X : Named, new() { public List<X> L = new List<X>(); public Action<X> Added;
+  public int Count { get { return L.Count; } }
+  public X Item(object i) { if (i is int) return L[(int)i - 1]; foreach (X x in L) if (x.Name == (string)i) return x;
+    throw new Exception("no " + i); }
+  public X Add() { X x = new X(); L.Add(x); if (Added != null) Added(x); return x; } }
+public class Surf : Named { }
+public class Pt : Named { public double X, Y, Z; }
+public class Line : Named { }
+public class Thick : Named { public Num TopOffset = new Num(), BotOffset = new Num(); }
+public class Body : Named { public Coll<Thick> Shapes = new Coll<Thick>(); }
+public class Shapes : Coll<Named> { }
+public class Set : Named { public Coll<Set> HybridBodies = new Coll<Set>(); public Shapes HybridShapes = new Shapes();
+  public void AppendHybridShape(object o) { HybridShapes.L.Add((Named)o); } }
+public class SF { public Part P; public Thick AddNewThickSurface(object s, int o, double a, double b) {
+  Thick t = ((Body)P.InWorkObject).Shapes.Add(); t.TopOffset.Value = a; t.BotOffset.Value = b; T.K = t; P.InWorkObject = t; return t; } }
+public class HF { public Pt AddNewPointCoord(double x, double y, double z) { T.Aux = new Pt { X = x, Y = y, Z = z }; return T.Aux; }
+  public Line AddNewLineNormal(object s, object p, double a, double b, bool r) { return new Line(); } }
+// the surface is z = 0 and its normal line points to +z; CATIA grows the First Offset to -z (task 82)
+public class Meas { public object E;
+  public void GetPoint(object[] a) { Pt p = (Pt)E; a[0] = p.X; a[1] = p.Y; a[2] = p.Z; }
+  public void GetPointsOnCurve(object[] a) { for (int i = 0; i < 9; i++) a[i] = 0.0; a[5] = 5.0; a[8] = 10.0; }
+  public double GetMinimumDistance(object o) { Pt p = E as Pt ?? (Pt)o; object x = E is Pt ? o : E;
+    return x is Surf ? Math.Abs(p.Z) : Math.Max(Math.Abs(p.Z) - (p.Z > 0 ? T.K.BotOffset : T.K.TopOffset).Value, 0); } }
+public class Spa { public object GetMeasurable(object r) { return new Meas { E = r }; } }
+public class Doc : Named { public object GetWorkbench(string n) { return new Spa(); } }
+public class Part { public string Name = "Door"; public Doc Parent = new Doc(); public Coll<Body> Bodies = new Coll<Body>();
+  public Coll<Set> HybridBodies = new Coll<Set>(); public object InWorkObject; public Body MainBody;
+  public SF ShapeFactory = new SF(); public HF HybridShapeFactory = new HF();
+  public Part() { ShapeFactory.P = this; MainBody = Bodies.Add(); MainBody.Name = "PartBody"; InWorkObject = MainBody;
+    Bodies.Added = b => InWorkObject = b; HybridBodies.Added = b => InWorkObject = b; }
+  public object CreateReferenceFromObject(object o) { return o; }
+  public object FindObjectByName(string n) { throw new Exception("not found"); }
+  public void Inactivate(object o) { } public void UpdateObject(object o) { } public void Update() { } }
+public class App { public object ActiveDocument = null; }
+public static class T { public static Thick K; public static Pt Aux;
+  public static int Main() {
+    typeof(Kbe).GetField("_catia", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, new App());
+    Part p = new Part(); dynamic part = p; Pt at = new Pt { X = 4, Y = 5, Name = "P" };
+    Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 0, 0.2, 1, 15, 0, "A");
+    if (K.TopOffset.Value != 0 || K.BotOffset.Value != 15) { Console.WriteLine(K.TopOffset.Value + "/" + K.BotOffset.Value); return 1; }
+    Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 0, 0, -1, 15, 0, "B");
+    if (K.TopOffset.Value != 15 || K.BotOffset.Value != 0) return 2;
+    at.Z = -3;  // the point given is off the surface on the other side: the reference still lies on the right one
+    Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 0, 0, 1, 15, 0, "C");
+    if (K.BotOffset.Value != 15) return 3;
+    Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 0, 0, 1, 2, 2, "D");
+    if (K.TopOffset.Value != 2 || K.BotOffset.Value != 2) return 4;
+    try { Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 1, 0, 0, 2, 0, "E"); return 5; } catch (KbeException) { }
+    return 0; } }
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_a_direction_vector_is_told_before_the_thickness_too(tmp_path):
+    """Designer 12-28: ThickSurfaceToward tells the side like ThickSurfaceSideOf, not by the normal line."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(THICK_DIRECTION_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll"]
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])

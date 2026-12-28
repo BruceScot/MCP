@@ -177,6 +177,8 @@ def test_flange_sides_asks_to_adjust_the_guide(tools, s, app, scene):
 def test_thick_surface_direction_in_vehicle_axes(tools, s, app, monkeypatch):
     import types
 
+    from catia_mcp.tools import part_design
+
     call(tools, s, "catia_new_product", part_number="Asm")
     call(tools, s, "catia_add_new_part", part_number="P1")
     comp = app.ActiveDocument.Product.Products.Item("P1.1")
@@ -185,8 +187,14 @@ def test_thick_surface_direction_in_vehicle_axes(tools, s, app, monkeypatch):
     call(tools, s, "catia_gsd_plane_offset", reference="zx", offset=0, name="S", geo_set="Inputs")
     call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P", geo_set="Inputs")
     monkeypatch.setattr(support, "_line_dir", lambda s, n: [0.0, -1.0, 0.0])  # normal: part -Y = vehicle +X
+    monkeypatch.setattr(support, "_xyz", lambda s, n: (0.0, 0.0, 0.0))
+    gap = types.SimpleNamespace(GetMinimumDistance=lambda o: 0.0)
+    monkeypatch.setattr(s, "spa", lambda doc: types.SimpleNamespace(GetMeasurable=lambda r: gap))
+    marks = []
+    monkeypatch.setattr(part_design, "_toward_mark", lambda s, xyz, label: marks.append(xyz) or "P")
+    monkeypatch.setattr(part_design, "_orient_thick", lambda *a, **k: {})
     r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[1, 0, 0], point="P", axes="vehicle")
-    assert r["reversed"] is False and "P1.1" in r["axes"]
+    assert marks == [[0.0, -1.0, 0.0]] and "P1.1" in r["axes"]
     with pytest.raises(Exception, match="lies in the surface"):
         call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[1, 0, 0], point="P")
 

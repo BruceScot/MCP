@@ -4983,9 +4983,10 @@ public static partial class Kbe
     }
 
     /// <summary>曲面加厚成实体，第一厚度朝方向 (dx, dy, dz) 一侧（如 1, 0, 0 为 X+）：在曲面上的点 point 处取法线与方向比较，
-    /// 不用关心曲面自身朝向。临时法线建在 geoSet 后删除。方向与曲面相切时报错。
-    /// 和其他实体一样建在本次运行的几何体中（RunBody），不与 PartBody 中的后盖实体做布尔运算（task 82：建在 PartBody 里与后盖实体
-    /// 相切，更新失败并弹出 “Tangent configurations” 警告）；建成后用新增实体的重心相对曲面重心的位置核对实际朝向，反了就翻转并写日志。</summary>
+    /// 不用关心曲面自身朝向。临时法线建在 geoSet 后删除。方向与曲面相切时报错。先判断方向再加厚（设计师 12-28）：沿法线在给定方向一侧
+    /// 1 mm 处建参考点（name_Toward，隐藏），再与 ThickSurfaceSideOf 一样先试 0.1 mm 定下哪一侧，然后设成要求的厚度，见 OrientThick。
+    /// 建在本次运行的几何体中，不与 PartBody 中的后盖实体做布尔运算（task 82：建在 PartBody 里与后盖实体相切，更新失败并弹出
+    /// “Tangent configurations” 警告）。与 catia-mcp 的 catia_thick_surface(direction=..., point=...) 方法相同。</summary>
     public static dynamic ThickSurfaceToward(dynamic part, dynamic geoSet, object surface, object point, double dx, double dy, double dz, double thickness1, double thickness2, string name)
     {
         dynamic n = Built(part, AddLineNormal(part, geoSet, surface, point, 10.0, null));
@@ -4994,16 +4995,16 @@ public static partial class Kbe
         finally { try { DeleteObject(part, n); } catch (Exception) { HideQuietly(part, n); } }
         double dot = d[0] * dx + d[1] * dy + d[2] * dz;
         if (Math.Abs(dot) < 1e-6) throw new KbeException("加厚方向在点 " + Describe(point) + " 处与曲面相切，请给一个穿过曲面的方向");
-        Kbe.Log("ThickSurfaceToward: 曲面法线 (" + d[0].ToString("0.###") + ", " + d[1].ToString("0.###") + ", " + d[2].ToString("0.###") + ")" + (dot < 0 ? "，已反向" : ""));
-        dynamic sf = SeparateShapes(part, string.IsNullOrEmpty(name) ? "Thick" : name);
-        dynamic body = part.InWorkObject;
-        double[] before = VolumeCog(part, body);  // the body may already hold solids of this run
-        dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), dot > 0 ? 0 : 1, thickness1, thickness2), name);
-        try { part.UpdateObject(thick); }
-        catch (Exception e) { throw ThickFailed(part, thick, "加厚 " + Convert.ToString(thick.Name) + " 做不出来", e); }
-        if (thickness1 != thickness2)
-            CheckThickSide(part, body, before, thick, surface, new double[] { dx, dy, dz }, thickness1 > thickness2);
-        return thick;
+        Kbe.Log("ThickSurfaceToward: 曲面法线 (" + d[0].ToString("0.###") + ", " + d[1].ToString("0.###") + ", " + d[2].ToString("0.###") + ")" + (dot < 0 ? "，给定方向在它的反侧" : ""));
+        string label = string.IsNullOrEmpty(name) ? "Thick" : name;
+        if (thickness1 == thickness2) return BuildThick(part, surface, null, null, thickness1, thickness2, null, label, name);
+        // a point just off the surface on the side of the direction; further when point itself is off the surface
+        double[] p = GetPointCoords(part, point);
+        double h = (MeasureInPart(part, surface, point) + 1.0) * (dot > 0 ? 1 : -1);
+        dynamic target = AddPoint(part, ProcessSet(part, "ThickConstruction"), p[0] + h * d[0], p[1] + h * d[1], p[2] + h * d[2], label + "_Toward");
+        HideQuietly(part, target);
+        string who = "给定方向 (" + dx.ToString("0.###") + ", " + dy.ToString("0.###") + ", " + dz.ToString("0.###") + ") 一侧的参考点";
+        return BuildThick(part, surface, target, who, thickness1, thickness2, p, label, name);
     }
 
     /// <summary>曲面加厚成实体，第一厚度朝点 toward 所在的一侧（设计师 12-26）；要朝它的反方向加厚时 thickness1 给 0、thickness2 给厚度。toward 不是点时取重心（name_Toward，隐藏）；
@@ -5022,8 +5023,13 @@ public static partial class Kbe
             target = AddPoint(part, ProcessSet(part, "ThickConstruction"), at[0], at[1], at[2], label + "_Toward");
             HideQuietly(part, target);
         }
+        double[] foot = thickness1 != thickness2 ? TowardFoot(part, target, surface, toward) : null;  // before building
+        return BuildThick(part, surface, target, toward, thickness1, thickness2, foot, label, name);
+    }
+
+    static dynamic BuildThick(dynamic part, object surface, object target, object toward, double thickness1, double thickness2, double[] foot, string label, string name)
+    {
         bool sided = thickness1 != thickness2;
-        double[] foot = sided ? TowardFoot(part, target, surface, toward) : null;  // before building
         dynamic sf = SeparateShapes(part, label);
         dynamic thick = Solid(part, sf.AddNewThickSurface(Ref(part, surface), 0, sided ? TrialThickness : thickness1, sided ? 0.0 : thickness2), name);
         if (sided) OrientThick(part, thick, surface, target, toward, thickness1, thickness2, foot, true);
@@ -5374,46 +5380,6 @@ public static partial class Kbe
             return new double[] { v, c[0], c[1], c[2] };
         }
         catch (Exception) { return new double[4]; }
-    }
-
-    // Task 82 (designer: "the thick goes the wrong way", twice): the normal line's direction need not match the side
-    // CATIA thickens to, so the built solid is measured: its centre of gravity minus the surface's lies on the side
-    // of the thicker offset. A wrong side is swapped in place.
-    static void CheckThickSide(dynamic part, dynamic body, double[] before, dynamic thick, object surface, double[] dir, bool firstThicker)
-    {
-        Func<double> side = () =>
-        {
-            // centre of the solid the thick added: (V1 C1 - V0 C0) / (V1 - V0)
-            double[] v1 = VolumeCog(part, body);
-            double dv = v1[0] - before[0];
-            if (dv <= 0) throw new KbeException("加厚没有增加体积");
-            double[] a = new double[3];
-            for (int i = 0; i < 3; i++) a[i] = (v1[0] * v1[i + 1] - before[0] * before[i + 1]) / dv;
-            double[] b = Cog(Measurable(part, surface));
-            return ((a[0] - b[0]) * dir[0] + (a[1] - b[1]) * dir[1] + (a[2] - b[2]) * dir[2]) * (firstThicker ? 1 : -1);
-        };
-        double h;
-        try { h = side(); }
-        catch (Exception e) { Log("警告：未能核对加厚方向（读不到重心：" + e.Message + "），请在 CATIA 中查看"); return; }
-        if (h > 0) { Log("加厚方向已核对：实体在给定方向一侧（重心偏离 " + h.ToString("0.###") + " mm）"); return; }
-        string how;
-        try { thick.swap_OffsetSide(); how = "swap_OffsetSide"; }
-        catch (Exception)
-        {
-            try
-            {
-                double t = Convert.ToDouble(thick.TopOffset.Value);
-                thick.TopOffset.Value = Convert.ToDouble(thick.BotOffset.Value);
-                thick.BotOffset.Value = t;
-                how = "交换两侧厚度";
-            }
-            catch (Exception e) { Log("警告：加厚方向反了（重心偏离 " + h.ToString("0.###") + " mm），但翻转失败：" + e.Message + "；请在 CATIA 中点 Reverse Direction"); return; }
-        }
-        part.UpdateObject(thick);
-        double h2 = side();
-        Refresh(part);
-        Log(h2 > 0 ? "加厚方向反了，已翻转（" + how + "），实体现在在给定方向一侧"
-            : "警告：加厚方向翻转（" + how + "）后仍不在给定方向一侧（重心偏离 " + h2.ToString("0.###") + " mm），请在 CATIA 中检查");
     }
 
     /// <summary>缝合曲面：把搭在实体上的曲面 surface 缝到当前几何体，增 / 减材料到曲面；flip 换保留侧。</summary>

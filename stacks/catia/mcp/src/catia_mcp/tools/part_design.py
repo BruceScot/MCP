@@ -736,7 +736,7 @@ def catia_thick_surface(
 
     Use: with 'toward' the first thickness grows toward the side of a point, a body / solid (its centre of gravity)
     or a list (their mean, e.g. all text solids). The reference must lie above or below the surface. With direction
-    and point instead, the side is told by the surface normal at the point.
+    and point instead, the reference is a point 1 mm off the surface at 'point', on the side of the direction.
     Not for: turning a thick surface already built (catia_orient_toward).
     Output: name, body, side_checked, swapped, direction_line.
     Other side: keep 'toward', give thickness=0 and thickness2=the thickness.
@@ -745,7 +745,7 @@ def catia_thick_surface(
     Errors: 'does not project onto the surface': the reference lies beside it; nothing is thickened: ask the user for
     a point above the surface on the side meant, do not retry with another name. 'The side is known, but ... cannot
     be built': the thickness is too large for the surface there; ask for a smaller one.
-    Same method as Kbe.ThickSurfaceSideOf.
+    Same method as Kbe.ThickSurfaceSideOf (toward) / Kbe.ThickSurfaceToward (direction, point).
     """
     if thickness + thickness2 <= 0:
         raise ValidationError_("Give a thickness above 0 on at least one side.")
@@ -756,22 +756,21 @@ def catia_thick_surface(
             f"An object named {name!r} already exists.", hint="Leave name out, or choose another name."
         )
     name = name or s.free_name(part, "Thick")
-    side, info = 0, {}
+    info: dict = {}
+    foot: list[float] = []
     if toward is not None:
         if direction is not None:
             raise ValidationError_("Give either toward or direction + point, not both.")
         target = _toward_point(s, toward, name)
         info |= {"toward": toward, "toward_point": target}
         if thickness != thickness2:
-            info["toward_foot"] = [
-                round(v, 3) for v in _toward_foot(s, doc, part, target, refs.resolve(s, doc, part, surface))
-            ]
+            foot = _toward_foot(s, doc, part, target, refs.resolve(s, doc, part, surface))
     elif direction is not None:
         if point is None:
             raise ValidationError_("direction needs point: a point on the surface where its normal is read.")
         from .frame import _scratch
         from .gsd_toolbars import catia_gsd_line_normal
-        from .support import _line_dir
+        from .support import _line_dir, _xyz
 
         with _scratch(s) as tmp:
             normal = _line_dir(
@@ -782,8 +781,14 @@ def catia_thick_surface(
         dot = sum(a * b for a, b in zip(normal, direction, strict=True))
         if abs(dot) < 1e-6:
             raise ValidationError_("direction lies in the surface at point: give a direction across the surface.")
-        side = 0 if dot > 0 else 1
-        info |= {"surface_normal": [round(x, 4) for x in normal], "reversed": side == 1}
+        info["surface_normal"] = [round(x, 4) for x in normal]
+        if thickness != thickness2:
+            # a point just off the surface on the side of the direction; further when point itself is off the surface
+            foot = [float(v) for v in _xyz(s, point)]
+            gap = s.spa(doc).GetMeasurable(refs.resolve(s, doc, part, surface))
+            h = float(gap.GetMinimumDistance(refs.resolve(s, doc, part, point))) + 1.0
+            h = h if dot > 0 else -h
+            info["toward_point"] = _toward_mark(s, [p + h * n for p, n in zip(foot, normal, strict=True)], name)
     body = None
     if new_body:
         body = s.ensure_work_body(part, new_solid=True)
@@ -794,14 +799,13 @@ def catia_thick_surface(
             part.InWorkObject = body
         info["body"] = str(body.Name)
     r = refs.resolve(s, doc, part, surface)
-    sided = toward is not None and thickness != thickness2
+    sided = (toward is not None or direction is not None) and thickness != thickness2
     built = (TRIAL_THICKNESS, 0.0) if sided else (thickness, thickness2)
     with FeatureBuilder(s, doc, part, label="ThickSurface", name=name, expect="add", new_solid=True) as fb:
-        thick = fb.track(part.ShapeFactory.AddNewThickSurface(r, side, *built))
+        thick = fb.track(part.ShapeFactory.AddNewThickSurface(r, 0, *built))
         out = fb.commit(surface=surface, **info)
     if sided:
         pt = refs.resolve(s, doc, part, out["toward_point"])
-        foot = out.pop("toward_foot")
         out |= _orient_thick(s, doc, part, thick, r, pt, out["toward_point"], thickness, thickness2, foot, new=True)
         before, after = out["volume_mm3"]["before"], s.volume_mm3(doc, part, fb.body)  # not the trial's
         out["volume_mm3"] = {
@@ -809,8 +813,6 @@ def catia_thick_surface(
             "after": after and round(after, 4),
             "delta": after and round(after - (before or 0.0), 4),
         }
-    elif body is not None and direction is not None and thickness != thickness2:
-        out |= _check_thick_side(s, doc, part, body, thick, r, direction, thickness > thickness2)
     return out
 
 
@@ -818,15 +820,21 @@ def _toward_point(s: Session, toward: str | list[str], label: str | None) -> str
     """The point the thick grows toward: the element itself when it is a point, else a point at its centre of
     gravity (<label>_Toward, hidden, in ThickConstruction)."""
     from .fixture_ops import _point_or_cog
-    from .gsd import catia_gsd_point
-    from .support import _hide, _xyz
+    from .support import _xyz
 
     try:
         _xyz(s, toward)
         return toward
     except Exception:  # noqa: BLE001 - not a point: a point at its centre of gravity
         pass
-    xyz = _point_or_cog(s, toward)
+    return _toward_mark(s, _point_or_cog(s, toward), label)
+
+
+def _toward_mark(s: Session, xyz: Any, label: str | None) -> str:
+    """The hidden reference point <label>_Toward in ThickConstruction."""
+    from .gsd import catia_gsd_point
+    from .support import _hide
+
     name = None
     if label:  # assistant log 12-27: a retry after a failed check met the point of the first try
         _, part = s.part_doc()
@@ -905,7 +913,7 @@ def _orient_thick(
     the trial on the Second Offset must bring it nearer, else the point lies beside the surface. The normal line is
     not used: its direction need not match the side CATIA thickens to (task 82, assistant log 12-26). Then t1 is set
     on the side facing the point, t2 on the other, and the distance checked: max(d - t1, 0).
-    Same method as Kbe.ThickSurfaceSideOf / Kbe.OrientToward (OrientThick)."""
+    Same method as Kbe.ThickSurfaceSideOf / ThickSurfaceToward / OrientToward (OrientThick)."""
     spa = s.spa(doc)
 
     def put(top: float, bottom: float, what: str) -> None:
@@ -982,46 +990,6 @@ def _orient_thick(
 
 
 _THICK_HINT = "Too thick for a tight bend of the surface? Try a smaller thickness, or check the surface in CATIA."
-
-
-def _check_thick_side(
-    s: Session, doc: Any, part: Any, body: Any, thick: Any, surface: Any, direction: list[float], first: bool
-) -> dict:
-    """Task 82: the normal line's direction need not match the side CATIA thickens to; the solid's centre of gravity
-    minus the surface's must lie on the side of the thicker offset, else the side is swapped."""
-    spa = s.spa(doc)
-    sign = 1 if first else -1
-
-    def h() -> float:
-        a = s.vbs_array(spa.GetMeasurable(part.CreateReferenceFromObject(body)), "GetCOG", 3)
-        b = s.vbs_array(spa.GetMeasurable(surface), "GetCOG", 3)
-        return sign * sum((x - y) * d for x, y, d in zip(a, b, direction, strict=True))
-
-    try:
-        before = h()
-    except Exception as e:  # noqa: BLE001 - not measurable: reported, not fatal
-        return {"side_checked": False, "warning": f"The side could not be checked: {e}"}
-    if before > 0:
-        return {"side_checked": True, "swapped": False}
-    try:
-        thick.swap_OffsetSide()
-    except Exception:  # noqa: BLE001 - older releases: swap the two offsets instead
-        try:
-            t = float(thick.TopOffset.Value)
-            thick.TopOffset.Value = float(thick.BotOffset.Value)
-            thick.BotOffset.Value = t
-        except Exception as e:  # noqa: BLE001 - reported: the designer reverses it by hand
-            return {
-                "side_checked": True,
-                "swapped": False,
-                "warning": f"The side is wrong but could not be swapped ({e}): use Reverse Direction in CATIA.",
-            }
-    part.UpdateObject(thick)
-    after = h()
-    out = {"side_checked": True, "swapped": True}
-    if after <= 0:
-        out["warning"] = "The side is still wrong after swapping: check it in CATIA (Reverse Direction)."
-    return out | _refresh(part)
 
 
 @tool("part", tier="write")

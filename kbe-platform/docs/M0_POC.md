@@ -192,7 +192,7 @@ End Sub
 - [ ] **KBE 实体都建在本次运行的几何体中**（12-25，只用替身验证过；12-27 起名称固定为 KBE_Body）：Pad / Pocket 等在 `InWorkObject` 为新几何体时建在其中；新几何体里第一个特征是 Pocket（没有实体可切）时 CATIA 会报错，需确认提示是否清楚；ThickSurfaceToward 用加厚前后几何体的体积和重心求新增实体重心来核对朝向。
 - [ ] **凹槽 Second Limit 可为负**（12-25，只用替身验证过）：`Kbe.Pocket(..., secondDepthMm)` / `catia_pocket(second_depth)` 设 `SecondLimit.LimitMode = 0`（长度）和 `SecondLimit.Dimension.Value`。待确认：负值在真实 CATIA 中被接受且方向与对话框里 Second Limit 一致。
 - [ ] **任意元素上取点**（12-25，只用编译和替身验证过）：`Kbe.AnyPointOn` / `catia_point_on_element` 按 Measurable 的 Volume / Area / Length 判断类型。待确认：实体特征（如 Solid.1）的 Parent.Parent 是所在 Body；AddNewPointOnSurface（无参考点、距离 0）落在提取面的中间。
-- [ ] **加厚建在新几何体并核对朝向**（task 82，12-25，只用编译和替身验证过）：`Kbe.ThickSurfaceToward` / `catia_thick_surface` 默认在空的 KBE_Body 或新几何体 name_Body 中加厚（在 PartBody 中与后盖实体相切时更新失败，弹出 “Tangent configurations have been created during boolean operation”），建成后比较实体重心与曲面重心判断朝向，反了用 `swap_OffsetSide()`（不行则交换 TopOffset / BotOffset）。待确认：这两个翻转方法名；新几何体中加厚能一次更新成功；实体 / 曲面的 GetCOG 可读。
+- [ ] **加厚建在新几何体并核对朝向**（task 82，12-25，只用编译和替身验证过）：`Kbe.ThickSurfaceToward` / `catia_thick_surface` 默认在空的 KBE_Body 或新几何体 name_Body 中加厚（在 PartBody 中与后盖实体相切时更新失败，弹出 “Tangent configurations have been created during boolean operation”），朝向判断 12-28 起改为第 4 节“先判断方向再加厚”。待确认：新几何体中加厚能一次更新成功。
 - [ ] **按外部点判断曲面方向 / 保留侧**（12-25，只用替身验证过）：`Kbe.SurfaceNormalToward` / `catia_surface_normal_toward`（点投影到曲面 → 垂足处切平面法向 → 翻到点一侧），`Kbe.SplitKeepingSideOf` / `catia_gsd_split_keep_side`（截断平面：保留部分重心与点同侧；其他截断元素：保留离点较近一侧）。待确认：点投影到曲面（垂足在曲面边界外时）是否失败；分割后曲面的 GetCOG 可读；翻转后重心随之更新。
 - [ ] **布圆草图平面垂直于圆心处曲面法向**（12-25，只用替身验证过）：`Kbe.CircleSketches` / `catia_circle_sketches` 在每个圆心处做曲面切平面取法向，圆心沿法向偏离 offset，草图平面过圆心、法向为该法向；direction 只定外侧。待确认：圆心点在后盖（含挖孔后的曲面）上时 AddNewPlaneTangent 能建出来；切平面法向的朝向在各圆心是否一致（不给外侧方向时可能有的朝里）。
 - [ ] **接合曲面默认 Check tangency**（12-25，只用替身验证过）：`Kbe.Join` / `catia_gsd_join` 对有面积的元素调用 `HybridShapeAssemble.SetTangencyContinuity(True)`。待确认：方法名与录制宏一致；后盖、翻边各片在真实模型上是否相切（不相切时接合会更新失败，需要再决定是否对这类接合关掉）。
@@ -301,7 +301,7 @@ End Sub
 - [ ] 曲面布圆（任务 57）：曲面重心投影不到曲面上时，改用重心在曲面边界上的最近点和该处曲面法线（`AddLineNormal`），需确认边界点处的法线能建出来，且布圆结果与原来一致。
 - [ ] **引导线两侧的面按边的名称取**（12-27，只用替身对象测过）：V5R34 SP6 上 `GetMinimumDistance` 从选中的边到面报错，点到面、面到面正常；SP3 三种都正常。现在选的是实体边时，`FlangeSides` / `EdgeFaces` / `catia_edge_faces` 从边名中的两个 `Face:(…)` 得到面，不测距离；名称取不到时才在几何体中查找（SP3 的原方法；引导线测不出时改用引导线上的点）。需确认 SP3 和 SP6 上零件 014 的 11 段引导线、零件 009 的 9 段引导线都能做出翻边支撑，日志有“按所选边的名称取得”。
 - [ ] **面的宽度 = 面积 / 该面所邻引导线的长度**（12-27，只用替身对象测过）：原来用 2 × 面积 / 周长，V5R34 SP6 任务 4 得到 157.5 / 246.8 mm，而 SP3 上同样 11 段引导线是 10～63（外板）和 2.3～3.1（翻边）；是周长还是按名称取的面测错，当时日志没有记录。现在日志写出每个面的面积、长度和宽度。需确认 SP3 和 SP6 上零件 014 第 1 段引导线两侧的面积为 537.2 和 4633.6 mm²，11 段都能分出翻边。
-- [ ] **先判断方向再加厚**（12-28，任务 87，只用替身对象测过；代替 12-26 的“先建好再对调厚度”）：接合曲面按自身方向加厚 15 mm 更新失败，方向没有核对，程序却继续。现在同一个加厚特征先给 0.1 mm，量它到参考点的距离定下哪一侧，再设成要求的厚度；做不出来时报错停止，特征停用保留。需确认：接合曲面试加厚 0.1 mm 能更新；朝文字一侧 15 mm 能做出来；`TopOffset` / `BotOffset` 可在更新失败前后改写。
+- [ ] **先判断方向再加厚**（12-28，任务 87，只用替身对象测过；代替 12-26 的“先建好再对调厚度”）：接合曲面按自身方向加厚 15 mm 更新失败，方向没有核对，程序却继续。现在同一个加厚特征先给 0.1 mm，量它到参考点的距离定下哪一侧，再设成要求的厚度；做不出来时报错停止，特征停用保留。需确认：接合曲面试加厚 0.1 mm 能更新；朝文字一侧 15 mm 能做出来；`TopOffset` / `BotOffset` 可在更新失败前后改写。用方向向量指定（`direction` + `point`、`Kbe.ThickSurfaceToward`）时也一样：沿法线在给定方向一侧 1 mm 处建隐藏参考点，再试 0.1 mm。旧版“先加厚再对调”在 V5R34 SP3 上对 Multiple Extract.1 朝文字 15 mm、反向 5 mm 均成功（12-28 设计助手日志）。
 - [ ] **凸台 / 凹槽朝向**（12-28，任务 87，只用替身对象测过）：`SketchPlane` 直接读 `GetAbsoluteAxisData` 在 R34 上得到全 0，误报“在平面上，判断不了方向”。已改用 `SketchAxis`（任务 66 的读法）。需确认草图 2、圆草图、草图 3 的凹槽方向正确。
 - [ ] 同一个对话框第二次运行前撤销 / 删除过 `KBE_Geo` 时，重新按名称查找或新建，不再用到设计师的几何图形集（任务 3 曾用到 `Open_body.13`）。
 

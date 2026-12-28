@@ -1,6 +1,8 @@
 """Tools that close the gaps against the reference CATIA MCP server: kinematics, knowledgeware, measurement,
 part design, surfaces, sketch splines and drafting (fake CATIA)."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from catia_mcp.core.errors import DocumentError, ValidationError_
@@ -144,20 +146,31 @@ def test_surface_to_solid_and_blend(tools, s, app):
 
 
 def test_thick_surface_side_follows_the_given_direction(tools, s, app, monkeypatch):
-    from catia_mcp.tools import support
+    """Designer 12-28: a direction is told like toward - a point 1 mm off the surface on its side, then the trial."""
+    from catia_mcp.tools import part_design, support
 
     call(tools, s, "catia_new_part")
     call(tools, s, "catia_gsd_plane_offset", reference="yz", offset=0, name="S", geo_set="Inputs")
-    call(tools, s, "catia_gsd_point", x=0, y=0, z=0, name="P", geo_set="Inputs")
-    sides = []
+    call(tools, s, "catia_gsd_point", x=0, y=7, z=0, name="P", geo_set="Inputs")
+    built, checks, marks = [], [], []
     fake = app.ActiveDocument.Part.ShapeFactory
     real = type(fake).AddNewThickSurface
-    monkeypatch.setattr(type(fake), "AddNewThickSurface", lambda self, *a: sides.append(a[1]) or real(self, *a))
+    monkeypatch.setattr(type(fake), "AddNewThickSurface", lambda self, *a: built.append(a[1:]) or real(self, *a))
     monkeypatch.setattr(support, "_line_dir", lambda s, n: [-1.0, 0.0, 0.0])  # surface normal points to -X
-    r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[1, 0, 0], point="P")
-    assert r["reversed"] is True and sides == [1]
-    r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[-1, 0, 0.2], point="P")
-    assert r["reversed"] is False and sides == [1, 0]
+    monkeypatch.setattr(support, "_xyz", lambda s, n: (0.0, 7.0, 0.0))
+    gap = SimpleNamespace(GetMinimumDistance=lambda o: 0.0)
+    monkeypatch.setattr(s, "spa", lambda doc: SimpleNamespace(GetMeasurable=lambda r: gap))
+    monkeypatch.setattr(part_design, "_toward_mark", lambda s, xyz, label: marks.append((xyz, label)) or "P")
+    monkeypatch.setattr(part_design, "_orient_thick", lambda *a, **k: checks.append(a[7:]) or {"swapped": True})
+    r = call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[1, 0, 0], point="P", name="A")
+    assert marks == [([1.0, 7.0, 0.0], "A")] and built == [(0, 0.1, 0.0)] and r["swapped"]
+    assert checks == [(3.0, 0.0, [0.0, 7.0, 0.0])]
+    call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[-1, 0, 0.2], point="P")
+    assert marks[-1][0] == [-1.0, 7.0, 0.0]
+    with pytest.raises(Exception, match="lies in the surface"):
+        call(tools, s, "catia_thick_surface", surface="S", thickness=3, direction=[0, 1, 0], point="P")
+    call(tools, s, "catia_thick_surface", surface="S", thickness=3, thickness2=3, direction=[1, 0, 0], point="P")
+    assert built[-1] == (0, 3.0, 3.0) and len(checks) == 2  # the same on both sides: nothing to tell
 
 
 def test_thick_surface_side_is_told_by_a_trial_before_the_thickness_is_set(monkeypatch):
