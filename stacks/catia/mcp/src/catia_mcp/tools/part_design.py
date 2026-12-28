@@ -895,8 +895,8 @@ TRIAL_THICKNESS = 0.1  # mm
 
 
 def _thick_gap(s: Session, doc: Any, part: Any, thick: Any, pt: Any, target: str, outside: bool = True) -> float:
-    """Distance from a point to the thick. When CATIA does not measure the solid as a whole (site 12-28, SP3:
-    GetMinimumDistance failed) and the point is outside it, the nearest of its faces. Same as Kbe's ThickGap."""
+    """Distance from a point to the thick. When CATIA does not measure the solid as a whole and the point is outside
+    it, the nearest of its faces. Same as Kbe's ThickGap."""
     try:
         return refs.min_distance(s, doc, part.CreateReferenceFromObject(thick), pt, f"{thick.Name} and {target}")
     except FeatureError:

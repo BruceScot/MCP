@@ -1156,7 +1156,7 @@ public static class T { public static double D = 50, MaxTop = 5, MaxBot = 99; pu
     typeof(Kbe).GetField("_catia", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, new App());
     // task 87: 15 mm fits only on the text's side, the second one; it is never tried on the other
     if (Run(15, 0) != "ok" || string.Join(" ", Log) != "0.1/0 0/0.1 0/15 part") { Console.WriteLine(string.Join(" ", Log)); return 1; }
-    // site 12-28 (SP3): the solid is not measured as a whole: the nearest of its faces; when those fail too, the names
+    // the solid is not measured as a whole: the nearest of its faces; when those fail too, the names
     Refuse = true;
     if (Run(15, 0) != "ok" || K.BotOffset.Value != 15) return 6;
     if (Run(60, 0) != "ok" || K.BotOffset.Value != 60) return 7;  // the point ends up inside: not checked, not stopped
@@ -1201,7 +1201,7 @@ public class Coll<X> where X : Named, new() { public List<X> L = new List<X>(); 
     throw new Exception("no " + i); }
   public X Add() { X x = new X(); L.Add(x); if (Added != null) Added(x); return x; } }
 public class Surf : Named { }
-public class Pt : Named { public double X, Y, Z; }
+public class Pt : Named { public double X, Y, Z; public bool Built; }
 public class Line : Named { }
 public class Thick : Named { public Num TopOffset = new Num(), BotOffset = new Num(); }
 public class Body : Named { public Coll<Thick> Shapes = new Coll<Thick>(); }
@@ -1217,6 +1217,7 @@ public class Meas { public object E;
   public void GetPoint(object[] a) { Pt p = (Pt)E; a[0] = p.X; a[1] = p.Y; a[2] = p.Z; }
   public void GetPointsOnCurve(object[] a) { for (int i = 0; i < 9; i++) a[i] = 0.0; a[5] = 5.0; a[8] = 10.0; }
   public double GetMinimumDistance(object o) { Pt p = E as Pt ?? (Pt)o; object x = E is Pt ? o : E;
+    if (!p.Built) { T.Refused++; throw new Exception("GetMinimumDistance failed"); }  // site 12-28: not updated yet
     return x is Surf ? Math.Abs(p.Z) : Math.Max(Math.Abs(p.Z) - (p.Z > 0 ? T.K.BotOffset : T.K.TopOffset).Value, 0); } }
 public class Spa { public object GetMeasurable(object r) { return new Meas { E = r }; } }
 public class Doc : Named { public object GetWorkbench(string n) { return new Spa(); } }
@@ -1227,12 +1228,12 @@ public class Part { public string Name = "Door"; public Doc Parent = new Doc(); 
     Bodies.Added = b => InWorkObject = b; HybridBodies.Added = b => InWorkObject = b; }
   public object CreateReferenceFromObject(object o) { return o; }
   public object FindObjectByName(string n) { throw new Exception("not found"); }
-  public void Inactivate(object o) { } public void UpdateObject(object o) { } public void Update() { } }
+  public void Inactivate(object o) { } public void UpdateObject(object o) { if (o is Pt) ((Pt)o).Built = true; } public void Update() { } }
 public class App { public object ActiveDocument = null; }
-public static class T { public static Thick K; public static Pt Aux;
+public static class T { public static Thick K; public static Pt Aux; public static int Refused;
   public static int Main() {
     typeof(Kbe).GetField("_catia", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, new App());
-    Part p = new Part(); dynamic part = p; Pt at = new Pt { X = 4, Y = 5, Name = "P" };
+    Part p = new Part(); dynamic part = p; Pt at = new Pt { X = 4, Y = 5, Name = "P", Built = true };
     Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 0, 0.2, 1, 15, 0, "A");
     if (K.TopOffset.Value != 0 || K.BotOffset.Value != 15) { Console.WriteLine(K.TopOffset.Value + "/" + K.BotOffset.Value); return 1; }
     Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 0, 0, -1, 15, 0, "B");
@@ -1243,6 +1244,7 @@ public static class T { public static Thick K; public static Pt Aux;
     Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 0, 0, 1, 2, 2, "D");
     if (K.TopOffset.Value != 2 || K.BotOffset.Value != 2) return 4;
     try { Kbe.ThickSurfaceToward(part, Kbe.RunGeo(part), new Surf(), at, 1, 0, 0, 2, 0, "E"); return 5; } catch (KbeException) { }
+    if (Refused != 0) return 6;
     return 0; } }
 """  # noqa: E501
 

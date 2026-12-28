@@ -234,7 +234,7 @@ def test_thick_surface_side_is_told_by_a_trial_before_the_thickness_is_set(monke
         orient(15.0, 0.0, new=False)
     assert (thick.TopOffset.Value, thick.BotOffset.Value) == (15.0, 0.0)
 
-    # site 12-28 (SP3): the solid is not measured as a whole: the nearest of its faces
+    # the solid is not measured as a whole: the nearest of its faces
     state["limit"], state["refuse"] = {}, True
     monkeypatch.setattr(part_design.refs, "topology", lambda *a: [Measurable("F"), Measurable("F")])
     r = orient(15.0, 0.0)

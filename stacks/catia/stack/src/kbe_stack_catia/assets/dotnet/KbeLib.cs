@@ -1359,9 +1359,9 @@ public static partial class Kbe
         {
             try
             {
-                double d = k == 0 ? Gap(part, element2, element1) : Gap(part, element1, element2);
+                double d = k == 0 ? Gap(part, element1, element2) : Gap(part, element2, element1);
                 Log("测距：" + Describe(element1) + " 到 " + Describe(element2) + " 第一次量不出（" + why + "），"
-                    + (k == 0 ? "交换两个元素" : "更新元素") + "后量得 " + d.ToString("0.####") + " mm");
+                    + (k == 0 ? "更新元素" : "交换两个元素") + "后量得 " + d.ToString("0.####") + " mm");
                 return d;
             }
             catch (Exception) { }
@@ -5042,7 +5042,8 @@ public static partial class Kbe
         // a point just off the surface on the side of the direction; further when point itself is off the surface
         double[] p = GetPointCoords(part, point);
         double h = (MeasureInPart(part, surface, point) + 1.0) * (dot > 0 ? 1 : -1);
-        dynamic target = AddPoint(part, ProcessSet(part, "ThickConstruction"), p[0] + h * d[0], p[1] + h * d[1], p[2] + h * d[2], label + "_Toward");
+        // updated at once: a point CATIA has not built yet cannot be measured (site 12-28, "GetMinimumDistance failed")
+        dynamic target = Built(part, AddPoint(part, ProcessSet(part, "ThickConstruction"), p[0] + h * d[0], p[1] + h * d[1], p[2] + h * d[2], label + "_Toward"));
         HideQuietly(part, target);
         string who = "给定方向 (" + dx.ToString("0.###") + ", " + dy.ToString("0.###") + ", " + dz.ToString("0.###") + ") 一侧的参考点";
         return BuildThick(part, surface, target, who, thickness1, thickness2, p, label, name);
@@ -5061,7 +5062,7 @@ public static partial class Kbe
         catch (Exception)
         {
             double[] at = PointOrCog(part, toward);
-            target = AddPoint(part, ProcessSet(part, "ThickConstruction"), at[0], at[1], at[2], label + "_Toward");
+            target = Built(part, AddPoint(part, ProcessSet(part, "ThickConstruction"), at[0], at[1], at[2], label + "_Toward"));
             HideQuietly(part, target);
         }
         double[] foot = thickness1 != thickness2 ? TowardFoot(part, target, surface, toward) : null;  // before building
@@ -5098,7 +5099,7 @@ public static partial class Kbe
             catch (Exception)
             {
                 double[] at = PointOrCog(part, toward);
-                target = AddPoint(part, ProcessSet(part, "ThickConstruction"), at[0], at[1], at[2], (string.IsNullOrEmpty(name) ? fn : name) + "_Toward");
+                target = Built(part, AddPoint(part, ProcessSet(part, "ThickConstruction"), at[0], at[1], at[2], (string.IsNullOrEmpty(name) ? fn : name) + "_Toward"));
                 HideQuietly(part, target);
             }
             OrientThick(part, f, f.Surface, target, toward, t1, t2, TowardFoot(part, target, f.Surface, toward), false);
@@ -5230,8 +5231,7 @@ public static partial class Kbe
         Log("加厚方向已核对：朝 " + who + "，实测 " + got.ToString("0.###") + " mm，应为 " + good.ToString("0.###") + " mm");
     }
 
-    // Distance from a point outside the thick to it. When CATIA does not measure the solid as a whole (site 12-28, SP3:
-    // GetMinimumDistance failed), the nearest of its faces: the same for a point outside. Same as catia-mcp _thick_gap.
+    // Distance from a point outside the thick to it. When CATIA does not measure the solid as a whole, the nearest of its faces: the same for a point outside. Same as catia-mcp _thick_gap.
     static double ThickGap(dynamic part, dynamic thick, object target)
     {
         try { return MeasureInPart(part, thick, target); }
