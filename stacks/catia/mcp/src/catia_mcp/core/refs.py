@@ -25,7 +25,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .errors import ReferenceError_
+from .com import describe_exception
+from .errors import FeatureError, ReferenceError_
 from .session import Session, iter_collection
 
 TOKEN_HELP = (
@@ -175,6 +176,20 @@ def solid_owner(part: Any, name: str) -> str:
 def resolve_measured(s: Session, doc: Any, part: Any, token: str) -> Any:
     """Like resolve, for measuring: a solid feature stands for its body (solid_owner)."""
     return resolve(s, doc, part, solid_owner(part, token))
+
+
+def min_distance(s: Session, doc: Any, a: Any, b: Any, what: str = "the two elements") -> float:
+    """Smallest distance (mm) between two references. CATIA may refuse one direction and take the other (V5R34 SP6,
+    12-27: edge to face fails, point to face works): the other one is tried too. Same as Kbe.MeasureInPart."""
+    spa = s.spa(doc)
+    try:
+        return float(spa.GetMeasurable(a).GetMinimumDistance(b))
+    except Exception as exc:  # noqa: BLE001 - tried the other way round
+        why = describe_exception(exc)
+    try:
+        return float(spa.GetMeasurable(b).GetMinimumDistance(a))
+    except Exception as exc:  # noqa: BLE001
+        raise FeatureError(f"CATIA cannot measure the distance between {what}, in either direction: {why}") from exc
 
 
 def resolve_groups(s: Session, doc: Any, part: Any, tokens: list[str]) -> list[list[Any]]:

@@ -650,8 +650,8 @@ def _touch_mm(s: Session, name: str, other: str | list[str]) -> float:
     if isinstance(other, list):
         return min(_touch_mm(s, name, o) for o in other)
     doc, part = s.part_doc()
-    m = s.spa(doc).GetMeasurable(s.ref(part, s.find(part, name)))
-    return float(m.GetMinimumDistance(refs.resolve_measured(s, doc, part, other)))
+    a, b = s.ref(part, s.find(part, name)), refs.resolve_measured(s, doc, part, other)
+    return refs.min_distance(s, doc, a, b, f"{name} and {other}")
 
 
 @tool("gsd", tier="write")

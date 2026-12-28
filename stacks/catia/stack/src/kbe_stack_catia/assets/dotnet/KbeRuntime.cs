@@ -605,7 +605,7 @@ public static partial class Kbe
                 while (inner is TargetInvocationException && inner.InnerException != null) inner = inner.InnerException;
                 Log("ERROR step=[" + _step + "] " + inner.GetType().Name + ": " + inner.Message);
                 LogTree(null, "出错");
-                status = "出错：" + inner.Message;
+                status = "出错" + (string.IsNullOrEmpty(_step) ? "" : "（步骤：" + _step + "）") + "：" + inner.Message;
             }
             finally
             {

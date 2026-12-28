@@ -1091,7 +1091,14 @@ public static class T { public static int Mode, FromPoints;
     Mode = 0;  // measured: searched, though the names tell the faces too (site 12-28)
     if (!p.Faces.Contains((Refc)Kbe.EdgeFaces(p, null, new Set(), new object[] { two }, 3)[0])) return 12;
     if (Kbe.EdgeFaces(p, null, new Set(), new object[] { two.Replace(";49)", ";99)") }, 3).Count != 2) return 8;
+    // site 12-28: CATIA refuses edge to point: measured from the point; refused both ways: the elements are named
+    Mode = 1;
+    var on = new Shape { Name = "OnGuide", Point = true, X = 5 };
+    if (Kbe.MeasureInPart(p, Edge(50), on) != 0 || Kbe.MeasureInPart(p, on, Edge(50)) != 0) return 13;
+    if (!File.ReadAllText(log).Contains("交换两个元素后量得 0 mm")) return 14;
     Mode = 2;
+    try { Kbe.MeasureInPart(p, Edge(50), on); return 15; }
+    catch (KbeException e) { if (!e.Message.Contains("OnGuide") || !e.Message.Contains("GetMinimumDistance failed")) return 16; }
     try { Kbe.EdgeFaces(p, null, new Set(), guides, 3); return 5; }
     catch (Exception e) { return e.Message.Contains("共 4 个面") && e.Message.Contains("GetMinimumDistance failed") ? 0 : 6; } } }
 """  # noqa: E501
@@ -1122,17 +1129,23 @@ public class Thick { public string Name = "T"; public Num TopOffset = new Num(),
 public class Sketch { public string Name = "Sk"; public void GetAbsoluteAxisData(object[] a) { for (int i = 0; i < 9; i++) a[i] = 0.0; } }
 public class Eval { public object Evaluate(string code, int l, string f, object[] a) {
   return new object[] { 10.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 }; } }
-public class App { public object ActiveDocument = null; public Eval SystemService = new Eval(); }
+public class App { public object ActiveDocument = new Doc(); public Eval SystemService = new Eval(); }
+public class Face { public double Off; } public class Item { public object Reference; }
+public class Sel { List<object> L = new List<object>(); public void Clear() { L.Clear(); } public void Add(object o) { }
+  public void Search(string q) { foreach (double off in new[] { 9.0, 0.0, 30.0 }) L.Add(new Item { Reference = new Face { Off = off } }); }
+  public int Count { get { return L.Count; } } public object Item(int i) { return L[i - 1]; } }
 public class Meas { public object E; public double GetMinimumDistance(object o) { object x = E is Pt ? o : E;
+  if (x is Thick && T.Refuse || x is Face && T.RefuseFaces) throw new Exception("GetMinimumDistance failed");
+  if (x is Face) return ((Face)x).Off + Math.Max(T.D - (T.Second ? T.K.BotOffset : T.K.TopOffset).Value, 0);
   return x is Surf ? T.D : Math.Max(T.D - (T.Second ? T.K.BotOffset : T.K.TopOffset).Value, 0); } }
 public class Spa { public object GetMeasurable(object r) { return new Meas { E = r }; } }
-public class Doc { public string Name = "P.CATPart"; public object GetWorkbench(string n) { return new Spa(); } }
+public class Doc { public string Name = "P.CATPart"; public Sel Selection = new Sel(); public object GetWorkbench(string n) { return new Spa(); } }
 public class Part { public string Name = "P"; public Doc Parent = new Doc(); public object CreateReferenceFromObject(object o) { return o; }
   public void Inactivate(object o) { T.Log.Add("off"); } public void Update() { T.Log.Add("part"); }
   public void UpdateObject(object o) { if (!(o is Thick)) return; string v = T.K.TopOffset.Value + "/" + T.K.BotOffset.Value;
     if (T.Log.Count == 0 || T.Log[T.Log.Count - 1] != v) T.Log.Add(v);
     if (T.K.TopOffset.Value > T.MaxTop || T.K.BotOffset.Value > T.MaxBot) throw new Exception("UpdateObject failed"); } }
-public static class T { public static double D = 50, MaxTop = 5, MaxBot = 99; public static bool Second = true;
+public static class T { public static double D = 50, MaxTop = 5, MaxBot = 99; public static bool Second = true, Refuse, RefuseFaces;
   public static Thick K = new Thick(); public static List<string> Log = new List<string>();
   static string Run(double a, double b) { Log.Clear();
     try { Kbe.OrientThick(new Part(), K, new Surf(), new Pt(), "Body.3", a, b, null, true); return "ok"; }
@@ -1143,7 +1156,14 @@ public static class T { public static double D = 50, MaxTop = 5, MaxBot = 99; pu
     typeof(Kbe).GetField("_catia", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, new App());
     // task 87: 15 mm fits only on the text's side, the second one; it is never tried on the other
     if (Run(15, 0) != "ok" || string.Join(" ", Log) != "0.1/0 0/0.1 0/15 part") { Console.WriteLine(string.Join(" ", Log)); return 1; }
-    Second = false;
+    // site 12-28 (SP3): the solid is not measured as a whole: the nearest of its faces; when those fail too, the names
+    Refuse = true;
+    if (Run(15, 0) != "ok" || K.BotOffset.Value != 15) return 6;
+    if (Run(60, 0) != "ok" || K.BotOffset.Value != 60) return 7;  // the point ends up inside: not checked, not stopped
+    RefuseFaces = true;
+    string e0 = Run(15, 0);
+    if (!e0.Contains(" T ") || !e0.Contains("3 个面也都量不出")) { Console.WriteLine(e0); return 8; }
+    Refuse = RefuseFaces = false; Second = false;
     string e1 = Run(15, 0);
     if (!e1.Contains("方向已判断好") || !e1.Contains("UpdateObject failed") || !Log.Contains("off")) { Console.WriteLine(e1); return 2; }
     if (Run(3, 0) != "ok" || K.TopOffset.Value != 3) return 3;

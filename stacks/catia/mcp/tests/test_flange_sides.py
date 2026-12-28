@@ -322,3 +322,23 @@ def test_a_z_cut_cuts_the_guide_then_the_flange_at_the_point_z(monkeypatch):
     g, f, at, plane = fixture_ops._cut_flange(None, "F_Guide", "F_Flange", "Z", [1.0, 2.0, 460.0], "F", "FCons", "Out")
     assert made == [(0.0, 0.0, 1.0, 460.0, "Out")] and at == 460.0 and (g, f, plane) == ("F_GZ", "F_FZ", "F_CPZ")
     assert splits == [("F_Guide", "F_CPZ", "F_MidZ"), ("F_Flange", "F_CPZ", "F_MidZ2")]
+
+
+def test_a_distance_catia_refuses_is_measured_the_other_way_round(tools, s, app, monkeypatch):
+    """Site 12-28: 'The method GetMinimumDistance failed' stopped a program without naming the elements."""
+    call(tools, s, "catia_new_part")
+    for name, x in (("A", 0), ("B", 7)):
+        call(tools, s, "catia_gsd_point", x=x, y=0, z=0, name=name, geo_set="Inputs")
+    plain = fake_catia.Measurable.GetMinimumDistance
+    refused = {"A"}
+
+    def dist(self, other):
+        if str(self.ref.target.Name) in refused:
+            raise RuntimeError("The method GetMinimumDistance failed")
+        return plain(self, other)
+
+    monkeypatch.setattr(fake_catia.Measurable, "GetMinimumDistance", dist)
+    assert call(tools, s, "catia_measure_distance", a="A", b="B")["distance_mm"] == 7
+    refused.add("B")
+    with pytest.raises(FeatureError, match="between A and B, in either direction.*GetMinimumDistance failed"):
+        call(tools, s, "catia_measure_distance", a="A", b="B")

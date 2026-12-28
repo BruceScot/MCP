@@ -119,7 +119,7 @@ def catia_measure_distance(s: Session, a: Ref, b: Ref) -> dict:
     """Minimum distance between two elements (mm). A solid feature (Solid.1) is measured as its whole body."""
     doc, part = s.part_doc()
     ra, rb = refs.resolve_measured(s, doc, part, a), refs.resolve_measured(s, doc, part, b)
-    d = float(s.spa(doc).GetMeasurable(ra).GetMinimumDistance(rb))
+    d = refs.min_distance(s, doc, ra, rb, f"{a} and {b}")
     return {"a": a, "b": b, "distance_mm": round(d, 6)}
 
 

@@ -188,6 +188,9 @@ def test_thick_surface_side_is_told_by_a_trial_before_the_thickness_is_set(monke
             self.what = what
 
         def GetMinimumDistance(self, other):  # noqa: N802 - CATIA name
+            whats = {self.what, getattr(other, "what", other)}
+            if "T" in whats and state.get("refuse") or "F" in whats and state.get("refuse_faces"):
+                raise RuntimeError("The method GetMinimumDistance failed")
             if self.what == "S" or state["beside"]:
                 return state["d"]
             return max(state["d"] - getattr(thick, state["side"]).Value, 0.0)
@@ -230,6 +233,18 @@ def test_thick_surface_side_is_told_by_a_trial_before_the_thickness_is_set(monke
         state["limit"] = {"BotOffset": 5.0, "TopOffset": 20.0}
         orient(15.0, 0.0, new=False)
     assert (thick.TopOffset.Value, thick.BotOffset.Value) == (15.0, 0.0)
+
+    # site 12-28 (SP3): the solid is not measured as a whole: the nearest of its faces
+    state["limit"], state["refuse"] = {}, True
+    monkeypatch.setattr(part_design.refs, "topology", lambda *a: [Measurable("F"), Measurable("F")])
+    r = orient(15.0, 0.0)
+    assert r["swapped"] and r["side_checked"] and r["measured_mm"] == 35.0
+    r = orient(60.0, 0.0)  # the point ends up inside: built on the side told, not checked
+    assert r["swapped"] and not r["side_checked"] and "not checked" in r["warning"]
+    state["refuse_faces"] = True
+    with pytest.raises(Exception, match="between T and Q"):
+        orient(15.0, 0.0)
+    state["refuse"] = state["refuse_faces"] = False
 
     state["limit"], state["d"] = {}, 0.05  # nearer than the trial, thicker than the distance on both sides
     r = orient(10.0, 5.0)

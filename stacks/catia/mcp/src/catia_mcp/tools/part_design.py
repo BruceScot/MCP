@@ -894,6 +894,25 @@ def _refresh(part: Any) -> dict:
 TRIAL_THICKNESS = 0.1  # mm
 
 
+def _thick_gap(s: Session, doc: Any, part: Any, thick: Any, pt: Any, target: str, outside: bool = True) -> float:
+    """Distance from a point to the thick. When CATIA does not measure the solid as a whole (site 12-28, SP3:
+    GetMinimumDistance failed) and the point is outside it, the nearest of its faces. Same as Kbe's ThickGap."""
+    try:
+        return refs.min_distance(s, doc, part.CreateReferenceFromObject(thick), pt, f"{thick.Name} and {target}")
+    except FeatureError:
+        if not outside:
+            raise
+        gaps = []
+        for f in refs.topology(s, doc, part, "face", str(thick.Name)):
+            try:
+                gaps.append(refs.min_distance(s, doc, pt, f))
+            except FeatureError:
+                continue
+        if not gaps:
+            raise
+        return min(gaps)
+
+
 def _orient_thick(
     s: Session,
     doc: Any,
@@ -933,10 +952,7 @@ def _orient_thick(
                 kept = f"{thick.Name} has its thicknesses back."
             raise FeatureError(f"{what} ({str(exc).splitlines()[0]}). {kept}", hint=_THICK_HINT) from exc
 
-    def measured() -> float:
-        return float(spa.GetMeasurable(part.CreateReferenceFromObject(thick)).GetMinimumDistance(pt))
-
-    d = float(spa.GetMeasurable(surface).GetMinimumDistance(pt))
+    d = refs.min_distance(s, doc, surface, pt, f"the surface and {target}")
     if d < 0.02:
         put(t1, t2, "The thick cannot be built")
         warning = f"{target} lies on the surface: the side could not be told, the surface's own orientation is used."
@@ -949,11 +965,11 @@ def _orient_thick(
     tol = trial / 4
     cannot = f"The surface cannot even be thickened by {trial:.3f} mm: it has a gap, an overlap or a sharp corner"
     put(trial, 0.0, cannot)
-    tries = [measured()]
+    tries = [_thick_gap(s, doc, part, thick, pt, target)]
     same = abs(tries[0] - (d - trial)) <= tol
     if not same:
         put(0.0, trial, cannot)
-        tries.append(measured())
+        tries.append(_thick_gap(s, doc, part, thick, pt, target))
         if abs(tries[0] - d) > tol or abs(tries[1] - (d - trial)) > tol:
             put(t1, t2, "The side cannot be told, and the thick cannot be built")
             _refresh(part)
@@ -970,23 +986,24 @@ def _orient_thick(
         f"The side is known, but {t1:g} mm toward {target} and {t2:g} mm away from it cannot be built",
     )
     refreshed = _refresh(part)
-    good, bad, got = max(d - t1, 0.0), max(d - t2, 0.0), measured()
+    good, bad = max(d - t1, 0.0), max(d - t2, 0.0)
+    told = {
+        "swapped": not same,
+        "distance_to_surface_mm": round(d, 3),
+        "trial": {"thickness_mm": round(trial, 3), "measured_mm": [round(x, 3) for x in tries]},
+        "expected_mm": round(good, 3),
+    }
+    try:
+        got = _thick_gap(s, doc, part, thick, pt, target, outside=good > 0)
+    except FeatureError as exc:  # the side is told already: only the check is missing
+        return (
+            {"side_checked": False, "warning": f"Built on the side told, not checked: {exc}"} | told | line | refreshed
+        )
     if abs(got - good) > max(0.02, abs(good - bad) / 4):
         raise FeatureError(
             f"{target} is {got:.3f} mm from the thick, expected {good:.3f}.", hint="Check the thick in CATIA."
         )
-    return (
-        {
-            "side_checked": True,
-            "swapped": not same,
-            "distance_to_surface_mm": round(d, 3),
-            "trial": {"thickness_mm": round(trial, 3), "measured_mm": [round(x, 3) for x in tries]},
-            "expected_mm": round(good, 3),
-            "measured_mm": round(got, 3),
-        }
-        | line
-        | refreshed
-    )
+    return {"side_checked": True} | told | {"measured_mm": round(got, 3)} | line | refreshed
 
 
 _THICK_HINT = "Too thick for a tight bend of the surface? Try a smaller thickness, or check the surface in CATIA."

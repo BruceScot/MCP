@@ -1348,9 +1348,33 @@ public static partial class Kbe
     /// <summary>零件内两个元素之间的最小距离（mm）；元素可以是对象或 FindElement 能找到的名称。</summary>
     public static double MeasureInPart(dynamic part, object element1, object element2)
     {
+        string why;
+        try { return Gap(part, element1, element2); }
+        catch (Exception e) { why = e.Message; }
+        // CATIA may refuse one direction and take the other (V5R34 SP6, 12-27: edge to face fails, point to face works),
+        // and an element built but not updated has nothing to measure yet
+        foreach (object x in new[] { element1, element2 })
+            if (x != null && !(x is string) && !IsReference(x)) { try { part.UpdateObject((dynamic)x); } catch (Exception) { } }
+        for (int k = 0; k < 2; k++)
+        {
+            try
+            {
+                double d = k == 0 ? Gap(part, element2, element1) : Gap(part, element1, element2);
+                Log("测距：" + Describe(element1) + " 到 " + Describe(element2) + " 第一次量不出（" + why + "），"
+                    + (k == 0 ? "交换两个元素" : "更新元素") + "后量得 " + d.ToString("0.####") + " mm");
+                return d;
+            }
+            catch (Exception) { }
+        }
+        throw new KbeException("CATIA 量不出 " + Describe(element1) + " 到 " + Describe(element2)
+            + " 的距离，交换方向也不行（元素未更新、建失败或没有几何？）：" + why);
+    }
+
+    static double Gap(dynamic part, object from, object to)
+    {
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
-        return Convert.ToDouble(spa.GetMeasurable(Ref(part, SolidOwner(part, element1, true)))
-            .GetMinimumDistance(Ref(part, SolidOwner(part, element2, true))));
+        return Convert.ToDouble(spa.GetMeasurable(Ref(part, SolidOwner(part, from, true)))
+            .GetMinimumDistance(Ref(part, SolidOwner(part, to, true))));
     }
 
     /// <summary>零件主几何体的包围盒 {xmin, ymin, zmin, xmax, ymax, zmax}（mm），由实体所有顶点求得：
@@ -5172,12 +5196,12 @@ public static partial class Kbe
         double trial = Math.Min(TrialThickness, d / 2), tol = trial / 4;
         string thin = trial.ToString("0.###"), cannot = "曲面试加厚 " + thin + " mm 就做不出来，曲面本身有问题（接合处有缝、重叠或尖角）";
         SetThick(part, thick, trial, 0, cannot, back);
-        double first = MeasureInPart(part, thick, target), second = first;
+        double first = ThickGap(part, thick, target), second = first;
         bool same = Math.Abs(first - (d - trial)) <= tol;
         if (!same)
         {
             SetThick(part, thick, 0, trial, cannot, back);
-            second = MeasureInPart(part, thick, target);
+            second = ThickGap(part, thick, target);
             if (Math.Abs(first - d) > tol || Math.Abs(second - (d - trial)) > tol)
             {
                 SetThick(part, thick, t1, t2, "加厚 " + tn + " 做不出来，也判断不了方向", back);
@@ -5193,11 +5217,37 @@ public static partial class Kbe
         SetThick(part, thick, same ? t1 : t2, same ? t2 : t1, "加厚方向已判断好，但朝 " + who + " 一侧 " + t1.ToString("0.###") + " mm、反侧 "
             + t2.ToString("0.###") + " mm 做不出来（厚度可能大于曲面急弯处的半径），请减小厚度或调整曲面", back);
         Refresh(part);
-        double good = Math.Max(d - t1, 0), bad = Math.Max(d - t2, 0), got = MeasureInPart(part, thick, target);
+        double good = Math.Max(d - t1, 0), bad = Math.Max(d - t2, 0), got;
+        try { got = good > 0 ? ThickGap(part, thick, target) : MeasureInPart(part, thick, target); }
+        catch (KbeException e)  // the side is told already: only the check is missing
+        {
+            Log("警告：加厚已按判断好的方向做出，但没有核对成：" + e.Message);
+            return;
+        }
         if (Math.Abs(got - good) > Math.Max(0.02, Math.Abs(good - bad) / 4))
             throw new KbeException("加厚 " + tn + " 到 " + who + " 实测 " + got.ToString("0.###") + " mm，朝向它时应为 " + good.ToString("0.###")
                 + " mm：请在 CATIA 中检查");
         Log("加厚方向已核对：朝 " + who + "，实测 " + got.ToString("0.###") + " mm，应为 " + good.ToString("0.###") + " mm");
+    }
+
+    // Distance from a point outside the thick to it. When CATIA does not measure the solid as a whole (site 12-28, SP3:
+    // GetMinimumDistance failed), the nearest of its faces: the same for a point outside. Same as catia-mcp _thick_gap.
+    static double ThickGap(dynamic part, dynamic thick, object target)
+    {
+        try { return MeasureInPart(part, thick, target); }
+        catch (KbeException e)
+        {
+            double best = double.MaxValue;
+            int n = 0;
+            System.Collections.Generic.List<object> faces = Topology(part, thick, "Face");
+            foreach (object f in faces)
+            {
+                try { best = Math.Min(best, Gap(part, target, f)); n++; } catch (Exception) { }
+            }
+            if (n == 0) throw new KbeException(e.Message + "；它的 " + faces.Count + " 个面也都量不出");
+            Log("测距：" + Describe((object)thick) + " 整体量不出，改为逐面量（" + n + " / " + faces.Count + " 个面），最近 " + best.ToString("0.####") + " mm");
+            return best;
+        }
     }
 
     // Set both offsets and update. A failure stops the program (task 87: a warning only, and the program reported the
