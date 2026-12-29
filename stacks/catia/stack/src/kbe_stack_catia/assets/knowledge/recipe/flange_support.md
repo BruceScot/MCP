@@ -14,6 +14,7 @@
 - 截断后的引导线｜曲线｜隐藏｜r.Guide；要沿同一段引导线继续做时使用
 - 截断后的翻边｜曲面｜隐藏｜r.Flange；同上
 使用说明：
+- 翻边取引导线旁的窄面，再向外多取一层相邻的面；不用让设计师另选外侧的面
 - 一次调用就完成识别外板和翻边、截断、求切点、平行曲线、切翻边、外插、接合；程序里不要改成逐步调用
 - 截断只截引导线和翻边，不截外板；截断平面与引导线不相交时报错，说明截断点不在引导线范围内
 - 返回字段只用这些：Result、CutPlanes、KeepPoint、Guide、Flange、TangentMethod、DeviationMm、CheckMm、ExtrapolateBoundary、Warnings、Sides、TangentPoint、Parallel、Trimmed、Edges、Extensions

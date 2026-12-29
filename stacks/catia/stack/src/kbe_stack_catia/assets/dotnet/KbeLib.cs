@@ -1931,17 +1931,19 @@ public static partial class Kbe
     }
 
     // method: "reflect_line" (reflect line on B crossed with the section plane) or "extremum" (the fallback)
+    // strip: a part of B tried when B as a whole has no reflect line (a flat outer flange parallel to the normal)
     static dynamic TangentPoint(dynamic part, dynamic geoSet, object guide, object surfaceA, object surfaceB, double ratio,
-        string name, out string method)
+        string name, out string method, object strip = null)
     {
         method = "reflect_line";
         dynamic p = Built(part, AddPointOnCurve(part, geoSet, guide, ratio, null));
         dynamic pl = Built(part, Finish(part, geoSet, part.HybridShapeFactory.AddNewPlaneNormal(Ref(part, guide), Ref(part, p)), null));
         dynamic n = Built(part, AddLineNormal(part, geoSet, surfaceA, p, 10.0, null));
+        foreach (object b in strip == null ? new[] { surfaceB } : new[] { surfaceB, strip })
         try
         {
             dynamic f = part.HybridShapeFactory;
-            dynamic rl = Built(part, Finish(part, geoSet, f.AddNewReflectLine(Ref(part, surfaceB), f.AddNewDirection(Ref(part, n)), 90.0, 1, 1), null));
+            dynamic rl = Built(part, Finish(part, geoSet, f.AddNewReflectLine(Ref(part, b), f.AddNewDirection(Ref(part, n)), 90.0, 1, 1), null));
             dynamic tp = Built(part, Intersect(part, geoSet, pl, rl, null));
             // task 44: on a long joined guide the reflect line can cross the section plane more than once; the
             // part update then failed at this intersection. Keep the solution nearest the guide point.
@@ -1952,7 +1954,7 @@ public static partial class Kbe
         }
         catch (Exception e)
         {
-            Log("切点：反射线做不出来或与截面不相交（" + e.Message + "），改用截线的极值点（备用方法）");
+            Log("切点：反射线做不出来或与截面不相交（" + e.Message + "），改用" + (strip != null && b != strip ? "引导线旁的翻边面" : "截线的极值点（备用方法）"));
         }
         method = "extremum";
         dynamic sec = Built(part, Intersect(part, geoSet, pl, surfaceB, null));
@@ -3032,7 +3034,8 @@ public static partial class Kbe
     // At samples points along each guide piece, the faces of the body passing through the point (normally two).
     static System.Collections.Generic.List<System.Collections.Generic.List<int>> FacesAlong(dynamic part, dynamic body, dynamic geoSet,
         object[] guides, int samples, System.Collections.Generic.List<object> faces, System.Collections.Generic.List<object> points,
-        System.Collections.Generic.List<double> lengths = null)  // lengths: per row, the length of guide it stands for (mm)
+        System.Collections.Generic.List<double> lengths = null,  // per row, the length of guide it stands for (mm)
+        System.Collections.Generic.List<object> bodyFaces = null)  // gets every face of the body (none: faces told by name)
     {
         if (samples < 1) samples = 1;
         dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
@@ -3111,6 +3114,7 @@ public static partial class Kbe
             }
         }
         if (faces.Count == 0) Log("在 " + where + " 的 " + all.Count + " 个面中没有与引导线相接的面");
+        if (bodyFaces != null) bodyFaces.AddRange(all);
         var rows = new System.Collections.Generic.List<System.Collections.Generic.List<int>>();
         foreach (object probe in probes)
             {
@@ -3328,7 +3332,9 @@ public static partial class Kbe
     {
         public dynamic GuideCopy;
         public dynamic Panel;
-        public dynamic Flange;
+        public dynamic Flange;  // the faces beside the guide and the next ones outwards
+        public dynamic Strip;   // only the faces beside the guide; null when there is nothing further out
+        public System.Collections.Generic.List<object> OuterFaces = new System.Collections.Generic.List<object>();
         public System.Collections.Generic.List<object> PanelFaces = new System.Collections.Generic.List<object>();
         public System.Collections.Generic.List<object> FlangeFaces = new System.Collections.Generic.List<object>();
         public System.Collections.Generic.List<double> PanelWidths = new System.Collections.Generic.List<double>();
@@ -3345,9 +3351,85 @@ public static partial class Kbe
         catch (Exception ex) { throw new KbeException(name + " 的几段接合失败（" + ex.Message + "）。" + failHint); }
     }
 
+    // Designer 12-28: the faces beside the guide are only the first part of the flange; the ones across their outward edges
+    // belong to it too (one layer). An edge ending at an end of the guide leads along the flange, not outwards. The faces
+    // are found with the middle point of each edge (point to face: the measure every CATIA release accepts).
+    // Same as catia-mcp _outer_faces.
+    internal static System.Collections.Generic.List<object> OuterFaces(dynamic part, dynamic cons, object strip, object guide,
+        System.Collections.Generic.List<object> bodyFaces, System.Collections.Generic.List<object> known)
+    {
+        var r = new System.Collections.Generic.List<object>();
+        dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
+        double[] g = GetCurveEnds(part, guide);
+        double[][] ends = { new[] { g[0], g[1], g[2] }, new[] { g[6], g[7], g[8] } };
+        dynamic sm = Measurable(part, strip);
+        var near = new System.Collections.Generic.List<object>();
+        foreach (object f in bodyFaces)
+        {
+            if (known.Contains(f)) continue;
+            try { if (Convert.ToDouble(sm.GetMinimumDistance(f)) > 0.001) continue; }
+            catch (Exception) { }  // refused: decided at the points
+            near.Add(f);
+        }
+        var points = new System.Collections.Generic.List<object>();
+        try
+        {
+            foreach (object e in Topology(part, strip, "Edge"))
+            {
+                double[] c;
+                try { c = GetCurveEnds(part, e); } catch (Exception) { continue; }
+                double[] a = { c[0], c[1], c[2] }, b = { c[6], c[7], c[8] };
+                if (Dist(a, ends[0]) < 0.01 || Dist(a, ends[1]) < 0.01 || Dist(b, ends[0]) < 0.01 || Dist(b, ends[1]) < 0.01) continue;
+                dynamic p = Built(part, AddPoint(part, cons, c[3], c[4], c[5], null));
+                points.Add(p);
+                dynamic m = ComDispatch.For((object)spa.GetMeasurable(part.CreateReferenceFromObject(p)));
+                foreach (object f in near)
+                {
+                    if (r.Contains(f)) continue;
+                    try { if (Convert.ToDouble(m.GetMinimumDistance(f)) <= 0.001) r.Add(f); }
+                    catch (Exception) { }
+                }
+            }
+        }
+        finally { DropAll(part, points); }
+        return r;
+    }
+
+    // name_Flange: the faces beside the guide joined with the next layer outwards; only the former when there is none
+    static void BuildFlange(dynamic part, dynamic geoSet, dynamic cons, FlangeSidesResult res, System.Collections.Generic.List<object> bodyFaces, string name)
+    {
+        try
+        {
+            dynamic strip = Merged(part, cons, cons, res.FlangeFaces, name + "_Strip", AdjustGuide);
+            var known = new System.Collections.Generic.List<object>(res.FlangeFaces);
+            known.AddRange(res.PanelFaces);
+            var outer = OuterFaces(part, cons, strip, res.GuideCopy, bodyFaces, known);
+            if (outer.Count > 0)
+            {
+                var items = new System.Collections.Generic.List<object> { strip };
+                for (int k = 0; k < outer.Count; k++)
+                {
+                    string label = "";
+                    try { label = Convert.ToString(((dynamic)outer[k]).DisplayName); } catch (Exception) { }
+                    Log("翻边向外多取的面 " + (k + 1) + "：" + label);
+                    items.Add(Built(part, Extract(part, cons, outer[k], 3, name + "_Outer" + (k + 1))));
+                }
+                res.Flange = Built(part, Join(part, geoSet, items.ToArray(), name + "_Flange"));
+                res.Strip = strip;
+                res.OuterFaces = outer;
+                Log("翻边由引导线旁的 " + res.FlangeFaces.Count + " 个面和向外一层的 " + outer.Count + " 个面组成");
+                return;
+            }
+            Log("警告：引导线旁的翻边面外侧没有找到相邻的面，只用引导线旁的 " + res.FlangeFaces.Count + " 个面");
+        }
+        catch (Exception e) { Log("警告：翻边向外多取一层失败（" + e.Message + "），只用引导线旁的 " + res.FlangeFaces.Count + " 个面"); }
+        res.Flange = Merged(part, geoSet, cons, res.FlangeFaces, name + "_Flange", AdjustGuide);
+    }
+
     /// <summary>翻边支撑的输入：由设计师选的引导线（一条，或首尾相连的几条）得到引导线副本 name_Guide、外板 name_Panel、
     /// 翻边 name_Flange。沿引导线取点找两侧的面（只查与引导线相接的面），每处两个面中较窄的（宽度 = 2 × 面积 / 周长，分不出时用
-    /// 面积 / 该面所邻引导线的长度；只测量不建元素）是翻边、另一个是外板；每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、
+    /// 面积 / 该面所邻引导线的长度；只测量不建元素）是翻边、另一个是外板；翻边再越过这些窄面的外侧边向外多取一层面（OuterFaces；没有或接合不上时写警告，只用窄面）。
+    /// 每侧的面提取（不传播：外板与翻边通常相切）后接合。某处不是正好 2 个面、
     /// 两个面宽度相差不到 3 倍、同一个面一处在外板侧一处在翻边侧时报错并提示调整引导线。只新建这三个结果（多段时各段放在
     /// name_Construction 并隐藏），取点用的临时点删除。body 为 null 时取引导线所在的几何体（再不行取主几何体）。</summary>
     public static FlangeSidesResult FlangeSides(dynamic part, dynamic body, dynamic geoSet, object[] guides, string name)
@@ -3358,10 +3440,11 @@ public static partial class Kbe
         var faces = new System.Collections.Generic.List<object>();
         var points = new System.Collections.Generic.List<object>();
         var lengths = new System.Collections.Generic.List<double>();
+        var bodyFaces = new System.Collections.Generic.List<object>();
         var res = new FlangeSidesResult();
         try
         {
-            System.Collections.Generic.List<System.Collections.Generic.List<int>> rows = FacesAlong(part, body, cons, guides, 3, faces, points, lengths);
+            System.Collections.Generic.List<System.Collections.Generic.List<int>> rows = FacesAlong(part, body, cons, guides, 3, faces, points, lengths, bodyFaces);
             foreach (var row in rows)
                 if (row.Count < 2) throw new KbeException("引导线上有一处找到 " + row.Count + " 个面。" + AdjustGuide);
             // more than two: the point is on a joint of the guide (a vertex shared by more faces): no side to read there
@@ -3390,7 +3473,7 @@ public static partial class Kbe
             }
             res.GuideCopy = Merged(part, geoSet, cons, new System.Collections.Generic.List<object>(guides), name + "_Guide", "所选的几段引导线应首尾相连");
             res.Panel = Merged(part, geoSet, cons, res.PanelFaces, name + "_Panel", AdjustGuide);
-            res.Flange = Merged(part, geoSet, cons, res.FlangeFaces, name + "_Flange", AdjustGuide);
+            BuildFlange(part, geoSet, cons, res, bodyFaces, name);
             dynamic spa = part.Parent.GetWorkbench("SPAWorkbench");
             foreach (object e in Topology(part, res.Panel, "Edge"))
             {
@@ -3629,7 +3712,7 @@ public static partial class Kbe
         // the same side as the support's cut. The cut guide lies on the panel's edge, so its midpoint marks that side.
         if (r.CutPlanes.Count > 0) r.KeepPoint = Built(part, AddPointOnCurve(part, cons, guide, 0.5, name + "_Keep"));
         string method;
-        r.TangentPoint = TangentPoint(part, cons, guide, panel, flange, ratio, name + "_X", out method);
+        r.TangentPoint = TangentPoint(part, cons, guide, panel, flange, ratio, name + "_X", out method, r.Sides.Strip);
         r.TangentMethod = method;
         if (method != "reflect_line") r.Warnings.Add("切点用了备用方法（截线极值点），不是反射线与截面的交点");
         r.Parallel = ParallelCurveThrough(part, cons, guide, flange, r.TangentPoint, name + "_Pra");
@@ -3659,7 +3742,8 @@ public static partial class Kbe
         {
             try
             {
-                dynamic t = TangentPoint(part, cons, guide, panel, flange, end, null);
+                string how;
+                dynamic t = TangentPoint(part, cons, guide, panel, flange, end, null, out how, r.Sides.Strip);
                 r.CheckMm.Add(MeasureInPart(part, r.Parallel, t));
             }
             catch (Exception) { r.CheckMm.Add(double.NaN); }

@@ -1120,6 +1120,102 @@ def test_faces_beside_a_guide_when_catia_cannot_measure_from_the_edge(tmp_path):
     assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:])
 
 
+OUTER_FACES_TEST = """
+using System; using System.Collections.Generic; using System.IO;
+public class Box { public double A, B, C, D; public Box(double a, double b, double c, double d) { A = a; B = b; C = c; D = d; }
+  public double Dist(Box o) { return Math.Max(Math.Max(Math.Max(A - o.B, o.A - B), Math.Max(C - o.D, o.C - D)), 0); }
+  public bool Line { get { return A == B || C == D; } } }
+public class Shape { public string Name; public int PropagationType; public List<Box> L = new List<Box>(); public List<Shape> Of = new List<Shape>();
+  public void AddElement(object r) { Shape x = ((Refc)r).S; Of.Add(x); L.AddRange(x.L); }
+  public void SetTangencyContinuity(bool b) { } }
+public class Refc { public string DisplayName; public Shape S; }
+public class Coll<X> : List<X> { public X Item(int i) { return this[i - 1]; } }
+public class Set { public string Name; public Sets HybridBodies = new Sets(); public Coll<Shape> HybridShapes = new Coll<Shape>();
+  public void AppendHybridShape(object o) { Shape x = (Shape)o; if (x.Name == null) x.Name = "E" + ++T.N; HybridShapes.Add(x); } }
+public class Sets : Coll<Set> { public Set Add() { Set x = new Set(); base.Add(x); return x; } }
+public class Body { public string Name = "PartBody"; public Coll<Shape> Shapes = new Coll<Shape>(); }
+public class Item { public object Reference; }
+public class Vis { public void SetShow(int i) { } }
+public class Sel { public Part P; object on; List<Item> found = new List<Item>(); public Vis VisProperties = new Vis();
+  public void Clear() { found.Clear(); } public void Add(object o) { on = o; } public void Delete() { }
+  public int Count { get { return found.Count; } } public Item Item(int i) { return found[i - 1]; }
+  static Refc Seg(double a, double b, double c, double d) { var x = new Shape(); x.L.Add(new Box(a, b, c, d));
+    return new Refc { DisplayName = "edge", S = x }; }
+  public void Search(string q) { found.Clear();
+    if (q.Contains("Face")) { foreach (Refc f in P.Faces) found.Add(new Item { Reference = f }); return; }
+    foreach (Box b in ((Shape)on).L) { if (b.Line) { found.Add(new Item { Reference = Seg(b.A, b.B, b.C, b.D) }); continue; }
+      foreach (Refc e in new[] { Seg(b.A, b.B, b.C, b.C), Seg(b.A, b.B, b.D, b.D), Seg(b.A, b.A, b.C, b.D), Seg(b.B, b.B, b.C, b.D) })
+        found.Add(new Item { Reference = e }); } } }
+public class Meas { public Shape S;
+  double Sum(Func<Box, double> f) { double r = 0; foreach (Box b in S.L) r += f(b); return r; }
+  public double Area { get { double a = Sum(b => (b.B - b.A) * (b.D - b.C)); if (a <= 0) throw new Exception("no area"); return a / 1e6; } }
+  public double Perimeter { get { return Sum(b => 2 * (b.B - b.A + b.D - b.C)); } }
+  public double Length { get { return Sum(b => b.B - b.A + b.D - b.C); } }
+  public double GetMinimumDistance(object o) { double r = 1e9; foreach (Box a in S.L) foreach (Box b in ((Refc)o).S.L) r = Math.Min(r, a.Dist(b)); return r; }
+  public void GetPointsOnCurve(object[] p) { Box a = S.L[0], b = S.L[S.L.Count - 1]; if (!a.Line) throw new Exception("no curve");
+    double[] v = { a.A, a.C, 0, (a.A + b.B) / 2, (a.C + b.D) / 2, 0, b.B, b.D, 0 }; for (int i = 0; i < 9; i++) p[i] = v[i]; } }
+public class Spa { public object GetMeasurable(object r) { return new Meas { S = ((Refc)r).S }; } }
+public class Doc { public string Name = "P.CATPart"; public Sel Selection; public object GetWorkbench(string n) { return new Spa(); } }
+public class App { public object ActiveDocument; }
+public class HSF {
+  public Shape AddNewPointCoord(double x, double y, double z) { var s = new Shape(); s.L.Add(new Box(x, x, y, y)); return s; }
+  public Shape AddNewPointOnCurveFromPercent(object c, double r, bool b) { Box e = ((Refc)c).S.L[0];
+    return AddNewPointCoord(e.A + r * (e.B - e.A), e.C + r * (e.D - e.C), 0); }
+  public Shape AddNewExtract(object r) { var s = new Shape(); s.AddElement(r); return s; }
+  public Shape AddNewJoin(object a, object b) { var s = new Shape(); s.AddElement(a); s.AddElement(b); return s; } }
+public class Part { public string Name = "P"; public Doc Parent = new Doc(); public Body MainBody = new Body(); public Coll<Body> Bodies = new Coll<Body>();
+  public Sets HybridBodies = new Sets(); public HSF HybridShapeFactory = new HSF(); public List<Refc> Faces = new List<Refc>(); public object InWorkObject;
+  public Part() { Parent.Selection = new Sel { P = this }; Bodies.Add(MainBody); }
+  public Refc Face(string n, double a, double b, double c, double d) { var s = new Shape(); s.L.Add(new Box(a, b, c, d));
+    var r = new Refc { DisplayName = n, S = s }; Faces.Add(r); return r; }
+  public object FindObjectByName(string n) { throw new Exception("no"); }
+  public object CreateReferenceFromObject(object o) { if (!(o is Shape)) throw new Exception("a reference already"); return new Refc { S = (Shape)o }; }
+  public void Inactivate(object o) { } public bool IsUpToDate(object o) { return true; }
+  public void UpdateObject(object o) { if (T.Refuse != null && o is Shape && ((Shape)o).Name == T.Refuse) { T.Refuse = null; throw new Exception("not tangent"); } } public void Update() { } }
+public static class T { public static int N; public static string Refuse;
+  static Shape Guide(double a, double b) { var s = new Shape { Name = "G" + a }; s.L.Add(new Box(a, b, 0, 0)); return s; }
+  public static int Main() {
+    string log = Path.GetFullPath("t.log"); Kbe.Init(log, "", false);
+    Part p = new Part();
+    typeof(Kbe).GetField("_catia", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).SetValue(null, new App { ActiveDocument = p.Parent });
+    // x along the guide, y across it: panel | guide | two narrow strips | the rest of the flange | the layer after it
+    p.Face("panel", 0, 20, -50, 0); p.Face("strip1", 0, 10, 0, 1.5); p.Face("strip2", 10, 20, 0, 1.5);
+    Refc outer = p.Face("outer", 0, 20, 1.5, 30); p.Face("next layer", 0, 20, 30, 60);
+    p.Face("strip past the guide", 20, 40, 0, 1.5); p.Face("panel past the guide", 20, 40, -50, 0); p.Face("inner", -20, 0, 0, 1.5);
+    object[] guides = { Guide(0, 10), Guide(10, 20) };
+    var set = new Set { Name = "Out" };
+    var r = Kbe.FlangeSides(p, null, set, guides, "F");
+    if (r.PanelFaces.Count != 1 || r.FlangeFaces.Count != 2) return 1;
+    if (r.OuterFaces.Count != 1 || r.OuterFaces[0] != (object)outer) return 2;
+    Shape f = r.Flange;
+    if (f.Name != "F_Flange" || f.Of.Count != 2 || f.Of[0] != (Shape)r.Strip || f.L.Count != 3 || !set.HybridShapes.Contains(f)) return 3;
+    if (((Shape)r.Strip).Name != "F_Strip" || set.HybridShapes.Contains((Shape)r.Strip)) return 4;
+    if (!File.ReadAllText(log).Contains("翻边向外多取的面 1：outer")) return 5;
+    // the outer face does not join (e.g. a sharp corner): the faces beside the guide alone, and it is said
+    Refuse = "H_Flange";
+    var h = Kbe.FlangeSides(p, null, new Set { Name = "Out2" }, guides, "H");
+    if (h.Strip != null || h.OuterFaces.Count != 0 || ((Shape)h.Flange).L.Count != 2) return 6;
+    if (!File.ReadAllText(log).Contains("翻边向外多取一层失败")) return 7;
+    return 0; } }
+"""  # noqa: E501
+
+
+@pytest.mark.skipif(shutil.which("mcs") is None or shutil.which("mono") is None, reason="needs Mono")
+def test_the_flange_takes_the_next_faces_outwards(tmp_path):
+    """Designer 12-28: the faces beside the guide are only a part of the flange; one more layer outwards belongs to it."""
+    import subprocess
+
+    from kbe_platform.codecheck.dotnet import asset
+
+    for name in ("KbeRuntime.cs", "KbeLib.cs"):
+        (tmp_path / name).write_text(asset(name), encoding="utf-8")
+    (tmp_path / "T.cs").write_text(OUTER_FACES_TEST, encoding="utf-8")
+    refs = ["-r:Microsoft.CSharp.dll", "-r:System.Core.dll", "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll"]
+    subprocess.run(["mcs", "-nologo", "-out:T.exe", *refs, "KbeRuntime.cs", "KbeLib.cs", "T.cs"], cwd=tmp_path, check=True)
+    r = subprocess.run(["mono", "T.exe"], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stdout[-3000:], r.stderr[-3000:], (tmp_path / "t.log").read_text("utf-8")[-2500:])
+
+
 THICK_SIDE_TEST = """
 using System; using System.Collections.Generic; using System.IO; using System.Reflection;
 public class Num { public double Value; }

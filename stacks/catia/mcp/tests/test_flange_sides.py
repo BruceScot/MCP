@@ -167,10 +167,90 @@ def test_flange_sides_merges_the_faces_of_each_side(tools, s, app, scene):
     assert [f["face"] for f in r["panel_faces"]] == ["face#3", "face#5"]
     assert [f["face"] for f in r["flange_faces"]] == ["face#4"]
     assert _set(app, "FlangeSupport") == ["Flange_Guide", "Flange_Panel", "Flange_Flange"]
-    assert _set(app, "Flange_Construction") == ["Flange_Guide1", "Flange_Guide2", "Flange_Panel1", "Flange_Panel2"]
+    assert _set(app, "Flange_Construction") == [
+        "Flange_Guide1",
+        "Flange_Guide2",
+        "Flange_Panel1",
+        "Flange_Panel2",
+        "Flange_Strip",
+    ]
     assert all(h.Name != "__mcp_tmp__" for h in app.ActiveDocument.Part.all_sets())
     with pytest.raises(Exception, match="already exists"):
         call(tools, s, "catia_flange_sides", guides=["G1", "G2"])
+
+
+def test_the_flange_takes_the_next_faces_outwards(tools, s, app, scene, monkeypatch):
+    """Designer 12-28: the faces beside the guide are only a part of the flange; one more layer belongs to it."""
+    seen = {}
+
+    def outer(s, strip, guide, scope, known):
+        seen.update(strip=strip, guide=guide, known=known)
+        doc, part = s.part_doc()
+        return {"face#1": fixture_ops.refs.topology(s, doc, part, "face", None, unique=True)[0]}
+
+    plain = fixture_ops._outer_faces
+    monkeypatch.setattr(fixture_ops, "_outer_faces", outer)
+    r = call(tools, s, "catia_flange_sides", guides=["G1", "G2"])
+    assert seen == {"strip": "Flange_Strip", "guide": "Flange_Guide", "known": ["face#3", "face#4", "face#5"]}
+    assert (r["flange"], r["strip"], r["outer_faces"]) == ("Flange_Flange", "Flange_Strip", ["face#1"])
+    assert "warning" not in r and _set(app, "Flange_Construction")[-2:] == ["Flange_Strip", "Flange_Outer1"]
+
+    # nothing further out: the faces beside the guide alone, and it is said
+    monkeypatch.setattr(fixture_ops, "_outer_faces", plain)
+    r = call(tools, s, "catia_flange_sides", guides=["G1", "G2"], name="F2")
+    assert (
+        r["flange"] == "F2_Flange"
+        and r["outer_faces"] == []
+        and r["strip"] is None
+        and "only the faces" in r["warning"]
+    )
+
+
+def test_the_outer_faces_lie_across_the_outward_edges(s, monkeypatch):
+    """Rectangles (x along the guide, y across it): the strip beside the guide, the flange beyond it, and the strip
+    that runs on past the guide's end, which is not outwards."""
+    import types
+
+    boxes = {
+        "face#1": (0, 20, -50, 0),  # panel
+        "face#2": (0, 20, 0, 1.5),  # strip
+        "face#3": (0, 20, 1.5, 30),  # the flange beyond
+        "face#4": (0, 20, 30, 60),  # a second layer: not taken
+        "face#5": (20, 40, 0, 1.5),  # along the hem past the guide
+    }
+    edges = [(0, 20, 0, 0), (0, 20, 1.5, 1.5), (0, 0, 0, 1.5), (20, 20, 0, 1.5)]
+    named = {"Strip": boxes["face#2"], "Guide": edges[0]}
+
+    def gap(a, b):
+        return max(a[0] - b[1], b[0] - a[1], a[2] - b[3], b[2] - a[3], 0)
+
+    class Meas:
+        def __init__(self, box):
+            self.box = box
+
+        def GetMinimumDistance(self, other):
+            return gap(self.box, other)
+
+    @contextlib.contextmanager
+    def temp_points(doc, part, points):
+        yield [(x, x, y, y) for x, y, _ in points]
+
+    monkeypatch.setattr(s, "part_doc", lambda: (None, None))
+    monkeypatch.setattr(s, "spa", lambda doc: types.SimpleNamespace(GetMeasurable=Meas))
+    monkeypatch.setattr(s, "temp_points", temp_points)
+    monkeypatch.setattr(
+        s,
+        "vbs_array",
+        lambda m, *_: [m.box[0], m.box[2], 0, sum(m.box[:2]) / 2, sum(m.box[2:]) / 2, 0, m.box[1], m.box[3], 0],
+    )
+    monkeypatch.setattr(fixture_ops.refs, "resolve", lambda s, doc, part, n: named[n])
+    monkeypatch.setattr(
+        fixture_ops.refs,
+        "topology",
+        lambda s, d, p, kind, scope, unique: edges if kind == "edge" else list(boxes.values()),
+    )
+    assert list(fixture_ops._outer_faces(s, "Strip", "Guide", None, ["face#1", "face#2"])) == ["face#3"]
+    assert fixture_ops._outer_faces(s, "Strip", "Guide", None, ["Selection_RSur:(Face:(A);X;Z0;G1)"]) == {}
 
 
 def test_flange_sides_asks_to_adjust_the_guide(tools, s, app, scene):
@@ -231,7 +311,7 @@ def test_flange_support_works_on_the_joined_guide_with_one_section(tools, s, app
     must join them and take a single section on the joined curve."""
     calls = {"tangent": [], "parallel": [], "extrapolate": [], "join": []}
 
-    def tangent(s, guide, a, b, ratio, tag):
+    def tangent(s, guide, a, b, ratio, tag, strip=None):
         calls["tangent"].append((guide, a, b, ratio))
         return {"point": f"X{ratio}", "construction": "reflect_line"}
 
@@ -267,7 +347,8 @@ def test_flange_support_works_on_the_joined_guide_with_one_section(tools, s, app
     # task 36: one extrapolation along the whole cut (the parallel curve), not one per edge
     assert calls["extrapolate"] == [("Flange_Pra", "Flange_C", 15)] and r["extrapolated_by"] == "parallel"
     assert calls["join"] == [["Flange_D", "Flange_C"]] and r["result"] == "Flange"
-    assert [c["distance_mm"] for c in r["check"]] == [0.0, 0.0] and "warnings" not in r
+    assert [c["distance_mm"] for c in r["check"]] == [0.0, 0.0]
+    assert [w for w in r["warnings"] if "only the faces beside" not in w] == []
 
 
 def test_flange_support_falls_back_to_the_joined_edges_then_edge_by_edge(monkeypatch):

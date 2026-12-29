@@ -119,25 +119,32 @@ def _delete(s: Session, name: str) -> None:
 
 
 # ---------------------------------------------------------------- tangent point
-def _tangent_point(s: Session, guide: str, surface_a: str, surface_b: str, ratio: float, tag: str) -> dict:
+def _tangent_point(
+    s: Session, guide: str, surface_a: str, surface_b: str, ratio: float, tag: str, strip: str | None = None
+) -> dict:
     """The designer's construction (verified on site, 0 mm): reflect line of B along the normal to A, cut by the
     plane normal to the guide. Fallback when that fails: Extremum of B's section across the normal (an arc end is
-    reported: the section may not turn far enough to be tangent to the normal there)."""
+    reported: the section may not turn far enough to be tangent to the normal there). strip: a part of B tried when
+    B as a whole has no reflect line (a flat outer flange parallel to the normal)."""
     g = CONSTRUCTION
     p = catia_gsd_point_on_curve(s, guide, ratio, name=f"TgGuidePt{tag}", geo_set=g)["name"]
     plane = catia_gsd_plane_normal(s, guide, p, name=f"TgPlane{tag}", geo_set=g)["name"]
     normal = catia_gsd_line_normal(s, surface_a, p, 10.0, name=f"TgNormalA{tag}", geo_set=g)["name"]
     out = {"guide_point": p, "plane": plane, "normal_to_a": normal}
-    try:
-        reflect = catia_gsd_reflect_line(s, surface_b, normal, 90.0, name=f"TgReflect{tag}", geo_set=g)["name"]
-        point = catia_gsd_intersection(s, plane, reflect, name=f"TgPoint{tag}", geo_set=g)["name"]
-        try:  # task 44: several crossings on a long guide failed the part update; keep the one nearest p
-            point = catia_gsd_near(s, point, p, name=f"TgNear{tag}", geo_set=g)["name"]
-        except Exception:  # noqa: BLE001 - a single point: the intersection itself
-            pass
-        return out | {"point": point, "reflect_line": reflect, "construction": "reflect_line"}
-    except Exception as exc:  # noqa: BLE001 - e.g. B has no silhouette along the normal there
-        reason = str(exc).splitlines()[0]
+    reason = ""
+    for b, end in ((surface_b, tag), (strip, f"{tag}Strip")):
+        if b is None:
+            continue
+        try:
+            reflect = catia_gsd_reflect_line(s, b, normal, 90.0, name=f"TgReflect{end}", geo_set=g)["name"]
+            point = catia_gsd_intersection(s, plane, reflect, name=f"TgPoint{end}", geo_set=g)["name"]
+            try:  # task 44: several crossings on a long guide failed the part update; keep the one nearest p
+                point = catia_gsd_near(s, point, p, name=f"TgNear{end}", geo_set=g)["name"]
+            except Exception:  # noqa: BLE001 - a single point: the intersection itself
+                pass
+            return out | {"point": point, "reflect_line": reflect, "construction": "reflect_line"}
+        except Exception as exc:  # noqa: BLE001 - e.g. B has no silhouette along the normal there
+            reason = reason or str(exc).splitlines()[0]
     section = catia_gsd_intersection(s, plane, surface_b, name=f"TgSection{tag}", geo_set=g)["name"]
     across = _unit(_cross(_plane_normal(s, plane), _line_dir(s, normal)))  # in the plane, normal to n
     origin = _xyz(s, p)

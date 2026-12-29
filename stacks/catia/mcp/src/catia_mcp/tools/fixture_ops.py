@@ -492,6 +492,46 @@ def _merged(s: Session, items: list[Any], label: str, name: str, geo_set: str, c
         raise FeatureError(f"The {label.lower()} pieces do not join: {reason}", hint=hint) from exc
 
 
+def _outer_faces(s: Session, strip: str, guide: str, scope: str | None, known: list[str]) -> dict[str, Any]:
+    """The faces across the outward edges of the strip beside the guide (designer 12-28: the flange goes on there), one
+    layer. An edge ending at an end of the guide leads along the flange, not outwards. Found with the middle point of
+    each edge (point to face: the measure every CATIA release accepts). Same as Kbe.OuterFaces."""
+    if not all(t.startswith("face#") for t in known):
+        return {}  # the faces were told by name: CATIA measures no distances here
+    doc, part = s.part_doc()
+    spa, tol = s.spa(doc), s.cfg.topo_tolerance
+
+    def points_of(ref: Any) -> list[tuple[float, ...]]:
+        p = s.vbs_array(spa.GetMeasurable(ref), "GetPointsOnCurve", 9)
+        return [tuple(float(x) for x in p[i : i + 3]) for i in (0, 3, 6)]
+
+    first, _, last = points_of(refs.resolve(s, doc, part, guide))
+    middles = []
+    for e in refs.topology(s, doc, part, "edge", strip, unique=True):
+        try:
+            a, mid, b = points_of(e)
+        except Exception:  # noqa: BLE001 - unmeasurable sliver
+            continue
+        if all(math.dist(x, y) >= 0.01 for x in (a, b) for y in (first, last)):
+            middles.append(mid)
+    suffix = f"@{scope}" if scope else ""
+    strip_m = spa.GetMeasurable(refs.resolve(s, doc, part, strip))
+    near = {}
+    for i, r in enumerate(refs.topology(s, doc, part, "face", scope, unique=True), start=1):
+        if (token := f"face#{i}{suffix}") in known:
+            continue
+        try:
+            if float(strip_m.GetMinimumDistance(r)) > tol:
+                continue
+        except Exception:  # noqa: BLE001 - refused: decided at the points
+            pass
+        near[token] = r
+    if not middles or not near:
+        return {}
+    with s.temp_points(doc, part, middles) as points:
+        return _touching([spa.GetMeasurable(p) for p in points], near, tol)[0]
+
+
 @tool("gsd", tier="write")
 def catia_flange_sides(
     s: Session,
@@ -507,7 +547,9 @@ def catia_flange_sides(
     - the faces on both sides along the guide (as catia_edge_faces) are told apart by width (2 x area / perimeter,
       or area / length of the guide when that cannot tell them; measured, nothing built): at every point the
       narrower face is the flange (hem strip),
-      the other the panel; each side's faces are extracted (no propagation) and joined -> <name>_Panel, <name>_Flange;
+      the other the panel; the flange also takes the next faces outwards across the strip's outer edges (one layer,
+      'outer_faces'; without them, or when they do not join, only the strip with a 'warning'); each side's faces are
+      extracted (no propagation) and joined -> <name>_Panel, <name>_Flange;
     - 'panel_boundary' lists the edges of <name>_Panel along the guide (edge#N@<name>_Panel), for Extrapolate.
 
     Builds only the three results (and hidden pieces of a merged side in <name>_Construction); the points used to
@@ -553,7 +595,18 @@ def catia_flange_sides(
         panel_faces = [t for t in tokens if side[t] == "panel"]
         flange_faces = [t for t in tokens if side[t] == "flange"]
         panel = _merged(s, [near[t] for t in panel_faces], "Panel", name, geo_set, cons)
-        flange = _merged(s, [near[t] for t in flange_faces], "Flange", name, geo_set, cons)
+        strip, outer, alone = None, {}, "no face lies beyond the faces beside the guide"
+        try:
+            strip = _merged(s, [near[t] for t in flange_faces], "Strip", name, cons, cons)
+            outer = _outer_faces(s, strip, guide, scope, tokens)
+            if outer:
+                pieces = [_extract_ref(s, r, f"{name}_Outer{k}", cons) for k, r in enumerate(outer.values(), 1)]
+                flange = catia_gsd_join(s, [strip, *pieces], name=f"{name}_Flange", geo_set=geo_set)["name"]
+        except Exception as exc:  # noqa: BLE001 - the strip alone, as before 12-28
+            outer, alone = {}, f"the next faces outwards could not be added ({str(exc).splitlines()[0]})"
+        if not outer:
+            strip = None
+            flange = _merged(s, [near[t] for t in flange_faces], "Flange", name, geo_set, cons)
         spa = s.spa(doc)
         tol = s.cfg.topo_tolerance
         guide_ref = refs.resolve(s, doc, part, guide)
@@ -577,9 +630,13 @@ def catia_flange_sides(
         "scope": scope,
         "panel_faces": [{"face": t} | {k: round(v, 1) for k, v in sizes[t].items()} for t in panel_faces],
         "flange_faces": [{"face": t} | {k: round(v, 1) for k, v in sizes[t].items()} for t in flange_faces],
+        "outer_faces": list(outer),
+        "strip": strip,
         "samples": _rows_out(rows),
         "panel_boundary": boundary,
     }
+    if not outer:
+        out["warning"] = f"The flange is only the faces beside the guide: {alone}."
     if len(boundary) != 1:
         out["note"] = (
             f"{len(boundary)} panel edges along the guide: for catia_gsd_extrapolate use one of them per piece, "
@@ -676,7 +733,8 @@ def catia_flange_support(
 ) -> dict:
     """Hem support surface of a checking fixture in one call (recipe 翻边支撑), from the picked guide.
 
-    Use: panel A and hem B are found beside the guide (one curve or several that run on, joined into one); the
+    Use: panel A and hem B are found beside the guide (one curve or several that run on, joined into one; B takes
+    the next faces outwards too, one layer); the
     tangent point X on B at 'ratio', the parallel curve <name>_Pra of the guide through X, B split there and
     extrapolated by 'length', all joined. With cut points: planes <name>_CPZ / <name>_CPY normal to Z, then Y, cut
     the guide and B first.
@@ -707,7 +765,7 @@ def catia_flange_support(
     # the side every cut kept: the panel is cut the same way later (designer 12-25), keep_touching=keep_point
     keep = catia_gsd_point_on_curve(s, guide, 0.5, name=f"{name}_Keep", geo_set=cons)["name"] if cuts else None
     tag = _tag(s)
-    tp = _tangent_point(s, guide, panel, flange, ratio, tag)
+    tp = _tangent_point(s, guide, panel, flange, ratio, tag, sides["strip"])
     pra = _parallel_through(s, guide, flange, tp["point"], f"{name}_Pra", cons)
     c = catia_gsd_split(s, flange, pra["name"], keep_touching=panel, name=f"{name}_C", geo_set=cons)
     edges = _edges_along(s, c["name"], pra["name"], panel)
@@ -721,7 +779,7 @@ def catia_flange_support(
     check = []
     for k, r in enumerate((0.0, 1.0), 1):
         try:
-            t = _tangent_point(s, guide, panel, flange, r, f"{tag}E{k}")
+            t = _tangent_point(s, guide, panel, flange, r, f"{tag}E{k}", sides["strip"])
             check.append({"ratio": r, "distance_mm": round(_dist(s, pra["name"], t["point"]), 4)})
         except Exception as exc:  # noqa: BLE001 - an end at a corner: no section there
             check.append({"ratio": r, "error": str(exc).splitlines()[0]})
@@ -734,6 +792,7 @@ def catia_flange_support(
         "guide_pieces": len(guides),
         "panel": panel,
         "flange": flange,
+        "outer_faces": sides["outer_faces"],
         "tangent_point": tp["point"],
         "tangent_construction": tp.get("construction"),
         "parallel": pra["name"],
@@ -748,7 +807,7 @@ def catia_flange_support(
     if cuts:
         out["cuts"] = cuts
         out["keep_point"] = keep
-    warnings = [w for w in (tp.get("warning"), c.get("warning")) if w]
+    warnings = [w for w in (sides.get("warning"), tp.get("warning"), c.get("warning")) if w]
     if tp.get("construction") == "extremum":
         warnings.append("The tangent point used the fallback (extremum of the section), not the reflect line.")
     if extrapolated_by == "edges":
