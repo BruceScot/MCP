@@ -1,4 +1,4 @@
-"""FastAPI dependencies: services, DB session, current user and role checks.
+"""FastAPI dependencies: services, DB session, current user and permission checks.
 
 Authentication by KBE_AUTH_MODE:
 - password (server default): a browser session cookie from the login page (auth.py); no session = 401.
@@ -12,14 +12,15 @@ SSO is planned as an OIDC mode behind the same ``current_user`` dependency, so r
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import cache
 
 from fastapi import Depends, Header, HTTPException, Request
 from kbe_shared.models import User
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import auth
+from .. import auth, permissions
 from ..services import Services
 
 
@@ -64,26 +65,25 @@ def password_login(svc: Services) -> bool:
     return svc.settings.auth_mode == "password" and not svc.settings.local_mode
 
 
-def is_admin(user: User, svc: Services) -> bool:
-    if svc.settings.local_mode:
-        return True
-    if not password_login(svc) and user.username in svc.settings.admin_users:
-        return True
-    return "admin" in (user.roles or [])
-
-
 def role(user: User, svc: Services) -> str:
-    return "admin" if is_admin(user, svc) else auth.role_of(user)
+    if svc.settings.local_mode or (not password_login(svc) and user.username in svc.settings.admin_users):
+        return "admin"
+    return auth.role_of(user)
 
 
-async def require_developer(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:
-    """Development pipeline, knowledge base, assistant: developers and admins (not 普通用户)."""
-    if role(user, svc) in ("admin", "developer"):
-        return user
-    raise HTTPException(403, "需要开发人员权限")
+def can(user: User, svc: Services, permission: str) -> bool:
+    """Whether the user has a permission of permissions.py."""
+    return permissions.allowed(role(user, svc), permission)
 
 
-async def require_admin(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:
-    if is_admin(user, svc):
-        return user
-    raise HTTPException(403, "需要管理员权限")
+@cache
+def require(permission: str) -> Callable[..., Awaitable[User]]:
+    """Dependency for a route: the current user, or 403 without the permission. A misspelt name fails at start-up."""
+    label = permissions.PERMISSIONS[permission][0]
+
+    async def check(user: User = Depends(current_user), svc: Services = Depends(get_svc)) -> User:
+        if can(user, svc, permission):
+            return user
+        raise HTTPException(403, f"没有权限：{label}。需要时请联系管理员")
+
+    return check

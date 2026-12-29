@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..nodes import builds, updates
 from ..services import Services
-from .deps import get_session, get_svc, require_admin
+from .deps import get_session, get_svc, require
 
 router = APIRouter(prefix="/api", tags=["builds"])
 
@@ -24,7 +24,9 @@ def builder(svc: Services) -> builds.Builder:
 
 
 @router.get("/builds")
-async def overview(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _: User = Depends(require_admin)):
+async def overview(
+    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _: User = Depends(require("programs.publish"))
+):
     src = builds.source_dir(svc.settings)
     bridge = await updates.current_bridge(s)
     mcp = (
@@ -72,7 +74,7 @@ class BuildIn(BaseModel):
 
 
 @router.post("/builds")
-async def start(body: BuildIn, svc: Services = Depends(get_svc), admin: User = Depends(require_admin)):
+async def start(body: BuildIn, svc: Services = Depends(get_svc), admin: User = Depends(require("programs.publish"))):
     if body.what not in builds.WHAT:
         raise HTTPException(422, "只能打包 bridge 或 mcp")
     if not builds.VERSION.match(body.version.strip()):
@@ -89,12 +91,12 @@ async def start(body: BuildIn, svc: Services = Depends(get_svc), admin: User = D
 
 
 @router.get("/builds/{bid}/log")
-async def build_log(bid: int, svc: Services = Depends(get_svc), _: User = Depends(require_admin)):
+async def build_log(bid: int, svc: Services = Depends(get_svc), _: User = Depends(require("programs.publish"))):
     return PlainTextResponse(builder(svc).log_text(bid))
 
 
 @router.post("/bridge-packages/{pid}/publish")
-async def publish_bridge(pid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def publish_bridge(pid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require("programs.publish"))):
     """Release an earlier KBE Bridge package again (e.g. go back after a bad one)."""
     pkg = await s.get(BridgePackage, pid)
     if pkg is None:

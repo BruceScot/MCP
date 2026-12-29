@@ -64,6 +64,8 @@ catia-mcp、KBE Bridge                 独立运行在设计师电脑上，不 i
 | `shared/server/src/kbe_shared/sdk.py` | 技术栈包可以使用的接口 |
 | `shared/web/plugin.ts` | 各部分向网页框架提供的页面和菜单 |
 
+- **权限**：流水线和网页只说明需要哪个功能权限（后台 `require("kb.manage")`、`can(user, svc, "code.view")`，网页 `can("kb.manage")`），不判断角色。哪个角色有哪些权限，只写在平台的 `permissions.py` 里。流水线需要新的权限时，请平台在表里加一行。`platform/server/tests/test_permissions.py` 检查。
+- **改约定时先加后删**：先增加新的写法，等对方换完再删旧的，避免一方更新后另一方立刻不能用。
 - **平台 → 流水线**：流水线在 `pyproject.toml` 的 entry point 组 `kbe_platform.plugins` 中登记，实现在 `kbe_pipeline/plugin.py`。没有安装流水线时，平台仍能启动，只是没有对应的接口。
 - **平台、流水线 → 技术栈**：不 import 技术栈包，也不 import catia-mcp。技术栈包在 entry point 组 `kbe.stacks` 中登记，由 `kbe_shared/stacks.py` 自动发现。
 - **网页**：平台只在 `platform/web/src/plugins.ts` 引入 `pipeline/web`；公共部分写成 `@shared/…`。流水线新增页面只改 `pipeline/web/index.ts`。网页依赖包统一写在 `platform/web/package.json`。

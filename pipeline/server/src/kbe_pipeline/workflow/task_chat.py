@@ -57,7 +57,7 @@ _ACTION_LINE = re.compile(r"^[ \t]*【操作】[ \t]*([a-z_]+)[ \t]*[:：]?[ \t]
 _WAITING = ("waiting_human", "needs_human", "failed", "cancelled", "waiting_node")
 
 
-def allowed_actions(task: Task, admin: bool = False) -> list[str]:
+def allowed_actions(task: Task, reviewer: bool = False) -> list[str]:
     """Every control of the pipeline the task's state allows; the designer confirms each one with a button."""
     st, stage = task.status, task.stage
     waiting = st == "waiting_human"
@@ -80,17 +80,17 @@ def allowed_actions(task: Task, admin: bool = False) -> list[str]:
         out.append("verdict")
     if st not in ("running", "queued") and stage in ("check", "testspec", "execute", "review", "done"):
         out.append("run")  # compiled programs only: the platform says so when the language cannot be run by hand
-    if st in SKIPPABLE_STATUS and (stage != "review" or admin):
+    if st in SKIPPABLE_STATUS and (stage != "review" or reviewer):
         out.append("skip")
-    if admin and waiting and stage == "review":
+    if reviewer and waiting and stage == "review":
         out += ["approve", "reject"]
     if st not in ("done", "cancelled"):
         out.append("cancel")
     return list(dict.fromkeys(out))
 
 
-def _actions_prompt(task: Task, admin: bool = False) -> str:
-    names = allowed_actions(task, admin)
+def _actions_prompt(task: Task, reviewer: bool = False) -> str:
+    names = allowed_actions(task, reviewer)
     if not names:
         return "（当前状态没有可执行的操作）"
     lines = "\n".join(f"- {n}：{ACTIONS[n]}" for n in names)
@@ -102,7 +102,7 @@ def _actions_prompt(task: Task, admin: bool = False) -> str:
     )
 
 
-def take_action(answer: str, task: Task, admin: bool = False) -> tuple[str, dict[str, Any] | None]:
+def take_action(answer: str, task: Task, reviewer: bool = False) -> tuple[str, dict[str, Any] | None]:
     """The operation the answer asks for (removed from the text), if the task's state allows it."""
     found = list(_ACTION_LINE.finditer(answer))
     if not found:
@@ -112,7 +112,7 @@ def take_action(answer: str, task: Task, admin: bool = False) -> tuple[str, dict
     name, note = m.group(1), m.group(2).strip().strip("`").strip()
     if name not in ACTIONS:
         return text, None
-    if name not in allowed_actions(task, admin):
+    if name not in allowed_actions(task, reviewer):
         return text + f"\n\n（任务当前在 {task.stage} 阶段、状态 {task.status}，不能执行：{ACTIONS[name]}）", None
     return text, {"name": name, "label": ACTIONS[name], "note": note}
 
@@ -194,7 +194,7 @@ async def chat(
     req: Requirement,
     message: str,
     spec: dict[str, Any] | None = None,
-    admin: bool = False,
+    reviewer: bool = False,
 ) -> dict[str, Any]:
     ctx = task.context or {}
     asked = _now()
@@ -229,7 +229,7 @@ async def chat(
             spec=dumps(spec) if spec else "（尚未生成）",
             situation=await _situation(s, task),
             knowledge=knowledge,
-            actions=_actions_prompt(task, admin),
+            actions=_actions_prompt(task, reviewer),
         )
     messages = [{"role": "system", "content": system}]
     messages += [{"role": m["role"], "content": m["content"]} for m in history[-HISTORY_SENT:]]
@@ -239,7 +239,7 @@ async def chat(
     steps = [{"tool": st["tool"], "args": st.get("args"), "ok": st.get("ok")} for st in result.steps]
     # in spec review the designer submits the discussion (a new spec version) or confirms the spec with the page's
     # buttons: the answers carry no operations
-    answer, action = (result.answer, None) if on_spec else take_action(result.answer, task, admin)
+    answer, action = (result.answer, None) if on_spec else take_action(result.answer, task, reviewer)
     reply = {"role": "assistant", "content": answer, "at": _now(), "stage": task.stage, "steps": steps}
     if thought := progress.thinking():
         reply["thinking"] = thought[-8000:]

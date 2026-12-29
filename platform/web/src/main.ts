@@ -6,7 +6,7 @@ import "element-plus/dist/index.css";
 import "element-plus/theme-chalk/dark/css-vars.css";
 import App from "./App.vue";
 import { onUnauthorized } from "@shared/api";
-import { allows, home, loadMe, me, type Role } from "@shared/session";
+import { can, home, loadMe, me } from "@shared/session";
 import { routes } from "./plugins";
 import "@shared/style.css";
 
@@ -25,7 +25,7 @@ router.beforeEach(async (to) => {
     }
   }
   if (!me.value) return { path: "/login", query: { next: to.fullPath } };
-  if (!allows(to.meta.role as Role | undefined)) return home();
+  if (!can(to.meta.needs as string | undefined)) return home();
   return true;
 });
 

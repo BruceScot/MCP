@@ -44,7 +44,7 @@ class Plugin:
 
     # --- web and command line
     def routers(self) -> list[tuple[APIRouter, str]]:
-        """(router, who may call it): developer | admin | "" (each route checks itself)."""
+        """(router, permission needed for all of it, see permissions.py); "" = each route checks itself."""
         return []
 
     def add_commands(self, sub: argparse._SubParsersAction) -> None:

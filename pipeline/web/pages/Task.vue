@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PageHeader from "@shared/components/PageHeader.vue";
-import { allows } from "@shared/session";
+import { can } from "@shared/session";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -20,7 +20,8 @@ const trace = ref<any[]>([]);
 const tab = ref("spec");
 const version = ref<number | null>(null);
 const diff = ref(false);
-const admin = computed(() => allows("admin")); // only admins see code and the knowledge base, and do the code review
+const seesCode = computed(() => can("code.view"));
+const reviewer = computed(() => can("tasks.review"));
 const manualOpen = ref(false); // manual acceptance checks: collapsed (often long)
 const editCode = ref<string | null>(null);
 const specText = ref<string | null>(null);
@@ -270,7 +271,7 @@ async function submitCode() {
   }
 }
 const SKIPPABLE = ["waiting_human", "waiting_node", "needs_human", "failed", "cancelled"];
-const canSkip = computed(() => SKIPPABLE.includes(task.value?.status) && task.value?.stage !== "done" && (task.value?.stage !== "review" || admin.value));
+const canSkip = computed(() => SKIPPABLE.includes(task.value?.status) && task.value?.stage !== "done" && (task.value?.stage !== "review" || reviewer.value));
 const SKIP_NOTE: Record<string, string> = {
   spec: "用需求原文作为规格（没有验收标准）。",
   plan: "不做技术方案，直接生成代码。",
@@ -412,7 +413,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           </span>
         </div>
         <div class="actions">
-          <template v-if="task.status === 'waiting_human' && (task.stage === 'spec_review' || (task.stage === 'review' && admin))">
+          <template v-if="task.status === 'waiting_human' && (task.stage === 'spec_review' || (task.stage === 'review' && reviewer))">
             <el-button type="primary" @click="approve">{{ task.stage === "spec_review" ? "确认规格" : "评审通过并发布" }}</el-button>
             <el-button type="danger" plain @click="openReject">驳回</el-button>
           </template>
@@ -423,7 +424,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           <el-button v-if="!['running', 'queued'].includes(task.status) && !optimizing" @click="restart">重新开始</el-button>
           <el-button v-if="!['done', 'cancelled', 'running'].includes(task.status)" @click="act('cancel')">取消</el-button>
           <el-button v-if="task.status === 'running'" type="danger" plain @click="stop">停止</el-button>
-          <el-button :title="admin ? '下载任务的全部记录（JSON），用于分析卡住的原因' : '下载任务的全部记录（JSON，不含代码），发给管理员分析卡住的原因'" @click="exportTask">导出日志</el-button>
+          <el-button :title="seesCode ? '下载任务的全部记录（JSON），用于分析卡住的原因' : '下载任务的全部记录（JSON，不含代码），发给管理员分析卡住的原因'" @click="exportTask">导出日志</el-button>
         </div>
       </div>
       <div v-if="releases.length" class="versions gap">
@@ -471,7 +472,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
           </template>
         </el-collapse-item>
       </el-collapse>
-      <el-collapse v-if="knowledgeCount && admin" class="gap knowledge-used">
+      <el-collapse v-if="knowledgeCount && can('kb.manage')" class="gap knowledge-used">
         <el-collapse-item name="k">
           <template #title>
             <span class="muted">命中的知识 {{ knowledgeCount }} 条：</span>
@@ -686,14 +687,14 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
                 <el-option v-for="v in versions" :key="v.version" :value="v.version" :label="`v${v.version}（${sourceName(v.source)}）${v.check ? (v.check.ok ? ' ✓' : ' ✗') : ''}`" />
               </el-select>
               <span class="muted version-time">创建 {{ fmtTime(cv.created_at) }}<template v-if="cv.updated_at && fmtTime(cv.updated_at) !== fmtTime(cv.created_at)"> · 更新 {{ fmtTime(cv.updated_at) }}</template></span>
-              <el-button v-if="prev && admin" @click="diff = !diff">{{ diff ? "查看代码" : `与 v${prev.version} 对比` }}</el-button>
-              <el-button v-if="editCode === null && admin" :disabled="task.status === 'running'" @click="diff = false; editCode = cv.code">人工修改</el-button>
+              <el-button v-if="prev && seesCode" @click="diff = !diff">{{ diff ? "查看代码" : `与 v${prev.version} 对比` }}</el-button>
+              <el-button v-if="editCode === null && can('code.edit')" :disabled="task.status === 'running'" @click="diff = false; editCode = cv.code">人工修改</el-button>
               <template v-else-if="editCode !== null">
                 <el-button type="primary" @click="submitCode">提交为新版本</el-button>
                 <el-button @click="editCode = null">放弃</el-button>
               </template>
               <el-button v-if="canRun" type="success" plain :loading="running" :disabled="['running', 'queued'].includes(task.status)" title="在您的 CATIA 中运行这一版程序（显示对话框），用于手动测试" @click="runManually">{{ running ? "运行中…" : "运行" }}</el-button>
-              <el-button v-if="admin" link type="primary" @click="showFull">查看完整代码（含运行时）</el-button>
+              <el-button v-if="seesCode" link type="primary" @click="showFull">查看完整代码（含运行时）</el-button>
             </div>
             <el-alert v-if="lastManual" :type="lastManual.ok ? 'success' : 'error'" :closable="false" style="margin-bottom: 8px"
               :title="`手动运行 v${lastManual.version}：${lastManual.ok ? '完成' : '出错'}（${fmtTime(lastManual.at)}，${lastManual.by}，${lastManual.duration_s} 秒）`">
@@ -701,7 +702,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
               <div v-for="(v, k) in lastManual.results" :key="k" class="manual-line"><code>{{ k }}</code> = {{ v }}</div>
               <details v-if="lastManual.log"><summary>运行日志</summary><pre class="manual-log">{{ lastManual.log }}</pre></details>
             </el-alert>
-            <el-alert v-if="!admin" type="info" show-icon :closable="false" title="代码只有管理员可见" description="可以查看检查结果、修复原因和测试记录，或在自己的 CATIA 中运行这一版；人工评审和修改代码由管理员完成。" />
+            <el-alert v-if="!seesCode" type="info" show-icon :closable="false" title="代码只有管理员可见" description="可以查看检查结果、修复原因和测试记录，或在自己的 CATIA 中运行这一版；人工评审和修改代码由管理员完成。" />
             <CodeEditor v-else-if="diff && prev" :model-value="cv.code" :original="prev.code" :language="editorLanguage(lang)" :height="520" />
             <CodeEditor v-else :model-value="editCode ?? cv.code" :language="editorLanguage(lang)" :read-only="editCode === null" :height="520" @update:model-value="editCode !== null && (editCode = $event)" />
             <template v-if="cv.check">
@@ -769,7 +770,7 @@ async function showTrace(row: any) { traceDetail.value = await api(`/api/tasks/$
         </el-tab-pane>
 
         <el-tab-pane :label="`追踪（${trace.length}）`" name="trace">
-          <el-table :data="trace" size="small" :style="admin ? 'cursor: pointer' : ''" @row-click="(r: any) => admin && showTrace(r)">
+          <el-table :data="trace" size="small" :style="seesCode ? 'cursor: pointer' : ''" @row-click="(r: any) => seesCode && showTrace(r)">
             <el-table-column label="时间" width="170"><template #default="{ row }">{{ fmtTime(row.created_at) }}</template></el-table-column>
             <el-table-column prop="stage" label="阶段" width="100" />
             <el-table-column label="类型" width="80"><template #default="{ row }"><el-tag size="small">{{ row.kind }}</el-tag></template></el-table-column>

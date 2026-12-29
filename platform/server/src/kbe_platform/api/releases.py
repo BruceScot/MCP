@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..plugin import ManualRunError
 from ..services import Services
-from .deps import current_user, get_session, get_svc, is_admin, require_admin
+from .deps import can, current_user, get_session, get_svc, require
 
 router = APIRouter(prefix="/api/releases", tags=["releases"])
 
@@ -41,7 +41,7 @@ async def list_releases(
         current[r.requirement_id] = max(current.get(r.requirement_id, 0), r.id)
     current |= {i: r.current_release_id for i, r in reqs.items() if r.current_release_id is not None}
     names = await ser.user_names(s, [r.released_by for r in rows])
-    admin = is_admin(user, svc)
+    admin = can(user, svc, "releases.manage")
     out = []
     for r in rows:
         req = reqs.get(r.requirement_id)
@@ -56,7 +56,7 @@ async def list_releases(
 
 
 @router.get("/{rid}/files/{fname}")
-async def download(rid: int, fname: str, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def download(rid: int, fname: str, s: AsyncSession = Depends(get_session), _: User = Depends(require("releases.manage"))):
     r = await s.get(ToolRelease, rid)
     if r is None or fname not in r.files:
         raise HTTPException(404)
@@ -74,7 +74,7 @@ async def run(
     r = await s.get(ToolRelease, rid)
     if r is None:
         raise HTTPException(404, "没有这个工具")
-    if not is_admin(user, svc) and r.id != await _current_id(s, r.requirement_id):
+    if not can(user, svc, "releases.manage") and r.id != await _current_id(s, r.requirement_id):
         raise HTTPException(403, "只能运行工具的当前版本")
     try:
         return await svc.plugin.run_release(svc, s, r, user)
@@ -91,7 +91,7 @@ async def _current_id(s: AsyncSession, requirement_id: int) -> int | None:
 
 
 @router.post("/{rid}/current")
-async def make_current(rid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def make_current(rid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require("releases.manage"))):
     """Admins: make this version the one users run (e.g. roll back to an earlier version)."""
     r = await s.get(ToolRelease, rid)
     if r is None:

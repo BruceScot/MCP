@@ -6,7 +6,7 @@ import ActivityLog from "../components/ActivityLog.vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, fmtTime, post, stackLabel, stackTag } from "@shared/api";
-import { me } from "@shared/session";
+import { can, me } from "@shared/session";
 
 const nodes = ref<any[]>([]);
 const tokens = ref<any[]>([]);
@@ -69,7 +69,7 @@ const compiler = (n: any) => {
 <template>
   <div class="page">
     <PageHeader title="执行节点" subtitle="运行 KBE Bridge 的电脑：CATIA 节点是设计师电脑，Teamcenter 节点连接测试服务器。本地版（kbe-local）会自动连接本机" />
-    <ProgramBuilds v-if="me?.is_admin" />
+    <ProgramBuilds v-if="can('programs.publish')" />
     <el-card v-if="!me?.local">
       <template #header><b>安装 KBE Bridge</b><span class="muted sub">在自己的电脑上装一次，就能在 CATIA 中测试和运行工具；不用安装 Python，以后自动更新</span></template>
       <div v-if="bridge" class="install">
@@ -87,7 +87,7 @@ const compiler = (n: any) => {
       <el-tag v-else type="info">管理员还没有发布 KBE Bridge 安装包</el-tag>
     </el-card>
     <el-card>
-      <template #header><b>{{ me?.is_admin ? "节点" : "我的电脑" }}</b><span class="muted sub">{{ nodes.filter((n) => n.online).length }} 个在线 / 共 {{ nodes.length }} 个</span></template>
+      <template #header><b>{{ can('nodes.manage') ? "节点" : "我的电脑" }}</b><span class="muted sub">{{ nodes.filter((n) => n.online).length }} 个在线 / 共 {{ nodes.length }} 个</span></template>
       <el-table :data="nodes" empty-text="还没有节点连接过：在下方创建令牌，配置并启动 KBE Bridge">
         <el-table-column label="节点" min-width="150">
           <template #default="{ row }"><b>{{ row.hostname }}</b><div class="cell-sub">{{ row.user }}<template v-if="row.ip"> · {{ row.ip }}</template></div></template>
@@ -122,14 +122,14 @@ const compiler = (n: any) => {
         <el-table-column label="最后在线" width="168"><template #default="{ row }">{{ fmtTime(row.last_seen_at) }}</template></el-table-column>
       </el-table>
     </el-card>
-    <ActivityLog v-if="me?.is_admin" />
-    <McpPackages v-if="me?.is_admin" />
+    <ActivityLog v-if="can('nodes.manage')" />
+    <McpPackages v-if="can('programs.publish')" />
     <el-card>
       <template #header>
-        <div class="toolbar"><span><b>{{ me?.is_admin ? "Bridge 令牌（所有用户）" : "我的 Bridge 令牌" }}</b><span class="muted sub">Bridge 用它连接平台；每次下载安装包或 bridge.toml 都会生成一个新令牌。同一台电脑装了新的 Bridge 并连上后，这台电脑的旧令牌自动作废；下载后 7 天没有连接过的令牌自动过期</span></span><span class="token-new" title="手动配置 Bridge 时用（开发环境、Teamcenter 节点）；一般用上面的“下载安装包”即可"><el-input v-model="name" placeholder="电脑名称" /><el-button @click="create">手动创建令牌</el-button></span></div>
+        <div class="toolbar"><span><b>{{ can('nodes.manage') ? "Bridge 令牌（所有用户）" : "我的 Bridge 令牌" }}</b><span class="muted sub">Bridge 用它连接平台；每次下载安装包或 bridge.toml 都会生成一个新令牌。同一台电脑装了新的 Bridge 并连上后，这台电脑的旧令牌自动作废；下载后 7 天没有连接过的令牌自动过期</span></span><span class="token-new" title="手动配置 Bridge 时用（开发环境、Teamcenter 节点）；一般用上面的“下载安装包”即可"><el-input v-model="name" placeholder="电脑名称" /><el-button @click="create">手动创建令牌</el-button></span></div>
       </template>
       <el-table :data="tokens" empty-text="还没有令牌">
-        <el-table-column v-if="me?.is_admin" label="用户" width="110"><template #default="{ row }">{{ row.user }}</template></el-table-column>
+        <el-table-column v-if="can('nodes.manage')" label="用户" width="110"><template #default="{ row }">{{ row.user }}</template></el-table-column>
         <el-table-column label="名称" min-width="150"><template #default="{ row }">{{ row.name === "local" ? "平台自带 Bridge" : row.name }}<div class="cell-sub"><code>{{ row.prefix }}…</code></div></template></el-table-column>
         <el-table-column label="状态" width="90"><template #default="{ row }"><el-tag :type="row.revoked ? 'info' : 'success'" size="small">{{ row.revoked ? "已吊销" : "有效" }}</el-tag></template></el-table-column>
         <el-table-column label="最后连接的电脑" min-width="170">

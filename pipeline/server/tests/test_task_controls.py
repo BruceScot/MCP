@@ -43,7 +43,7 @@ def test_operations_follow_the_task_state():
     t.stage, t.status = "approach", "waiting_human"  # task 28: "继续执行选型" in the discussion had no operation
     assert {"choose", "approach_mode", "respec"} <= set(task_chat.allowed_actions(t))
     t.stage = "review"
-    assert "approve" not in task_chat.allowed_actions(t) and "approve" in task_chat.allowed_actions(t, admin=True)
+    assert "approve" not in task_chat.allowed_actions(t) and "approve" in task_chat.allowed_actions(t, reviewer=True)
     t.stage = "repair"
     t.status = "needs_human"
     t.status = "running"

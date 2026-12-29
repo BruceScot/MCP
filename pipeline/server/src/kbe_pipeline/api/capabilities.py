@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from kbe_platform.interface import Services, current_user, get_session, get_svc, is_admin, require_admin
+from kbe_platform.interface import Services, can, current_user, get_session, get_svc, require
 from kbe_shared.models import CapabilityRequest, Notification, User, utcnow
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
@@ -52,7 +52,7 @@ async def list_requests(
 ):
     """Administrators see every request; a designer sees the ones they filed or joined."""
     rows = (await s.execute(select(CapabilityRequest).order_by(CapabilityRequest.id.desc()))).scalars().all()
-    admin = is_admin(user, svc)
+    admin = can(user, svc, "capabilities.manage")
     if not admin:
         rows = [r for r in rows if r.requested_by == user.id or any(x.get("user_id") == user.id for x in r.requesters)]
     ids = {r.requested_by for r in rows} | {r.resolved_by for r in rows if r.resolved_by}
@@ -73,7 +73,7 @@ async def decide(
     rid: int,
     body: Decision,
     s: AsyncSession = Depends(get_session),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("capabilities.manage")),
     svc: Services = Depends(get_svc),
 ):
     req = await s.get(CapabilityRequest, rid)
@@ -103,7 +103,7 @@ async def decide(
 async def develop(
     rid: int,
     s: AsyncSession = Depends(get_session),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("capabilities.manage")),
     svc: Services = Depends(get_svc),
 ):
     """Turn a request into a requirement for a catia-mcp tool (language mcppy): it goes through the usual pipeline,
@@ -135,7 +135,7 @@ async def develop(
 async def notifications(
     s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
 ):
-    cond = capabilities.visible_to(user.id, is_admin(user, svc))
+    cond = capabilities.visible_to(user.id, can(user, svc, "capabilities.manage"))
     rows = (await s.execute(select(Notification).where(cond).order_by(Notification.id.desc()).limit(100))).scalars().all()
     unread = (
         await s.execute(select(func.count()).select_from(Notification).where(cond, Notification.read_at.is_(None)))
@@ -169,7 +169,7 @@ async def mark_read(
     user: User = Depends(current_user),
     svc: Services = Depends(get_svc),
 ):
-    cond = [capabilities.visible_to(user.id, is_admin(user, svc)), Notification.read_at.is_(None)]
+    cond = [capabilities.visible_to(user.id, can(user, svc, "capabilities.manage")), Notification.read_at.is_(None)]
     if body.ids is not None:
         cond.append(Notification.id.in_(body.ids))
     await s.execute(update(Notification).where(*cond).values(read_at=utcnow()))

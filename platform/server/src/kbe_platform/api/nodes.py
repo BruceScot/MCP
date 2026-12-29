@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import activity
 from ..nodes.hub import hash_token, new_token, unused_too_long
 from ..services import Services
-from .deps import current_user, get_session, get_svc, is_admin
+from .deps import can, current_user, get_session, get_svc
 
 router = APIRouter(tags=["nodes"])
 
@@ -26,7 +26,7 @@ async def list_nodes(
 ):
     """All nodes for admins; one's own PCs for everybody else."""
     q = select(Node).order_by(Node.id)
-    if not is_admin(user, svc):
+    if not can(user, svc, "nodes.manage"):
         q = q.where(Node.user_id == user.id)
     rows = (await s.execute(q)).scalars().all()
     users = {u.id: u.username for u in (await s.execute(select(User))).scalars()}
@@ -41,7 +41,7 @@ async def list_nodes(
 @router.get("/api/nodes/{nid}/tools")
 async def node_tools(nid: int, svc: Services = Depends(get_svc), user: User = Depends(current_user)):
     conn = svc.hub.conns.get(nid)
-    if conn is None or (conn.user_id != user.id and not is_admin(user, svc)):
+    if conn is None or (conn.user_id != user.id and not can(user, svc, "nodes.manage")):
         raise HTTPException(404, "node offline")
     return [{"name": t["name"], "description": t.get("description", "")} for t in conn.mcp.tools]
 
@@ -63,7 +63,7 @@ async def list_tokens(
     s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
 ):
     """One's own tokens; admins see everybody's, with the computer that last used each."""
-    admin = is_admin(user, svc)
+    admin = can(user, svc, "nodes.manage")
     q = select(BridgeToken).order_by(BridgeToken.id)
     if not admin:
         q = q.where(BridgeToken.user_id == user.id)
@@ -96,7 +96,7 @@ async def revoke_token(
     tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
 ):
     t = await s.get(BridgeToken, tid)
-    if t is None or (t.user_id != user.id and not is_admin(user, svc)):
+    if t is None or (t.user_id != user.id and not can(user, svc, "nodes.manage")):
         raise HTTPException(404)
     t.revoked = True
     await s.commit()
@@ -111,6 +111,6 @@ async def activity_log(
     svc: Services = Depends(get_svc),
 ):
     """Recent operations of all users (admin, for debugging): web changes, bridge connects, CATIA use."""
-    if not is_admin(user, svc):
+    if not can(user, svc, "nodes.manage"):
         raise HTTPException(403, "只有管理员可以查看操作记录")
     return {"entries": activity.entries(max(1, min(limit, 2000)), q), "keep": 2000}

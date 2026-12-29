@@ -19,7 +19,7 @@ from kbe_shared.llm.gateway import LLMError
 
 from . import __version__, activity, plugin
 from .api import auth, bridge_packages, builds, mcp_packages, nodes, releases, system
-from .api.deps import current_user, require_admin, require_developer
+from .api.deps import current_user, require
 from .nodes import catalog, updates
 from .nodes.packages import PackageRollout
 from .services import Services
@@ -119,8 +119,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
                 )
         return response
 
-    # who may call what (api/deps.py): developer routers need 开发人员 or 管理员; the rest check per route
-    access = {"developer": [Depends(require_developer)], "admin": [Depends(require_admin)], "": []}
+    # what each router needs (permissions.py); without a name every route of it checks itself
     login = [Depends(current_user)]
     for r, deps in (
         (system.router, []),
@@ -130,7 +129,7 @@ def create_app(settings: Settings | None = None, *, start_engine: bool = True) -
         (mcp_packages.router, []),
         (bridge_packages.router, []),
         (builds.router, []),
-        *((r, access[who]) for r, who in plugin.load().routers()),
+        *((r, [Depends(require(needs))] if needs else []) for r, needs in plugin.load().routers()),
     ):
         app.include_router(r, dependencies=deps)
 

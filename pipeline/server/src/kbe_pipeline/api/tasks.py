@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
-from kbe_platform.interface import Services, current_user, get_session, get_svc, is_admin, require_admin
+from kbe_platform.interface import Services, can, current_user, get_session, get_svc, require
 from kbe_shared import progress
 from kbe_shared import serializers as shared_ser
 from kbe_shared.models import Approval, CodeVersion, Requirement, Task, TestRun, ToolRelease, TraceEvent, User
@@ -54,11 +54,11 @@ async def export_tasks(
     s: AsyncSession = Depends(get_session),
     status: str = STUCK,
     limit: int = 50,
-    _: User = Depends(require_admin),
+    _: User = Depends(require("code.view")),
     svc: Services = Depends(get_svc),
 ):
     """Several tasks (by default the ones that stopped) as a zip of exports, plus an index to sort them by.
-    Admins only: the export holds every code version."""
+    Needs code.view: the export holds every code version."""
     rows = (
         (await s.execute(select(Task).where(Task.status.in_(status.split(","))).order_by(Task.updated_at.desc()).limit(limit)))
         .scalars()
@@ -82,9 +82,9 @@ async def export_one(
     tid: int, s: AsyncSession = Depends(get_session), user: User = Depends(current_user), svc: Services = Depends(get_svc)
 ):
     """One task as a JSON file (for analysing where and why it stopped): every record, prompts and model answers
-    included. Non-admins get it without program code."""
+    included. Users without code.view get it without program code."""
     data = await export_task(s, await _task(s, tid), svc.hub)
-    if not is_admin(user, svc):
+    if not can(user, svc, "code.view"):
         data = without_code(data)
     body = json.dumps(data, ensure_ascii=False, indent=1, default=str)
     disposition = f'attachment; filename="kbe_task_{tid}.json"'
@@ -95,8 +95,8 @@ async def export_one(
 async def get_task(
     tid: int, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), user: User = Depends(current_user)
 ):
-    """Non-admins get no program code: code versions without code, test runs without their macro, context and
-    discussion without code blocks (admins review, edit and download code)."""
+    """Users without code.view get no program code: code versions without code, test runs without their macro, context and
+    discussion without code blocks."""
     t = await _task(s, tid)
     req = await s.get(Requirement, t.requirement_id)
     codes = (await s.execute(select(CodeVersion).where(CodeVersion.task_id == tid).order_by(CodeVersion.version))).scalars().all()
@@ -104,7 +104,7 @@ async def get_task(
     approvals = (await s.execute(select(Approval).where(Approval.task_id == tid).order_by(Approval.id))).scalars().all()
     names = await shared_ser.user_names(s, [t.owner_id, req.created_by, *(a.user_id for a in approvals)])
     nodes = await shared_ser.node_names(s, [r.node_id for r in runs])
-    admin = is_admin(user, svc)
+    code = can(user, svc, "code.view")
     rels = (await s.execute(select(ToolRelease).where(ToolRelease.task_id == tid).order_by(ToolRelease.version))).scalars().all()
     cur = req.current_release_id
     if cur is None:  # released before version management: the newest release is the current one
@@ -116,13 +116,13 @@ async def get_task(
     out = ser.task_brief(t) | {
         "owner_name": names.get(t.owner_id, ""),
         "requirement": ser.requirement(req, names=names),
-        "context": context if admin else ser.hide_code(context),
+        "context": context if code else ser.hide_code(context),
         "releases": [{"id": r.id, "version": r.version, "notes": r.notes or "", "current": r.id == cur} for r in rels],
         "activity": progress.of(t.id),  # what the running stage does right now
         "catia_queue": next((q for c in svc.hub.conns.values() if (q := c.task_queue(t.id))), None),
-        "code_versions": [ser.code_version(c) | ({} if admin else {"code": ""}) for c in codes],
+        "code_versions": [ser.code_version(c) | ({} if code else {"code": ""}) for c in codes],
         "test_runs": [
-            ser.test_run(r) | {"node_name": nodes.get(r.node_id, "")} | ({} if admin else {"macro": ser.hide_code(r.macro)})
+            ser.test_run(r) | {"node_name": nodes.get(r.node_id, "")} | ({} if code else {"macro": ser.hide_code(r.macro)})
             for r in runs
         ],
         "approvals": [
@@ -136,7 +136,7 @@ async def get_task(
             }
             for a in approvals
         ],
-        "code_visible": admin,
+        "code_visible": code,
     }
     return out
 
@@ -149,13 +149,13 @@ async def get_trace(
     user: User = Depends(current_user),
     svc: Services = Depends(get_svc),
 ):
-    full = full and is_admin(user, svc)  # model calls carry code and knowledge: their contents are for admins
+    full = full and can(user, svc, "code.view")  # model calls carry code and knowledge: their contents need code.view
     rows = (await s.execute(select(TraceEvent).where(TraceEvent.task_id == tid).order_by(TraceEvent.id))).scalars().all()
     return [ser.trace(e, full) for e in rows]
 
 
 @router.get("/{tid}/trace/{eid}")
-async def get_trace_event(tid: int, eid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def get_trace_event(tid: int, eid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require("code.view"))):
     e = await s.get(TraceEvent, eid)
     if e is None or e.task_id != tid:
         raise HTTPException(404)
@@ -163,7 +163,7 @@ async def get_trace_event(tid: int, eid: int, s: AsyncSession = Depends(get_sess
 
 
 @router.get("/{tid}/code/{version}/full")
-async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def full_code(tid: int, version: int, s: AsyncSession = Depends(get_session), _: User = Depends(require("code.view"))):
     """User code assembled with runtime + function library (what actually runs in CATIA)."""
     t = await _task(s, tid)
     cv = (
@@ -276,9 +276,9 @@ async def reject(
 
 
 async def _review_guard(s: AsyncSession, svc: Services, t: Task, user: User) -> None:
-    """Only administrators see code, so only they do the code review (the spec is confirmed by developers)."""
-    if t.stage == "review" and not is_admin(user, svc):
-        raise HTTPException(403, "人工评审只能由管理员完成")
+    """The code review has its own permission (the spec is confirmed by developers)."""
+    if t.stage == "review" and not can(user, svc, "tasks.review"):
+        raise HTTPException(403, "没有权限：人工评审。需要时请联系管理员")
 
 
 class RetryIn(BaseModel):
@@ -469,10 +469,10 @@ async def task_chat_message(
     user: User = Depends(current_user),
 ):
     """Discuss a stopped task, the spec awaiting confirmation or the code under review; kept in the task."""
-    admin = is_admin(user, svc)
-    _, out = await _spec_call(s, tid, lambda *a: task_chat.chat(svc, *a, admin=admin), body.message, body.spec)
+    reviewer = can(user, svc, "tasks.review")
+    _, out = await _spec_call(s, tid, lambda *a: task_chat.chat(svc, *a, reviewer=reviewer), body.message, body.spec)
     await s.commit()
-    return out if admin else ser.hide_code(out)
+    return out if can(user, svc, "code.view") else ser.hide_code(out)
 
 
 class ChatActionIn(BaseModel):
@@ -494,7 +494,7 @@ async def task_chat_action(
     except actions.ActionError as exc:
         raise HTTPException(409, str(exc)) from exc
     name, note = action["name"], action.get("note") or ""
-    if name not in task_chat.allowed_actions(t, is_admin(user, svc)):  # the task moved on since it was proposed
+    if name not in task_chat.allowed_actions(t, can(user, svc, "tasks.review")):  # the task moved on since it was proposed
         raise HTTPException(409, f"任务现在在 {t.stage} 阶段、状态 {t.status}，不能再执行：{action['label']}")
     if name == "retry":
         out = await retry(tid, RetryIn(guidance=note), s, svc)
@@ -569,7 +569,7 @@ async def task_chat_conclude(
 ):
     """The discussion as an instruction for the designer to edit, then send with retry (or as the review comment)."""
     _, text = await _spec_call(s, tid, lambda *a: task_chat.conclude(svc, *a))
-    return {"text": text if is_admin(user, svc) else ser.hide_code(text)}
+    return {"text": text if can(user, svc, "code.view") else ser.hide_code(text)}
 
 
 class RunIn(BaseModel):
@@ -620,10 +620,10 @@ async def edit_code(
     tid: int,
     body: CodeIn,
     s: AsyncSession = Depends(get_session),
-    user: User = Depends(require_admin),
+    user: User = Depends(require("code.edit")),
     svc: Services = Depends(get_svc),
 ):
-    """Admins only: they review and edit code."""
+    """A code version edited by hand."""
     t = await _task(s, tid)
     try:
         cv = await actions.edit_code(s, t, user, body.code, body.note)
@@ -636,7 +636,10 @@ async def edit_code(
 
 @router.post("/check")
 async def check_only(
-    body: CodeIn, s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _: User = Depends(require_admin)
+    body: CodeIn,
+    s: AsyncSession = Depends(get_session),
+    svc: Services = Depends(get_svc),
+    _: User = Depends(require("code.edit")),
 ):
     """Run the static checker (script) or the pre-compile lint (C#/VB.NET) on arbitrary code."""
     api = await svc.kb.api_model(s)

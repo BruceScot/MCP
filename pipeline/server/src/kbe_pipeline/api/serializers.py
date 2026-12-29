@@ -122,7 +122,7 @@ _FENCED = re.compile(r"```.*?(?:```|$)", re.S)
 
 
 def hide_code(v: Any) -> Any:
-    """Task data as non-admins see it: no program code (code fields, ``` blocks in texts such as AI replies)."""
+    """Task data as users without code.view see it: no program code (code fields, ``` blocks in texts such as AI replies)."""
     if isinstance(v, dict):
         return {k: HIDDEN if k in _CODE_KEYS and isinstance(x, str) and x else hide_code(x) for k, x in v.items()}
     if isinstance(v, list):

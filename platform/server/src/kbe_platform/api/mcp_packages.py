@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..nodes.hub import hash_token
 from ..nodes.packages import PackageInvalid, PackageRollout, load_packages, read_manifest
 from ..services import Services
-from .deps import current_user, get_session, get_svc, is_admin, password_login, require_admin
+from .deps import can, current_user, get_session, get_svc, password_login, require
 
 SERVER_ONLY = "程序只能在平台服务器上打包：用“程序发布”中的“打包并发布”，或在服务器上运行 kbe-admin release mcp <包文件>"
 
@@ -57,7 +57,7 @@ async def list_packages(user: User = Depends(current_user), svc: Services = Depe
             }
         )
     return {
-        "admin": is_admin(user, svc),
+        "admin": can(user, svc, "programs.publish"),
         "server_only": password_login(svc),
         "packages": [
             {
@@ -87,7 +87,7 @@ async def upload(
     file: UploadFile,
     note: str = "",
     s: AsyncSession = Depends(get_session),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("programs.publish")),
     svc: Services = Depends(get_svc),
 ):
     server_only(svc)
@@ -125,7 +125,10 @@ def add_package(s: AsyncSession, svc: Services, data: bytes, manifest: dict, not
 
 @router.post("/mcp-packages/{pid}/publish")
 async def publish(
-    pid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin), svc: Services = Depends(get_svc)
+    pid: int,
+    s: AsyncSession = Depends(get_session),
+    _: User = Depends(require("programs.publish")),
+    svc: Services = Depends(get_svc),
 ):
     if await s.get(McpPackage, pid) is None:
         raise HTTPException(404, "没有这个包")
@@ -134,7 +137,7 @@ async def publish(
 
 
 @router.post("/mcp-packages/nodes/{node_id}/retry")
-async def retry_node(node_id: int, _: User = Depends(require_admin), svc: Services = Depends(get_svc)):
+async def retry_node(node_id: int, _: User = Depends(require("programs.publish")), svc: Services = Depends(get_svc)):
     conn = svc.hub.conns.get(node_id)
     if conn is None:
         raise HTTPException(404, "执行节点不在线")

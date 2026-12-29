@@ -1,0 +1,18 @@
+<!-- 向量服务（显卡服务器 A）的 WinSW 服务定义：把 WinSW-x64.exe 复制为 kbe-embed.exe，与本文件放在 D:\KBE\embed -->
+<service>
+  <id>kbe-embed</id>
+  <name>KBE Embedding Server</name>
+  <description>BGE-M3 embedding and bge-reranker-v2-m3 rerank service</description>
+  <executable>D:\KBE\venv\Scripts\kbe-embed.exe</executable>
+  <!-- 服务没有访问密码：防火墙必须只放行平台服务器 B 的 IP -->
+  <arguments>serve --embed-model D:/KBE/models/bge-m3 --rerank-model D:/KBE/models/bge-reranker-v2-m3 --device cuda --host 0.0.0.0 --port 8002</arguments>
+  <workingdirectory>D:\KBE\embed</workingdirectory>
+  <log mode="roll-by-size">
+    <sizeThreshold>20480</sizeThreshold>
+    <keepFiles>10</keepFiles>
+  </log>
+  <logpath>D:\KBE\logs</logpath>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <startmode>Automatic</startmode>
+</service>

@@ -2,7 +2,7 @@
 // Design assistant / CATIA console: chat with the model, which operates the designer's CATIA through catia-mcp.
 // Read-only tools (query, measure, interference, screenshot) run directly; tools that change the model come back
 // as a plan ("pending") and only run after the user clicks 执行.
-import { allows } from "@shared/session";
+import { can } from "@shared/session";
 import PageHeader from "@shared/components/PageHeader.vue";
 import FoldText from "../components/FoldText.vue";
 import ThinkingBlock from "../components/ThinkingBlock.vue";
@@ -362,7 +362,7 @@ const EXAMPLES = [
       <el-button :disabled="!msgs.length" title="同时清空导出日志中此前的模型和工具调用记录" @click="clearChat">清空对话</el-button>
       <el-button :loading="exporting" title="下载对话、每一步 CATIA 操作的参数和结果，以及平台记录的模型调用（最近 24 小时），用于排查问题" @click="exportLog">导出日志</el-button>
       <el-button title="分析 CATIA 中打开的设计数模（和选中的元素），整理成案例、设计规则和配方草稿" @click="modelOpen = true">数模 → 知识</el-button>
-      <el-button v-if="allows('admin')" title="把在 CATIA 中录制的宏（工具 → 宏 → 开始录制）整理成操作配方，供 C# / Python 程序生成参考" @click="macroOpen = true">录制宏 → 配方</el-button>
+      <el-button v-if="can('kb.manage')" title="把在 CATIA 中录制的宏（工具 → 宏 → 开始录制）整理成操作配方，供 C# / Python 程序生成参考" @click="macroOpen = true">录制宏 → 配方</el-button>
       <el-button type="primary" :disabled="!msgs.some((m) => m.role === 'user') || busy" :loading="drafting" title="把这段对话中的操作整理成 KBE 工具需求，确认后提交给平台生成代码" @click="toRequirement">生成 KBE 工具</el-button>
     </PageHeader>
 
@@ -389,7 +389,7 @@ const EXAMPLES = [
                 </div>
               </el-popover>
             </div>
-            <el-collapse v-if="m.knowledge?.length && allows('admin')" class="knowledge-used">
+            <el-collapse v-if="m.knowledge?.length && can('kb.manage')" class="knowledge-used">
               <el-collapse-item>
                 <template #title>
                   <span class="muted">命中的知识 {{ m.knowledge.length }} 条：</span>
@@ -529,7 +529,7 @@ const EXAMPLES = [
       </div>
       <template #footer>
         <el-button @click="modelOpen = false">关闭</el-button>
-        <el-button v-if="modelResult && allows('admin')" @click="router.push('/review')">去知识审核</el-button>
+        <el-button v-if="modelResult && can('kb.manage')" @click="router.push('/review')">去知识审核</el-button>
         <el-button type="primary" :loading="modelBusy" :disabled="!node.ready" @click="analyseModel">{{ modelResult ? "重新分析" : "分析并生成知识草稿" }}</el-button>
       </template>
     </el-dialog>

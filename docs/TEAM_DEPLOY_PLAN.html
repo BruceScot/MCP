@@ -28,7 +28,7 @@ button{font:inherit;font-weight:700;color:#fff;background:var(--teal);border:0;b
 <nav><a href="#sum">方案概要</a><a href="#team">分工</a><a href="#dir">文件夹</a><a href="#rule">代码怎么汇总</a><a href="#dep">部署</a><a href="#steps">实施步骤</a><a href="#ask">还需确认</a></nav><main>
 <div class="band" id="sum"><div class="in">
 <h1>KBE 平台：三人分工与两台服务器部署方案</h1>
-<p class="lead">第 3 稿。第 1 步“整理文件夹”已完成，并在您的电脑上测试通过；其余步骤还没有开始。</p>
+<p class="lead">第 4 稿。第 1 步“整理文件夹”已完成，并在您的电脑上测试通过；其余步骤还没有开始。</p>
 <table><thead><tr><th>事项</th><th>已确定</th></tr></thead><tbody>
 <tr><td>分工</td><td>1 人负责平台，1 人负责流水线和知识库（引擎），1 人负责 CATIA / Teamcenter 专业内容</td></tr>
 <tr><td>代码仓库</td><td>公司 git 作为三人共用的公共仓库；这个 GitHub 只有您使用，由您与公司 git 同步</td></tr>
@@ -109,15 +109,17 @@ button{font:inherit;font-weight:700;color:#fff;background:var(--teal);border:0;b
 <li>交代码前运行自动测试。能在公司 git 上自动运行最好，不能就在自己电脑上运行。</li>
 <li>密码、令牌、数据库文件和 CATIA 官方文档都不进仓库。</li>
 </ul>
-<h3>您这边怎么同步</h3>
-<p>在您的电脑上给项目加一个公司 git 地址，只需做一次：</p>
-<div class="tree">git remote add company 公司git地址</div>
-<p style="margin-top:14px">以后每次同步，先取公司的最新代码并合并，测试通过后再推到两边：</p>
-<div class="tree">git pull origin claude/multi
-git pull company main
-git push company HEAD:main
-git push origin claude/multi</div>
-<p class="note" style="margin-top:12px">第二步如果提示冲突，先停下来处理，不要继续推送。如果公司 git 的主分支不叫 main，换成实际名称。</p>
+<h3>哪些内容放进公司 git</h3>
+<table><thead><tr><th>放进去</th><th>说明</th></tr></thead><tbody>
+<tr><td><code>platform/</code>、<code>shared/</code>、<code>pipeline/</code>、<code>stacks/</code>、<code>docs/</code></td><td>全部代码和文档</td></tr>
+<tr><td><code>.gitignore</code>、<code>.github/</code></td><td><code>.gitignore</code> 必须带上，它挡住下面不该放的内容</td></tr>
+<tr><td>根目录的 <code>AGENTS.md</code>、<code>CLAUDE.md</code>、<code>README.md</code>、<code>models.example.toml</code> 和几个 <code>*-local</code> 脚本</td><td>开发规则、配置模板、本地版安装和启动</td></tr>
+</tbody></table>
+<table><thead><tr><th>不要放</th><th>原因</th></tr></thead><tbody>
+<tr><td><code>kbe-local.toml</code>、<code>models.toml</code>、<code>.env</code></td><td>含 API Key 和数据库密码</td></tr>
+<tr><td><code>data/</code>、<code>work/</code>、<code>logs/</code></td><td>数据库、上传的资料（含 CATIA 官方帮助）、运行记录</td></tr>
+<tr><td><code>venv/</code>、<code>models/</code>、<code>interop/</code>、<code>node_modules/</code>、<code>dist/</code>、旧的 <code>kbe-platform/</code></td><td>可以重新安装、下载或生成</td></tr>
+</tbody></table>
 <p class="note">公司代码会同步到外部的 GitHub，开始前请先确认公司允许。</p>
 </div></div>
 
@@ -148,6 +150,14 @@ git push origin claude/multi</div>
 <tr><td>B 用什么数据</td><td>从空数据库开始，见下面的清单。</td></tr>
 <tr><td>能多台 B 同时运行吗</td><td>暂时不能，设计师电脑的连接状态保存在内存里。3 人开发和初期使用一台就够。</td></tr>
 </tbody></table>
+<h3>每台机器怎么部署</h3>
+<table><thead><tr><th>机器</th><th>需要的代码</th><th>部署方式</th><th>端口</th></tr></thead><tbody>
+<tr><td>A：向量服务</td><td>只需 <code>pipeline/embed</code> 和服务定义文件</td><td>装显卡驱动、Python、PyTorch → 装向量服务 → 拷贝两个模型 → 注册为 Windows 服务</td><td>8002，只允许 B 访问</td></tr>
+<tr><td>B：平台</td><td>整个仓库</td><td>装 PostgreSQL、pgvector、Python、Node.js → 建空数据库 → 运行 <code>install-server.ps1</code> → 填写配置 → 再运行一次，注册为 Windows 服务 → 导入资料</td><td>8080，内网访问</td></tr>
+<tr><td>设计师电脑</td><td>不需要</td><td>登录 B 的网页下载安装包，解压后运行 <code>install.cmd</code></td><td>无</td></tr>
+<tr><td>开发电脑</td><td>整个仓库</td><td>运行 <code>install-local.bat</code></td><td>无</td></tr>
+</tbody></table>
+<p class="note">逐步命令、检查方法和更新方法见 <code>docs/DEPLOY_SERVERS.md</code>。</p>
 <div class="two"><div><h3>已经支持</h3><ul>
 <li><span class="ok">可用</span>　平台连接另一台机器上的向量服务</li>
 <li><span class="ok">可用</span>　平台使用 PostgreSQL</li>
@@ -182,7 +192,7 @@ git push origin claude/multi</div>
 <h2>五、实施步骤</h2>
 <p>先整理文件夹，再部署服务器，这样 A、B 只需安装一次。</p>
 <div class="step"><h3>1. 整理文件夹</h3><div><h4>做什么</h4><b>已完成，本地测试通过。</b>移动文件并理清互相调用，不改功能。</div><div><h4>怎样算完成</h4>全部测试通过，越界检查生效；您的电脑上重新安装后，原有任务和工具都能打开，翻边支撑能跑通。</div></div>
-<div class="step"><h3>2. 建立公共仓库</h3><div><h4>做什么</h4>您把整理好的代码推送到公司 git，其他两人从那里取代码并各自装好开发环境。</div><div><h4>怎样算完成</h4>三个人各交一次小改动，都能在 GitHub 和公司 git 上看到。</div></div>
+<div class="step"><h3>2. 建立公共仓库</h3><div><h4>做什么</h4>您把上面列出的内容放进公司 git，其他两人从那里取代码并各自装好开发环境。</div><div><h4>怎样算完成</h4>三个人各交一次小改动，都能在 GitHub 和公司 git 上看到。</div></div>
 <div class="step"><h3>3. 部署 A</h3><div><h4>做什么</h4>补上访问密码、安装脚本和自动启动，安装两个模型，设置防火墙。</div><div><h4>怎样算完成</h4>B 能调用；没有密码或来自其他电脑的访问被拒绝；重启后自动恢复。</div></div>
 <div class="step"><h3>4. 部署 B</h3><div><h4>做什么</h4>安装 PostgreSQL、pgvector 和平台，连接 A，导入资料，设置定时备份。</div><div><h4>怎样算完成</h4>能检索到配方和 CATIA 帮助；一台设计师电脑跑通一个工具；用备份成功恢复一次。</div></div>
 <div class="step"><h3>5. 正式切换</h3><div><h4>做什么</h4>在 B 上重新做出并发布常用工具，各设计师电脑改连 B。旧环境保留一段时间。</div><div><h4>怎样算完成</h4>设计师在 SP3 上正常使用；关掉 A 做一次故障演练，平台仍可用。</div></div>

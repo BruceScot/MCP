@@ -81,11 +81,11 @@ class PipelinePlugin(Plugin):
         from .api import capabilities as capabilities_api
 
         return [
-            (requirements.router, "developer"),
-            (tasks.router, "developer"),
-            (kb.router, "admin"),  # developers do not see the knowledge base
-            (assistant.router, "developer"),
-            (capabilities_api.router, "developer"),
+            (requirements.router, "pipeline.use"),
+            (tasks.router, "pipeline.use"),
+            (kb.router, "kb.manage"),
+            (assistant.router, "pipeline.use"),
+            (capabilities_api.router, "pipeline.use"),
             (semantics.router, ""),
             (toolgen.router, ""),
             (prompts.router, ""),

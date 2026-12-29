@@ -13,9 +13,9 @@ from kbe_shared.settings_store import RuntimeSettings
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import __version__, auth, local_config
+from .. import __version__, auth, local_config, permissions
 from ..services import Services
-from .deps import current_user, get_session, get_svc, password_login, require_admin, role
+from .deps import current_user, get_session, get_svc, password_login, require, role
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -36,6 +36,7 @@ async def me(user: User = Depends(current_user), svc: Services = Depends(get_svc
         "role": r,
         "role_name": auth.ROLES[r],
         "is_admin": r == "admin",
+        "permissions": permissions.of_role(r),  # what the pages show
         "local": svc.settings.local_mode,
         "login": password_login(svc),
         **release_info(svc),
@@ -56,13 +57,13 @@ def release_info(svc: Services) -> dict:
 
 
 @router.get("/system/external-mcp")
-async def external_status(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def external_status(svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))):
     """Connectivity and tool list of each configured external MCP server."""
     return await svc.external.status()
 
 
 @router.get("/system/settings")
-async def get_settings_view(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def get_settings_view(svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))):
     """Effective settings for the System page (the API key itself is never returned)."""
     return _view(svc)
 
@@ -77,7 +78,7 @@ async def put_settings(
     body: RuntimeSettings,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    _admin: User = Depends(require_admin),
+    _admin: User = Depends(require("system.manage")),
 ):
     values = body.model_dump(exclude_none=True)
     mf = svc.llm.models_file
@@ -99,7 +100,7 @@ async def put_settings(
 
 @router.delete("/system/settings")
 async def reset_settings(
-    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)
+    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))
 ):
     """Drop the page's overrides; values revert to kbe-local.toml / environment."""
     await settings_store.clear(s)
@@ -110,7 +111,7 @@ async def reset_settings(
 
 
 @router.get("/system/local-config")
-async def get_local_config(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def get_local_config(svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))):
     """The start-up settings in kbe-local.toml; null when the platform was not started by kbe-local."""
     path = svc.settings.local_config
     if path is None:
@@ -122,7 +123,7 @@ async def get_local_config(svc: Services = Depends(get_svc), _admin: User = Depe
 
 
 @router.put("/system/local-config")
-async def put_local_config(body: dict, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def put_local_config(body: dict, svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))):
     """Write changed start-up settings ({"section.key": value}) to kbe-local.toml; they apply after a restart."""
     path = svc.settings.local_config
     if path is None:
@@ -135,13 +136,13 @@ async def put_local_config(body: dict, svc: Services = Depends(get_svc), _admin:
 
 
 @router.get("/system/models")
-async def get_models(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def get_models(svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))):
     """The model configuration for editing on the System page (API keys are never returned)."""
     return _models_view(svc)
 
 
 @router.put("/system/models")
-async def put_models(body: dict, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def put_models(body: dict, svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))):
     """Save the model configuration to models.toml and use it at once (embedding / rerank: after a restart)."""
     path = models_file.save_path(svc.settings)
     before, keys = _current(svc, path)
@@ -265,7 +266,7 @@ def _provider(url: str, key: str, timeout_s: float = 180.0) -> dict:
 
 
 @router.post("/system/models/reload")
-async def reload_models(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def reload_models(svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))):
     """Read models.toml again (after editing keys or models) without restarting the platform."""
     await _rebuild(svc)
     return _view(svc)
@@ -279,7 +280,7 @@ async def _rebuild(svc: Services) -> None:
 
 
 @router.post("/system/llm-test")
-async def llm_test(svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def llm_test(svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))):
     """One tiny chat call per model (each role of models.toml), so a wrong key/model is found before the next task."""
     gateways = getattr(svc.llm, "gateways", None) or {"reasoning": svc.llm}
     results = await asyncio.gather(*(_ping(role, gw) for role, gw in gateways.items()))
@@ -306,7 +307,7 @@ def _ms(t0: float) -> int:
 
 @router.get("/system")
 async def system_info(
-    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)
+    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _admin: User = Depends(require("system.manage"))
 ):
     st = svc.settings
     by_status = dict((await s.execute(select(Task.status, func.count()).group_by(Task.status))).all())

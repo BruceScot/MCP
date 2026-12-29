@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from kbe_platform.interface import bump_epoch, get_session, require_admin
+from kbe_platform.interface import bump_epoch, get_session, require
 from kbe_shared import serializers as shared_ser
 from kbe_shared.models import PromptVersion, User
 from kbe_shared.stacks import STACKS
@@ -34,7 +34,7 @@ async def _draft(s: AsyncSession, name: str) -> PromptVersion | None:
 
 
 @router.get("")
-async def list_prompts(s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def list_prompts(s: AsyncSession = Depends(get_session), _: User = Depends(require("prompts.manage"))):
     pub = await prompt_store.published(s)
     drafts = {r.name for r in (await s.execute(select(PromptVersion).where(PromptVersion.status == "draft"))).scalars()}
     names = sorted(set(prompt_store.builtin_names()) | set(pub) | drafts)
@@ -58,7 +58,7 @@ async def list_prompts(s: AsyncSession = Depends(get_session), _: User = Depends
 
 
 @router.get("/item")
-async def get_prompt(name: str, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def get_prompt(name: str, s: AsyncSession = Depends(get_session), _: User = Depends(require("prompts.manage"))):
     _check_name(name)
     file_text, file_source = prompt_store.file_content(name)
     if file_text is None:  # a new language-specific copy starts from the generic template
@@ -115,7 +115,7 @@ class DraftIn(BaseModel):
 
 
 @router.put("/draft")
-async def save_draft(body: DraftIn, s: AsyncSession = Depends(get_session), admin: User = Depends(require_admin)):
+async def save_draft(body: DraftIn, s: AsyncSession = Depends(get_session), admin: User = Depends(require("prompts.manage"))):
     _check_name(body.name)
     row = await _draft(s, body.name)
     if row is None:
@@ -128,7 +128,7 @@ async def save_draft(body: DraftIn, s: AsyncSession = Depends(get_session), admi
 
 
 @router.delete("/draft")
-async def drop_draft(name: str, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def drop_draft(name: str, s: AsyncSession = Depends(get_session), _: User = Depends(require("prompts.manage"))):
     row = await _draft(s, name)
     if row:
         await s.delete(row)
@@ -162,7 +162,7 @@ async def _publish(s: AsyncSession, name: str, content: str | None, note: str, u
 
 
 @router.post("/publish")
-async def publish(body: PublishIn, s: AsyncSession = Depends(get_session), admin: User = Depends(require_admin)):
+async def publish(body: PublishIn, s: AsyncSession = Depends(get_session), admin: User = Depends(require("prompts.manage"))):
     _check_name(body.name)
     if body.content is not None:
         if not body.content.strip():
@@ -183,7 +183,7 @@ class RestoreIn(BaseModel):
 
 
 @router.post("/restore")
-async def restore(body: RestoreIn, s: AsyncSession = Depends(get_session), admin: User = Depends(require_admin)):
+async def restore(body: RestoreIn, s: AsyncSession = Depends(get_session), admin: User = Depends(require("prompts.manage"))):
     """Publish an earlier version again (as a new version), or go back to the file."""
     _check_name(body.name)
     content = None

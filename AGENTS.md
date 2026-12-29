@@ -85,6 +85,7 @@ For multi-step tasks, state a brief plan:
 
 ### 代码结构（新功能放在对应模块里，不另起炉灶）
 - 后台分三个包：`kbe_shared` 不 import 另外两个；`kbe_platform` 不 import `kbe_pipeline`，只通过 `plugin.py` 定义的方法调用它；`kbe_pipeline` 只 import `kbe_platform.interface`。需要新的跨包调用时，先把它加进 `interface.py` 或 `plugin.py`，并告诉对方。网页同理：平台只在 `platform/web/src/plugins.ts` 引入 `pipeline/web`，公共部分用 `@shared/…`。`shared/server/tests/test_boundaries.py` 检查。
+- 权限按功能判断，不按角色：用 `require("权限名")` / `can(...)`，权限名和角色的对应关系只写在 `kbe_platform/permissions.py`（`platform/server/tests/test_permissions.py` 检查）。
 - 只通过 entry point 找技术栈（`kbe_shared/stacks.py`）；技术栈包只能 import `kbe_shared.sdk`；其他包不 import 技术栈包和 catia-mcp。CATIA 的函数库、运行时、规则等文件放 `stacks/catia/stack/src/kbe_stack_catia/assets/`，平台用 `stacks.asset("…")` 读取。
 - 工作流阶段：`pipeline/server/src/kbe_pipeline/workflow/stages.py`；检索上下文组装：`workflow/context.py`。
 - 知识库与检索：`kb/service.py`（检索管道）、`kb/textindex.py`（BM25）、`kbe_shared/textterms.py`（分词、术语表）；设计见 `docs/RAG.md`。

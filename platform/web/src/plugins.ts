@@ -8,14 +8,14 @@ const platform: WebPlugin = {
     { path: "/login", component: () => import("./pages/Login.vue"), meta: { open: true } },
     { path: "/releases", component: () => import("./pages/Releases.vue") },
     { path: "/nodes", component: () => import("./pages/Nodes.vue") },
-    { path: "/users", component: () => import("./pages/Users.vue"), meta: { role: "admin" } },
-    { path: "/system", component: () => import("./pages/System.vue"), meta: { role: "admin" } },
+    { path: "/users", component: () => import("./pages/Users.vue"), meta: { needs: "users.manage" } },
+    { path: "/system", component: () => import("./pages/System.vue"), meta: { needs: "system.manage" } },
   ],
   menu: [
     { group: "资源", order: 10, path: "/releases", title: "工具库", icon: Tools },
     { group: "管理", order: 30, path: "/nodes", title: "执行节点", icon: Monitor },
-    { group: "管理", order: 50, path: "/users", title: "用户管理", icon: User, role: "admin" },
-    { group: "管理", order: 60, path: "/system", title: "系统", icon: Setting, role: "admin" },
+    { group: "管理", order: 50, path: "/users", title: "用户管理", icon: User, needs: "users.manage" },
+    { group: "管理", order: 60, path: "/system", title: "系统", icon: Setting, needs: "system.manage" },
   ],
 };
 

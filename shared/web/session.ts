@@ -1,15 +1,14 @@
-// Who is signed in, and what their role may open. Roles: admin (管理员), developer (开发人员), user (普通用户).
+// Who is signed in, and what they may do. Pages ask for a permission, never for a role.
 import { ref } from "vue";
 import { api, ApiError } from "./api";
 
-export type Role = "admin" | "developer" | "user";
 export interface Me {
   id: number;
   username: string;
   display_name: string;
-  role: Role;
+  role: string;
   role_name: string;
-  is_admin: boolean;
+  permissions: string[];
   local: boolean;
   login: boolean; // password login (server edition); false = local edition or header dev mode
   version: string;
@@ -36,6 +35,6 @@ export async function loadMe(): Promise<Me | null> {
   return me.value;
 }
 
-const RANK: Record<Role, number> = { user: 0, developer: 1, admin: 2 };
-export const allows = (need: Role | undefined) => !need || (!!me.value && RANK[me.value.role] >= RANK[need]);
-export const home = () => (me.value && me.value.role === "user" ? "/releases" : "/");
+// Permissions are named in platform/server/src/kbe_platform/permissions.py, which also says which role has them.
+export const can = (permission: string | undefined) => !permission || !!me.value?.permissions.includes(permission);
+export const home = () => (can("pipeline.use") ? "/" : "/releases");

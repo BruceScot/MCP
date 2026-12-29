@@ -7,7 +7,7 @@ Everything else in kbe_platform is internal. Before changing a name or a signatu
 from __future__ import annotations
 
 from .activity import client_ip
-from .api.deps import current_user, get_session, get_svc, is_admin, require_admin
+from .api.deps import can, current_user, get_session, get_svc, require
 from .api.mcp_packages import add_package, rollout
 from .nodes.builds import base_version, compiler_available, source_dir
 from .nodes.catalog import GROUP_LABELS, ToolCatalog, describe, group_of, tier_of
@@ -34,6 +34,7 @@ __all__ = [
     "add_package",
     "base_version",
     "bump_epoch",
+    "can",
     "client_ip",
     "clip_event",
     "compiler_available",
@@ -42,10 +43,9 @@ __all__ = [
     "get_session",
     "get_svc",
     "group_of",
-    "is_admin",
     "load_catalog",
     "read_manifest",
-    "require_admin",
+    "require",
     "rollout",
     "source_dir",
     "tier_of",

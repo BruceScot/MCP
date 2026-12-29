@@ -1,8 +1,8 @@
 """Password login for the server edition: password hashing, browser sessions (cookie) and the three roles.
 
-Roles (User.roles holds one of them): admin (管理员, everything), developer (开发人员, the development pipeline,
-knowledge base, assistant) and user (普通用户, runs published tools on their own CATIA). The old 'designer' role
-of header mode counts as developer.
+Roles (User.roles holds one of them): admin (管理员, everything), developer (开发人员, the development pipeline
+and the assistant) and user (普通用户, runs published tools on their own CATIA). What each role may do is defined
+in permissions.py. The old 'designer' role of header mode counts as developer.
 """
 
 from __future__ import annotations

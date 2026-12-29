@@ -7,7 +7,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
-from kbe_platform.interface import Services, current_user, get_session, get_svc, is_admin, require_admin
+from kbe_platform.interface import Services, can, current_user, get_session, get_svc, require
 from kbe_shared.llm.gateway import LLMError
 from kbe_shared.models import KnowledgeChunk, KnowledgeDoc, SystemMeta, User
 from kbe_shared.textterms import index_terms
@@ -264,7 +264,7 @@ async def upload(
     async with library.exclusive(svc):
         dest.write_bytes(content)
         try:
-            result = await ingest_paths(svc, s, [dest], kind, stack=stack, allow_api_help=is_admin(user, svc))
+            result = await ingest_paths(svc, s, [dest], kind, stack=stack, allow_api_help=can(user, svc, "kb.manage"))
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(400, str(exc)) from exc
         if result["errors"]:
@@ -314,7 +314,7 @@ async def delete_file(
         raise HTTPException(400, "API 类型库只能用新的导出文件替换；内置资料可以停用，不能删除")
     if t == "repo":
         raise HTTPException(400, repo.READ_ONLY)
-    if t == "chm" and not is_admin(user, svc):
+    if t == "chm" and not can(user, svc, "kb.manage"):
         raise HTTPException(403, "删除 CHM 帮助需要管理员")
     async with library.exclusive(svc):
         docs = await _file_docs(s, key)
@@ -523,7 +523,7 @@ class JobIn(BaseModel):
 
 
 @router.post("/jobs")
-async def start_job(body: JobIn, svc: Services = Depends(get_svc), _admin: User = Depends(require_admin)):
+async def start_job(body: JobIn, svc: Services = Depends(get_svc), _admin: User = Depends(require("kb.manage"))):
     if body.type not in JOB_TYPES:
         raise HTTPException(400, "type must be " + " / ".join(JOB_TYPES))
     if body.type in ("embed", "reembed") and not svc.kb.embedder.enabled:
@@ -547,7 +547,7 @@ async def import_chm_upload(
     file: UploadFile,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    _admin: User = Depends(require_admin),
+    _admin: User = Depends(require("kb.manage")),
 ):
     """Upload the CATIA V5 Automation help (.chm) into the knowledge-base folder; the folder scan (started now,
     in the background) recognises it and imports it as API help."""
@@ -609,7 +609,7 @@ async def recipe_from_docs(
     body: DocsRecipeIn,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("kb.manage")),
 ):
     """Textbook / manual sections already in the knowledge base -> recipe drafts (one per section) for review,
     or approved at once with auto_approve when every member of the call chain appears in the section and the
@@ -636,7 +636,7 @@ class DocsRecipeJobIn(BaseModel):
 
 
 @router.post("/recipes/from-docs/job")
-async def recipe_job(body: DocsRecipeJobIn, svc: Services = Depends(get_svc), admin: User = Depends(require_admin)):
+async def recipe_job(body: DocsRecipeJobIn, svc: Services = Depends(get_svc), admin: User = Depends(require("kb.manage"))):
     """Many documents -> recipes as a background job (progress under 检索管道 and on the knowledge page)."""
     ids = list(dict.fromkeys(body.doc_ids))
     if body.samples:
@@ -660,7 +660,7 @@ async def recipe_job(body: DocsRecipeJobIn, svc: Services = Depends(get_svc), ad
 
 
 @router.get("/recipes/duplicates")
-async def recipe_duplicates(s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+async def recipe_duplicates(s: AsyncSession = Depends(get_session), _admin: User = Depends(require("kb.manage"))):
     """Groups of near-duplicate recipes; the first of each group is the suggested one to keep."""
     return await recipes.duplicate_groups(s)
 
@@ -674,7 +674,7 @@ async def delete_docs(
     body: BulkDeleteIn,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    _admin: User = Depends(require_admin),
+    _admin: User = Depends(require("kb.manage")),
 ):
     """Delete many knowledge entries at once (API entries are replaced by importing the type library instead)."""
     docs = (await s.execute(select(KnowledgeDoc).where(KnowledgeDoc.id.in_(body.ids)))).scalars().all()
@@ -755,7 +755,7 @@ async def review_batch(
     body: ReviewBatchIn,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("kb.manage")),
 ):
     """Approve or reject several items at once (e.g. recipes drafted from official samples)."""
     done = 0
@@ -773,7 +773,7 @@ async def review_decide(
     body: ReviewIn,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("kb.manage")),
 ):
     d = await s.get(KnowledgeDoc, did)
     if d is None:
@@ -818,7 +818,7 @@ class TermIn(BaseModel):
 
 
 @router.put("/glossary/terms")
-async def put_term(body: TermIn, s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+async def put_term(body: TermIn, s: AsyncSession = Depends(get_session), _admin: User = Depends(require("kb.manage"))):
     data = await kb_glossary.load(s)
     zh = body.zh.strip()
     data["terms"][zh] = [w.strip().lower() for w in body.en if w.strip()]
@@ -830,7 +830,7 @@ async def put_term(body: TermIn, s: AsyncSession = Depends(get_session), _admin:
 
 
 @router.delete("/glossary/terms/{zh}")
-async def delete_term(zh: str, s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+async def delete_term(zh: str, s: AsyncSession = Depends(get_session), _admin: User = Depends(require("kb.manage"))):
     """Remove a custom term, or hide a built-in one."""
     data = await kb_glossary.load(s)
     if zh in data["terms"]:
@@ -843,7 +843,7 @@ async def delete_term(zh: str, s: AsyncSession = Depends(get_session), _admin: U
 
 
 @router.post("/glossary/mine")
-async def mine_glossary(s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+async def mine_glossary(s: AsyncSession = Depends(get_session), _admin: User = Depends(require("kb.manage"))):
     """Propose new terms from enrichment results and API descriptions (an administrator accepts them)."""
     data = await kb_glossary.load(s)
     data["candidates"] = await kb_glossary.mine(s)
@@ -853,7 +853,7 @@ async def mine_glossary(s: AsyncSession = Depends(get_session), _admin: User = D
 
 
 @router.post("/glossary/candidates/{zh}/dismiss")
-async def dismiss_candidate(zh: str, s: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
+async def dismiss_candidate(zh: str, s: AsyncSession = Depends(get_session), _admin: User = Depends(require("kb.manage"))):
     data = await kb_glossary.load(s)
     data["candidates"] = [c for c in data["candidates"] if c["zh"] != zh]
     await kb_glossary.save(s, data)

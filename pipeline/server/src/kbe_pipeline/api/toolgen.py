@@ -18,7 +18,7 @@ from kbe_platform.interface import (
     get_session,
     get_svc,
     read_manifest,
-    require_admin,
+    require,
     rollout,
     source_dir,
 )
@@ -67,7 +67,9 @@ def _out(t: GeneratedTool) -> dict[str, Any]:
 
 
 @router.get("")
-async def overview(s: AsyncSession = Depends(get_session), _: User = Depends(require_admin), svc: Services = Depends(get_svc)):
+async def overview(
+    s: AsyncSession = Depends(get_session), _: User = Depends(require("capabilities.manage")), svc: Services = Depends(get_svc)
+):
     src = source_dir(svc.settings)
     rows = (await s.execute(select(GeneratedTool).order_by(GeneratedTool.id.desc()))).scalars().all()
     build = _build_state(svc)
@@ -89,7 +91,7 @@ async def _row(s: AsyncSession, tid: int) -> GeneratedTool:
 
 
 @router.post("/{tid}/retire")
-async def retire(tid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)):
+async def retire(tid: int, s: AsyncSession = Depends(get_session), _: User = Depends(require("capabilities.manage"))):
     """Leave the module out of later builds (nodes keep it until a newer package is published)."""
     row = await _row(s, tid)
     row.status = "retired"
@@ -107,7 +109,7 @@ class BuildIn(BaseModel):
 async def build(
     body: BuildIn,
     s: AsyncSession = Depends(get_session),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("capabilities.manage")),
     svc: Services = Depends(get_svc),
 ):
     """Build a catia-mcp package with every approved module (in the background)."""

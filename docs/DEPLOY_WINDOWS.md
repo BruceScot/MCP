@@ -1,5 +1,7 @@
 # Windows 部署
 
+> 向量服务单独放一台服务器（A 显卡 + B 平台）时，按 [DEPLOY_SERVERS.md](DEPLOY_SERVERS.md) 一步步安装。
+
 > **演示阶段**：只在一台 Windows 电脑上运行本地版 `kbe-local`，不需要服务器、数据库服务和反向代理，见 [LOCAL_MODE.md](LOCAL_MODE.md)。
 > 本文是多人使用时的部署方式。
 
@@ -17,9 +19,8 @@
 
 1. 创建数据库：
    ```sql
-   CREATE DATABASE kbe;
    CREATE USER kbe WITH PASSWORD '...';
-   GRANT ALL ON DATABASE kbe TO kbe;
+   CREATE DATABASE kbe OWNER kbe;   -- PostgreSQL 15 起，只有库的所有者能在其中建表
    ```
    然后在 kbe 库中由超级用户执行 `CREATE EXTENSION vector;`。
 2. 运行 `deploy\windows\install-server.ps1`，按提示编辑 `D:\KBE\server\.env`（模板见 `env.example`）。公司平台提供多种模型时，复制仓库根目录的 `models.example.toml` 为 `D:\KBE\server\models.toml` 填写 API Key（见 [MODELS.md](MODELS.md)）。
@@ -42,6 +43,8 @@
 | 管理员 | 全部功能：知识库和知识审核、提示词、用户管理、系统设置；查看和修改代码、**人工评审**（评审通过并发布 / 驳回、跳过评审）；下载工具的源代码和程序、导出任务 | — |
 | 开发人员 | 提交需求、确认规格、选型、查看测试设计和测试结果、在自己的 CATIA 中运行某一版程序、过程讨论、设计助手、能力需求；在工具库中运行工具 | **看不到代码**（接口不返回代码、测试宏和模型调用明细，讨论中的代码块显示为“代码只有管理员可见”）、知识库、人工评审、修改代码、下载源代码和程序、导出任务、管理功能 |
 | 普通用户 | 在工具库中运行已发布的工具；安装自己电脑上的 KBE Bridge | 开发功能、知识库 |
+
+角色和功能的对应关系集中在 `platform/server/src/kbe_platform/permissions.py` 的一张表里，每个功能权限一行（如 `kb.manage` 管理知识库）。新增角色、调整角色能做什么，只改这张表；新角色还要在 `auth.py` 的 `ROLES` 中加名称。
 
 - **程序不下发到用户电脑**：C# / VB.NET 工具在服务器上编译（服务器自带的 .NET Framework 编译器，无需安装），用户电脑上的 KBE Bridge 只收到编译好的程序并在内存中运行，工作目录中没有源码和 `KbeTool.exe`。需要更新 Bridge 和 catia-mcp（“执行节点 → 程序发布”重新打包发布）后才生效；旧版本节点仍在本机编译。设置项 `KBE_DOTNET_COMPILER`（`auto` / `node` / csc.exe 路径），见 `env.example`。
 - **用户管理**（管理 → 用户管理，仅管理员）：新建用户（用户名、显示名称、角色、初始密码），编辑用户名、显示名称、角色和状态，修改密码，删除用户。用户也可以在登录页自行注册，注册后是普通用户。

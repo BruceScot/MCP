@@ -14,7 +14,7 @@ from datetime import timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from kbe_platform.interface import get_session, require_admin
+from kbe_platform.interface import get_session, require
 from kbe_shared.models import CapabilityRequest, Requirement, Task, TraceEvent, User, utcnow
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,9 @@ router = APIRouter(prefix="/api/semantics", tags=["semantics"])
 
 
 @router.get("/review")
-async def review(days: int = 7, s: AsyncSession = Depends(get_session), _: User = Depends(require_admin)) -> dict[str, Any]:
+async def review(
+    days: int = 7, s: AsyncSession = Depends(get_session), _: User = Depends(require("semantics.view"))
+) -> dict[str, Any]:
     since = utcnow() - timedelta(days=max(1, min(days, 90)))
     events = (
         (

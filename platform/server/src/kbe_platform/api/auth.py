@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import auth
 from ..services import Services
-from .deps import current_user, get_session, get_svc, password_login, require_admin, role
+from .deps import current_user, get_session, get_svc, password_login, require, role
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -192,7 +192,9 @@ def _ip(request: Request) -> str:
 
 # ---------------------------------------------------------------- users (admin)
 @router.get("/users")
-async def list_users(s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _: User = Depends(require_admin)):
+async def list_users(
+    s: AsyncSession = Depends(get_session), svc: Services = Depends(get_svc), _: User = Depends(require("users.manage"))
+):
     users = (await s.execute(select(User).order_by(User.id))).scalars().all()
     nodes = dict((await s.execute(select(Node.user_id, func.count()).group_by(Node.user_id))).all())
     return [user_view(u, svc) | {"nodes": nodes.get(u.id, 0)} for u in users]
@@ -210,7 +212,7 @@ async def create_user(
     body: UserCreate,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    _: User = Depends(require_admin),
+    _: User = Depends(require("users.manage")),
 ):
     if body.role not in auth.ROLES:
         raise HTTPException(422, "角色只能是 admin / developer / user")
@@ -247,7 +249,7 @@ async def patch_user(
     body: UserPatch,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("users.manage")),
 ):
     u = await s.get(User, uid)
     if u is None:
@@ -292,7 +294,7 @@ async def delete_user(
     uid: int,
     s: AsyncSession = Depends(get_session),
     svc: Services = Depends(get_svc),
-    admin: User = Depends(require_admin),
+    admin: User = Depends(require("users.manage")),
 ):
     """Delete an account that has no work records; its logins, bridge tokens, computers and notices go with it."""
     u = await s.get(User, uid)
@@ -335,7 +337,7 @@ async def reset_password(
     uid: int,
     body: ResetIn,
     s: AsyncSession = Depends(get_session),
-    _: User = Depends(require_admin),
+    _: User = Depends(require("users.manage")),
 ):
     """An admin sets a new password (e.g. forgotten); the user's logins are closed."""
     u = await s.get(User, uid)

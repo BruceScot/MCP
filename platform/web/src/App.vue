@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Bell, Menu as MenuIcon } from "@element-plus/icons-vue";
 import { currentUser, post, setCurrentUser } from "@shared/api";
-import { allows, loadMe, me, updateReady } from "@shared/session";
+import { can, loadMe, me, updateReady } from "@shared/session";
 import { bell, menuGroups, refreshCounts } from "./plugins";
 
 const route = useRoute();
@@ -12,10 +12,10 @@ const router = useRouter();
 const devUser = ref(currentUser()); // development mode (X-KBE-User) only
 const drawer = ref(false);
 const groups = computed(() =>
-  menuGroups.map((g) => ({ ...g, items: g.items.filter((i) => allows(i.role)) })).filter((g) => g.items.length),
+  menuGroups.map((g) => ({ ...g, items: g.items.filter((i) => can(i.needs)) })).filter((g) => g.items.length),
 );
 const bare = computed(() => route.path === "/login");
-const developer = computed(() => allows("developer"));
+const developer = computed(() => can("pipeline.use"));
 const active = computed(() => (route.meta.menu as string | undefined) ?? "/" + (route.path.split("/")[1] ?? ""));
 const saveUser = async () => {
   setCurrentUser(devUser.value.trim());
