@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>KBE 平台分工与部署方案</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#101a1c);--ink:light-dark(#14201f,#eef4f3);--mut:light-dark(#4d5d5c,#a9bab8);--line:light-dark(#c9d3d2,#3a4a4b);--soft:light-dark(#eef3f2,#18272a);--teal:light-dark(#0b5f63,#0f6e72);--teal2:light-dark(#0a4c50,#0a4f53);--onteal:#fff;--tealtx:light-dark(#0b5f63,#74cfce);--hot:light-dark(#c03a17,#ff9270);--hotbg:light-dark(#fdeee8,#3a2019);--cad:light-dark(#243b4a,#2a4353)}
+*{box-sizing:border-box;min-width:0}html{scroll-behavior:smooth;scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.7 "PingFang SC","Microsoft YaHei","Noto Sans CJK SC","WenQuanYi Zen Hei",sans-serif;overflow-x:clip}
+nav{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);display:flex;gap:26px;overflow-x:auto;padding:0 max(4vw,16px)}
+nav a{flex:none;color:var(--ink);text-decoration:none;font-size:15px;line-height:48px}nav a:hover,nav a:focus-visible{color:var(--tealtx);text-decoration:underline;text-underline-offset:6px}
+.band{padding:clamp(30px,3.6vw,54px) max(4vw,16px)}.in{max-width:1180px;margin:0 auto}.soft{background:var(--soft)}
+h1{font-size:clamp(30px,3.4vw,44px);line-height:1.25;margin:0 0 10px;text-wrap:balance}h2{font-size:clamp(25px,2.5vw,33px);line-height:1.3;margin:0 0 10px;text-wrap:balance}h3{font-size:20px;line-height:1.4;margin:34px 0 8px}
+p{margin:0 0 14px;max-width:48em}.lead{font-size:19px;color:var(--mut);max-width:50em}ul,ol{padding-left:1.3em;margin:0;max-width:50em}li{margin-bottom:6px}
+code{font:.88em Consolas,"Cascadia Mono",monospace;overflow-wrap:anywhere}
+table{border-collapse:collapse;width:100%;font-size:16px;margin-top:16px}th,td{text-align:left;vertical-align:top;padding:12px 18px 12px 0;border-bottom:1px solid var(--line)}th{font-size:14.5px;color:var(--mut);font-weight:400;border-bottom:2px solid var(--ink)}td:first-child{font-weight:700}
+.scroll{overflow-x:auto}svg{display:block;width:100%;height:auto;min-width:860px}svg text{font-family:inherit;fill:var(--ink)}
+.t{font-size:18px;font-weight:700}.s{font-size:14.5px}.m{font-size:14px}svg .m{fill:var(--mut)}svg .w{fill:#fff}
+.box{fill:var(--bg);stroke:var(--ink);stroke-width:1.3}.host{fill:var(--soft)}.band.soft .host{fill:var(--bg)}.fill{fill:var(--teal)}.ln{fill:none;stroke:var(--ink);stroke-width:1.8}.ah{fill:var(--ink)}
+.tree{font:14.5px/1.75 Consolas,"Cascadia Mono","Microsoft YaHei",monospace;background:var(--soft);padding:18px 20px;margin:14px 0 0;overflow-x:auto;white-space:pre}.tree b{color:var(--tealtx)}.tree i{font-style:normal;color:var(--mut)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 52px}.two h3{margin-top:22px}
+.step{display:grid;grid-template-columns:210px minmax(0,1.3fr) minmax(0,1fr);gap:8px 36px;padding:22px 0;border-top:1px solid var(--line)}.step:first-of-type{border-top:2px solid var(--ink);margin-top:20px}.step h3{margin:0}.step h4{margin:0 0 4px;font-size:15px;color:var(--mut);font-weight:400}
+.ok{color:var(--tealtx);font-weight:700}.todo{color:var(--hot);font-weight:700}.note{font-size:15.5px;color:var(--mut)}
+fieldset{border:0;border-top:1px solid var(--line);padding:18px 0;margin:0}legend{float:left;width:100%;font-weight:700;font-size:18px;padding:0;margin-bottom:6px}legend~*{clear:both}fieldset label{display:block;padding:4px 0;cursor:pointer}input[type=radio]{accent-color:var(--teal);width:17px;height:17px;vertical-align:-2px;margin:0 8px 0 0}
+textarea{width:100%;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--mut);border-radius:6px;padding:10px 12px;resize:vertical}
+button{font:inherit;font-weight:700;color:#fff;background:var(--teal);border:0;border-radius:6px;padding:10px 22px;cursor:pointer}button:hover{background:var(--teal2)}:focus-visible{outline:3px solid var(--hot);outline-offset:2px}#said{margin-left:14px;color:var(--mut)}
+@media(max-width:820px){.two,.step{grid-template-columns:minmax(0,1fr)}body{font-size:16px}}
+@media print{nav,button{display:none}:root{color-scheme:light}svg{min-width:0}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style></head><body>
+<nav><a href="#sum">方案概要</a><a href="#team">分工</a><a href="#dir">文件夹</a><a href="#rule">协作规则</a><a href="#dep">部署</a><a href="#steps">实施步骤</a><a href="#ask">需要确认</a></nav><main>
+<div class="band" id="sum"><div class="in">
+<h1>KBE 平台：三人分工与两台服务器部署方案</h1>
+<p class="lead">待确认稿。确认之前不改代码，也不动现有环境。</p>
+<ul>
+<li><b>分工</b>：1 人负责平台，2 人负责技术栈（CATIA、Teamcenter、流水线、知识库、以后的本体）。</li>
+<li><b>代码</b>：仍放在一个仓库里，把文件夹整理成“看路径就知道归谁”。</li>
+<li><b>部署</b>：A 服务器（Windows，RTX A2000 12 GB）只运行向量和重排模型；B 服务器运行平台和 PostgreSQL。</li>
+<li><b>顺序</b>：先整理文件夹，再建立协作规则，最后分开部署。每一步都能单独验收。</li>
+</ul></div></div>
+
+<div class="band soft" id="team"><div class="in">
+<h2>一、三个人怎么分工</h2>
+<p>平台 1 人、技术栈 2 人是已经定下的。技术栈两人之间怎么分，下表是建议，需要您确认。</p>
+<table><thead><tr><th>角色</th><th>负责什么</th><th>典型工作</th></tr></thead><tbody>
+<tr><td>平台（1 人）</td><td>账号权限、节点和 Bridge、工具发布、系统设置、部署和备份</td><td>新增用户管理功能、更新 Bridge、维护 A 和 B 两台服务器</td></tr>
+<tr><td>技术栈甲：引擎</td><td>需求流水线、知识库检索（RAG）、提示词、代码检查、评测，以后的本体引擎</td><td>改进检索准确度、调整生成阶段、实现本体的读取和校验</td></tr>
+<tr><td>技术栈乙：专业内容</td><td>CATIA 和 Teamcenter 的函数库、规则、配方、catia-mcp、teamcenter-mcp，以后的本体内容</td><td>根据现场日志改函数、增加配方、补充几何概念</td></tr>
+</tbody></table>
+<h3>为什么这样分</h3>
+<ul>
+<li>流水线和知识库互相调用很多，放在同一个人手里冲突最少。</li>
+<li>函数库和 catia-mcp 的做法必须一致，改一边就要改另一边，也适合同一个人负责。</li>
+<li>技术栈两人互相审核代码，一人不在时另一人能接上。</li>
+</ul></div></div>
+
+<div class="band" id="dir"><div class="in">
+<h2>二、文件夹怎么整理</h2>
+<p>现在平台功能、流水线和知识库都混在 <code>server/src/kbe_platform</code> 里，接口和网页也没有按分工区分。整理后分成三块：</p>
+<div class="tree">MCP/
+├─ kbe-platform/
+│  ├─ server/src/kbe_platform/
+│  │  ├─ <b>platform/</b>    <i>平台：账号、节点、发布、安装包、操作记录</i>
+│  │  ├─ <b>pipeline/</b>    <i>技术栈甲：流水线、知识库、代码检查、提示词、设计助手</i>
+│  │  │  └─ ontology/  <i>以后：本体的读取、查询和校验</i>
+│  │  ├─ <b>shared/</b>      <i>共用：配置、数据库表、大模型调用</i>
+│  │  └─ sdk.py       <i>技术栈能使用的公开接口，位置不变</i>
+│  ├─ web/src/        <i>网页，同样分 platform / pipeline / shared</i>
+│  ├─ bridge/ deploy/ <i>平台</i>
+│  ├─ embed/ eval/    <i>技术栈甲：向量服务、检索评测</i>
+│  └─ docs/           <i>谁的功能谁维护</i>
+└─ stacks/            <i>技术栈乙，结构基本不变</i>
+   ├─ catia/          <i>catia-mcp、函数库、规则、配方；以后加 ontology 内容</i>
+   └─ teamcenter/     <i>teamcenter-mcp、Java 函数库</i></div>
+<h3>现有内容移到哪里</h3>
+<table><thead><tr><th>目标</th><th>后台现有文件</th><th>网页页面</th></tr></thead><tbody>
+<tr><td>platform</td><td><code>nodes/</code>、<code>auth.py</code>、<code>admin_ops.py</code>、<code>activity.py</code>；接口：账号、节点、工具发布、安装包、系统设置</td><td>登录、用户、节点、工具库、系统设置</td></tr>
+<tr><td>pipeline</td><td><code>workflow/</code>、<code>kb/</code>、<code>codecheck/</code>、<code>prompts/</code>、<code>prompt_store.py</code>、<code>toolgen.py</code>、<code>capabilities.py</code>、<code>runtime_ai.py</code>；接口：需求、任务、知识库、设计助手、提示词、语义检查</td><td>需求、任务、评审、知识库、设计助手、提示词、语义检查、能力缺口</td></tr>
+<tr><td>shared</td><td><code>config.py</code>、<code>db.py</code>、<code>models.py</code>、<code>llm/</code>、<code>progress.py</code>、<code>netutil.py</code>、<code>settings_store.py</code>、<code>stacks.py</code></td><td>公共组件、样式、接口调用</td></tr>
+</tbody></table>
+<p class="note" style="margin-top:12px">程序入口和组装代码（<code>main.py</code>、<code>local.py</code>、<code>services.py</code> 等）留在原位，由平台负责。</p>
+<h3>谁可以调用谁</h3>
+<ul>
+<li>platform 和 pipeline 都可以用 shared，shared 不能反过来用它们。</li>
+<li>pipeline 需要操作设计师电脑或发布工具时，只通过 platform 公开的接口。</li>
+<li>platform 不调用 pipeline。现在节点部分用到了知识库的分词功能，整理时要先移到 shared。</li>
+<li>stacks 仍然只能使用 <code>sdk.py</code>。</li>
+</ul>
+<p style="margin-top:12px">这些规则写成自动检查，违反时测试直接报错。平台与 stacks 之间现在已经有这种检查，扩展它即可。</p>
+<h3>本体放在哪里</h3>
+<p>与已有的本体方案一致：概念、关系这些<b>内容</b>放在 <code>stacks/catia</code>，由技术栈乙维护；读取和校验的<b>程序</b>放在 <code>pipeline/ontology</code>，由技术栈甲维护。Teamcenter 以后用同一套结构。</p>
+</div></div>
+
+<div class="band soft" id="rule"><div class="in">
+<h2>三、多人一起改代码的规则</h2>
+<table><thead><tr><th>规则</th><th>具体做法</th></tr></thead><tbody>
+<tr><td>一人一分支</td><td>每项工作从主分支新建一个短期分支，做完发合并请求，不直接改主分支。</td></tr>
+<tr><td>自己的文件夹自己做主</td><td>改平台由平台审核；改技术栈由另一位技术栈同事审核。平台只有 1 人，建议由技术栈甲协助审核。</td></tr>
+<tr><td>共用部分两边都看</td><td>数据库表、<code>shared</code>、<code>sdk.py</code> 的改动，平台和技术栈各有一人同意才能合并。</td></tr>
+<tr><td>合并前自动跑测试</td><td>GitHub 自动运行现有的全部检查，不通过不能合并。</td></tr>
+<tr><td>CATIA 实测单独记录</td><td>自动测试用的是模拟 CATIA。必须在 SP3 上确认的内容，继续记在待验证清单里。</td></tr>
+<tr><td>AI 工具用同一套规则</td><td>所有人的 AI 开发工具都遵守根目录的 <code>AGENTS.md</code>。</td></tr>
+</tbody></table>
+<h3>现在的缺口</h3>
+<ul>
+<li>最新代码都在 <code>claude/multi</code> 分支，<code>main</code> 落后 281 次提交。需要先把 <code>main</code> 更新到最新，再让大家从它开始。</li>
+<li>审核分工文件已有模板，但还没填写 GitHub 账号。</li>
+<li>仓库里还没有自动测试的配置。</li>
+</ul></div></div>
+
+<div class="band" id="dep"><div class="in">
+<h2>四、两台服务器怎么部署</h2>
+<p>需要显卡的只有向量模型和重排模型，它们本来就是独立服务。检索逻辑很轻，留在 B 上可以少一层网络调用。</p>
+<div class="scroll"><svg viewBox="0 0 1120 400" role="img" aria-label="设计师电脑连接 B 服务器，B 服务器再调用 A 服务器上的向量服务和大模型接口"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="ah" d="M0 0 10 5 0 10z"/></marker></defs>
+<rect class="host" x="10" y="20" width="250" height="360" rx="10"/><text class="t" x="30" y="54">设计师电脑</text><text class="m" x="30" y="77">每人一台，已有</text>
+<rect class="box" x="30" y="98" width="210" height="60" rx="6"/><text class="s" x="46" y="133">浏览器：打开平台网页</text>
+<rect class="box" x="30" y="178" width="210" height="74" rx="6"/><text class="s" x="46" y="209">Bridge + catia-mcp</text><text class="m" x="46" y="232">接收平台的操作</text>
+<rect class="box" x="30" y="290" width="210" height="60" rx="6"/><text class="s" x="46" y="325">CATIA V5R34 SP3</text>
+<path class="ln" marker-end="url(#ar)" d="M135 252V288"/>
+<rect class="host" x="400" y="20" width="330" height="360" rx="10"/><text class="t" x="420" y="54">B 服务器：平台</text><text class="m" x="420" y="77">不需要显卡，建议用固态硬盘</text>
+<rect class="fill" x="420" y="98" width="290" height="154" rx="6"/><text class="t w" x="438" y="130">KBE 平台后台和网页</text><text class="s w" x="438" y="160">账号、节点、工具发布</text><text class="s w" x="438" y="186">需求流水线、设计助手</text><text class="s w" x="438" y="212">知识库检索、以后的本体</text><text class="s w" x="438" y="238">端口 8080</text>
+<rect class="box" x="420" y="290" width="290" height="70" rx="6"/><text class="s" x="438" y="320">PostgreSQL + pgvector</text><text class="m" x="438" y="343">只允许 B 本机访问</text>
+<path class="ln" marker-end="url(#ar)" d="M565 252V288"/>
+<rect class="host" x="870" y="20" width="240" height="220" rx="10"/><text class="t" x="890" y="54">A 服务器：显卡</text><text class="m" x="890" y="77">Windows，RTX A2000 12 GB</text>
+<rect class="box" x="890" y="98" width="200" height="120" rx="6"/><text class="s" x="906" y="130">向量和重排服务</text><text class="m" x="906" y="156">BGE-M3</text><text class="m" x="906" y="178">bge-reranker-v2-m3</text><text class="m" x="906" y="202">端口 8002，只允许 B</text>
+<rect class="box" x="870" y="290" width="240" height="70" rx="6"/><text class="s" x="888" y="320">大模型接口</text><text class="m" x="888" y="343">按现有配置，不在 A 上运行</text>
+<path class="ln" marker-end="url(#ar)" d="M240 128H418"/><text class="s" x="272" y="118">访问网页</text>
+<path class="ln" marker-end="url(#ar)" d="M240 215H418"/><text class="s" x="272" y="205">主动连接 B</text>
+<path class="ln" marker-end="url(#ar)" d="M710 150H888"/><text class="s" x="742" y="140">文字转向量</text><text class="s" x="742" y="174">结果重排</text>
+<path class="ln" marker-end="url(#ar)" d="M710 230H800V325H868"/><text class="s" x="742" y="222">对话</text></svg></div>
+<table><thead><tr><th>问题</th><th>结论</th></tr></thead><tbody>
+<tr><td>A2000 12 GB 够吗</td><td>够。两个模型预计共占 3～5 GB 显存，安装后用自带的检查命令实测确认。</td></tr>
+<tr><td>A 停机会怎样</td><td>平台照常可用，检索自动退回关键词方式，准确度会下降。A 停机期间新增的知识没有向量，恢复后需要补。</td></tr>
+<tr><td>B 停机会怎样</td><td>整个平台不可用。所以备份和维护的重点在 B。</td></tr>
+<tr><td>要重新导入知识吗</td><td>不用。沿用现有数据库和同一个向量模型时，向量可以直接用；换了模型才需要重建。</td></tr>
+<tr><td>能多台 B 同时运行吗</td><td>暂时不能，设计师电脑的连接状态保存在内存里。3 人开发和初期使用一台就够。</td></tr>
+</tbody></table>
+<div class="two"><div><h3>已经支持</h3><ul>
+<li><span class="ok">可用</span>　平台连接另一台机器上的向量服务</li>
+<li><span class="ok">可用</span>　平台使用 PostgreSQL</li>
+<li><span class="ok">可用</span>　设计师电脑通过网络连接平台</li>
+<li><span class="ok">可用</span>　向量服务故障时退回关键词检索</li></ul></div>
+<div><h3>需要补充</h3><ul>
+<li><span class="todo">待做</span>　向量服务的访问密码，目前没有</li>
+<li><span class="todo">待做</span>　防火墙规则：A 的 8002 端口只对 B 开放</li>
+<li><span class="todo">待做</span>　A 单独的安装脚本，并设置开机自动启动</li>
+<li><span class="todo">待做</span>　B 的定时备份和恢复说明</li></ul></div></div>
+<h3>需要备份什么</h3>
+<table><thead><tr><th>位置</th><th>内容</th><th>做法</th></tr></thead><tbody>
+<tr><td>B：数据库</td><td>账号、需求、任务、知识库和向量</td><td>每天自动导出，另存到别的机器</td></tr>
+<tr><td>B：数据目录</td><td>上传的资料、发布的工具、参考程序、安装包</td><td>与数据库同一时间备份，两者要能对上</td></tr>
+<tr><td>B：配置文件</td><td>平台配置、大模型配置，含密码</td><td>单独保管，不进代码仓库</td></tr>
+<tr><td>A</td><td>模型文件</td><td>不用备份，可以重新下载安装</td></tr>
+</tbody></table>
+<h3>开发环境</h3>
+<p>三个人各自在自己电脑上运行单机版，用自己的数据库，不直接连 B 的正式数据。需要测试检索效果时，可以共用 A 的向量服务，这时防火墙也要允许这三台开发电脑。</p>
+</div></div>
+
+<div class="band soft" id="steps"><div class="in">
+<h2>五、实施步骤</h2>
+<p>按顺序做，上一步验收后再开始下一步。</p>
+<div class="step"><h3>1. 统一起点</h3><div><h4>做什么</h4>把 <code>main</code> 更新到最新代码，并做一个可以退回的标记。备份现有数据库和数据目录。</div><div><h4>怎样算完成</h4><code>main</code> 能正常安装、启动，全部测试通过。</div></div>
+<div class="step"><h3>2. 整理文件夹</h3><div><h4>做什么</h4>只移动文件和修改引用，不改功能、页面和数据库。期间其他人暂停提交，避免大量冲突。</div><div><h4>怎样算完成</h4>全部测试通过，新的调用规则检查生效，服务器上能打开原有任务和工具。有问题就退回标记。</div></div>
+<div class="step"><h3>3. 建立协作规则</h3><div><h4>做什么</h4>填写审核分工、保护主分支、配置自动测试，更新开发规则和分工文档。</div><div><h4>怎样算完成</h4>每人各走一次“分支、合并请求、审核、合并”的完整流程。</div></div>
+<div class="step"><h3>4. 部署 A</h3><div><h4>做什么</h4>补上访问密码、安装脚本和自动启动，安装两个模型，设置防火墙。</div><div><h4>怎样算完成</h4>B 能调用；没有密码或来自其他电脑的访问被拒绝；重启后自动恢复。</div></div>
+<div class="step"><h3>5. 部署 B</h3><div><h4>做什么</h4>安装 PostgreSQL 和 pgvector，迁移数据库与数据目录，改为连接 A，设置定时备份。</div><div><h4>怎样算完成</h4>原有知识、任务和工具都在；一台设计师电脑跑通一个工具；用备份成功恢复一次。</div></div>
+<div class="step"><h3>6. 正式切换</h3><div><h4>做什么</h4>各设计师电脑改连 B。旧环境保留一段时间，只用来应急。</div><div><h4>怎样算完成</h4>设计师在 SP3 上正常使用，关掉 A 做一次故障演练，平台仍可用。</div></div>
+<h3>主要风险</h3>
+<ul>
+<li><b>移动文件引起冲突</b>：第 2 步要在其他人开始开发之前一次做完。</li>
+<li><b>平台只有一人</b>：两台服务器的安装和恢复步骤必须写成文档，并让另一人实际操作一次。</li>
+<li><b>共用部分变成瓶颈</b>：<code>shared</code> 只放两边真正都用的代码，不随意往里加。</li>
+</ul></div></div>
+
+<div class="band" id="ask"><div class="in">
+<h2>六、需要您确认</h2>
+<p>已按建议预选，可以修改。选好后点“复制确认结果”，粘贴到对话里发给我。</p>
+<form id="f">
+<fieldset><legend>1. 技术栈两人怎么分</legend><label><input type="radio" name="q1" value="一人负责引擎，一人负责专业内容" checked>一人负责引擎，一人负责专业内容（建议）</label><label><input type="radio" name="q1" value="按技术栈分：一人 CATIA，一人 Teamcenter">按技术栈分：一人 CATIA，一人 Teamcenter</label><label><input type="radio" name="q1" value="两人不分，一起负责">两人不分，一起负责</label></fieldset>
+<fieldset><legend>2. 文件夹整理到什么程度</legend><label><input type="radio" name="q2" value="按方案移动后台和网页文件" checked>按方案移动后台和网页文件（建议）</label><label><input type="radio" name="q2" value="不移动文件，只按现有文件夹登记负责人">不移动文件，只按现有文件夹登记负责人。改动最小，但看路径不容易分清归谁</label></fieldset>
+<fieldset><legend>3. 平台代码由谁协助审核</legend><label><input type="radio" name="q3" value="技术栈甲" checked>技术栈甲（建议）</label><label><input type="radio" name="q3" value="由我审核">由我审核</label><label><input type="radio" name="q3" value="只要自动测试通过，不另外审核">只要自动测试通过，不另外审核</label></fieldset>
+<fieldset><legend>4. 正式环境用哪份数据</legend><label><input type="radio" name="q4" value="迁移现有服务器的数据" checked>迁移现有服务器的数据（建议）</label><label><input type="radio" name="q4" value="从空数据库开始">从空数据库开始，重新导入知识</label></fieldset>
+<fieldset><legend>5. 从哪一步开始</legend><label><input type="radio" name="q5" value="按顺序，从统一起点开始" checked>按顺序，从统一起点开始（建议）</label><label><input type="radio" name="q5" value="先部署 A 和 B，再整理文件夹">先部署 A 和 B，再整理文件夹</label><label><input type="radio" name="q5" value="暂不实施">暂不实施</label></fieldset>
+<fieldset><legend><label for="n" style="padding:0">6. 其他意见</label></legend><textarea id="n" rows="3" placeholder="例如：三个人的 GitHub 账号、B 服务器的配置"></textarea></fieldset>
+<button type="submit">复制确认结果</button><span id="said" role="status"></span>
+<textarea id="out" rows="8" readonly hidden aria-label="确认结果" style="margin-top:16px"></textarea>
+</form></div></div></main>
+<script>
+document.getElementById('f').addEventListener('submit',async function(e){e.preventDefault();
+var t=['部署与分工方案确认：'];this.querySelectorAll('fieldset').forEach(function(s){var c=s.querySelector('input:checked');if(c)t.push(s.querySelector('legend').textContent+'：'+c.value)});
+var n=document.getElementById('n').value.trim();if(n)t.push('6. 其他意见：'+n);
+var o=document.getElementById('out'),m=document.getElementById('said');o.value=t.join('\n');o.hidden=false;
+try{await navigator.clipboard.writeText(o.value);m.textContent='已复制，可以粘贴到对话里。'}catch(x){o.select();m.textContent=document.execCommand('copy')?'已复制，可以粘贴到对话里。':'请手动复制下面的文字。'}});
+</script>
+</body></html>
