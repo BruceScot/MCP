@@ -1,4 +1,4 @@
-// Teamcenter SOA Java client inventory (M0 probe, see kbe-platform/docs/TEAMCENTER_M0.md).
+// Teamcenter SOA Java client inventory (M0 probe, see docs/TEAMCENTER_M0.md).
 //
 // Loads every jar of the SOA client kit and writes the public API (classes, methods, fields, enum values) to JSON.
 // Needs neither the Teamcenter jars at compile time nor a Teamcenter server:

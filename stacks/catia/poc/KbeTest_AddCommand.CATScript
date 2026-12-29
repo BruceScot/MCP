@@ -5,7 +5,7 @@
 ' (no .NET in between) with several argument orders and type names, each on a fresh mechanism, then
 ' drives the first one that works by 30 and measures how far the moving part really turned.
 '
-' Usage (see kbe-platform/docs/M0_POC.md, "AddCommand test macro"):
+' Usage (see docs/M0_POC.md, "AddCommand test macro"):
 '   1. Open a test product with two parts, each with a line (axis) and a plane on that axis.
 '   2. Edit the six constants below.
 '   3. Tools > Macro > Macros... > Select this file > Run.

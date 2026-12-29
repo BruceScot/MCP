@@ -3,11 +3,11 @@ designer's PC through catia-mcp (stacks/catia/mcp).
 
 assets/ holds the CATIA knowledge the platform reads: the KBE function library (dotnet/KbeLib.cs, kbe_lib.bas,
 *kbe_lib.json), the runtimes, the coding rules, the glossary, the module cards and the sample API model.
-This package imports only kbe_platform.sdk (docs/ARCHITECTURE_SPLIT.md)."""
+This package imports only kbe_shared.sdk (docs/ARCHITECTURE_SPLIT.md)."""
 
 from pathlib import Path
 
-from kbe_platform.sdk import Stack
+from kbe_shared.sdk import Stack
 
 STACK = Stack(
     key="catia",

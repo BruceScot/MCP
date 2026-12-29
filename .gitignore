@@ -12,7 +12,7 @@ data/
 *.db-wal
 *.db-shm
 .env
-kbe-platform/web/dist/
+platform/web/dist/
 # model API keys (copy of models.example.toml)
 models.toml
 # local edition in the project folder (install-local.ps1, start-local.bat)

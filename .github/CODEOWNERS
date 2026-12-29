@@ -1,18 +1,7 @@
-# Who reviews which folder (docs: kbe-platform/docs/ARCHITECTURE_SPLIT.md, section 1).
-# Fill in the GitHub accounts and remove the leading "# " to turn a line on. Later lines win.
+# Who owns which folder (docs/ARCHITECTURE_SPLIT.md, section 1). Reviews are not required for now; to turn a line
+# on, fill in the GitHub account and remove the leading "# ". Later lines win.
 #
-# Platform team
-# *                                                     <platform-account>
-# /kbe-platform/                                        <platform-account>
-#
-# CATIA team
-# /stacks/catia/                                        <catia-account-1> <catia-account-2>
-#
-# Shared: CATIA know-how still inside the platform (reviewed by both teams until it moves to stacks/catia)
-# /kbe-platform/server/src/kbe_platform/prompts/        <platform-account> <catia-account-1> <catia-account-2>
-# /kbe-platform/server/src/kbe_platform/codecheck/      <platform-account> <catia-account-1> <catia-account-2>
-# /kbe-platform/server/src/kbe_platform/kb/chm.py       <platform-account> <catia-account-1> <catia-account-2>
-# /kbe-platform/server/src/kbe_platform/sdk.py          <platform-account> <catia-account-1> <catia-account-2>
-#
-# Teamcenter (platform team for now)
-# /stacks/teamcenter/                                   <platform-account>
+# /platform/            <platform-account>
+# /shared/              <platform-account>
+# /pipeline/            <pipeline-account>
+# /stacks/              <stacks-account>

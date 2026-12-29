@@ -2,11 +2,11 @@
 test server through teamcenter-mcp (stacks/teamcenter/mcp).
 
 assets/java holds the Java runtime (Kbe.java, KbeMain.java), its function list and the coding rules.
-This package imports only kbe_platform.sdk (docs/ARCHITECTURE_SPLIT.md)."""
+This package imports only kbe_shared.sdk (docs/ARCHITECTURE_SPLIT.md)."""
 
 from pathlib import Path
 
-from kbe_platform.sdk import Stack
+from kbe_shared.sdk import Stack
 
 STACK = Stack(
     key="teamcenter",

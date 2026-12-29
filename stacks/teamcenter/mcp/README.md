@@ -2,7 +2,7 @@
 
 面向 KBE 平台的 **Teamcenter MCP 服务器**（Java 11，无第三方依赖），通过 Teamcenter **SOA Java 客户端**（2412）访问 Teamcenter。协议是 MCP over stdio（每行一条 JSON-RPC），由 KBE Bridge 启动，用法和 catia-mcp 一样。
 
-> 当前状态：只在**模拟器**（`fake-soa`）上验证过。真实 SOA 库的类名、方法签名以现场 `TcSoaInventory` 盘点结果为准（见 `kbe-platform/docs/TEAMCENTER_M0.md`）。所有 SOA 调用都集中在 `SoaBackend.java`，现场有差异时只改这一个文件。
+> 当前状态：只在**模拟器**（`fake-soa`）上验证过。真实 SOA 库的类名、方法签名以现场 `TcSoaInventory` 盘点结果为准（见 `docs/TEAMCENTER_M0.md`）。所有 SOA 调用都集中在 `SoaBackend.java`，现场有差异时只改这一个文件。
 
 ## 工具
 

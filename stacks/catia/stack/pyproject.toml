@@ -7,10 +7,10 @@ name = "kbe-stack-catia"
 version = "0.1.0"
 description = "CATIA V5 technology stack for the KBE platform (function library, runtimes, rules, module cards)"
 requires-python = ">=3.11"
-# Needs kbe-platform (it imports kbe_platform.sdk); not declared so that installing it never pulls another platform.
+# Needs kbe-shared (it imports kbe_shared.sdk); not declared so that installing it never pulls another platform.
 dependencies = []
 
-[project.entry-points."kbe_platform.stacks"]
+[project.entry-points."kbe.stacks"]
 catia = "kbe_stack_catia:STACK"
 
 [tool.hatch.build.targets.wheel]
