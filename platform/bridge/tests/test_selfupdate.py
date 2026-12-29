@@ -33,6 +33,34 @@ def test_stage_extracts_app_and_marks_it_ready(tmp_path):
     assert (tmp_path / "kbe-bridge.cmd.new").exists()
 
 
+def test_stage_never_renames_the_folder(tmp_path, monkeypatch):
+    """Windows refuses to rename a folder while a virus scanner holds a file in it (WinError 5 on two PCs)."""
+
+    def denied(self, target):
+        raise PermissionError(13, "access denied")
+
+    monkeypatch.setattr("pathlib.Path.rename", denied)
+    monkeypatch.setattr("pathlib.Path.replace", denied)
+    (tmp_path / "staged.part").mkdir()
+    (tmp_path / "staged").mkdir()
+    (tmp_path / "staged" / "old.dll").write_bytes(b"old")
+    data = package()
+    selfupdate.stage(tmp_path, data, hashlib.sha256(data).hexdigest())
+    assert not (tmp_path / "staged.part").exists() and not (tmp_path / "staged" / "old.dll").exists()
+    assert (tmp_path / "staged" / "kbe-bridge.exe").exists() and (tmp_path / "staged.ok").exists()
+
+
+def test_stage_stops_when_the_old_folder_is_held(tmp_path, monkeypatch):
+    (tmp_path / "staged").mkdir()
+    (tmp_path / "staged.ok").write_text("0.1.9", encoding="utf-8")
+    monkeypatch.setattr(selfupdate.shutil, "rmtree", lambda *a, **k: None)
+    monkeypatch.setattr(selfupdate.time, "sleep", lambda s: None)
+    data = package()
+    with pytest.raises(selfupdate.UpdateError, match="占用"):
+        selfupdate.stage(tmp_path, data, hashlib.sha256(data).hexdigest())
+    assert not (tmp_path / "staged.ok").exists()  # the launcher must not install a half-replaced folder
+
+
 def test_stage_rejects_bad_packages(tmp_path):
     data = package()
     with pytest.raises(selfupdate.UpdateError, match="SHA-256"):
@@ -40,7 +68,7 @@ def test_stage_rejects_bad_packages(tmp_path):
     evil = package(extra={"app/../../evil.txt": "x"})
     with pytest.raises(selfupdate.UpdateError, match="非法路径"):
         selfupdate.stage(tmp_path, evil, hashlib.sha256(evil).hexdigest())
-    assert not (tmp_path / "staged.ok").exists() and not (tmp_path / "staged.part").exists()
+    assert not (tmp_path / "staged.ok").exists() and not (tmp_path / "staged").exists()
 
 
 def test_home_only_under_the_launcher(tmp_path, monkeypatch):

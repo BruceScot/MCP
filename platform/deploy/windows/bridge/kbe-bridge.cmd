@@ -14,14 +14,7 @@ set "H=%KBE_BRIDGE_HOME%"
 set UPDATED=0
 
 :start
-if exist "%H%\staged.ok" (
-  if exist "%H%\app.old" rmdir /s /q "%H%\app.old"
-  move "%H%\app" "%H%\app.old" >nul
-  move "%H%\staged" "%H%\app" >nul
-  del "%H%\staged.ok"
-  set UPDATED=1
-  echo KBE Bridge updated.
-)
+if exist "%H%\staged.ok" call :install
 set "CONF="
 if exist "%H%\bridge.toml" set "CONF=--config "%H%\bridge.toml""
 "%H%\app\kbe-bridge.exe" run %CONF%
@@ -38,7 +31,39 @@ if "%UPDATED%"=="1" if exist "%H%\app.old" (
 )
 
 :end
-if exist "%H%\kbe-bridge.cmd.new" move /y "%H%\kbe-bridge.cmd.new" "%H%\kbe-bridge.cmd" >nul
-echo KBE Bridge stopped (exit code %CODE%).
-pause
-endlocal
+rem One block: cmd reads it as a whole before this file is replaced by the new launcher.
+(
+  if exist "%H%\kbe-bridge.cmd.new" move /y "%H%\kbe-bridge.cmd.new" "%H%\kbe-bridge.cmd" >nul
+  echo KBE Bridge stopped, exit code %CODE%.
+  pause
+  exit /b
+)
+
+rem Swap staged\ in for app\. A virus scanner can hold a file for a while, then "move" is refused: wait and retry.
+rem When it does not work the installed version stays and is started again.
+:install
+del "%H%\staged.ok"
+if exist "%H%\app.old" rmdir /s /q "%H%\app.old"
+call :swap app app.old
+if exist "%H%\app" goto swapfailed
+call :swap staged app
+if not exist "%H%\app" goto swapback
+set UPDATED=1
+echo KBE Bridge updated.
+exit /b
+:swapback
+call :swap app.old app
+:swapfailed
+echo KBE Bridge could not be updated (files in use), starting the installed version.
+exit /b
+
+:swap
+set TRIES=0
+:swapagain
+if exist "%H%\%2" exit /b
+move "%H%\%1" "%H%\%2" >nul 2>nul
+if not exist "%H%\%1" exit /b
+set /a TRIES+=1
+if %TRIES% geq 30 exit /b
+ping -n 2 127.0.0.1 >nul
+goto swapagain

@@ -246,6 +246,7 @@ End Sub
 - [ ] 个人安装包：浏览器下载 zip、资源管理器解压后，杀毒软件是否放行 `install.cmd`、`kbe-bridge.cmd` 和 `app\kbe-bridge.exe`（PyInstaller 打包、没有代码签名的 exe 有时会被误报；被拦时请 IT 把安装文件夹加入信任，或考虑给 exe 做代码签名）。
 - [ ] `install.cmd` 在普通用户权限下运行：桌面（含 OneDrive 重定向的桌面）出现“KBE Bridge”并能启动；选择开机启动后，重新登录 Windows 时自动启动。
 - [ ] 启动器 `kbe-bridge.cmd`：收到更新后退出码 3 → 换上 `staged`、保留 `app.old` → 新版本连接成功；把新版本故意做坏（启动即退出），确认自动回滚到旧版本。杀毒软件是否拦截替换 exe。
+- [ ] 现场（0.1.3 → 0.1.6，两台电脑）：自动更新报 `[WinError 5] 拒绝访问`，`staged.part` 改名为 `staged` 失败。推测是杀毒软件正在扫描刚解压的文件（未在现场确认）。已改为直接解压到 `staged`、不再改名，启动器换文件夹时重试；待确认：手动装上新版本后，再发布一个版本能自动更新成功。
 - [ ] 更新时机：CATIA 正在执行测试或工具时不更新，空闲后才更新；更新期间平台任务进入 `waiting_node`，Bridge 重连后继续。
 - [ ] 内网 HTTP（无 https）下登录 Cookie 正常保存（SameSite=Lax，不带 Secure）；接 nginx + https 后带 `X-Forwarded-Proto: https` 时 Cookie 带 Secure。
 - [ ] 工具库“运行”：普通用户在自己的电脑上运行 C# 工具（平台下发代码、Bridge 本机编译），对话框显示在 CATIA 之上，结果回到网页。
